@@ -13,6 +13,8 @@ const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
 const queuePeriod = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const columns = `id, order_id AS "orderId", sku, snapshot, status, reason, created_by AS "createdBy",
   created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const valuationColumns = `id, draft_id AS "draftId", valuation, differences, status, reason, created_by AS "createdBy",
+  created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
 function scope(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -126,6 +128,58 @@ export async function exportMaintenancePartPostingReadiness(db, actor, orderId, 
 export async function compareMaintenancePartValuationScenario(db, actor, orderId, { draftId, valuation } = {}) {
   const evidence = await exportMaintenancePartPostingReadiness(db, actor, orderId, { draftId });
   return compareValuationScenario(actor, evidence, valuation);
+}
+
+export async function listMaintenancePartValuationDeclarations(db, actor, orderId, draftId) {
+  scopedOrder(actor, orderId, ['maintenance_planner', 'controller']);
+  const evidence = await exportMaintenancePartPostingReadiness(db, actor, orderId, { draftId });
+  const { rows } = await db.query(`SELECT ${valuationColumns} FROM erp_maintenance_part_valuation_declaration
+    WHERE draft_id = $1 ORDER BY created_at DESC, id DESC LIMIT $2`, [draftId, pageSize + 1]);
+  return { schemaVersion: 1, draftId, declarations: rows.slice(0, pageSize), truncated: rows.length > pageSize,
+    postingReadiness: evidence.postingReadiness };
+}
+
+export async function createMaintenancePartValuationDeclaration(client, actor, orderId, draftId, input = {}) {
+  const keys = scopedOrder(actor, orderId, ['maintenance_planner']);
+  const reason = requiredText(input.reason, 'a justificativa', 400);
+  const { sku, currency, period, netQuantity, costMinor, basisEvidenceReference, valuationReference, validFrom, validThrough } = input;
+  const valuation = { companyId: actor.companyId, branchId: actor.branchId, orderId: orderId.toLowerCase(),
+    sku, currency, period, netQuantity, costMinor, basisEvidenceReference, valuationReference, validFrom, validThrough: validThrough ?? null };
+  await lockOrder(client, keys);
+  const evidence = await exportMaintenancePartPostingReadiness(client, actor, orderId, { draftId });
+  const { differences } = compareValuationScenario(actor, evidence, valuation);
+  const { rows: [declaration] } = await client.query(`INSERT INTO erp_maintenance_part_valuation_declaration
+    (id, draft_id, valuation, differences, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6)
+    ON CONFLICT DO NOTHING RETURNING ${valuationColumns}`, [randomUUID(), draftId, valuation, differences, reason, actor.id]);
+  if (!declaration) fail(409, 'Já existe uma declaração em revisão ou aprovada para a proposta.', 'MAINTENANCE_PART_VALUATION_CONFLICT');
+  return declaration;
+}
+
+export async function reviewMaintenancePartValuationDeclaration(client, actor, orderId, draftId, declarationId, { decision, reason } = {}) {
+  const keys = scopedOrder(actor, orderId, ['controller']);
+  if (typeof declarationId !== 'string' || declarationId.length !== 36 || !uuid.test(declarationId)) {
+    fail(404, 'Declaração de valoração não encontrada.', 'MAINTENANCE_PART_VALUATION_NOT_FOUND');
+  }
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe uma decisão válida.', 'MAINTENANCE_PART_VALUATION_INVALID_DECISION');
+  const note = requiredText(reason, 'a justificativa', 400);
+  await lockOrder(client, keys);
+  const evidence = await exportMaintenancePartPostingReadiness(client, actor, orderId, { draftId });
+  const { rows: [declaration] } = await client.query(`SELECT ${valuationColumns}
+    FROM erp_maintenance_part_valuation_declaration WHERE draft_id = $1 AND id = $2 FOR UPDATE`, [draftId, declarationId]);
+  if (!declaration) fail(404, 'Declaração de valoração não encontrada.', 'MAINTENANCE_PART_VALUATION_NOT_FOUND');
+  if (declaration.createdBy === actor.id) fail(403, 'A declaração exige revisão independente.', 'MAINTENANCE_PART_VALUATION_SEGREGATION');
+  if (declaration.status !== 'PENDING') fail(409, 'A declaração já recebeu uma decisão.', 'MAINTENANCE_PART_VALUATION_REVIEWED');
+  if (decision === 'approve') {
+    const snapshot = await lockSnapshot(client, actor, keys, evidence.selectedDraft.sku);
+    if (declaration.differences.length || !isDeepStrictEqual(snapshot, evidence.selectedDraft.snapshot)) {
+      fail(409, 'Confira as divergências antes de registrar outra declaração.', 'MAINTENANCE_PART_VALUATION_MISMATCH');
+    }
+  }
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_maintenance_part_valuation_declaration SET status = $3,
+    reviewed_by = $4, reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $5
+    WHERE draft_id = $1 AND id = $2 RETURNING ${valuationColumns}`,
+  [draftId, declarationId, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, note]);
+  return reviewed;
 }
 
 export async function listMaintenancePartPostingDrafts(db, actor, orderId, { draftId } = {}) {

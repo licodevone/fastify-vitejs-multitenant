@@ -16,6 +16,8 @@ Somente os pedidos com compromisso ativo e vínculo confirmado com a revisão at
 
 A conferência acompanha os documentos de compras ligados ao orçamento, inclusive quando os pagamentos ocorrem em outra competência. Os pagamentos representam saídas registradas e a verificação da despesa por competência segue a apuração do razão. Alteração de limite, rateio e consolidação de despesas realizadas por conta contábil seguem pendentes.
 
+Em **Execução orçamentária por competência**, os mesmos perfis da conferência de uso consultam todas as dotações aprovadas da filial. `GET /api/budget/period-usage?period=AAAA-MM` aceita `currency` opcional e agrupa por moeda. Mostra limites, reservas, compromissos, liberações, saldo disponível, valores faturados, pagos, a pagar, notas bloqueadas e vínculos divergentes. A competência é a da dotação, e a execução reflete o estado atual dos documentos vinculados. Valores e contagens saem como textos decimais exatos. O sufixo `/export` baixa o mesmo quadro em JSON versionado.
+
 O painel permite baixar a execução do orçamento em `GET /api/budget/allocations/:id/usage/export`. O JSON com `schemaVersion: 1` usa a mesma consulta, com as permissões da filial, os valores exatos em texto e o indicador de truncamento. O arquivo reflete a execução vigente no momento do download.
 
 A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `RELEASED`) antes da paginação. O parâmetro `limit` aceita de 1 a 100 revisões. Use `nextCursor` como `cursor` para avançar por UUID da compra e revisão decrescente dentro da compra. O painel baixa a página exibida com os mesmos filtros e os totais de toda a dotação.

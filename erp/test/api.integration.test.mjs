@@ -2090,6 +2090,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const divergentValuation = await post(controller, valuationComparisonPath, { valuation: { ...valuation, costMinor: '0' } });
   assert.equal(divergentValuation.statusCode, 200, divergentValuation.payload);
   assert.deepEqual(divergentValuation.json().differences, ['costMinor']);
+  const declaredMaintenanceValuationPath = `${partPostingDraftPath}/${draftPartPostingId}/valuation-declarations`;
+  await get(declaredMaintenanceValuationPath, requester, 403);
+  const declaredMaintenanceValuationResult = await post(maintenancePlanner, declaredMaintenanceValuationPath, {
+    ...valuation, valuationReference: 'DOCUMENTO-VALORACAO-01', reason: 'Registro da referência de almoxarifado',
+  });
+  assert.equal(declaredMaintenanceValuationResult.statusCode, 201, declaredMaintenanceValuationResult.payload);
+  const declaredMaintenanceValuation = declaredMaintenanceValuationResult.json().declaration;
+  assert.equal(declaredMaintenanceValuation.status, 'PENDING');
+  const reviewedMaintenanceValuationResult = await post(controller, `${declaredMaintenanceValuationPath}/${declaredMaintenanceValuation.id}/review`,
+    { decision: 'approve', reason: 'Conferência documental independente' });
+  assert.equal(reviewedMaintenanceValuationResult.statusCode, 200, reviewedMaintenanceValuationResult.payload);
+  const declaredMaintenanceReport = await get(declaredMaintenanceValuationPath, controller);
+  assert.deepEqual(declaredMaintenanceReport.declarations, [reviewedMaintenanceValuationResult.json().declaration]);
+  assert.equal(declaredMaintenanceReport.declarations[0].status, 'APPROVED');
+  assert.deepEqual(declaredMaintenanceReport.postingReadiness, approvedReadiness);
+  assert.deepEqual(await get(`${declaredMaintenanceValuationPath}/export`, maintenancePlanner), declaredMaintenanceReport);
   assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
@@ -3020,6 +3036,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetUsage.totals.invoicedMinor, '0');
   assert.equal(budgetUsage.totals.paidMinor, '0');
   assert.equal(budgetUsage.allocations.find(row => row.status === 'COMMITTED').sourceMatches, true);
+  const budgetPeriodUsagePath = '/api/budget/period-usage';
+  const budgetPeriodUsageQuery = new URLSearchParams({ period: date, currency: 'BRL' });
+  await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}`, requester, 403);
+  const budgetPeriodUsage = await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}`, budgetApprover);
+  assert.ok(BigInt(budgetPeriodUsage.currencies[0].committedMinor) >= 1200n);
+  assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${budgetPeriodUsageQuery}`, budgetApprover),
+    { schemaVersion: 1, ...budgetPeriodUsage });
   const budgetUsageExportPath = `${budgetUsagePath}/export`;
   await get(budgetUsageExportPath, requester, 403);
   const budgetUsageDownload = await app.inject({ url: budgetUsageExportPath, headers: { cookie: budgetApprover } });
@@ -3059,6 +3082,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assetUrl = `/api/assets/${acquired.json().asset.id}`;
   const activatedAsset = await post(assetManager, `${assetUrl}/actions/activate`, { effectiveDate: '2026-10-01', reason: 'Disponível para operação' });
   assert.equal(activatedAsset.statusCode, 200, activatedAsset.payload);
+  const assetPurchaseQuery = new URLSearchParams({ purchaseId: linkedPurchase.id, invoiceId: bill.invoiceId, sku: 'CAIXA' });
+  const assetPurchasePath = `${assetUrl}/acquisition/purchase-preview?${assetPurchaseQuery}`;
+  await get(assetPurchasePath, registrar, 403);
+  const assetPurchasePreview = await get(assetPurchasePath, assetManager);
+  assert.ok(assetPurchasePreview.source.ledgerEntryId);
+  assert.deepEqual(assetPurchasePreview.blockers, ['PURCHASE_INVENTORY_RECLASSIFICATION_REQUIRED', 'AMOUNT_MISMATCH', 'MULTIPLE_UNITS']);
+  const assetPurchaseFile = await app.inject({ url: `${assetPurchasePath}&download=1`, headers: { cookie: assetManager } });
+  assert.equal(assetPurchaseFile.statusCode, 200, assetPurchaseFile.payload);
+  assert.equal(assetPurchaseFile.headers['content-disposition'], 'attachment; filename="previa-aquisicao-por-compra.json"');
+  assert.equal(assetPurchaseFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(assetPurchaseFile.json(), assetPurchasePreview);
   const linksUrl = '/api/maintenance/asset-links';
   const fixedAssetId = acquired.json().asset.id;
   const linkRequested = await post(maintenancePlanner, linksUrl, {
@@ -6645,6 +6679,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50, status: 'MATCHED' },
   });
   assert.deepEqual(await get(`${custodyReconciliationPath}&issue=MOVEMENT_MISMATCH`, receivingWarehouse), { rows: [], truncated: false });
+  assert.deepEqual(await get(`${custodyReconciliationPath}&details=1`, receivingWarehouse), {
+    ...custodyReconciliation,
+    evidence: { receipts: { entries: [], truncated: false }, allocations: { entries: [], truncated: false },
+      movements: { entries: [], truncated: false } },
+  });
+  await get('/api/stock/transferred-lots/reconciliation?details=1', receivingWarehouse, 400);
 
   const beforeOutputReversal = (await get('/api/stock', warehouse)).positions;
   const reversibleOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });

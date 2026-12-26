@@ -32,6 +32,8 @@ O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido
 
 O responsável contábil revisa o documento, o valor e as contas em separado. A aprovação debita o ativo e credita o patrimônio líquido na data de aquisição, em competência aberta. O lançamento integra a reconciliação do razão e preserva a evidência da decisão. O fluxo atende aporte em bens, enquanto as compras seguem pelo módulo de compras.
 
+Gestão patrimonial e gerência contábil podem conferir a aquisição por compra no painel ou em `GET /api/assets/:id/acquisition/purchase-preview`, com `purchaseId`, `invoiceId` e `sku` da compra na mesma filial. A consulta localiza a linha e o lançamento original da nota, indica se houve estorno e compara quantidade, moeda e valor com o ativo. A pré-conferência pode ser baixada em JSON com `download=1`. A incorporação depende da reclassificação contábil e da movimentação de estoque da compra. A consulta não grava lançamentos, propostas ou alterações no patrimônio.
+
 O painel de capitalização por aporte permite baixar o dossiê em `GET /api/assets/:id/acquisition/export`. O JSON com `schemaVersion: 1` inclui o identificador do ativo e as propostas da consulta, com a referência do documento, as contas, os valores em unidades monetárias mínimas, as justificativas, a autoria, a revisão e o vínculo com o lançamento aprovado. A exportação respeita os perfis e o escopo de filial da consulta e indica com `truncated` quando há mais de 100 propostas.
 
 ## Baixa contábil sem receita

@@ -103,17 +103,20 @@ export async function exportBudgetRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
-function budgetUsageCtes(forRevision = false) {
-  const selection = forRevision ? 'AND allocation.purchase_id = $4 AND allocation.revision = $5' : '';
+function budgetUsageCtes(mode = 'allocation') {
+  const budgetSelection = mode === 'period'
+    ? "lim.period = $3 AND lim.status = 'APPROVED' AND ($4::text IS NULL OR lim.currency = $4)"
+    : 'lim.id = $3';
+  const selection = mode === 'revision' ? 'AND allocation.purchase_id = $4 AND allocation.revision = $5' : '';
   return `
     WITH budget AS (
       SELECT lim.*, center.code AS center_code, center.name AS center_name
       FROM erp_budget_limit lim
       JOIN erp_cost_center center ON (center.company_id, center.branch_id, center.id)
         = (lim.company_id, lim.branch_id, lim.cost_center_id)
-      WHERE lim.company_id = $1 AND lim.branch_id = $2 AND lim.id = $3
+      WHERE lim.company_id = $1 AND lim.branch_id = $2 AND ${budgetSelection}
     ), links AS (
-      SELECT allocation.purchase_id, allocation.revision, allocation.status, allocation.amount_minor, purchase.snapshot,
+      SELECT budget.id AS budget_id, allocation.purchase_id, allocation.revision, allocation.status, allocation.amount_minor, purchase.snapshot,
         allocation.reserved_by, allocation.reserved_at, allocation.committed_by, allocation.committed_at,
         allocation.released_by, allocation.released_at, allocation.release_action,
         CASE WHEN allocation.status <> 'RELEASED' THEN COALESCE(
@@ -130,7 +133,7 @@ function budgetUsageCtes(forRevision = false) {
         = (allocation.company_id, allocation.branch_id, allocation.purchase_id)
       WHERE budget.status = 'APPROVED' ${selection}
     ), usage AS (
-      SELECT link.purchase_id, link.revision, link.status, link.amount_minor, link.source_matches,
+      SELECT link.budget_id, link.purchase_id, link.revision, link.status, link.amount_minor, link.source_matches,
         link.reserved_by, link.reserved_at, link.committed_by, link.committed_at,
         link.released_by, link.released_at, link.release_action,
         invoices.invoiced, invoices.blocked, payments.paid,
@@ -155,6 +158,34 @@ function budgetUsageCtes(forRevision = false) {
             AND invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID'))
       ) payments
     )`;
+}
+
+export async function getBudgetPeriodUsage(db, actor, { period, currency } = {}) {
+  authorize(actor, usageRoles);
+  const date = periodDate(period);
+  const selectedCurrency = currency === undefined ? null : validCurrency(currency);
+  const { rows: currencies } = await db.query(`${budgetUsageCtes('period')}, limits AS (
+    SELECT currency, count(*) AS budget_count, sum(amount_minor) AS approved
+    FROM budget GROUP BY currency
+  ), execution AS (
+    SELECT budget.currency,
+      sum(usage.amount_minor) FILTER (WHERE usage.status = 'RESERVED') AS reserved,
+      sum(usage.amount_minor) FILTER (WHERE usage.status = 'COMMITTED') AS committed,
+      sum(usage.amount_minor) FILTER (WHERE usage.status = 'RELEASED') AS released,
+      sum(usage.invoiced) AS invoiced, sum(usage.paid) AS paid,
+      sum(usage.open_payable) AS open_payable, sum(usage.blocked) AS blocked,
+      count(*) FILTER (WHERE usage.source_matches IS FALSE) AS mismatches
+    FROM usage JOIN budget ON budget.id = usage.budget_id GROUP BY budget.currency
+  )
+  SELECT limits.currency, budget_count::text AS "budgetCount", approved::text AS "approvedMinor",
+    coalesce(reserved, 0)::text AS "reservedMinor", coalesce(committed, 0)::text AS "committedMinor",
+    (approved - coalesce(reserved, 0) - coalesce(committed, 0))::text AS "availableMinor",
+    coalesce(released, 0)::text AS "releasedMinor", coalesce(invoiced, 0)::text AS "invoicedMinor",
+    coalesce(paid, 0)::text AS "paidMinor", coalesce(open_payable, 0)::text AS "openPayableMinor",
+    coalesce(blocked, 0)::text AS "blockedInvoiceMinor", coalesce(mismatches, 0)::text AS "mismatchCount"
+  FROM limits LEFT JOIN execution USING (currency) ORDER BY limits.currency`,
+  [actor.companyId, actor.branchId, date, selectedCurrency]);
+  return { period, currency: selectedCurrency, currencies };
 }
 
 const usageBudget = `jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,
@@ -239,7 +270,7 @@ export async function getBudgetAllocationDossier(db, actor, budgetId, purchaseId
   if (!Number.isInteger(revisionNumber) || revisionNumber < 1 || revisionNumber > 2147483647 || String(revisionNumber) !== String(revision)) {
     fail(400, 'Informe uma revisão inteira positiva.', 'INVALID_BUDGET_ALLOCATION_REVISION');
   }
-  const { rows: [report] } = await db.query(`${budgetUsageCtes(true)}
+  const { rows: [report] } = await db.query(`${budgetUsageCtes('revision')}
     SELECT budget.status, ${usageBudget} AS budget,
       CASE WHEN detail.purchase_id IS NOT NULL THEN ${usageDetail} || jsonb_build_object(
         'reservedBy', detail.reserved_by, 'reservedAt', detail.reserved_at,

@@ -5,7 +5,7 @@ const defaultLimit = 50;
 const issueCodes = new Set(['RECEIPT_MISMATCH', 'RECEIPT_OVERDRAWN', 'ALLOCATION_MISMATCH', 'MOVEMENT_MISMATCH',
   'CUSTODY_BALANCE_MISMATCH', 'INSUFFICIENT_PHYSICAL']);
 
-async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit } = {}) {
+async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit, details } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
   }
@@ -16,6 +16,9 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
   }
   if ((status !== undefined && !['MATCHED', 'DIVERGENT'].includes(status)) || (issue !== undefined && !issueCodes.has(issue))) {
     fail(400, 'Informe situação ou código de divergência válidos para a conferência de custódia.', 'INVALID_CUSTODY_RECONCILIATION_ISSUE_FILTER');
+  }
+  if (details !== undefined && (details !== '1' || !product)) {
+    fail(400, 'Informe um SKU para consultar as evidências da conferência.', 'INVALID_CUSTODY_RECONCILIATION_DETAILS');
   }
 
   const { rows } = await db.query(`WITH receipt_items AS (
@@ -29,14 +32,18 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
   ), custody AS (
     SELECT receipt_id, sku, lot_code, quantity, available
     FROM erp_transferred_lot_custody_balance WHERE company_id = $1 AND branch_id = $2 AND ($3 IS NULL OR sku = $3)
+  ), receipt_checks AS (
+    SELECT receipt_id, sku, lot_code, receipt_items.quantity AS expected, custody.quantity AS recorded, custody.available,
+      receipt_items.quantity IS DISTINCT FROM custody.quantity AS conflict
+    FROM receipt_items FULL JOIN custody USING (receipt_id, sku, lot_code)
   ), receipts AS (
-    SELECT sku, sum(coalesce(custody.quantity, 0)) AS received, sum(coalesce(custody.available, 0)) AS protected,
-      count(*) FILTER (WHERE receipt_items.quantity IS DISTINCT FROM custody.quantity) AS conflicts,
-      count(*) FILTER (WHERE custody.available < 0) AS overdrawn
-    FROM receipt_items FULL JOIN custody USING (receipt_id, sku, lot_code) GROUP BY sku
+    SELECT sku, sum(coalesce(recorded, 0)) AS received, sum(coalesce(available, 0)) AS protected,
+      count(*) FILTER (WHERE conflict) AS conflicts, count(*) FILTER (WHERE available < 0) AS overdrawn
+    FROM receipt_checks GROUP BY sku
   ), dispositions AS (
     SELECT request.id, request.report_id, report.lot_sku AS sku, request.quantity, request.purpose,
-      reversal.reversal_id, allocated.quantity IS DISTINCT FROM request.quantity OR NOT coalesce(allocated.matches, false) AS conflict
+      reversal.reversal_id, allocated.quantity AS allocated, coalesce(allocated.matches, false) AS matches_scope,
+      allocated.quantity IS DISTINCT FROM request.quantity OR NOT coalesce(allocated.matches, false) AS conflict
     FROM erp_transferred_lot_release request
     JOIN erp_transferred_lot_release_review review ON review.release_id = request.id AND review.status = 'APPROVED'
     JOIN erp_production_report report ON report.id = request.report_id
@@ -64,9 +71,12 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
     SELECT sku, source_id, source_type, count(*) AS entries, sum(on_hand_delta) AS delta, bool_and(reserved_delta = 0) AS stock_only
     FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND ($3 IS NULL OR sku = $3)
       AND source_type IN ('custody_lot_issue', 'custody_lot_issue_reversal') GROUP BY sku, source_id, source_type
+  ), movement_checks AS (
+    SELECT sku, source_id, source_type, expected_effects.delta AS expected, actual_effects.delta AS recorded, entries, stock_only,
+      expected_effects.delta IS DISTINCT FROM actual_effects.delta OR entries <> 1 OR NOT stock_only AS conflict
+    FROM expected_effects FULL JOIN actual_effects USING (sku, source_id, source_type)
   ), effects AS (
-    SELECT sku, count(*) FILTER (WHERE expected_effects.delta IS DISTINCT FROM actual_effects.delta OR entries <> 1 OR NOT stock_only) AS conflicts
-    FROM expected_effects FULL JOIN actual_effects USING (sku, source_id, source_type) GROUP BY sku
+    SELECT sku, count(*) FILTER (WHERE conflict) AS conflicts FROM movement_checks GROUP BY sku
   ), products AS (
     SELECT sku FROM receipts UNION SELECT sku FROM disposition_totals UNION SELECT sku FROM effects
   ), summary AS (
@@ -88,13 +98,31 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
     LEFT JOIN erp_stock_position position ON position.company_id = $1 AND position.branch_id = $2 AND position.sku = products.sku
     CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS quantity FROM erp_lot_protected_stock
       WHERE company_id = $1 AND branch_id = $2 AND sku = products.sku AND quantity > 0) all_protected
-  ) SELECT * FROM summary
+  ) SELECT summary.*${details ? `, jsonb_build_object(
+      'receipts', ARRAY(SELECT jsonb_build_object('receiptId', receipt_id::text, 'lotCode', lot_code, 'expectedQuantity', expected::text,
+          'recordedQuantity', recorded::text, 'availableQuantity', available::text, 'quantityMismatch', conflict)
+        FROM receipt_checks WHERE conflict OR available < 0 ORDER BY receipt_id, lot_code LIMIT 51),
+      'allocations', ARRAY(SELECT jsonb_build_object('requestId', id, 'reportId', report_id, 'purpose', purpose,
+          'expectedQuantity', quantity::text, 'allocatedQuantity', allocated::text, 'matchesScope', matches_scope)
+        FROM dispositions WHERE conflict ORDER BY id LIMIT 51),
+      'movements', ARRAY(SELECT jsonb_build_object('sourceId', source_id, 'sourceType', source_type, 'expectedDelta', expected::text,
+          'recordedDelta', recorded::text, 'entryCount', coalesce(entries, 0)::text, 'stockOnly', stock_only)
+        FROM movement_checks WHERE conflict ORDER BY source_type, source_id LIMIT 51)
+    ) AS evidence` : ''} FROM summary
     WHERE ($5::boolean IS NULL OR (cardinality(issues) > 0) = $5) AND ($6::text IS NULL OR $6 = ANY(issues))
     ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
   [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null]);
   const filters = { sku: product || null, limit: size,
-    ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }) };
-  return { report: { rows: rows.slice(0, size), truncated: rows.length > size }, filters };
+    ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }),
+    ...(details === undefined ? {} : { details }) };
+  const report = { rows: rows.slice(0, size), truncated: rows.length > size };
+  if (details && rows[0]) {
+    const { evidence, ...row } = rows[0];
+    report.rows = [row];
+    report.evidence = Object.fromEntries(Object.entries(evidence).map(([kind, entries]) =>
+      [kind, { entries: entries.slice(0, 50), truncated: entries.length > 50 }]));
+  }
+  return { report, filters };
 }
 
 export async function listCustodyReconciliation(db, actor, selection) {

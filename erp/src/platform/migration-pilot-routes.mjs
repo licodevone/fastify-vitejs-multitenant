@@ -50,7 +50,8 @@ import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, li
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
 import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
-  listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
+  createMaintenancePartValuationDeclaration, listMaintenancePartPostingDrafts, listMaintenancePartValuationDeclarations,
+  reviewMaintenancePartPostingDraft, reviewMaintenancePartValuationDeclaration } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
@@ -1247,6 +1248,34 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await transaction(pool, client => compareMaintenancePartValuationScenario(client, actor, id, { draftId, valuation }),
       { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const valuationDeclarationPath = `${partPostingDraftPath}/:draftId/valuation-declarations`;
+  async function valuationDeclarations(request) {
+    const actor = requireActor(request);
+    const { id, draftId } = request.params;
+    return transaction(pool, client => listMaintenancePartValuationDeclarations(client, actor, id, draftId),
+      { consistentSnapshot: true });
+  }
+  app.get(valuationDeclarationPath, async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(await valuationDeclarations(request)));
+  app.get(`${valuationDeclarationPath}/export`, async (request, reply) =>
+    reply.header('Content-Disposition', 'attachment; filename="declaracoes-valoracao-pecas.json"')
+      .header('Cache-Control', 'private, no-store').send(await valuationDeclarations(request)));
+  app.post(valuationDeclarationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, draftId } = request.params;
+    const payload = bodyObject(request);
+    const declaration = await mutate(request, actor, { module: 'maintenance-part-valuation', action: 'declare', id, draftId, payload },
+      client => createMaintenancePartValuationDeclaration(client, actor, id, draftId, payload));
+    return reply.code(201).send({ declaration });
+  });
+  app.post(`${valuationDeclarationPath}/:declarationId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, draftId, declarationId } = request.params;
+    const payload = bodyObject(request);
+    const declaration = await mutate(request, actor, { module: 'maintenance-part-valuation', action: 'review', id, draftId, declarationId, payload },
+      client => reviewMaintenancePartValuationDeclaration(client, actor, id, draftId, declarationId, payload));
+    return { declaration };
   });
   app.post(partPostingDraftPath, async (request, reply) => {
     const actor = requireActor(request);

@@ -83,11 +83,51 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   });
   show(data);
   container.replaceChildren(heading, form, notice, results, usageOutput);
+  if (["budget_manager", "budget_approver", "controller"].includes(actor.role)) {
+    container.append(renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMoney }));
+  }
   if (centers.length) {
     const section = element("section", undefined, "accounting-section");
     section.append(element("h3", "Centros de custo"), makeTable(["Código", "Nome"], centers.map(center => [center.code, center.name])));
     container.append(section);
   }
+}
+
+function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMoney }) {
+  const path = "/api/budget/period-usage";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Conferir competência", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência das dotações", { type: "month" }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  const amounts = [["Limite", "approvedMinor"], ["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"],
+    ["Disponível", "availableMinor"], ["Liberado", "releasedMinor"], ["Faturado", "invoicedMinor"], ["Pago", "paidMinor"],
+    ["A pagar", "openPayableMinor"], ["Notas bloqueadas", "blockedInvoiceMinor"]];
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ period: data.get("period") });
+    const currency = data.get("currency").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    submit.disabled = true;
+    result.textContent = "Conferindo a execução da competência…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const download = element("a", "Baixar execução da competência em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      result.replaceChildren(report.currencies.length
+        ? makeTable(["Moeda", "Dotações", ...amounts.map(([label]) => label), "Vínculos divergentes"], report.currencies.map(row =>
+          [row.currency, row.budgetCount, ...amounts.map(([, key]) => accountingMoney(row[key], row.currency)), row.mismatchCount]))
+        : element("p", "Nenhuma dotação aprovada nesta competência."), download);
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Execução orçamentária por competência"), form, result);
+  return section;
 }
 
 function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, {
@@ -180,9 +220,54 @@ export function renderFixedAssets(container, {
   const postingStates = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let selection = 0;
+  function showPurchaseAcquisition(asset, path) {
+    ++selection;
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Conferir item da nota", "secondary");
+    submit.type = "submit";
+    form.append(field("purchaseId", "UUID do pedido de compra", { maxLength: 36 }),
+      field("invoiceId", "Identificador da nota registrada", { maxLength: 120 }),
+      field("sku", "SKU do item da nota", { maxLength: 120 }), submit);
+    const result = element("div");
+    result.setAttribute("role", "status");
+    const blockers = {
+      PURCHASE_INVENTORY_RECLASSIFICATION_REQUIRED: "A incorporação depende da reclassificação contábil e da movimentação do estoque da compra.",
+      ASSET_NOT_ACTIVE: "O ativo precisa estar em uso.",
+      ASSET_ACQUISITION_EXISTS: "O ativo já tem aquisição em revisão ou contabilizada.",
+      INVOICE_NOT_POSTED: "A nota não está contabilizada.",
+      INVOICE_LEDGER_UNAVAILABLE: "O lançamento original da nota está indisponível ou estornado.",
+      CURRENCY_MISMATCH: "A moeda do item difere da moeda de aquisição.",
+      AMOUNT_MISMATCH: "O valor do item difere do valor de aquisição.",
+      MULTIPLE_UNITS: "O item deve corresponder a uma unidade para a conferência deste ativo.",
+    };
+    const invoiceStates = { OPEN: "Em aberto", PARTIALLY_PAID: "Pagamento parcial", PAID: "Paga", BLOCKED: "Bloqueada", REVERSED: "Estornada" };
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      result.textContent = "Consultando a compra…";
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+      try {
+        const report = await api(`${path}?${params}`);
+        const { source } = report;
+        const issues = element("ul");
+        issues.append(...report.blockers.map(code => element("li", blockers[code] ?? code)));
+        const download = element("a", "Baixar pré-conferência em JSON", "secondary");
+        params.set("download", "1");
+        download.href = `${path}?${params}`;
+        result.replaceChildren(makeTable(["Nota", "SKU", "Quantidade", "Situação", "Valor do item", "Valor do ativo", "Lançamento da nota"],
+          [[source.invoiceId, source.sku, source.quantity, invoiceStates[source.invoiceStatus] ?? source.invoiceStatus,
+            accountingMoney(source.amountMinor, source.currency), accountingMoney(report.asset.amountMinor, report.asset.currency),
+            source.ledgerEntryId ? `${source.ledgerEntryId} · ${source.ledgerPeriod}` : "—"]]), issues, download);
+      } catch (error) { result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    detail.replaceChildren(element("h3", `Conferência de aquisição por compra · ${asset.assetTag}`), form, result);
+  }
   const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
+    if (["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Conferir aquisição por compra",
+      () => showPurchaseAcquisition(asset, `${path}/acquisition/purchase-preview`)));
     controls.append(button("Ver histórico patrimonial", async () => {
       const current = ++selection;
       detail.textContent = "Consultando histórico patrimonial…";

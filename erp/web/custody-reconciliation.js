@@ -11,6 +11,43 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     ALLOCATION_MISMATCH: 'Alocação divergente', MOVEMENT_MISMATCH: 'Movimento físico divergente',
     CUSTODY_BALANCE_MISMATCH: 'Saldo em custódia divergente', INSUFFICIENT_PHYSICAL: 'Físico livre abaixo do total protegido',
   };
+  function evidencePanel(sku, hasIssues) {
+    const query = new URLSearchParams({ sku, details: '1' });
+    const download = element('a', `Baixar conferência de ${sku} em JSON`);
+    download.href = `${path}/export?${query}`;
+    if (!hasIssues) return download;
+    const details = element('details');
+    const results = element('div');
+    results.setAttribute('aria-live', 'polite');
+    details.append(element('summary', 'Ver evidências da divergência'), results, download);
+    details.addEventListener('toggle', async () => {
+      if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+      details.dataset.loading = 'true';
+      results.textContent = 'Consultando evidências…';
+      try {
+        const { evidence } = await api(`${path}?${query}`);
+        results.replaceChildren();
+        const sections = [
+          ['Comprovantes', evidence?.receipts, ['Recebimento', 'Lote', 'Esperado', 'Registrado', 'Disponível'],
+            row => [row.receiptId, row.lotCode, row.expectedQuantity, row.recordedQuantity, row.availableQuantity]],
+          ['Alocações', evidence?.allocations, ['Solicitação', 'Lote de origem', 'Esperado', 'Alocado', 'Vínculo correto'],
+            row => [row.requestId, row.reportId, row.expectedQuantity, row.allocatedQuantity, row.matchesScope ? 'Sim' : 'Não']],
+          ['Movimentos', evidence?.movements, ['Origem', 'Operação', 'Delta esperado', 'Delta registrado', 'Registros', 'Só saldo físico'],
+            row => [row.sourceId, row.sourceType === 'custody_lot_issue' ? 'Baixa' : 'Estorno',
+              row.expectedDelta, row.recordedDelta, row.entryCount, row.stockOnly === null ? '—' : row.stockOnly ? 'Sim' : 'Não']],
+        ];
+        for (const [title, data, headers, cells] of sections) {
+          if (!data?.entries.length) continue;
+          results.append(element('h4', title), makeTable(headers, data.entries.map(row => cells(row).map(value => value ?? '—'))));
+          if (data.truncated) results.append(element('p', 'Exibindo os primeiros 50 registros.'));
+        }
+        if (!results.childElementCount) results.append(element('p', 'Nenhum comprovante, alocação ou movimento individual divergente no momento da consulta.'));
+        details.dataset.loaded = 'true';
+      } catch (error) { results.textContent = error.message; }
+      finally { delete details.dataset.loading; }
+    });
+    return details;
+  }
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
     field('status', 'Resultado da conferência', { optional: true, choices: [['', 'Todos'], ['MATCHED', 'Conferido'], ['DIVERGENT', 'Com divergências']] }),
     field('issue', 'Tipo de divergência', { optional: true, choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
@@ -25,11 +62,9 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
       const { rows, truncated } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
         'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
-        const evidence = element('a', `Baixar conferência de ${row.sku} em JSON`);
-        evidence.href = `${path}/export?${new URLSearchParams({ sku: row.sku })}`;
         return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
           row.protectedQuantity, row.physicalQuantity, row.reservedQuantity, row.totalProtectedQuantity,
-          row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidence];
+          row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku, row.issues.length > 0)];
       }))
         : element('p', 'Nenhum registro de custódia no recorte.'));
       if (truncated) output.append(element('p', 'Refine os filtros para consultar outros registros.'));

@@ -1,12 +1,13 @@
 import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
-import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
+import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition,
+  previewAssetPurchaseAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import {
   approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier, exportBudgetRegistry,
-  exportBudgetUsage, getBudgetAllocationDossier, getBudgetUsage, listBudgetRegistry,
+  exportBudgetUsage, getBudgetAllocationDossier, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
 } from '../budget/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
@@ -206,6 +207,16 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-orcamentario.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  const budgetPeriodUsagePath = '/api/budget/period-usage';
+  app.get(budgetPeriodUsagePath, async (request, reply) => {
+    const report = await getBudgetPeriodUsage(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${budgetPeriodUsagePath}/export`, async (request, reply) => {
+    const report = await getBudgetPeriodUsage(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="execucao-orcamentaria-por-competencia.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
+  });
   app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/budget/allocations/:id/usage/export', async (request, reply) => {
     const report = await exportBudgetUsage(pool, requireActor(request), request.params.id, request.query);
@@ -273,6 +284,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-aquisicao-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/assets/:id/acquisition/purchase-preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const { purchaseId, invoiceId, sku, download } = request.query;
+    const report = await transaction(pool, client => previewAssetPurchaseAcquisition(client, actor, request.params.id, { purchaseId, invoiceId, sku }),
+      { consistentSnapshot: true });
+    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="previa-aquisicao-por-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/:id/depreciation/export', async (request, reply) => {
     const actor = requireActor(request);

@@ -14,8 +14,12 @@ const readinessBlockers = {
   EVIDENCE_CHANGED: 'A competência ou a evidência da peça mudou desde a aprovação.',
   NO_INVENTORY_VALUATION_LINK: 'A base de custo precisa de vínculo com a valoração oficial de estoque.',
 };
+const valuationFields = { companyId: 'Empresa', branchId: 'Filial', orderId: 'Ordem', sku: 'SKU da peça', currency: 'Moeda',
+  period: 'Competência', netQuantity: 'Consumo líquido', costMinor: 'Custo total', basisEvidenceReference: 'Referência da base',
+  validity: 'Vigência na data contábil', currentEvidence: 'Evidência vigente' };
 
-function renderDraftTable(drafts, { actor, element, button, makeTable, openOperationalForm, activityDate, inspect }) {
+function renderDraftTable(drafts, options) {
+  const { actor, element, button, makeTable, openOperationalForm, activityDate, inspect } = options;
   if (!drafts.length) return element('p', 'Nenhuma proposta contábil de peças neste recorte.');
   return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação', 'Ações'], drafts.map(draft => {
     const { accountingPeriod, row } = draft.snapshot;
@@ -32,6 +36,9 @@ function renderDraftTable(drafts, { actor, element, button, makeTable, openOpera
           decision === 'approve' ? 'A aprovação registra as partidas propostas para a ordem.' : '', { decision })));
       }
     }
+    if (!inspect && draft.status === 'APPROVED' && ['maintenance_planner', 'controller'].includes(actor.role)) {
+      actions.append(renderValuationDeclarations(draft, options));
+    }
     const lines = element('ul');
     for (const line of row.candidateLines) {
       const side = line.side === 'DEBIT' ? 'Débito' : 'Crédito';
@@ -47,6 +54,60 @@ function renderDraftTable(drafts, { actor, element, button, makeTable, openOpera
     return [draft.orderId.slice(0, 8).toUpperCase(), `${draft.sku} · ${formatQuantity(row.netQuantity)}`,
       accountingPeriod.date, lines, history, status, actions];
   }));
+}
+
+function renderValuationDeclarations(draft, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${pathFor(draft.orderId)}/${encodeURIComponent(draft.id)}/valuation-declarations`;
+  const panel = element('details');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Declarações de valoração'), output);
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || panel.dataset.loading) return;
+    panel.dataset.loading = 'true';
+    output.textContent = 'Consultando declarações…';
+    try {
+      const { declarations, truncated } = await api(path);
+      output.replaceChildren();
+      if (actor.role === 'maintenance_planner' && !declarations.some(row => row.status !== 'REJECTED')) {
+        output.append(button('Registrar declaração', () => openOperationalForm('Registrar conferência de valoração', path, [
+          { name: 'valuationReference', label: 'Referência externa da valoração', options: { maxLength: 160 } },
+          { name: 'sku', label: 'SKU da peça', options: { maxLength: 120 } },
+          { name: 'currency', label: 'Moeda', options: { minLength: 3, maxLength: 3 } },
+          { name: 'period', label: 'Competência', options: { type: 'month' } },
+          { name: 'netQuantity', label: 'Quantidade líquida inteira', options: { inputMode: 'numeric', maxLength: 40 } },
+          { name: 'costMinor', label: 'Custo total em unidades monetárias mínimas', options: { inputMode: 'numeric', maxLength: 40 } },
+          { name: 'basisEvidenceReference', label: 'Referência da base documental', options: { maxLength: 160 } },
+          { name: 'validFrom', label: 'Início da vigência', options: { type: 'date' } },
+          { name: 'validThrough', label: 'Fim da vigência', options: { type: 'date', optional: true } }, reason,
+        ], 'Informe os dados do documento de valoração para revisão independente.')));
+      }
+      if (declarations.length) {
+        output.append(makeTable(['Referência', 'Valor declarado', 'Divergências no registro', 'Histórico', 'Situação', 'Ações'], declarations.map(row => {
+          const actions = element('div', undefined, 'filter');
+          if (actor.role === 'controller' && row.status === 'PENDING' && row.createdBy !== actor.id) {
+            const decisions = row.differences.length ? [['reject', 'Rejeitar']] : [['approve', 'Aprovar'], ['reject', 'Rejeitar']];
+            for (const [decision, label] of decisions) {
+              actions.append(button(label, () => openOperationalForm(`${label} declaração de valoração`,
+                `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision })));
+            }
+          }
+          const history = element('details');
+          history.append(element('summary', 'Ver autoria e decisão'),
+            element('p', `${row.createdBy} · ${activityDate(row.createdAt)} · ${row.reason}`));
+          if (row.reviewedAt) history.append(element('p', `${row.reviewedBy} · ${activityDate(row.reviewedAt)} · ${row.reviewReason}`));
+          return [row.valuation.valuationReference, `${row.valuation.currency} ${formatQuantity(row.valuation.costMinor)}`,
+            row.differences.map(key => valuationFields[key]).join(', ') || '—', history, states[row.status], actions];
+        })));
+        const download = element('a', 'Baixar declarações em JSON', 'secondary');
+        download.href = `${path}/export`;
+        output.append(download);
+      } else output.append(element('p', 'Nenhuma declaração registrada para a proposta.'));
+      if (truncated) output.append(element('p', 'Exibindo até 100 declarações recentes.'));
+    } catch (error) { output.textContent = error.message; }
+    finally { delete panel.dataset.loading; }
+  });
+  return panel;
 }
 
 function compareEvidence(saved, current, makeTable) {
@@ -114,11 +175,8 @@ function renderValuationScenario(draft, options) {
       const report = await api(path, { valuation });
       output.replaceChildren(element('p', report.status === 'MATCHED' ? 'O cenário confere com a proposta.' : 'Há divergências no cenário.'));
       if (report.differences.length) {
-        const fields = { companyId: 'Empresa', branchId: 'Filial', orderId: 'Ordem', sku: 'SKU da peça', currency: 'Moeda',
-          period: 'Competência', netQuantity: 'Consumo líquido', costMinor: 'Custo total', basisEvidenceReference: 'Referência da base',
-          validity: 'Vigência na data contábil', currentEvidence: 'Evidência vigente' };
         const differences = element('ul');
-        differences.append(...report.differences.map(code => element('li', fields[code] ?? code)));
+        differences.append(...report.differences.map(code => element('li', valuationFields[code] ?? code)));
         output.append(differences);
       }
     } catch (error) { output.textContent = error.message; }

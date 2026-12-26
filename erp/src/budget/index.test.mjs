@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import {
   applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier,
-  exportBudgetRegistry, exportBudgetUsage, getBudgetAllocationDossier, getBudgetUsage, listBudgetRegistry,
+  exportBudgetRegistry, exportBudgetUsage, getBudgetAllocationDossier, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
 } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -121,6 +121,11 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     paidMinor: '15', blockedInvoiceMinor: '30', openPayableMinor: '25',
     varianceMinor: String(40 - winner.totalMinor), allocationCount: 1, mismatchCount: 0 });
   assert.equal(usage.allocations[0].sourceMatches, true);
+  const december = await getBudgetPeriodUsage(db, manager, { period: budgetRef.period });
+  assert.deepEqual(december.currencies, [{ currency: 'BRL', budgetCount: '1', approvedMinor: '100',
+    reservedMinor: '0', committedMinor: String(winner.totalMinor), releasedMinor: '0',
+    availableMinor: String(100 - winner.totalMinor), invoicedMinor: '40', paidMinor: '15',
+    blockedInvoiceMinor: '30', openPayableMinor: '25', mismatchCount: '0' }]);
   const approvedDossier = await dossier({ ...manager, role: 'controller' });
   assert.deepEqual(approvedDossier, {
     budget: usage.budget,
@@ -135,6 +140,7 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, { ...billedSnapshot, revision: 2 }]);
   const mismatch = await getBudgetUsage(db, manager, draft.id);
   assert.equal(mismatch.totals.mismatchCount, 1);
+  assert.equal((await getBudgetPeriodUsage(db, manager, { period: budgetRef.period })).currencies[0].mismatchCount, '1');
   assert.equal(mismatch.allocations[0].sourceMatches, false);
   assert.equal(mismatch.totals.invoicedMinor, '0');
   const mismatchedDossier = await dossier();
@@ -234,4 +240,20 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual((await listBudgetRegistry(db, approver, { ...budgetSelection, currency: 'JPY' })).budgets, []);
   await assert.rejects(listBudgetRegistry(db, approver, { period: `${largeBudget.period}\n` }), { code: 'INVALID_BUDGET_PERIOD' });
   assert.deepEqual(await listBudgetRegistry(db, remote, { status: 'APPROVED' }), { centers: [], budgets: [] });
+  const auxiliaryCenter = await transaction(db, client => createCostCenter(client, manager, { code: 'APOIO', name: 'Apoio' }));
+  const auxiliaryLimit = await limit(manager, { costCenterId: auxiliaryCenter.id, period: largeBudget.period, amountMinor: large });
+  const usdLimit = await limit(manager, { ...budgetRef, period: largeBudget.period, currency: 'USD', amountMinor: 10 });
+  await limit(manager, { ...budgetRef, period: largeBudget.period, currency: 'JPY', amountMinor: 100 });
+  await approve(approver, auxiliaryLimit.id);
+  await approve(approver, usdLimit.id);
+  const period = largeBudget.period;
+  const portfolio = await getBudgetPeriodUsage(db, approver, { period });
+  assert.deepEqual(portfolio.currencies.map(row => [row.currency, row.budgetCount, row.approvedMinor, row.availableMinor, row.releasedMinor]),
+    [['BRL', '2', String(2n * BigInt(large)), String(2n * BigInt(large)), String(101n * BigInt(large))], ['USD', '1', '10', '10', '0']]);
+  assert.deepEqual(await getBudgetPeriodUsage(db, approver, { period, currency: 'USD' }),
+    { period, currency: 'USD', currencies: [portfolio.currencies[1]] });
+  assert.deepEqual(await getBudgetPeriodUsage(db, remote, { period }), { period, currency: null, currencies: [] });
+  assert.deepEqual(await getBudgetPeriodUsage(db, external, { period }), { period, currency: null, currencies: [] });
+  await assert.rejects(getBudgetPeriodUsage(null, requester, { period }), { code: 'BUDGET_ACCESS_DENIED' });
+  await assert.rejects(getBudgetPeriodUsage(null, manager, {}), { code: 'INVALID_BUDGET_PERIOD' });
 });

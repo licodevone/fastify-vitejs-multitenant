@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, listLedger } from '../accounting/index.mjs';
+import { changePeriod, listLedger, postJournalDelta } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
+import { applyPurchaseAction } from '../procurement/index.mjs';
+import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition,
+  previewAssetPurchaseAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -105,4 +107,46 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   ]);
   assert.equal((await reconcileLedger(db, independent, { period: '2026-01' })).balanced, true);
   await assert.rejects(db.query('UPDATE erp_asset_acquisition SET source_reference = $2 WHERE id = $1', [accepted.id, 'ALTERADO']), /immutable/);
+  await t.test('confronta a compra e o lançamento original sem alterar o razão ou o patrimônio', async () => {
+    const scope = { companyId: 'horizonte', branchId: 'horizonte-sp' };
+    const purchaseId = randomUUID();
+    const amountMinor = 9007199254740991;
+    const items = [{ sku: 'MAQUINA', quantity: 1, unitPriceMinor: amountMinor }];
+    const apply = (purchase, action, role, payload = {}) => applyPurchaseAction(purchase, action, payload, actor(role));
+    let purchase = apply(null, 'create', 'requester', { id: purchaseId, supplier: 'Fornecedor de teste', items });
+    purchase = apply(purchase, 'submit', 'requester');
+    purchase = apply(purchase, 'approve', 'approver');
+    purchase = apply(purchase, 'receive', 'warehouse', { receiptId: 'R-MAQ', items });
+    purchase = apply(purchase, 'invoice', 'accounts', { invoiceId: 'NF-MAQ', items });
+    await transaction(db, async client => {
+      await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+        [purchaseId, scope.companyId, scope.branchId, purchase]);
+      await postJournalDelta(client, scope, { module: 'purchase', documentId: purchaseId, entries: purchase.journal });
+    });
+    const previewAsset = await activate('PREVIA-COMPRA', 'horizonte-sp');
+    const input = { purchaseId, invoiceId: 'NF-MAQ', sku: 'MAQUINA' };
+    const report = await previewAssetPurchaseAcquisition(db, manager, previewAsset.id, input);
+    assert.equal(report.status, 'BLOCKED');
+    assert.equal(report.source.amountMinor, String(amountMinor));
+    assert.equal(report.source.quantity, '1');
+    assert.ok(report.source.ledgerEntryId);
+    assert.deepEqual(report.blockers, ['PURCHASE_INVENTORY_RECLASSIFICATION_REQUIRED']);
+    assert.deepEqual(await listAssetAcquisition(db, manager, previewAsset.id), { postings: [], truncated: false });
+    assert.deepEqual(await previewAssetPurchaseAcquisition(db, reviewer, previewAsset.id, input), report);
+    await assert.rejects(previewAssetPurchaseAcquisition(db, actor('asset_registrar'), previewAsset.id, input),
+      { code: 'ASSET_ACQUISITION_ACCESS_DENIED' });
+    await assert.rejects(previewAssetPurchaseAcquisition(db, actor('asset_manager', 'horizonte-mg'), other.id, input),
+      { code: 'ASSET_PURCHASE_ITEM_NOT_FOUND' });
+    await assert.rejects(previewAssetPurchaseAcquisition(db, manager, previewAsset.id, { ...input, sku: 'OUTRO' }),
+      { code: 'ASSET_PURCHASE_ITEM_NOT_FOUND' });
+    const reversed = apply(purchase, 'reverse', 'controller', { type: 'invoice', id: input.invoiceId, reason: 'Estorno da nota' });
+    await transaction(db, async client => {
+      await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId, reversed]);
+      await postJournalDelta(client, scope, { module: 'purchase', documentId: purchaseId, previousEntries: purchase.journal, entries: reversed.journal });
+    });
+    const after = await previewAssetPurchaseAcquisition(db, manager, previewAsset.id, input);
+    assert.equal(after.source.ledgerEntryId, report.source.ledgerEntryId);
+    assert.equal(after.source.ledgerReversed, true);
+    assert.deepEqual(after.blockers, ['PURCHASE_INVENTORY_RECLASSIFICATION_REQUIRED', 'INVOICE_NOT_POSTED', 'INVOICE_LEDGER_UNAVAILABLE']);
+  });
 });

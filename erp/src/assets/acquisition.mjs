@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
+import { isPostedInvoice } from '../procurement/index.mjs';
 import { assetPostingStatusFilter, getAsset } from './index.mjs';
 import { readAssetPostingDossier } from './posting-dossier.mjs';
 
@@ -65,6 +66,52 @@ export async function exportAssetAcquisitionPosting(db, actor, assetId, id) {
   return readAssetPostingDossier(db, scope(actor), assetId, id, {
     table: 'erp_asset_acquisition', columns, module: 'asset_acquisition', kind: 'ACQUISITION', label: 'aquisição',
   });
+}
+
+export async function previewAssetPurchaseAcquisition(db, actor, assetId, { purchaseId, invoiceId, sku } = {}) {
+  if (!['asset_manager', 'accounting_manager'].includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso à conferência de compra patrimonial.', 'ASSET_ACQUISITION_ACCESS_DENIED');
+  }
+  const params = scope(actor);
+  if (typeof purchaseId !== 'string' || purchaseId.length !== 36 || !uuid.test(purchaseId)) {
+    fail(400, 'Informe o UUID do pedido de compra.', 'INVALID_ASSET_PURCHASE_IDENTIFIER');
+  }
+  const invoice = requiredText(invoiceId, 'o identificador da nota de compra', 120);
+  const itemSku = requiredText(sku, 'o SKU do item da nota', 120);
+  const asset = await getAsset(db, actor, assetId);
+  const { rows: [evidence] } = await db.query(`SELECT purchase.id AS "purchaseId",
+      purchase.snapshot->>'revision' AS "purchaseRevision", purchase.snapshot->>'currency' AS currency,
+      invoice.value->>'id' AS "invoiceId", invoice.value->>'status' AS "invoiceStatus",
+      invoice.value->>'postedAt' AS "invoicePostedAt", item.value->>'sku' AS sku,
+      item.value->>'quantity' AS quantity, item.value->>'totalMinor' AS "amountMinor",
+      entry.id::text AS "ledgerEntryId", to_char(entry.period, 'YYYY-MM') AS "ledgerPeriod",
+      EXISTS (SELECT 1 FROM erp_ledger_entry reversal
+        WHERE (reversal.company_id, reversal.branch_id, reversal.module, reversal.document_id, reversal.reversal_of) =
+          (entry.company_id, entry.branch_id, entry.module, entry.document_id, entry.source_entry_id)) AS "ledgerReversed",
+      EXISTS (SELECT 1 FROM erp_asset_acquisition posting
+        WHERE (posting.company_id, posting.branch_id, posting.asset_id) = ($1, $2, $6)
+          AND posting.status IN ('PENDING', 'APPROVED')) AS "acquisitionInProgress"
+    FROM erp_purchase purchase
+      JOIN LATERAL jsonb_array_elements(purchase.snapshot->'invoices') invoice(value) ON invoice.value->>'id' = $4
+      JOIN LATERAL jsonb_array_elements(invoice.value->'items') item(value) ON item.value->>'sku' = $5
+      LEFT JOIN erp_ledger_entry entry ON (entry.company_id, entry.branch_id, entry.document_id) =
+        (purchase.company_id, purchase.branch_id, purchase.id) AND entry.module = 'purchase'
+        AND entry.source_type = 'invoice' AND entry.source_reference = $4 AND entry.source_entry_id = invoice.value->>'journalId'
+    WHERE (purchase.company_id, purchase.branch_id, purchase.id) = ($1, $2, $3)`,
+  [...params, purchaseId, invoice, itemSku, asset.id]);
+  if (!evidence) fail(404, 'Item da nota de compra não encontrado nesta filial.', 'ASSET_PURCHASE_ITEM_NOT_FOUND');
+  const { acquisitionInProgress, ...source } = evidence;
+  const blockers = ['PURCHASE_INVENTORY_RECLASSIFICATION_REQUIRED'];
+  if (asset.status !== 'ACTIVE') blockers.push('ASSET_NOT_ACTIVE');
+  if (acquisitionInProgress) blockers.push('ASSET_ACQUISITION_EXISTS');
+  if (!isPostedInvoice({ status: source.invoiceStatus })) blockers.push('INVOICE_NOT_POSTED');
+  if (!source.ledgerEntryId || source.ledgerReversed) blockers.push('INVOICE_LEDGER_UNAVAILABLE');
+  if (source.currency !== asset.currency) blockers.push('CURRENCY_MISMATCH');
+  if (source.amountMinor !== String(asset.acquisitionAmountMinor)) blockers.push('AMOUNT_MISMATCH');
+  if (source.quantity !== '1') blockers.push('MULTIPLE_UNITS');
+  return { schemaVersion: 1, status: 'BLOCKED', asset: { id: asset.id, tag: asset.assetTag, status: asset.status,
+    currency: asset.currency, amountMinor: String(asset.acquisitionAmountMinor), acquisitionDate: asset.acquisitionDate },
+    source, blockers };
 }
 
 export async function createAssetAcquisition(client, actor, assetId, { sourceType, sourceReference, debitAccount, creditAccount, reason } = {}) {

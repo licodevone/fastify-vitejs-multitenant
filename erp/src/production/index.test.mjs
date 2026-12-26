@@ -1324,10 +1324,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
 
     const rollback = new Error('Descartar divergências sintéticas');
     await assert.rejects(transaction(db, async client => {
+      const extraMovement = randomUUID();
       await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
-        VALUES ($1,$2,$3,'custody_lot_issue_reversal',$4,1,0)`, [receiver.companyId, receiver.branchId, lot.sku, randomUUID()]);
-      await client.query(`INSERT INTO erp_stock_transfer_receipt (transfer_id, reference, items, reason, actor_id)
-        VALUES ($1,'DIVERGENCIA-TESTE',$2,$3,$4)`, [transfer.id, JSON.stringify([{ ...lot, quantity: 1 }]), reason, receiver.id]);
+        VALUES ($1,$2,$3,'custody_lot_issue_reversal',$4,1,0)`, [receiver.companyId, receiver.branchId, lot.sku, extraMovement]);
+      const { rows: [extraReceipt] } = await client.query(`INSERT INTO erp_stock_transfer_receipt (transfer_id, reference, items, reason, actor_id)
+        VALUES ($1,'DIVERGENCIA-TESTE',$2,$3,$4) RETURNING id`,
+      [transfer.id, JSON.stringify([{ ...lot, quantity: 1 }]), reason, receiver.id]);
       const [{ issues }] = (await listCustodyReconciliation(client, reviewer, { sku: lot.sku })).rows;
       assert.deepEqual(issues, ['RECEIPT_MISMATCH', 'MOVEMENT_MISMATCH']);
       const divergentExport = await exportCustodyReconciliation(client, reviewer, { sku: lot.sku });
@@ -1337,6 +1339,18 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
         ...divergentExport, filters: { ...discrepancy, limit: 50 },
       });
       assert.deepEqual((await listCustodyReconciliation(client, reviewer, { ...discrepancy, issue: 'RECEIPT_OVERDRAWN' })).rows, []);
+      const details = await listCustodyReconciliation(client, reviewer, { sku: lot.sku, details: '1' });
+      assert.deepEqual(details.evidence, {
+        receipts: { entries: [{ receiptId: extraReceipt.id, lotCode: lot.lotCode, expectedQuantity: '1',
+          recordedQuantity: null, availableQuantity: null, quantityMismatch: true }], truncated: false },
+        allocations: { entries: [], truncated: false },
+        movements: { entries: [{ sourceId: extraMovement, sourceType: 'custody_lot_issue_reversal',
+          expectedDelta: null, recordedDelta: '1', entryCount: '1', stockOnly: true }], truncated: false },
+      });
+      assert.deepEqual(await exportCustodyReconciliation(client, reviewer, { sku: lot.sku, details: '1' }),
+        { schemaVersion: 1, ...details, filters: { sku: lot.sku, limit: 50, details: '1' } });
+      assert.deepEqual(await listCustodyReconciliation(client, { ...reviewer, branchId: 'outside' }, { sku: lot.sku, details: '1' }),
+        { rows: [], truncated: false });
       const laterIssueIds = Array.from({ length: 101 }, () => randomUUID());
       await client.query(`INSERT INTO erp_transferred_lot_release
         (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose, created_at)

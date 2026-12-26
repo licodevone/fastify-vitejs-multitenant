@@ -17,7 +17,8 @@ import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappin
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 import { createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
-  compareMaintenancePartValuationScenario, reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
+  compareMaintenancePartValuationScenario, createMaintenancePartValuationDeclaration, listMaintenancePartValuationDeclarations,
+  reviewMaintenancePartPostingDraft, reviewMaintenancePartValuationDeclaration } from './part-posting-drafts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -78,7 +79,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       '../accounting/009-chart-of-accounts.sql',
       '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
       './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql',
-      './126-maintenance-part-cost-basis.sql', './131-maintenance-part-account-mapping.sql', './133-maintenance-part-posting-drafts.sql']) {
+      './126-maintenance-part-cost-basis.sql', './131-maintenance-part-account-mapping.sql', './133-maintenance-part-posting-drafts.sql',
+      './192-maintenance-part-valuation-declarations.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -631,6 +633,34 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual((await exportReadiness(draft.id)).postingReadiness, closedReadiness.postingReadiness);
     assert.deepEqual((await compareValuation(draft.id, scenario)).postingReadiness, closedReadiness.postingReadiness);
     await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
+    const declare = payload => transaction(db, client => createMaintenancePartValuationDeclaration(client, planner, active.id, draft.id,
+      { ...scenario, ...payload, reason: 'Referência de valoração do almoxarifado' }));
+    const reviewDeclaration = (id, decision = 'approve', actor = controller) => transaction(db, client =>
+      reviewMaintenancePartValuationDeclaration(client, actor, active.id, draft.id, id, { decision, reason: 'Conferência independente' }));
+    const declarations = (actor = controller) => transaction(db, client =>
+      listMaintenancePartValuationDeclarations(client, actor, active.id, draft.id), { consistentSnapshot: true });
+    await assert.rejects(declarations({ ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(declarations(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
+    const mismatch = await declare({ costMinor: '0' });
+    assert.deepEqual(mismatch.differences, ['costMinor']);
+    await assert.rejects(reviewDeclaration(mismatch.id), { code: 'MAINTENANCE_PART_VALUATION_MISMATCH' });
+    assert.equal((await reviewDeclaration(mismatch.id, 'reject')).status, 'REJECTED');
+    const declarationsRace = await Promise.allSettled([declare(), declare()]);
+    const declared = declarationsRace.find(result => result.status === 'fulfilled').value;
+    assert.equal(declarationsRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_VALUATION_CONFLICT');
+    assert.equal(declared.valuation.costMinor, '27021597764222979');
+    await assert.rejects(reviewDeclaration(declared.id, 'approve', { ...controller, id: planner.id }),
+      { code: 'MAINTENANCE_PART_VALUATION_SEGREGATION' });
+    await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
+    await assert.rejects(reviewDeclaration(declared.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
+    const reviewAttempts = await Promise.allSettled([reviewDeclaration(declared.id), reviewDeclaration(declared.id)]);
+    assert.equal(reviewAttempts.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(reviewAttempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_VALUATION_REVIEWED');
+    const reviewedDeclarations = await declarations(planner);
+    assert.deepEqual(reviewedDeclarations.declarations.map(row => row.status), ['APPROVED', 'REJECTED']);
+    assert.deepEqual(reviewedDeclarations.postingReadiness.blockers, ['NO_INVENTORY_VALUATION_LINK']);
+    await assert.rejects(db.query('DELETE FROM erp_maintenance_part_valuation_declaration WHERE id = $1', [declared.id]), { code: '55000' });
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_posting_draft WHERE id = $1', [draft.id]), { code: '55000' });
     await assert.rejects(db.query("UPDATE erp_maintenance_part_posting_draft SET reason = 'Alteração' WHERE id = $1", [draft.id]), { code: '55000' });
