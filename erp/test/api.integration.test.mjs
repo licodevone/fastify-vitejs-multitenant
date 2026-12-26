@@ -929,6 +929,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(delayedLiquidity.projection, cashProjection);
   assert.equal(delayedLiquidity.scenario.receiptDelay.days, 1);
   assert.deepEqual(await get(`${scenarioExportPath}&receiptDelayDays=1`, treasury), { schemaVersion: 1, ...delayedLiquidity });
+  const combinedLiquidity = await get(`${scenarioPath}&receiptDelayDays=1&outflowAdvanceDays=2`, treasury);
+  assert.deepEqual(combinedLiquidity.projection, cashProjection);
+  assert.deepEqual(combinedLiquidity.scenario.receiptDelay, delayedLiquidity.scenario.receiptDelay);
+  assert.equal(combinedLiquidity.scenario.outflowAdvance.days, 2);
+  assert.deepEqual(await get(`${scenarioExportPath}&receiptDelayDays=1&outflowAdvanceDays=2`, treasury),
+    { schemaVersion: 1, ...combinedLiquidity });
 
   const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
   assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
@@ -2584,6 +2590,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectPostingCoverageDownload.statusCode, 200, projectPostingCoverageDownload.payload);
   assert.equal(projectPostingCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-contabil-custos-indiretos.json"');
   assert.deepEqual(projectPostingCoverageDownload.json(), projectPostingCoverage);
+  const unsettledPostingPath = `${financialOverviewPath}/indirect-postings?period=2026-12&toPeriod=2027-01&status=UNRESOLVED&evidenceReference=DOC-INDIRETO-01`;
+  const unsettledPosting = await get(unsettledPostingPath, controller);
+  assert.deepEqual(unsettledPosting.costs.map(row => row.costId), [indirectCost.json().cost.id]);
+  assert.equal(unsettledPosting.filters.evidenceReference, 'DOC-INDIRETO-01');
+  assert.equal(unsettledPosting.nextCursor, null);
+  assert.deepEqual(await get(`${unsettledPostingPath}&download=1`, controller), unsettledPosting);
   const projectBudgetRevisionsPath = `${projectUrl}/budget-revisions`;
   await get(projectBudgetRevisionsPath, projectMember, 403);
   const originalBudget = (await get(projectBudgetRevisionsPath, projectManager)).budget;
@@ -2883,6 +2895,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const carrierDispatchPage = await get(`${carrierDispatchPath}?${carrierDispatchParams}`, deliveryReceiver);
   assert.deepEqual(carrierDispatchPage.dispatches.map(row => [row.transportId, row.promisedDeliveryOn, row.status]),
     [[createdTransport.json().record.id, promisedDeliveryOn, 'ON_TIME_DELIVERED']]);
+  assert.equal(carrierDispatchPage.filteredCount, '1');
+  assert.equal(carrierDispatchPage.statusCounts.ON_TIME_DELIVERED, '1');
+  assert.ok(Number.isInteger(carrierDispatchPage.dispatches[0].daysFromPromise) && carrierDispatchPage.dispatches[0].daysFromPromise <= 0);
   const carrierDispatchExportPath = `${carrierDispatchPath}/export?${carrierDispatchParams}`;
   await get(carrierDispatchExportPath, warehouse, 403);
   const carrierDispatchDownload = await app.inject({ url: carrierDispatchExportPath, headers: { cookie: deliveryReceiver } });
@@ -3341,6 +3356,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(saleDisposalDownload.statusCode, 200, saleDisposalDownload.payload);
   assert.equal(saleDisposalDownload.headers['content-disposition'], 'attachment; filename="previa-alienacao-patrimonial.json"');
   assert.deepEqual(saleDisposalDownload.json(), saleDisposalPreview);
+  const lossDisposalPath = `${disposalPath}/preview`;
+  await get(lossDisposalPath, requester, 403);
+  const lossDisposalPreview = await get(lossDisposalPath, assetManager);
+  assert.equal(lossDisposalPreview.status, 'BASIS_READY');
+  assert.equal(lossDisposalPreview.carryingMinor, '7000');
+  assert.equal(lossDisposalPreview.lossAccountRequired, true);
+  const lossDisposalDownload = await app.inject({ url: `${lossDisposalPath}?download=1`, headers: { cookie: assetManager } });
+  assert.equal(lossDisposalDownload.headers['content-disposition'], 'attachment; filename="previa-baixa-sem-receita.json"');
+  assert.deepEqual(lossDisposalDownload.json(), lossDisposalPreview);
   const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
   assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
   assert.equal(disposalDraft.json().posting.carryingMinor, '7000');
@@ -3348,6 +3372,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Custo, depreciação acumulada e perda conferidos',
   });
   assert.equal(approvedDisposal.statusCode, 200, approvedDisposal.payload);
+  assert.equal((await get(lossDisposalPath, assetManager)).status, 'POSTED');
   const disposalReport = await get(disposalPath, assetManager);
   await get(`${disposalPath}/export`, budgetManager, 403);
   const disposalDownload = await app.inject({ url: `${disposalPath}/export`, headers: { cookie: assetManager } });

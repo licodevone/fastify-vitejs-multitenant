@@ -197,7 +197,7 @@ export async function compareLiquidityBankOpening(db, actor, id, { accountCode, 
 
 const exclusionReasons = new Set(['BLOCKED', 'UNDATED', 'AFTER_HORIZON']);
 
-function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusionReason, receiptDelay } = {}) {
+function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusionReason, receiptDelay, outflowAdvance } = {}) {
   const selectedDocuments = [];
   const byDay = new Map();
   const excluded = { BLOCKED: flow(), UNDATED: flow(), AFTER_HORIZON: flow() };
@@ -222,6 +222,12 @@ function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusio
         continue;
       }
       date = new Date(shifted).toISOString().slice(0, 10);
+    }
+    if (outflowAdvance?.days && direction === 'outflow' && date > plan.asOf) {
+      const shifted = utcMillis(date) - outflowAdvance.days * dayLength;
+      date = new Date(Math.max(shifted, utcMillis(plan.asOf))).toISOString().slice(0, 10);
+      outflowAdvance.count += 1;
+      outflowAdvance.amount += quantity;
     }
     if (date === detailDate) selectedDocuments.push({ ...document, direction, carriedForward: document.dueDate < plan.asOf });
     if (!byDay.has(date)) byDay.set(date, flow());
@@ -328,22 +334,29 @@ function summarizeShortfall({ days }, { openingMinor, minimumMinor }) {
     requiredOpeningMinor: String(requiredOpening), additionalOpeningMinor: lowestClosing.shortfallMinor };
 }
 
-export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor, receiptDelayDays } = {}) {
+function scenarioDays(value, message, code) {
+  const parsed = typeof value === 'string' && value === String(Number(value)) ? Number(value) : value;
+  if (parsed !== undefined && (!Number.isInteger(parsed) || parsed < 0 || parsed > 365)) fail(400, message, code);
+  return parsed;
+}
+
+export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
-  const delay = typeof receiptDelayDays === 'string' && receiptDelayDays === String(Number(receiptDelayDays))
-    ? Number(receiptDelayDays) : receiptDelayDays;
-  if (delay !== undefined && (!Number.isInteger(delay) || delay < 0 || delay > 365)) {
-    fail(400, 'Informe um atraso entre 0 e 365 dias para os recebimentos.', 'INVALID_LIQUIDITY_RECEIPT_DELAY');
-  }
+  const delay = scenarioDays(receiptDelayDays, 'Informe um atraso entre 0 e 365 dias para os recebimentos.', 'INVALID_LIQUIDITY_RECEIPT_DELAY');
+  const advance = scenarioDays(outflowAdvanceDays, 'Informe uma antecipação entre 0 e 365 dias para as saídas.', 'INVALID_LIQUIDITY_OUTFLOW_ADVANCE');
   const forecast = await getCashForecast(db, actor, { asOf: plan.asOf, currency: plan.currency });
   const flows = buildProjectionFlows(forecast, plan);
   const projection = projectDays(plan, flows);
   const receiptDelay = { days: delay, count: 0, amount: 0n, beyond: 0n };
-  const alternative = projectDays({ ...plan, ...scenario }, delay ? buildProjectionFlows(forecast, plan, { receiptDelay }) : flows);
+  const outflowAdvance = { days: advance, count: 0, amount: 0n };
+  const alternative = projectDays({ ...plan, ...scenario },
+    delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance }) : flows);
   return { plan, projection, scenario: { ...scenario, projection: alternative,
     ...(delay === undefined ? {} : { receiptDelay: { days: delay, affectedDocumentCount: receiptDelay.count,
-      affectedMinor: String(receiptDelay.amount), deferredBeyondHorizonMinor: String(receiptDelay.beyond) } }) },
+      affectedMinor: String(receiptDelay.amount), deferredBeyondHorizonMinor: String(receiptDelay.beyond) } }),
+    ...(advance === undefined ? {} : { outflowAdvance: { days: advance, affectedDocumentCount: outflowAdvance.count,
+      affectedMinor: String(outflowAdvance.amount) } }) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
 }
 

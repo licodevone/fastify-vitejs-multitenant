@@ -203,6 +203,19 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(delayed.scenario.projection.days[2].inflowMinor, '0');
     assert.equal(delayed.scenario.projection.beyondHorizonInflowMinor, String(BigInt(projection.beyondHorizonInflowMinor) + 50n));
     assert.deepEqual(delayed.scenario.projection.days.map(day => day.outflowMinor), projection.days.map(day => day.outflowMinor));
+    const combinedSelection = { ...delaySelection, outflowAdvanceDays: '365' };
+    const combined = await compareLiquidityPlanScenario(pool, controller, plan.id, combinedSelection);
+    assert.deepEqual(combined.projection, projection);
+    assert.deepEqual(combined.scenario.receiptDelay, delayed.scenario.receiptDelay);
+    assert.deepEqual(combined.scenario.outflowAdvance, { days: 365, affectedDocumentCount: 1, affectedMinor: '1' });
+    assert.equal(combined.scenario.projection.days[0].outflowMinor, String(BigInt(projection.days[0].outflowMinor) + 1n));
+    assert.equal(combined.scenario.projection.days[1].outflowMinor, '0');
+    assert.equal(combined.scenario.projection.blockedMinor, projection.blockedMinor);
+    const zeroAdvance = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, outflowAdvanceDays: '0' });
+    assert.deepEqual(zeroAdvance.scenario.projection, comparison.scenario.projection);
+    assert.deepEqual(zeroAdvance.scenario.outflowAdvance, { days: 0, affectedDocumentCount: 0, affectedMinor: '0' });
+    await assert.rejects(compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, outflowAdvanceDays: '-1' }),
+      { code: 'INVALID_LIQUIDITY_OUTFLOW_ADVANCE' });
     const fixtureRollback = new Error('Descartar fatura vencida do cenário');
     await assert.rejects(transaction(pool, async client => {
       await client.query("INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$2)",
@@ -220,6 +233,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       transaction(pool, client => exportLiquidityPlanScenario(client, actor, plan.id, assumptions), { consistentSnapshot: true });
     const scenarioEvidence = JSON.parse(JSON.stringify(await exportScenario()));
     assert.deepEqual(await exportScenario(controller, delaySelection), { schemaVersion: 1, ...delayed });
+    assert.deepEqual(await exportScenario(controller, combinedSelection), { schemaVersion: 1, ...combined });
     assert.deepEqual(scenarioEvidence, JSON.parse(JSON.stringify({ schemaVersion: 1, ...comparison })));
     assert.equal(scenarioEvidence.plan.status, 'APPROVED');
     assert.equal(scenarioEvidence.scenario.projection.days[0].closingMinor, '9007199254740900');

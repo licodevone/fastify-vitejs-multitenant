@@ -186,10 +186,39 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     assert.deepEqual(postedCoverage.costs, [{ costId: bookable.id, period, currency: 'EUR', amountMinor: '35',
       evidenceReference: bookable.evidenceReference, postingId: proposal.id, ledgerEntryId: booked.postedEntryId, status: 'POSTED' }]);
     assert.ok(postedCoverage.summary.some(row => row.status === 'NO_PROPOSAL' && row.currency === 'BRL'));
+    assert.ok((await coverage('UNRESOLVED')).costs.every(row => row.costId !== bookable.id));
     await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost_posting WHERE id = $1', [proposal.id]), { code: '55000' });
     await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
       VALUES ($1,3,'PURCHASE_PRICE_VARIANCE',1,0)`, [booked.postedEntryId]);
     assert.deepEqual((await coverage('LEDGER_MISMATCH')).costs.map(row => row.costId), [bookable.id]);
     assert.deepEqual((await coverage('POSTED')).costs, []);
+    assert.ok((await coverage('UNRESOLVED')).costs.some(row => row.costId === bookable.id && row.status === 'LEDGER_MISMATCH'));
+  });
+
+  await t.test('pagina a fila de custos indiretos sem alterar os totais do recorte', async () => {
+    await db.query(`UPDATE erp_project_indirect_cost SET status = 'APPROVED', reviewed_by = 'reviewer',
+      reviewed_at = clock_timestamp(), review_reason = 'Conferido'
+      WHERE project_id = $1 AND left(evidence_reference, 5) = 'PEND-'`, [project.id]);
+    const selection = { period, toPeriod: '2027-06', status: 'UNRESOLVED' };
+    const report = query => readProjectIndirectPostingCoverage(db, manager, project.id, query);
+    const first = await report(selection);
+    assert.equal(first.costs.length, 50);
+    assert.equal(first.costs[0].period, '2027-06');
+    const second = await report({ ...selection, cursor: first.nextCursor });
+    assert.equal(second.costs.length, 50);
+    const last = await report({ ...selection, cursor: second.nextCursor });
+    assert.equal(last.costs.length, 4);
+    assert.equal(last.nextCursor, null);
+    assert.equal(new Set([...first.costs, ...second.costs, ...last.costs].map(row => row.costId)).size, 104);
+    assert.deepEqual(second.summary, first.summary);
+    assert.deepEqual(last.summary, first.summary);
+    const exact = await report({ ...selection, evidenceReference: ' doc-001:1 ' });
+    assert.deepEqual(exact.costs.map(row => row.costId), [replacement.id]);
+    assert.equal(exact.summary[0].amountMinor, largeAmount);
+    assert.equal((await report({ ...selection, evidenceReference: 'doc-001' })).costs.length, 0);
+    assert.equal((await report({ toPeriod: period })).summary.reduce((count, row) => count + Number(row.count), 0), 103);
+    await assert.rejects(report({ period, toPeriod: '2027-03' }), { code: 'INVALID_PROJECT_FINANCIAL_PERIOD' });
+    await assert.rejects(report({ evidenceReference: '\0' }), { code: 'INVALID_PROJECT_INDIRECT_COVERAGE_EVIDENCE' });
+    await assert.rejects(report({ cursor: `2027-13/${bookable.id}` }), { code: 'INVALID_PROJECT_INDIRECT_COVERAGE_CURSOR' });
   });
 });

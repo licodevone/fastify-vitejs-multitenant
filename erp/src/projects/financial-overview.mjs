@@ -3,7 +3,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['project_manager', 'controller']);
 const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
-const indirectPostingStatuses = new Set(['NO_PROPOSAL', 'PENDING', 'REJECTED', 'POSTED', 'LEDGER_MISMATCH']);
+const indirectPostingStatuses = new Set(['NO_PROPOSAL', 'PENDING', 'REJECTED', 'POSTED', 'LEDGER_MISMATCH', 'UNRESOLVED']);
 const postingPageSize = 50;
 
 function overviewScope(actor, projectId, period) {
@@ -66,10 +66,22 @@ export async function exportProjectFinancialOverview(db, actor, projectId, query
   return { schemaVersion: 1, projectId, ...overview };
 }
 
-export async function readProjectIndirectPostingCoverage(db, actor, projectId, { period, status } = {}) {
+export async function readProjectIndirectPostingCoverage(db, actor, projectId, { period, toPeriod, status, evidenceReference, cursor } = {}) {
   const scope = overviewScope(actor, projectId, period);
+  if (toPeriod !== undefined && (typeof toPeriod !== 'string' || toPeriod.length !== 7 || !month.test(toPeriod)
+      || (period !== undefined && toPeriod < period))) {
+    fail(400, 'Informe uma competência final igual ou posterior à inicial.', 'INVALID_PROJECT_FINANCIAL_PERIOD');
+  }
   if (status !== undefined && !indirectPostingStatuses.has(status)) {
     fail(400, 'Informe uma situação válida da contabilização.', 'INVALID_PROJECT_INDIRECT_COVERAGE_STATUS');
+  }
+  const evidence = typeof evidenceReference === 'string' ? evidenceReference.trim().normalize('NFC') : '';
+  if (evidenceReference !== undefined && (!evidence || evidence.length > 120 || evidence.includes('\0'))) {
+    fail(400, 'Informe a referência completa da evidência com até 120 caracteres.', 'INVALID_PROJECT_INDIRECT_COVERAGE_EVIDENCE');
+  }
+  const [cursorPeriod, cursorId] = typeof cursor === 'string' && cursor.length === 44 ? cursor.split('/') : [];
+  if (cursor !== undefined && (!month.test(cursorPeriod ?? '') || !identifier.test(cursorId ?? ''))) {
+    fail(400, 'Informe um cursor válido para a conferência.', 'INVALID_PROJECT_INDIRECT_COVERAGE_CURSOR');
   }
   const { rows: [report] } = await db.query(`WITH project AS (
       SELECT company_id, branch_id, id FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3
@@ -101,18 +113,29 @@ export async function readProjectIndirectPostingCoverage(db, actor, projectId, {
         ) AS matching
         FROM erp_ledger_line line WHERE line.entry_id = entry.id
       ) lines ON true
-      WHERE cost.status = 'APPROVED' AND ($4::date IS NULL OR cost.period = $4)
+      WHERE cost.status = 'APPROVED' AND ($4::date IS NULL OR cost.period >= $4)
+        AND ($7::date IS NULL OR cost.period <= $7)
+        AND ($8::text IS NULL OR lower(cost.evidence_reference) = lower($8))
     ), summary AS (
       SELECT status, currency, count(*)::text AS count, sum("amountMinor"::numeric)::text AS "amountMinor"
       FROM coverage GROUP BY status, currency
     ), page AS (
-      SELECT * FROM coverage WHERE $5::text IS NULL OR status = $5 ORDER BY period DESC, "costId" DESC LIMIT $6
+      SELECT * FROM coverage
+      WHERE ($5::text IS NULL OR status = $5 OR ($5 = 'UNRESOLVED' AND status <> 'POSTED'))
+        AND ($9::text IS NULL OR (period, "costId") < ($9, $10::uuid))
+      ORDER BY period DESC, "costId" DESC LIMIT $6
     )
     SELECT project.id AS "projectId",
       ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
       ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, "costId" DESC) AS costs
-    FROM project`, [...scope, status ?? null, postingPageSize + 1]);
+    FROM project`, [...scope, status ?? null, postingPageSize + 1, toPeriod === undefined ? scope[3] : `${toPeriod}-01`,
+    evidence || null, cursorPeriod ?? null, cursorId ?? null]);
   if (!report) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
-  return { schemaVersion: 1, projectId: report.projectId, filters: { period: period ?? null, status: status ?? null },
-    summary: report.summary, costs: report.costs.slice(0, postingPageSize), truncated: report.costs.length > postingPageSize };
+  const costs = report.costs.slice(0, postingPageSize);
+  const truncated = report.costs.length > postingPageSize;
+  const last = costs.at(-1);
+  return { schemaVersion: 1, projectId: report.projectId, filters: { period: period ?? null, status: status ?? null,
+    ...(toPeriod === undefined ? {} : { toPeriod }), ...(evidence ? { evidenceReference: evidence } : {}),
+    ...(cursor === undefined ? {} : { cursor: `${cursorPeriod}/${cursorId.toLowerCase()}` }) },
+  summary: report.summary, costs, truncated, nextCursor: truncated ? `${last.period}/${last.costId}` : null };
 }

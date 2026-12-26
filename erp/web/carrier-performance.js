@@ -32,11 +32,15 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
     submit.disabled = true;
     result.textContent = 'Consultando despachos…';
     try {
-      const { dispatches, nextCursor } = await api(`${dispatchPath}?${params}`);
-      result.replaceChildren(dispatches.length
-        ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte', 'Situação'],
+      const { dispatches, nextCursor, statusCounts, filteredCount } = await api(`${dispatchPath}?${params}`);
+      result.replaceChildren(makeTable(['Situação no período', 'Despachos'],
+        Object.entries(dispatchStatuses).map(([status, label]) => [label, statusCounts[status]])),
+      element('p', `${filteredCount} despachos no recorte selecionado.`), dispatches.length
+        ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte', 'Dias em relação ao prazo', 'Situação'],
           dispatches.map(row => [row.transportId, row.saleId, row.shipmentId, activityDate(row.dispatchedAt),
-            row.promisedDeliveryOn ?? '—', row.deliveredAt ? activityDate(row.deliveredAt) : '—', dispatchStatuses[row.status]]))
+            row.promisedDeliveryOn ?? '—', row.deliveredAt ? activityDate(row.deliveredAt) : '—',
+            row.daysFromPromise === null ? '—' : row.daysFromPromise > 0 ? `+${row.daysFromPromise}` : String(row.daysFromPromise),
+            dispatchStatuses[row.status]]))
         : element('p', 'Nenhum despacho para esta situação no período.'));
       const download = element('a', 'Baixar despachos em JSON', 'secondary');
       download.href = `${dispatchPath}/export?${params}`;

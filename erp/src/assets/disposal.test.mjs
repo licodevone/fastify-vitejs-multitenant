@@ -8,7 +8,7 @@ import { migrate, transaction } from '../platform/store.mjs';
 import { createAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { createAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
 import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal,
-  previewAssetSaleDisposal, reviewAssetDisposal } from './disposal.mjs';
+  previewAssetDisposal, previewAssetSaleDisposal, reviewAssetDisposal } from './disposal.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -38,6 +38,12 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     residualAmountMinor: 1000, usefulLifeMonths: 3,
   }));
   await transaction(db, client => actOnAsset(client, manager, asset.id, 'activate', { effectiveDate: '2026-01-05', reason: 'Em uso' }));
+  const preview = (who = manager) => transaction(db, client => previewAssetDisposal(client, who, asset.id), { consistentSnapshot: true });
+  const active = await preview();
+  assert.deepEqual(active.blockers, ['ASSET_DISPOSAL_NOT_RECORDED', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED']);
+  assert.deepEqual(active.period, { value: null, status: 'NOT_APPLICABLE' });
+  await assert.rejects(preview({ ...manager, branchId: 'horizonte-mg' }), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(preview(actor('controller')), { code: 'ASSET_DISPOSAL_ACCESS_DENIED' });
   const request = (lossAccount = 'DISPOSAL_LOSS', who = manager) => transaction(db, client => createAssetDisposal(client, who, asset.id,
     { lossAccount, reason: 'Baixa sem receita conforme termo de descarte' }));
   await assert.rejects(transaction(db, client => createAssetDisposal(client, manager, asset.id,
@@ -48,11 +54,29 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   }));
   await transaction(db, client => reviewAssetAcquisition(client, reviewer, asset.id, acquisition.id, { decision: 'approve', reason: 'Bem conferido' }));
   await transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose', { effectiveDate: '2026-02-15', reason: 'Descarte' }));
+  const incomplete = await preview();
+  assert.equal(incomplete.period.status, 'NOT_REGISTERED');
+  assert.equal(incomplete.status, 'BLOCKED');
+  assert.deepEqual(incomplete.blockers, ['ASSET_DISPOSAL_DEPRECIATION_REQUIRED']);
+  assert.equal(incomplete.acquisition.posting.id, acquisition.id);
+  assert.deepEqual(incomplete.depreciation.periods,
+    [{ period: '2026-01', expectedMinor: '3001', status: 'MISSING', posting: null }]);
   await assert.rejects(request(), { code: 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED' });
   const depreciation = await transaction(db, client => createAssetDepreciation(client, manager, asset.id, {
     period: '2026-01', debitAccount: 'DEPRECIATION_EXPENSE', creditAccount: 'ACCUMULATED', reason: 'Depreciação do último mês em uso',
   }));
+  const pendingDepreciation = await preview();
+  assert.equal(pendingDepreciation.depreciation.periods[0].status, 'PENDING');
+  assert.equal(pendingDepreciation.depreciation.periods[0].posting.id, depreciation.id);
+  assert.equal(pendingDepreciation.carryingMinor, null);
   await transaction(db, client => reviewAssetDepreciation(client, reviewer, asset.id, depreciation.id, { decision: 'approve', reason: 'Projeção conferida' }));
+  const ready = await preview();
+  assert.equal(ready.status, 'BASIS_READY');
+  assert.equal(ready.carryingMinor, '7000');
+  assert.equal(ready.lossAccountRequired, true);
+  assert.equal(ready.depreciation.periods[0].status, 'MATCHED');
+  assert.ok(ready.depreciation.periods[0].posting.postedEntryId);
+  assert.equal(await db.query("SELECT 1 FROM erp_asset_disposal WHERE asset_id = $1", [asset.id]).then(result => result.rowCount), 0);
   await t.test('confronta fatura de venda e valor contábil sem lançar a alienação', async () => {
     const saleId = randomUUID();
     const invoiceId = 'FAT-ALIENACAO';
@@ -103,11 +127,17 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   const accepted = requests.find(result => result.status === 'fulfilled').value;
   assert.equal(requests.find(result => result.status === 'rejected').reason.code, 'ASSET_DISPOSAL_DUPLICATE');
   assert.deepEqual([accepted.acquisitionMinor, accepted.accumulatedMinor, accepted.carryingMinor], ['10001', '3001', '7000']);
+  const inReview = await preview();
+  assert.equal(inReview.status, 'PENDING_REVIEW');
+  assert.equal(inReview.posting.id, accepted.id);
   const approve = (who = reviewer) => transaction(db, client => reviewAssetDisposal(client, who, asset.id, accepted.id,
     { decision: 'approve', reason: 'Termo de baixa e contas conferidos' }));
   await assert.rejects(approve({ ...reviewer, id: manager.id }), { code: 'ASSET_DISPOSAL_SEGREGATION' });
   const period = change => transaction(db, client => changePeriod(client, reviewer, { period: '2026-02', action: change, reason: 'Teste do bloqueio' }));
   await period('close');
+  const closedPeriod = await preview();
+  assert.deepEqual(closedPeriod.blockers, ['ACCOUNTING_PERIOD_CLOSED']);
+  assert.equal(closedPeriod.status, 'BLOCKED');
   await assert.rejects(approve(), { code: 'ACCOUNTING_PERIOD_CLOSED' });
   assert.equal((await listAssetDisposal(db, reviewer, asset.id)).postings[0].status, 'PENDING');
   await period('reopen');
@@ -116,6 +146,9 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   assert.equal(outcome.find(result => result.status === 'rejected').reason.code, 'ASSET_DISPOSAL_ALREADY_REVIEWED');
   const { entries } = await listLedger(db, reviewer, { period: '2026-02' });
   const disposalLedger = entries.find(row => row.module === 'asset_disposal');
+  const recorded = await preview();
+  assert.equal(recorded.status, 'POSTED');
+  assert.equal(recorded.posting.postedEntryId, disposalLedger.id);
   assert.deepEqual(disposalLedger.lines, [
     { account: 'ACCUMULATED', debitMinor: '3001', creditMinor: '0' },
     { account: 'DISPOSAL_LOSS', debitMinor: '7000', creditMinor: '0' },

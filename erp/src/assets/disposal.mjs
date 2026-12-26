@@ -38,29 +38,93 @@ async function lockAsset(client, actor, id, parameters) {
   return getAsset(client, actor, id);
 }
 
+const isMatchingAcquisition = (asset, acquisition) => acquisition?.status === 'APPROVED'
+  && acquisition.amount === String(asset.acquisitionAmountMinor) && acquisition.currency === asset.currency;
+
+async function readDisposalAcquisition(db, keys) {
+  const { rows: [acquisition] } = await db.query(`SELECT id, status, amount_minor::text AS amount,
+    debit_account AS account, currency, posted_entry_id::text AS "postedEntryId"
+    FROM erp_asset_acquisition WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status <> 'REJECTED'`, keys);
+  return acquisition ?? null;
+}
+
+async function readDisposalDepreciation(db, keys, asset) {
+  const { rows: depreciation } = await db.query(`SELECT id, to_char(period, 'YYYY-MM') AS period, status,
+    amount_minor::text AS amount, credit_account AS account, currency, posted_entry_id::text AS "postedEntryId"
+    FROM erp_asset_depreciation WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status <> 'REJECTED'
+    ORDER BY period`, keys);
+  const schedule = projectDepreciation(asset).periods.filter(row => row.depreciationMinor > 0);
+  const byPeriod = new Map(depreciation.map(row => [row.period, row]));
+  const periods = schedule.map(({ period, depreciationMinor }) => {
+    const posting = byPeriod.get(period) ?? null;
+    byPeriod.delete(period);
+    const expectedMinor = String(depreciationMinor);
+    const status = !posting ? 'MISSING' : posting.currency !== asset.currency || posting.amount !== expectedMinor
+      ? 'MISMATCH' : posting.status === 'PENDING' ? 'PENDING' : 'MATCHED';
+    return { period, expectedMinor, status, posting };
+  });
+  for (const posting of byPeriod.values()) {
+    if (posting.status === 'APPROVED') periods.push({ period: posting.period, expectedMinor: null, status: 'UNEXPECTED', posting });
+  }
+  return periods.sort((left, right) => left.period.localeCompare(right.period));
+}
+
+function assessDisposalDepreciation(periods, acquisition) {
+  const complete = periods.every(row => row.status === 'MATCHED');
+  const accounts = [...new Set(periods.filter(row => row.posting?.status === 'APPROVED').map(row => row.posting.account))];
+  const contraAccount = accounts.length === 1 ? accounts[0] : null;
+  const consistentAccounts = accounts.length <= 1 && (contraAccount === null || contraAccount !== acquisition?.account);
+  const accumulated = complete ? periods.reduce((sum, row) => sum + BigInt(row.posting.amount), 0n) : null;
+  return { complete, accounts, contraAccount, consistentAccounts, accumulated };
+}
+
 async function carryingBasis(client, parameters, asset) {
   if (asset.status !== 'DISPOSED') fail(409, 'Registre a baixa operacional do ativo antes de contabilizar.', 'ASSET_DISPOSAL_NOT_RECORDED');
-  const scope = [...parameters, asset.id];
-  const { rows: [acquisition] } = await client.query(`SELECT id, amount_minor::text AS amount, debit_account AS account, currency
-    FROM erp_asset_acquisition WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status = 'APPROVED'`, scope);
-  if (!acquisition || acquisition.amount !== String(asset.acquisitionAmountMinor) || acquisition.currency !== asset.currency) {
-    fail(409, 'Contabilize a aquisição do ativo antes da baixa.', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED');
-  }
-  const { rows: depreciation } = await client.query(`SELECT to_char(period, 'YYYY-MM') AS period, amount_minor::text AS amount,
-    credit_account AS account, currency FROM erp_asset_depreciation
-    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status = 'APPROVED'`, scope);
-  const schedule = projectDepreciation(asset).periods.filter(row => row.depreciationMinor > 0);
-  const projected = new Map(schedule.map(row => [row.period, String(row.depreciationMinor)]));
-  if (depreciation.length !== schedule.length || depreciation.some(row => row.currency !== asset.currency || projected.get(row.period) !== row.amount)) {
-    fail(409, 'Conclua a contabilização das competências de depreciação anteriores à baixa.', 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED');
-  }
-  const contraAccount = depreciation[0]?.account ?? null;
-  if (contraAccount === acquisition.account || depreciation.some(row => row.account !== contraAccount)) {
-    fail(422, 'A baixa exige uma conta de depreciação acumulada distinta do ativo.', 'ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS');
-  }
-  const accumulated = depreciation.reduce((sum, row) => sum + BigInt(row.amount), 0n);
+  const keys = [...parameters, asset.id];
+  const acquisition = await readDisposalAcquisition(client, keys);
+  if (!isMatchingAcquisition(asset, acquisition)) fail(409, 'Contabilize a aquisição do ativo antes da baixa.', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED');
+  const periods = await readDisposalDepreciation(client, keys, asset);
+  const { complete, contraAccount, consistentAccounts, accumulated } = assessDisposalDepreciation(periods, acquisition);
+  if (!complete) fail(409, 'Conclua a contabilização das competências de depreciação anteriores à baixa.', 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED');
+  if (!consistentAccounts) fail(422, 'A baixa exige uma conta de depreciação acumulada distinta do ativo.', 'ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS');
   const carrying = BigInt(acquisition.amount) - accumulated;
   return { acquisition, contraAccount, accumulated, carrying };
+}
+
+export async function previewAssetDisposal(db, actor, assetId) {
+  const parameters = scope(actor);
+  const asset = await getAsset(db, actor, assetId);
+  const keys = [...parameters, asset.id];
+  const period = asset.disposalDate?.slice(0, 7) ?? null;
+  const acquisition = await readDisposalAcquisition(db, keys);
+  const acquisitionStatus = !acquisition ? 'MISSING' : acquisition.status === 'PENDING' ? 'PENDING'
+    : isMatchingAcquisition(asset, acquisition) ? 'MATCHED' : 'MISMATCH';
+  const periods = period ? await readDisposalDepreciation(db, keys, asset) : [];
+  const { complete, accounts, consistentAccounts, accumulated } = assessDisposalDepreciation(periods, acquisition);
+  const { rows: [posting] } = await db.query(`SELECT id, status, posted_entry_id::text AS "postedEntryId"
+    FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status <> 'REJECTED'`, keys);
+  const { rows: [calendar] } = await db.query(`SELECT coalesce(period.status, 'NOT_REGISTERED') AS status
+    FROM erp_accounting_policy policy LEFT JOIN erp_accounting_period period ON period.company_id = policy.company_id AND period.period = $2
+    WHERE policy.company_id = $1`, [asset.companyId, period ? `${period}-01` : null]);
+  const periodStatus = !period ? 'NOT_APPLICABLE' : calendar?.status ?? 'POLICY_MISSING';
+  const blockers = [];
+  if (!period) blockers.push('ASSET_DISPOSAL_NOT_RECORDED');
+  if (acquisitionStatus !== 'MATCHED') blockers.push('ASSET_DISPOSAL_ACQUISITION_REQUIRED');
+  if (period && !complete) blockers.push('ASSET_DISPOSAL_DEPRECIATION_REQUIRED');
+  if (period && !consistentAccounts) blockers.push('ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS');
+  if (posting?.status !== 'APPROVED') {
+    if (periodStatus === 'CLOSED') blockers.push('ACCOUNTING_PERIOD_CLOSED');
+    if (periodStatus === 'POLICY_MISSING') blockers.push('ACCOUNTING_POLICY_MISSING');
+  }
+  const carrying = period && acquisitionStatus === 'MATCHED' && complete && consistentAccounts
+    ? String(BigInt(acquisition.amount) - accumulated) : null;
+  const status = posting?.status === 'APPROVED' ? 'POSTED' : blockers.length ? 'BLOCKED'
+    : posting?.status === 'PENDING' ? 'PENDING_REVIEW' : 'BASIS_READY';
+  return { schemaVersion: 1, status, blockers, asset: { id: asset.id, tag: asset.assetTag, currency: asset.currency,
+    disposalDate: asset.disposalDate }, period: { value: period, status: periodStatus },
+  acquisition: { status: acquisitionStatus, posting: acquisition },
+  depreciation: { accounts, accumulatedMinor: period && complete ? String(accumulated) : null, periods },
+  carryingMinor: carrying, lossAccountRequired: carrying === null ? null : BigInt(carrying) > 0n, posting: posting ?? null };
 }
 
 async function disposalBasis(client, parameters, asset, lossAccount) {

@@ -413,15 +413,28 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(detail.carrierId, carrier);
     assert.equal(detail.timeZone, report.timeZone);
     assert.equal(detail.nextCursor, null);
+    assert.equal(detail.filteredCount, '5');
+    assert.deepEqual(detail.statusCounts, { NO_PROMISE: '1', ON_TIME_DELIVERED: '1', LATE_DELIVERED: '1',
+      PENDING_WITHIN_PROMISE: '1', PENDING_LATE: '1' });
     assert.deepEqual(detail.dispatches.map(row => row.status).sort(),
       ['LATE_DELIVERED', 'NO_PROMISE', 'ON_TIME_DELIVERED', 'PENDING_LATE', 'PENDING_WITHIN_PROMISE']);
     assert.deepEqual(detail.dispatches.filter(row => row.deliveredAt === null).map(row => row.status).sort(),
       ['PENDING_LATE', 'PENDING_WITHIN_PROMISE']);
+    assert.deepEqual(Object.fromEntries(detail.dispatches.map(row => [row.status, row.daysFromPromise])), {
+      NO_PROMISE: null, ON_TIME_DELIVERED: 0, LATE_DELIVERED: 1, PENDING_WITHIN_PROMISE: -2, PENDING_LATE: 1,
+    });
     const late = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, status: 'LATE_DELIVERED' });
     assert.deepEqual(late.dispatches, detail.dispatches.filter(row => row.status === 'LATE_DELIVERED'));
+    assert.equal(late.filteredCount, '1');
+    assert.deepEqual(late.statusCounts, detail.statusCounts);
     const afterFirst = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, cursor: detail.dispatches[0].transportId });
     assert.deepEqual(afterFirst.dispatches, detail.dispatches.slice(1));
-    assert.deepEqual((await getCarrierPerformanceDispatches(db, external, carrier, range)).dispatches, []);
+    assert.equal(afterFirst.filteredCount, '5');
+    assert.deepEqual(afterFirst.statusCounts, detail.statusCounts);
+    const outsideScope = await getCarrierPerformanceDispatches(db, external, carrier, range);
+    assert.deepEqual(outsideScope.dispatches, []);
+    assert.equal(outsideScope.filteredCount, '0');
+    assert.ok(Object.values(outsideScope.statusCounts).every(count => count === '0'));
     await assert.rejects(getCarrierPerformanceDispatches(db, actor('warehouse'), carrier, range), { code: 'TRANSPORT_ACCESS_DENIED' });
     await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, cursor: 'x' }),
       { code: 'INVALID_CARRIER_PERFORMANCE_DISPATCH_FILTER' });

@@ -348,12 +348,56 @@ export function renderFixedAssets(container, {
     });
     detail.replaceChildren(element("h3", `Conferência de alienação por venda · ${asset.assetTag}`), form, output);
   }
+  async function showDisposalPreview(asset, postingPath) {
+    const current = ++selection;
+    const path = `${postingPath}/preview`;
+    detail.textContent = "Conferindo a base da baixa sem receita…";
+    try {
+      const report = await api(path);
+      if (selection !== current) return;
+      const status = { BASIS_READY: "Base patrimonial conferida", BLOCKED: "Base com pendências", PENDING_REVIEW: "Aguardando revisão",
+        POSTED: "Baixa registrada no razão", MATCHED: "Conferida", MISSING: "Ausente", PENDING: "Em revisão",
+        MISMATCH: "Divergente", UNEXPECTED: "Fora da projeção", OPEN: "Aberta", CLOSED: "Fechada",
+        NOT_REGISTERED: "Ainda sem registros", POLICY_MISSING: "Calendário ausente", NOT_APPLICABLE: "—" };
+      const descriptions = {
+        ASSET_DISPOSAL_NOT_RECORDED: "Registre a baixa operacional do ativo.",
+        ASSET_DISPOSAL_ACQUISITION_REQUIRED: "Conclua a contabilização da aquisição.",
+        ASSET_DISPOSAL_DEPRECIATION_REQUIRED: "Conclua ou corrija as competências de depreciação listadas.",
+        ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS: "Confira as contas de ativo e de depreciação acumulada.",
+        ACCOUNTING_PERIOD_CLOSED: "A competência de baixa está fechada.",
+        ACCOUNTING_POLICY_MISSING: "A empresa precisa de um calendário contábil.",
+      };
+      const download = element("a", "Baixar pré-conferência em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      const amount = (value, currency = asset.currency) => value == null ? "—" : accountingMoney(value, currency);
+      const issues = element("ul");
+      issues.append(...report.blockers.map(code => element("li", descriptions[code] ?? code)));
+      const periods = report.depreciation.periods.map(row => {
+        const dossier = row.posting ? element("a", "Baixar dossiê") : "—";
+        if (row.posting) {
+          dossier.href = `${base}/${encodeURIComponent(asset.id)}/depreciation/${encodeURIComponent(row.posting.id)}/export`;
+          dossier.setAttribute("aria-label", `Baixar dossiê da depreciação de ${row.period}`);
+        }
+        return [row.period, status[row.status], amount(row.expectedMinor), amount(row.posting?.amount, row.posting?.currency),
+          row.posting?.account ?? "—", dossier];
+      });
+      detail.replaceChildren(element("h3", `Conferência de baixa sem receita · ${asset.assetTag}`), element("p", status[report.status]));
+      if (report.blockers.length) detail.append(issues);
+      detail.append(makeTable(["Competência da baixa", "Calendário", "Aquisição", "Depreciação acumulada", "Valor contábil"],
+        [[report.period.value ?? "—", status[report.period.status], status[report.acquisition.status],
+          amount(report.depreciation.accumulatedMinor), amount(report.carryingMinor)]]));
+      if (report.lossAccountRequired && report.status !== "POSTED") detail.append(element("p", "A solicitação exige uma conta de perda pelo valor contábil remanescente."));
+      if (periods.length) detail.append(makeTable(["Competência", "Conferência", "Valor projetado", "Valor registrado", "Conta acumulada", "Evidência"], periods));
+      detail.append(download);
+    } catch (error) { if (selection === current) detail.textContent = error.message; }
+  }
   const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
     if (["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Conferir aquisição por compra",
       () => showPurchaseAcquisition(asset, `${path}/acquisition/purchase-preview`)));
     if (asset.status === "DISPOSED" && ["asset_manager", "accounting_manager"].includes(actor.role)) {
+      controls.append(button("Conferir baixa sem receita", () => showDisposalPreview(asset, `${path}/disposal`)));
       controls.append(button("Conferir alienação por venda", () => showSaleDisposal(asset, `${path}/disposal/sale-preview`)));
     }
     controls.append(button("Ver histórico patrimonial", async () => {
@@ -1011,7 +1055,8 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     result.setAttribute("aria-live", "polite");
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
-      field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }), submit);
+      field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
+      field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }), submit);
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (submit.disabled) return;
@@ -1019,7 +1064,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       result.textContent = "Comparando saldos diários…";
       try {
         const params = new URLSearchParams(new FormData(form));
-        if (!params.get("receiptDelayDays")?.trim()) params.delete("receiptDelayDays");
+        for (const key of ["receiptDelayDays", "outflowAdvanceDays"]) {
+          if (!params.get(key)?.trim()) params.delete(key);
+        }
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
         const { projection, scenario, shortfall } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
@@ -1043,12 +1090,17 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
           result.prepend(makeTable(["Atraso em dias", "Recebimentos deslocados", "Valor deslocado", "Valor deslocado para fora do horizonte"],
             [[days, affectedDocumentCount, amount(affectedMinor), amount(deferredBeyondHorizonMinor)]]));
         }
+        if (scenario.outflowAdvance) {
+          const { days, affectedDocumentCount, affectedMinor } = scenario.outflowAdvance;
+          result.prepend(makeTable(["Antecipação em dias", "Saídas antecipadas", "Valor antecipado"],
+            [[days, affectedDocumentCount, amount(affectedMinor)]]));
+        }
       } catch (error) { if (version === current) result.textContent = error.message; }
       finally { submit.disabled = false; }
     });
     const section = element("section");
     section.append(element("h5", "Cenário de liquidez"),
-      element("p", "O atraso desloca em dias corridos os recebimentos previstos no plano, a partir da data em que entram na projeção. As saídas mantêm as datas originais."), form, result);
+      element("p", "As duas premissas deslocam em dias corridos os movimentos já previstos. A antecipação pode trazer as saídas até o primeiro dia do plano."), form, result);
     return section;
   }
 

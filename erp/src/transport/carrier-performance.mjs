@@ -94,19 +94,28 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, { fr
     || (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor)))) {
     fail(400, 'Informe transportadora, situação e cursor válidos.', 'INVALID_CARRIER_PERFORMANCE_DISPATCH_FILTER');
   }
-  const { rows: [report] } = await db.query(`${performanceCohort}, selected AS (
+  const { rows: [report] } = await db.query(`${performanceCohort}, carrier_dispatches AS (
+      SELECT * FROM classified WHERE carrier_id = $5
+    ), status_totals AS (
+      SELECT status, count(*) AS total FROM carrier_dispatches GROUP BY status
+    ), selected AS (
       SELECT id AS "transportId", sale_id AS "saleId", shipment_id AS "shipmentId",
-        dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt", status
-      FROM classified WHERE carrier_id = $5 AND ($6::text IS NULL OR status = $6)
+        dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt",
+        (CASE WHEN delivered_at IS NULL THEN last_day ELSE delivered_on END) - promised_delivery_on AS "daysFromPromise", status
+      FROM carrier_dispatches WHERE ($6::text IS NULL OR status = $6)
         AND ($7::uuid IS NULL OR id > $7)
       ORDER BY id LIMIT $8
     )
     ${reportBounds},
-      coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "transportId") FROM selected), '[]') AS dispatches
+      coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "transportId") FROM selected), '[]') AS dispatches,
+      coalesce((SELECT jsonb_object_agg(status, total::text) FROM status_totals), '{}') AS "statusTotals",
+      coalesce((SELECT sum(total) FILTER (WHERE $6::text IS NULL OR status = $6) FROM status_totals), 0)::text AS "filteredCount"
     FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1]);
   validatePerformanceReport(report);
   const dispatches = report.dispatches.slice(0, pageSize);
   return { from: report.from, to: report.to, timeZone: report.timeZone, carrierId: carrierId.toLowerCase(),
-    status: status ?? null, cursor: cursor ?? null, dispatches,
+    status: status ?? null, cursor: cursor ?? null,
+    statusCounts: Object.fromEntries([...statuses].map(status => [status, report.statusTotals[status] ?? '0'])),
+    filteredCount: report.filteredCount, dispatches,
     nextCursor: report.dispatches.length > pageSize ? dispatches.at(-1).transportId : null };
 }

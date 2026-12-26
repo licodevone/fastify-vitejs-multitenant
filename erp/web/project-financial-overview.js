@@ -58,33 +58,58 @@ function renderIndirectPostingCoverage(path, period, { api, element, field, make
   submit.type = 'submit';
   const labels = { NO_PROPOSAL: 'Sem proposta', PENDING: 'Proposta em revisão', REJECTED: 'Proposta rejeitada',
     POSTED: 'Conferida no razão', LEDGER_MISMATCH: 'Divergência no razão' };
-  form.append(field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+  form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true, value: period || undefined }),
+    field('toPeriod', 'Competência final', { type: 'month', optional: true }),
+    field('evidenceReference', 'Referência exata da evidência', { optional: true, maxLength: 120 }),
+    field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ['UNRESOLVED', 'Todas as pendências'], ...Object.entries(labels)] }),
+    submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
+  output.tabIndex = -1;
   let loaded = false;
-  async function load() {
+  function selections() {
+    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+  }
+  async function load(params = selections(), navigate = false) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const params = new URLSearchParams();
-    if (period) params.set('period', period);
-    const status = new FormData(form).get('status');
-    if (status) params.set('status', status);
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Conferindo a contabilização…';
     try {
       const report = await api(path + query);
       output.replaceChildren(report.summary.length ? makeTable(['Situação', 'Moeda', 'Custos aprovados', 'Valor'],
         report.summary.map(row => [labels[row.status], row.currency, row.count, formatAmount(row.amountMinor, row.currency)]))
-        : element('p', 'Nenhum custo indireto aprovado neste período.'));
+        : element('p', 'Nenhum custo indireto aprovado neste recorte.'));
       if (report.costs.length) output.append(makeTable(['Evidência', 'Competência', 'Moeda', 'Valor', 'Situação', 'Lançamento'],
         report.costs.map(row => [row.evidenceReference, row.period, row.currency, formatAmount(row.amountMinor, row.currency),
           labels[row.status], row.ledgerEntryId ?? '—'])));
-      else if (report.summary.length) output.append(element('p', 'Nenhum custo aprovado nesta situação.'));
-      if (report.truncated) output.append(element('p', 'Exibindo até 50 custos. Use o filtro de situação para refinar a lista.'));
-      const download = element('a', 'Baixar cobertura contábil em JSON', 'secondary');
-      params.set('download', '1');
-      download.href = `${path}?${params}`;
+      else if (report.summary.length) output.append(element('p', 'Nenhum custo aprovado nesta página.'));
+      const download = element('a', 'Baixar página da conferência em JSON', 'secondary');
+      const exportParams = new URLSearchParams(params);
+      exportParams.set('download', '1');
+      download.href = `${path}?${exportParams}`;
       output.append(download);
+      if (params.has('cursor')) {
+        const firstPage = element('button', 'Primeira página', 'secondary');
+        firstPage.type = 'button';
+        firstPage.addEventListener('click', () => {
+          const first = new URLSearchParams(params);
+          first.delete('cursor');
+          void load(first, true);
+        });
+        output.append(firstPage);
+      }
+      if (report.nextCursor) {
+        const nextPage = element('button', 'Próxima página', 'secondary');
+        nextPage.type = 'button';
+        nextPage.addEventListener('click', () => {
+          const next = new URLSearchParams(params);
+          next.set('cursor', report.nextCursor);
+          void load(next, true);
+        });
+        output.append(nextPage);
+      }
+      if (navigate) output.focus();
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
