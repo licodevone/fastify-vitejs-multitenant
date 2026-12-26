@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
@@ -63,11 +63,17 @@ const evidenceQuery = `WITH expected AS (
     )`;
 
 async function snapshot(db, params) {
-  const { rows } = await db.query(`${evidenceQuery}
-    SELECT compared.*, count(*) FILTER (WHERE result <> 'MATCHED') OVER ()::integer AS differences,
-      count(*) OVER () > 250 AS truncated FROM compared ORDER BY "lineNumber" NULLS LAST, sku LIMIT 250`, params);
-  if (!rows.length) fail(409, 'O lote aplicado não tem linhas ou movimentos para conferência.', 'OPENING_STOCK_RECONCILIATION_EMPTY');
-  return { differenceCount: rows[0].differences, rowsTruncated: rows[0].truncated, rows: rows.map(({ differences, truncated, ...row }) => row) };
+  const { rows: [report] } = await db.query(`${evidenceQuery}, summary AS (
+    SELECT count(*) FILTER (WHERE result <> 'MATCHED')::integer AS "differenceCount", count(*) > 250 AS "rowsTruncated",
+      CASE WHEN count(*) > 250 THEN jsonb_agg(to_jsonb(compared) ORDER BY sku COLLATE "C")::text END AS "completeEvidence"
+    FROM compared
+  ), preview AS (
+    SELECT * FROM compared ORDER BY "lineNumber" NULLS LAST, sku LIMIT 250
+  ) SELECT summary.*, ARRAY(SELECT to_jsonb(preview) FROM preview ORDER BY "lineNumber" NULLS LAST, sku) AS rows
+    FROM summary`, params);
+  if (!report.rows.length) fail(409, 'O lote aplicado não tem linhas ou movimentos para conferência.', 'OPENING_STOCK_RECONCILIATION_EMPTY');
+  const { completeEvidence, ...evidence } = report;
+  return { ...evidence, digest: completeEvidence === null ? null : createHash('sha256').update(completeEvidence, 'utf8').digest('hex') };
 }
 
 export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku, result, cursor, limit = 50, cause, diagnostics } = {}) {
@@ -123,8 +129,9 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
     rows, nextCursor: report.rows.length > size ? rows.at(-1).sku : null };
 }
 
-async function getRecord(db, params, batchId, id) {
-  const { rows: [record] } = await db.query(`SELECT ${detailFields} ${scopedRecords} AND record.batch_id = $3 AND record.id = $4`,
+async function getRecord(db, params, batchId, id, { includeDigest = false } = {}) {
+  const { rows: [record] } = await db.query(`SELECT ${detailFields}${includeDigest ? ', record.evidence_digest AS digest' : ''}
+    ${scopedRecords} AND record.batch_id = $3 AND record.id = $4`,
     [...params, batchId, id]);
   if (!record) fail(404, 'Conferência não encontrada neste lote.', 'OPENING_STOCK_RECONCILIATION_NOT_FOUND');
   return record;
@@ -147,9 +154,9 @@ export async function compareOpeningStockReconciliation(db, actor, batchId, id) 
   const key = [...params, identifier(batchId)];
   const recordId = identifier(id);
   const batch = await getBatch(db, key);
-  const record = await getRecord(db, params, batchId, recordId);
+  const record = await getRecord(db, params, batchId, recordId, { includeDigest: true });
   const recorded = recordedEvidence(record);
-  const current = await currentEvidence(db, key, batch);
+  const { digest, ...current } = await currentEvidence(db, key, batch);
   const before = new Map(recorded.rows.map(row => [row.sku, row]));
   const after = new Map(current.rows.map(row => [row.sku, row]));
   const changes = [...new Set([...before.keys(), ...after.keys()])].flatMap(sku => {
@@ -157,10 +164,12 @@ export async function compareOpeningStockReconciliation(db, actor, batchId, id) 
     const latest = after.get(sku) ?? null;
     return isDeepStrictEqual(previous, latest) ? [] : [{ sku, recorded: previous, current: latest }];
   });
-  const comparisonStatus = !isDeepStrictEqual(recorded, current) ? 'CHANGED'
-    : current.rowsTruncated ? 'PARTIAL' : 'MATCHED';
+  const completeComparison = record.digest != null;
+  const comparisonStatus = !isDeepStrictEqual(recorded, current) || (completeComparison && record.digest !== digest) ? 'CHANGED'
+    : current.rowsTruncated && !completeComparison ? 'PARTIAL' : 'MATCHED';
   return { schemaVersion: 1, batchId: record.batchId, reconciliationId: record.id, reconciliationStatus: record.status,
-    comparisonStatus, recorded: evidenceSummary(recorded), current: evidenceSummary(current), changes };
+    comparisonStatus, recorded: evidenceSummary(recorded), current: evidenceSummary(current), changes,
+    ...(completeComparison ? { completeComparison: true } : {}) };
 }
 
 async function readOpeningStockReconciliations(db, actor, batchId, { status, batchId: selectedBatch, differences } = {}, columns) {
@@ -260,10 +269,10 @@ export async function createOpeningStockReconciliation(client, actor, batchId, {
   const evidenceSnapshot = await snapshot(client, key);
   const id = randomUUID();
   await client.query(`INSERT INTO erp_opening_stock_reconciliation
-    (company_id, branch_id, batch_id, id, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference, reason, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    (company_id, branch_id, batch_id, id, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference, reason, created_by, evidence_digest)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
   [...key, id, batch.reference, batch.cutoffDate, JSON.stringify(evidenceSnapshot.rows), evidenceSnapshot.differenceCount,
-    evidenceSnapshot.rowsTruncated, evidence, explanation, actor.id]);
+    evidenceSnapshot.rowsTruncated, evidence, explanation, actor.id, evidenceSnapshot.digest]);
   return getRecord(client, params, batchId, id);
 }
 
@@ -274,14 +283,14 @@ export async function reviewOpeningStockReconciliation(client, actor, batchId, i
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_OPENING_STOCK_RECONCILIATION_DECISION');
   const explanation = requiredText(reason, 'o parecer', 400);
   const batch = await getBatch(client, key, true);
-  const record = await getRecord(client, params, batchId, id);
+  const record = await getRecord(client, params, batchId, id, { includeDigest: true });
   if ([batch.createdBy, batch.decidedBy, record.createdBy].includes(actor.id)) {
     fail(403, 'A conferência exige revisão por pessoa distinta da criação e da aplicação do lote.', 'OPENING_STOCK_RECONCILIATION_SEGREGATION');
   }
   if (record.status !== 'PENDING') fail(409, 'A conferência já foi revisada.', 'OPENING_STOCK_RECONCILIATION_ALREADY_REVIEWED');
   if (decision === 'approve') {
-    const current = await currentEvidence(client, key, batch);
-    if (!isDeepStrictEqual(recordedEvidence(record), current)) {
+    const { digest, ...current } = await currentEvidence(client, key, batch);
+    if (!isDeepStrictEqual(recordedEvidence(record), current) || (record.digest != null && record.digest !== digest)) {
       fail(409, 'A origem da conferência diverge da evidência registrada.', 'OPENING_STOCK_RECONCILIATION_CHANGED');
     }
     if (current.differenceCount || current.rowsTruncated) {

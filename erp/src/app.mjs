@@ -12,7 +12,7 @@ import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspec
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
-import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe,
+import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
   registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -1079,9 +1079,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/fiscal/nfe/incoming', async (request, reply) =>
-    reply.header('Cache-Control', 'private, no-store').send({
-      documents: await listIncomingNfe(pool, requireActor(request), request.query),
-    }));
+    reply.header('Cache-Control', 'private, no-store').send(await listIncomingNfePage(pool, requireActor(request), request.query)));
   app.get('/api/fiscal/nfe/incoming/export', async (request, reply) => {
     const report = await exportIncomingNfeRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registro-pre-entradas-nfe.json"')

@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
+import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
+  listIncomingNfe, listIncomingNfePage, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -100,6 +101,27 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
         '{"status":"REVIEW_REQUIRED"}', 1, 'manual-homologation-upload', 'fiscal-fixture', $3::timestamptz + interval '1 day'
       FROM generate_series(1, 101) seq`, [purchaseId, stored.preview, stored.provenance.importedAt]);
     assert.ok((await exportIncomingNfeRegistry(db, actor, { purchaseId })).truncated);
+    const firstPage = await listIncomingNfePage(db, actor, { purchaseId, limit: '100' });
+    assert.equal(firstPage.documents.length, 100);
+    assert.equal(firstPage.filteredCount, '102');
+    assert.equal(firstPage.nextCursor, firstPage.documents.at(-1).id);
+    const nextSelection = { purchaseId, cursor: firstPage.nextCursor.toUpperCase(), limit: 100 };
+    const nextPage = await listIncomingNfePage(db, actor, nextSelection);
+    assert.equal(nextPage.filteredCount, '102');
+    assert.equal(nextPage.nextCursor, null);
+    assert.equal(nextPage.documents.length, 2);
+    assert.ok(nextPage.documents.every(row => !firstPage.documents.some(previous => previous.id === row.id)));
+    assert.equal(nextPage.documents.at(-1).id, stored.id);
+    const nextExport = await exportIncomingNfeRegistry(db, actor, nextSelection);
+    assert.deepEqual(nextExport.documents.map(row => row.id), nextPage.documents.map(row => row.id));
+    assert.deepEqual(nextExport.filters, { ...nextSelection, cursor: firstPage.nextCursor });
+    assert.doesNotMatch(JSON.stringify(nextExport), /accessKey|preview|provenance|ZZZZZZZZZZZZ00|AAAAAAAAAAAA00/);
+    assert.deepEqual(await listIncomingNfePage(db, actor, { ...nextSelection, comparisonStatus: 'MATCHES_ORDER_FIELDS' }), {
+      documents: [stored], filteredCount: '1', nextCursor: null, truncated: false,
+    });
+    await assert.rejects(listIncomingNfePage(db, other, nextSelection), { code: 'INVALID_NFE_REGISTRY_CURSOR' });
+    await assert.rejects(listIncomingNfePage(db, actor, { ...nextSelection, purchaseId: otherId }), { code: 'INVALID_NFE_REGISTRY_CURSOR' });
+    await assert.rejects(listIncomingNfePage(null, actor, { limit: '101' }), { code: 'INVALID_NFE_REGISTRY_LIMIT' });
     const date = stored.provenance.importedAt.toISOString().slice(0, 10);
     const selection = { purchaseId: purchaseId.toUpperCase(), comparisonStatus: stored.comparison.status, from: date, to: date };
     assert.deepEqual(await listIncomingNfe(db, actor, selection), [stored]);

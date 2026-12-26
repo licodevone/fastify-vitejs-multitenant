@@ -236,14 +236,16 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       comparison.dataset.loading = 'true';
       panel.textContent = 'Comparando evidências…';
       try {
-        const { comparisonStatus, recorded, current, changes } = await api(`${recordPath}/comparison`);
+        const { comparisonStatus, recorded, current, changes, completeComparison } = await api(`${recordPath}/comparison`);
         const download = element('a', 'Baixar comparação em JSON', 'secondary');
         download.href = `${recordPath}/comparison?download=1`;
         panel.replaceChildren(element('p', comparisonLabels[comparisonStatus]), makeTable(['Evidência', 'Referência', 'Corte', 'Divergências'], [
           ['Registrada', recorded.reference, recorded.cutoffDate, recorded.differenceCount],
           ['Atual', current.reference, current.cutoffDate, current.differenceCount],
         ]));
-        if (recorded.rowsTruncated || current.rowsTruncated) panel.append(element('p', 'A comparação por SKU usa até 250 linhas por evidência.'));
+        if (recorded.rowsTruncated || current.rowsTruncated) panel.append(element('p', completeComparison
+          ? 'A conferência abrange todos os SKUs. O detalhe mostra até 250 linhas por evidência.'
+          : 'A comparação por SKU usa até 250 linhas por evidência.'));
         if (changes.length) panel.append(makeTable(['SKU', 'Registrado', 'Atual'],
           changes.map(change => [change.sku, describe(change.recorded), describe(change.current)])));
         panel.append(download);

@@ -21,7 +21,7 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
-    '../master-data/005-master-data.sql', './030-opening-stock.sql', './103-opening-stock-reconciliation.sql']) {
+    '../master-data/005-master-data.sql', './030-opening-stock.sql', './103-opening-stock-reconciliation.sql', './193-opening-stock-evidence-digest.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -297,11 +297,27 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const limited = await request(divergent.id);
     const pendingCoverage = await readOpeningStockCoverage(db, checker, { status: 'PENDING' });
     assert.ok(pendingCoverage.batches.some(row => row.batchId === divergent.id && row.reconciliationId === limited.id));
-    const partial = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
-    assert.equal(partial.comparisonStatus, 'PARTIAL');
-    assert.equal(partial.recorded.rowsTruncated, true);
-    assert.equal(partial.current.differenceCount, 251);
-    assert.deepEqual(partial.changes, []);
+    const complete = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
+    assert.equal(complete.comparisonStatus, 'MATCHED');
+    assert.equal(complete.completeComparison, true);
+    assert.equal(complete.recorded.rowsTruncated, true);
+    assert.equal(complete.current.differenceCount, 251);
+    assert.deepEqual(complete.changes, []);
+    const oldId = randomUUID();
+    await db.query(`INSERT INTO erp_opening_stock_reconciliation
+      (company_id, branch_id, batch_id, id, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference, reason, created_by)
+      SELECT company_id, branch_id, batch_id, $2, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference, reason, created_by
+      FROM erp_opening_stock_reconciliation WHERE id = $1`, [limited.id, oldId]);
+    assert.equal((await compareOpeningStockReconciliation(db, checker, divergent.id, oldId)).comparisonStatus, 'PARTIAL');
+    const changeOutsidePreview = await db.query(`UPDATE erp_stock_movement SET on_hand_delta = 2
+      WHERE source_type = 'opening_stock' AND source_id = $1 AND NOT (sku = ANY($2::text[]))`,
+    [divergent.id, limited.rows.map(row => row.sku)]);
+    assert.equal(changeOutsidePreview.rowCount, 1);
+    const changedOutsidePreview = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
+    assert.equal(changedOutsidePreview.comparisonStatus, 'CHANGED');
+    assert.equal(changedOutsidePreview.completeComparison, true);
+    assert.deepEqual(changedOutsidePreview.changes, []);
+    assert.deepEqual(changedOutsidePreview.recorded, changedOutsidePreview.current);
 
     const selection = { result: 'UNEXPECTED', limit: '100' };
     const firstEvidencePage = await readOpeningStockCurrentEvidence(db, checker, divergent.id, selection);

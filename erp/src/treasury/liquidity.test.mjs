@@ -146,6 +146,13 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(next.documents.map(row => [row.invoiceId, row.direction]), [['INDEFINIDO', 'inflow']]);
     assert.deepEqual(next.totals, undated.totals);
     assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, nextSelection), { schemaVersion: 1, ...next });
+    const exactExclusion = { ...undatedSelection, documentId: next.documents[0].documentId.toUpperCase(), invoiceId: ' INDEFINIDO ' };
+    const exactUndated = await getLiquidityPlanExclusions(pool, controller, plan.id, exactExclusion);
+    assert.deepEqual(exactUndated.documents, next.documents);
+    assert.deepEqual(exactUndated.totals, { inflowMinor: '9', outflowMinor: '0' });
+    assert.deepEqual(exactUndated.pagination, { limit: 1, offset: 0, total: 1, nextOffset: null });
+    assert.deepEqual(exactUndated.filters, { documentId: next.documents[0].documentId, invoiceId: 'INDEFINIDO' });
+    assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, exactExclusion), { schemaVersion: 1, ...exactUndated });
     for (const [reason, invoice, outflowMinor] of [['BLOCKED', 'BLOQUEADO', '30'], ['AFTER_HORIZON', 'FUTURO', '15']]) {
       const excluded = await getLiquidityPlanExclusions(pool, controller, plan.id, { reason });
       assert.deepEqual(excluded.documents.map(row => row.invoiceId), [invoice]);
@@ -168,6 +175,20 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(pastDueDetails.pagination.total, 1);
     assert.deepEqual(pastDueDetails.documents, []);
     assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, pastDueSelection), { schemaVersion: 1, ...pastDueDetails });
+    const exactDay = { ...pastDueSelection, documentId: detail.documents[0].documentId, invoiceId: 'VENCIDO' };
+    const exactPastDue = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, exactDay);
+    assert.deepEqual(exactPastDue.day, detail.day);
+    assert.deepEqual(exactPastDue.totals, { inflowMinor: '0', outflowMinor: '100' });
+    assert.equal(exactPastDue.pagination.total, 1);
+    assert.deepEqual(exactPastDue.documents, []);
+    assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, exactDay), { schemaVersion: 1, ...exactPastDue });
+    const otherInvoice = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { ...exactDay, invoiceId: 'vencido' });
+    assert.equal(otherInvoice.pagination.total, 0);
+    assert.deepEqual(otherInvoice.totals, { inflowMinor: '0', outflowMinor: '0' });
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { documentId: 'inválido' }),
+      { code: 'INVALID_LIQUIDITY_DOCUMENT_ID' });
+    await assert.rejects(getLiquidityPlanExclusions(pool, controller, plan.id, { reason: 'UNDATED', invoiceId: '  ' }),
+      { code: 'INVALID_LIQUIDITY_PLAN_INPUT' });
     const dueOnDay = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { timing: 'DUE_ON_DAY' });
     assert.deepEqual(dueOnDay.totals, { inflowMinor: '0', outflowMinor: '0' });
     assert.deepEqual(dueOnDay.documents, []);

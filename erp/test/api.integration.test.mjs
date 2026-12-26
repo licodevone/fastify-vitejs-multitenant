@@ -733,6 +733,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
   const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
   const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
+  const terminalNfeQueue = `${nfeRegistryQuery}&limit=1&cursor=${incoming.id}`;
+  const terminalNfePage = await get(`${fiscalUrl}?${terminalNfeQueue}`, accounts);
+  assert.deepEqual(terminalNfePage, { documents: [], filteredCount: '1', nextCursor: null, truncated: false });
   assert.deepEqual(await get(`${fiscalUrl}?${nfeRegistryQuery}`, accounts), { documents: [incoming] });
   assert.deepEqual(await get(`${fiscalUrl}/export?${nfeRegistryQuery}`, accounts), {
     schemaVersion: 1, filters: nfeRegistryFilters, truncated: false, documents: [{
@@ -970,6 +973,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(overdueLiquidity.day, liquidityDay.day);
   assert.ok(overdueLiquidity.documents.length && overdueLiquidity.documents.every(row => row.carriedForward && row.direction === 'outflow'));
   assert.deepEqual(await get(`${liquidityDayPath}/export${overdueLiquidityPath}`, treasury), { schemaVersion: 1, ...overdueLiquidity });
+  const { documentId: projectedOrderId, invoiceId: projectedInvoiceId } = overdueLiquidity.documents[0];
+  const liquidityDocumentQuery = new URLSearchParams({ documentId: projectedOrderId, invoiceId: projectedInvoiceId });
+  const exactLiquidityDocument = await get(`${liquidityDayPath}?${liquidityDocumentQuery}`, treasury);
+  assert.deepEqual(exactLiquidityDocument.day, liquidityDay.day);
+  assert.ok(exactLiquidityDocument.documents.length && exactLiquidityDocument.documents.every(row =>
+    row.documentId === projectedOrderId && row.invoiceId === projectedInvoiceId));
+  assert.deepEqual(await get(`${liquidityDayPath}/export?${liquidityDocumentQuery}`, treasury), { schemaVersion: 1, ...exactLiquidityDocument });
   await get(liquidityDayPath, requester, 403);
   const liquidityExclusionsPath = `${liquidityRecordPath}/exclusions`;
   const liquidityExclusionQuery = '?reason=BLOCKED&limit=1';
@@ -1207,6 +1217,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(demandReceipts.coverage,
     { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
   assert.equal(demandReceipts.coverageDate, null);
+  const emptyDemandTimeline = await get(`${demandReceiptsPath}&timeline=1`, planner);
+  assert.deepEqual(emptyDemandTimeline.coverageTimeline, { dateCount: 0, truncated: false, dates: [] });
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&demandQuantity=4`, planner),
     { schemaVersion: 1, ...demandReceipts });
   const comparisonPath = '/api/planning/materials/compare';

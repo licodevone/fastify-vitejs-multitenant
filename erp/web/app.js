@@ -758,7 +758,7 @@ function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity });
+    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1" });
     const window = new FormData(form).get("window");
     if (window) selection.set("window", window);
     outcome.textContent = "Consultando recebimentos…";
@@ -780,6 +780,14 @@ function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
             row.orderedQuantity, row.receivedQuantity, row.remainingQuantity]))
           : element("p", "Nenhum recebimento pendente no recorte."), download);
       if (report.truncated) outcome.append(element("p", "Exibindo os primeiros 100 pedidos. Os totais cobrem todo o horizonte."));
+      if (report.coverageTimeline.dates.length) {
+        const timeline = element("details");
+        timeline.append(element("summary", "Cobertura por data prevista"),
+          makeTable(["Data", "Previsto no dia", "Previsto acumulado", "Demanda sem cobertura"],
+            report.coverageTimeline.dates.map(row => [row.date, row.expectedQuantity, row.cumulativeQuantity, row.uncoveredQuantity])));
+        if (report.coverageTimeline.truncated) timeline.append(element("p", `Exibindo as primeiras 100 de ${report.coverageTimeline.dateCount} datas previstas.`));
+        outcome.append(timeline);
+      }
     } catch (error) { outcome.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -4928,14 +4936,28 @@ async function loadIncomingNfe(section, container, purchaseId, params = new URLS
   section.dataset.nfeRequest = request;
   const query = new URLSearchParams(params);
   query.set("purchaseId", purchaseId);
+  query.set("limit", "50");
   container.replaceChildren(element("p", "Carregando pré-entradas…"));
   try {
-    const { documents } = await api(`/api/fiscal/nfe/incoming?${query}`);
+    const { documents, filteredCount, nextCursor } = await api(`/api/fiscal/nfe/incoming?${query}`);
     if (!section.isConnected || section.dataset.nfeRequest !== request) return;
     section.dataset.nfeFilters = params.toString();
     const download = element("a", "Baixar registro de pré-entradas em JSON", "secondary");
     download.href = `/api/fiscal/nfe/incoming/export?${query}`;
-    container.replaceChildren(...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhuma pré-entrada neste recorte.")]), download);
+    const navigation = element("div", undefined, "filter");
+    navigation.append(download);
+    if (params.has("cursor")) navigation.append(button("Primeira página", () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      void loadIncomingNfe(section, container, purchaseId, first);
+    }));
+    if (nextCursor) navigation.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void loadIncomingNfe(section, container, purchaseId, next);
+    }));
+    container.replaceChildren(element("p", `${filteredCount} pré-entrada(s) no recorte.`),
+      ...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhuma pré-entrada neste recorte.")]), navigation);
   } catch (error) {
     if (section.isConnected && section.dataset.nfeRequest === request) container.replaceChildren(element("p", error.message, "feedback error"));
   }

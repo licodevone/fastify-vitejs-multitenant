@@ -18,7 +18,7 @@ function authorize(actor) {
   }
 }
 
-export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity } = {}) {
+export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity, timeline } = {}) {
   authorize(actor);
   const itemSku = typeof sku === 'string' ? sku.trim() : '';
   if (!itemSku || itemSku.length > 120 || itemSku.includes('\0') || !isBusinessDate(asOf)
@@ -29,6 +29,9 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
   const demand = Number.isSafeInteger(demandQuantity) ? String(demandQuantity) : demandQuantity;
   if (demand !== undefined && (typeof demand !== 'string' || !/^[1-9][0-9]{0,29}$/.test(demand) || demand.trim() !== demand)) {
     fail(400, 'Informe uma quantidade de demanda inteira e positiva.', 'INVALID_MATERIAL_RECEIPT_DEMAND');
+  }
+  if (timeline !== undefined && (timeline !== '1' || demand === undefined)) {
+    fail(400, 'Use timeline=1 com uma quantidade de demanda para consultar a cobertura por data.', 'INVALID_MATERIAL_RECEIPT_TIMELINE');
   }
   const { rows: [report] } = await db.query(`
     WITH pending AS (
@@ -66,6 +69,10 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
       SELECT "dueDate" AS date, (cumulative - quantity)::text AS "quantityBeforeDate", cumulative::text AS "quantityThroughDate"
       FROM cumulative_receipts WHERE cumulative >= $7::numeric
       ORDER BY "dueDate" LIMIT 1
+    ), timeline_page AS (
+      SELECT "dueDate" AS date, quantity::text AS "expectedQuantity", cumulative::text AS "cumulativeQuantity",
+        greatest($7::numeric - cumulative, 0)::text AS "uncoveredQuantity"
+      FROM cumulative_receipts WHERE $8::boolean ORDER BY "dueDate" LIMIT 100
     ), page AS (
       SELECT "purchaseId", "purchaseRevision", "dueDate", status, ordered::text AS "orderedQuantity",
         received::text AS "receivedQuantity", remaining::text AS "remainingQuantity"
@@ -74,8 +81,12 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
       (SELECT to_jsonb(coverage_date) FROM coverage_date) AS "coverageDate",
+      CASE WHEN $8::boolean THEN (SELECT jsonb_build_object(
+        'dateCount', count(*), 'truncated', count(*) > 100,
+        'dates', coalesce((SELECT jsonb_agg(to_jsonb(timeline_page) ORDER BY date) FROM timeline_page), '[]')
+      ) FROM cumulative_receipts) END AS "coverageTimeline",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
-  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null]);
+  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1']);
   let coverage;
   if (demand !== undefined) {
     const inHorizon = BigInt(report.summary.find(row => row.status === 'IN_HORIZON')?.remainingQuantity ?? '0');
@@ -85,7 +96,8 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
   }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
     summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100,
-    ...(coverage && { coverage, coverageDate: report.coverageDate }) };
+    ...(coverage && { coverage, coverageDate: report.coverageDate }),
+    ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}) };
 }
 
 async function loadMaterialInputs(client, actor, scenario) {
