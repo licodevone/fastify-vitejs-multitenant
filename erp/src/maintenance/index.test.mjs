@@ -10,7 +10,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAs
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
-import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
+import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
@@ -654,6 +654,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       const approvedQueue = await listMaintenancePartReversals(probe, controller, undefined, { status: 'APPROVED' });
       assert.ok(approvedQueue.reversals.some(row => row.id === reversal.id));
       assert.ok(approvedQueue.reversals.every(row => row.status === 'APPROVED'));
+      assert.deepEqual(await exportMaintenancePartReversals(probe, controller, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedQueue });
+      assert.deepEqual(await exportMaintenancePartReversals(probe, controller),
+        { schemaVersion: 1, filters: { status: null }, ...defaultQueue });
+      assert.deepEqual(await exportMaintenancePartReversals(probe, { ...controller, branchId: 'mg' }, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, reversals: [], truncated: false });
+      await assert.rejects(exportMaintenancePartReversals(probe, planner, { status: 'APPROVED' }),
+        { code: 'MAINTENANCE_PART_REVERSAL_ACCESS_DENIED' });
+      await assert.rejects(exportMaintenancePartReversals(probe, controller, { status: '' }),
+        { code: 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS', statusCode: 400 });
       const rejectedQueue = await listMaintenancePartReversals(probe, controller, undefined, { status: 'REJECTED' });
       assert.deepEqual(rejectedQueue.reversals.map(row => row.id), [rejected.id]);
       assert.deepEqual(await listMaintenancePartReversals(probe, { ...controller, branchId: 'mg' }, undefined, { status: 'APPROVED' }),

@@ -83,6 +83,11 @@ export async function listMaintenancePartReversals(db, actor, orderId, { status 
   return { reversals: rows.slice(0, 100).map(expose), truncated: rows.length > 100 };
 }
 
+export async function exportMaintenancePartReversals(db, actor, { status } = {}) {
+  const queue = await listMaintenancePartReversals(db, actor, undefined, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...queue };
+}
+
 export async function createMaintenancePartReversal(client, actor, orderId, partId, { quantity, reason, evidenceReference } = {}) {
   const keys = scope(actor, [planner], orderId);
   identifier(orderId);

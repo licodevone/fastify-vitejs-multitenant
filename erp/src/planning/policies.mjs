@@ -32,16 +32,17 @@ function readLimit(value) {
   return Number(value);
 }
 
-function readCursor(value, filter) {
+function readCursor(value, filter, window) {
   if (value === undefined) return null;
-  if (typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value)) {
+  if (typeof value === 'string' && /^[a-zA-Z0-9_-]{1,320}$/.test(value)) {
     try {
       const bytes = Buffer.from(value, 'base64url');
-      const [kind, query, after] = JSON.parse(bytes.toString('utf8'));
+      const [kind, query, after, ...dates] = JSON.parse(bytes.toString('utf8'));
       const validPosition = kind === 'sku'
         ? Number.isInteger(after) && after >= 1 && after <= 2_147_483_647
         : typeof after === 'string' && skuPattern.test(after) && after.startsWith(query);
-      if (bytes.toString('base64url') === value && kind === filter[0] && query === filter[1] && validPosition) return after;
+      if (bytes.toString('base64url') === value && kind === filter[0] && query === filter[1] && validPosition
+        && dates.length === window.length && dates.every((date, index) => date === window[index])) return after;
     } catch {
       // Invalid metadata falls through to the normal query validation error.
     }
@@ -49,39 +50,50 @@ function readCursor(value, filter) {
   fail(400, 'Informe um cursor válido para o filtro selecionado.', 'INVALID_MATERIAL_POLICY_CURSOR');
 }
 
-async function readMaterialPolicyPage(db, actor, { sku, prefix, cursor, limit } = {}) {
+async function readMaterialPolicyPage(db, actor, { sku, prefix, cursor, limit, effectiveFrom, effectiveTo } = {}) {
   authorize(actor);
   if (sku !== undefined && prefix !== undefined) {
     fail(400, 'Use o SKU exato ou o prefixo.', 'INVALID_MATERIAL_POLICY_FILTER');
   }
+  if ((effectiveFrom !== undefined && !isBusinessDate(effectiveFrom))
+    || (effectiveTo !== undefined && !isBusinessDate(effectiveTo))
+    || (effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)) {
+    fail(400, 'Informe datas de vigência válidas em ordem cronológica.', 'INVALID_MATERIAL_POLICY_DATES');
+  }
   const filter = sku === undefined ? ['prefix', prefix === undefined ? '' : readSku(prefix)] : ['sku', readSku(sku)];
   const size = readLimit(limit);
-  const after = readCursor(cursor, filter);
-  const scope = [actor.companyId, actor.branchId];
+  const window = effectiveFrom || effectiveTo ? [effectiveFrom ?? null, effectiveTo ?? null] : [];
+  const after = readCursor(cursor, filter, window);
+  const values = [actor.companyId, actor.branchId, filter[1], after, size + 1, effectiveFrom ?? null, effectiveTo ?? null];
+  const withinWindow = 'AND ($6::date IS NULL OR effective_from >= $6) AND ($7::date IS NULL OR effective_from <= $7)';
   const { rows } = sku === undefined
     ? await db.query(
       `SELECT DISTINCT ON (sku) ${policyFields} FROM erp_material_policy
        WHERE company_id = $1 AND branch_id = $2 AND starts_with(sku, $3)
          AND ($4::text IS NULL OR sku > $4)
+         ${withinWindow}
        ORDER BY sku, version DESC LIMIT $5`,
-      [...scope, filter[1], after, size + 1],
+      values,
     )
     : await db.query(
       `SELECT ${policyFields} FROM erp_material_policy
        WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND ($4::integer IS NULL OR version < $4)
+       ${withinWindow}
        ORDER BY version DESC LIMIT $5`,
-      [...scope, filter[1], after, size + 1],
+      values,
     );
   const policies = rows.slice(0, size).map(expose);
   const truncated = rows.length > size;
   const last = policies.at(-1);
-  const nextCursor = truncated ? Buffer.from(JSON.stringify([...filter, sku === undefined ? last.sku : last.version])).toString('base64url') : null;
+  const nextCursor = truncated ? Buffer.from(JSON.stringify([...filter, sku === undefined ? last.sku : last.version, ...window])).toString('base64url') : null;
   return {
     filters: {
       sku: sku === undefined ? null : filter[1],
       prefix: prefix === undefined ? null : filter[1],
       cursor: cursor ?? null,
       limit: size,
+      ...(effectiveFrom !== undefined ? { effectiveFrom } : {}),
+      ...(effectiveTo !== undefined ? { effectiveTo } : {}),
     },
     page: { policies, truncated, nextCursor },
   };

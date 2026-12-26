@@ -23,6 +23,10 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   await assert.rejects(exportMaterialPolicies(null, planner, { sku: 'CX-01', prefix: 'CX' }), { code: 'INVALID_MATERIAL_POLICY_FILTER' });
   await assert.rejects(exportMaterialPolicies(null, planner, { cursor: 'inválido' }), { code: 'INVALID_MATERIAL_POLICY_CURSOR' });
   await assert.rejects(exportMaterialPolicies(null, planner, { limit: '101' }), { code: 'INVALID_MATERIAL_POLICY_LIMIT' });
+  await assert.rejects(listMaterialPolicies(null, planner, { effectiveFrom: '2026-02-29' }),
+    { code: 'INVALID_MATERIAL_POLICY_DATES' });
+  await assert.rejects(exportMaterialPolicies(null, planner, { effectiveFrom: '2026-12-16', effectiveTo: '2026-12-10' }),
+    { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(compareMaterialPolicy(null, planner, { sku: 'CX-01', from: '2026-12-11', to: '2026-12-10' }),
     { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
@@ -76,6 +80,25 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   const head = await listMaterialPolicies(pool, planner, { sku: 'CX-01', limit: 1 });
   const past = await listMaterialPolicies(pool, planner, { sku: 'CX-01', cursor: head.nextCursor });
   assert.deepEqual(past.policies.map(row => row.version), [2, 1]);
+
+  const window = { effectiveFrom: '2026-12-10', effectiveTo: '2026-12-10' };
+  const filtered = await listMaterialPolicies(pool, planner, { ...window, prefix: 'CX', limit: 1 });
+  assert.deepEqual(filtered.policies.map(row => [row.sku, row.version]), [['CX-01', 2]]);
+  const nextFiltered = await listMaterialPolicies(pool, planner, { ...window, prefix: 'CX', cursor: filtered.nextCursor });
+  assert.deepEqual(nextFiltered.policies.map(row => row.sku), ['CX-02']);
+  await assert.rejects(listMaterialPolicies(pool, planner, { prefix: 'CX', effectiveFrom: window.effectiveFrom, cursor: filtered.nextCursor }),
+    { code: 'INVALID_MATERIAL_POLICY_CURSOR' });
+  await assert.rejects(listMaterialPolicies(pool, planner, { ...window, prefix: 'CX', cursor: page.nextCursor }),
+    { code: 'INVALID_MATERIAL_POLICY_CURSOR' });
+  const filteredHistory = await listMaterialPolicies(pool, planner, { ...window, sku: 'CX-01', limit: 1 });
+  assert.deepEqual(filteredHistory.policies.map(row => row.version), [2]);
+  assert.deepEqual((await listMaterialPolicies(pool, planner, { ...window, sku: 'CX-01', cursor: filteredHistory.nextCursor }))
+    .policies.map(row => row.version), [1]);
+  assert.deepEqual((await listMaterialPolicies(pool, planner, { sku: 'CX-01', effectiveFrom: '2026-12-11' }))
+    .policies.map(row => row.version), [3]);
+  assert.deepEqual(await exportMaterialPolicies(pool, planner, { ...window, prefix: 'CX', limit: 1 }), {
+    schemaVersion: 1, filters: { sku: null, prefix: 'CX', cursor: null, limit: 1, ...window }, ...filtered,
+  });
 
   const pageExport = await exportMaterialPolicies(pool, planner, { prefix: ' CX ', limit: '1' });
   assert.deepEqual(pageExport, { schemaVersion: 1, filters: { sku: null, prefix: 'CX', cursor: null, limit: 1 }, ...page });

@@ -66,6 +66,8 @@ O procedimento registra somente o retorno físico. Custos e lançamentos contáb
 
 A fila da controladoria, `GET /api/maintenance/part-reversals`, aceita `status=PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica antes do limite de 100 solicitações e mantém o escopo da filial. A consulta geral apresenta as pendências primeiro.
 
+O download em `GET /api/maintenance/part-reversals/export` retorna JSON versionado com o filtro aplicado, os mesmos estornos e a indicação de truncamento. O painel usa a situação da última consulta.
+
 ## Conferência para custeio de peças
 
 A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados e a quantidade líquida. Cada consumo e estorno é conferido com o movimento de estoque de origem. As quantidades são inteiros textuais e solicitações rejeitadas ou pendentes ficam fora do cálculo. Divergências de quantidade, vínculo, SKU ou reserva exigem conferência antes do custeio.

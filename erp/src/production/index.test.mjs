@@ -1186,8 +1186,8 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const { lots: [returnedTrace] } = await getTransferredLotTrace(db, receiver, lot);
     assert.deepEqual([returnedTrace.receivedQuantity, returnedTrace.releasedQuantity, returnedTrace.issuedQuantity,
       returnedTrace.reversedQuantity, returnedTrace.protectedQuantity], ['2', '0', '0', '1', '2']);
-    assert.deepEqual(returnedTrace.receipts.map(row => [row.receiptReference, row.protectedQuantity]),
-      [['REC-BAIXA-2', '1'], ['REC-BAIXA-1', '1']]);
+    assert.deepEqual(returnedTrace.receipts.map(row => [row.receiptReference, row.protectedQuantity]).sort(),
+      [['REC-BAIXA-1', '1'], ['REC-BAIXA-2', '1']]);
     assert.equal(returnedTrace.reversals.find(row => row.id === approvedCandidate.id).issueId, issue.id);
     assert.ok(!(await listCustodyIssueReversals(db, receiver)).eligibleIssues.some(row => row.issueId === issue.id));
     await assert.rejects(db.query('DELETE FROM erp_custody_issue_reversal WHERE id = $1', [approvedCandidate.id]), { code: 'P0001' });

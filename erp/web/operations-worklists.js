@@ -401,6 +401,7 @@ export function renderMaintenanceParts(order, { actor, api, element, field, butt
 }
 
 export function renderMaintenanceReversalQueue({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/maintenance/part-reversals";
   const details = element("details", undefined, "accounting-section");
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar estornos", "secondary");
@@ -416,10 +417,13 @@ export function renderMaintenanceReversalQueue({ actor, api, element, field, but
     submit.disabled = true;
     output.textContent = "Consultando estornos…";
     try {
-      const { reversals, truncated } = await api(`/api/maintenance/part-reversals${query}`);
+      const { reversals, truncated } = await api(`${path}${query}`);
       output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate })
         : element("p", "Nenhuma solicitação de estorno nesta consulta."));
       if (truncated) output.append(element("p", "Exibindo até 100 solicitações de estorno."));
+      const download = element("a", "Baixar estornos de peças em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

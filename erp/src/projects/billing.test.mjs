@@ -43,6 +43,9 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   await assert.rejects(prepare('FAT-00', reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
   await assert.rejects(listProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(listProjectBilling(null, reviewer, project.id, { status: 'INVALID' }), { code: 'PROJECT_BILLING_INVALID_STATUS' });
+  for (const period of ['2027-1', '2027-13', '0000-01', '2027-10\n', null]) {
+    await assert.rejects(listProjectBilling(null, reviewer, project.id, { period }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
+  }
   await assert.rejects(listProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id, { status: 'PENDING' }), { code: 'PROJECT_NOT_FOUND' });
   await transaction(db, client => reviewProjectMeasurement(client, reviewer, project.id, measurement.id, { decision: 'approve', reason: 'Aceite conferido' }));
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).eligibleMeasurements,
@@ -60,7 +63,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   });
   await assert.rejects(decide(pending, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_BILLING_SEGREGATION' });
   assert.equal((await decide(pending, 'reject')).status, 'REJECTED');
-  assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'APPROVED' })).eligibleMeasurements,
+  assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'APPROVED', period: '2027-11' })).eligibleMeasurements,
     [{ id: measurement.id, reference: measurement.reference, currency: 'EUR', amountMinor }]);
   await assert.rejects(prepare(pending.reference.toLowerCase()), { code: 'PROJECT_BILLING_CONFLICT' });
 
@@ -72,16 +75,20 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).drafts.map(row => row.status), ['APPROVED', 'REJECTED']);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'APPROVED' })).drafts.map(row => row.id), [replacement.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'REJECTED' })).drafts.map(row => row.id), [pending.id]);
-  const filters = { status: 'APPROVED' };
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-10' })).drafts.map(row => row.id), [replacement.id, pending.id]);
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-11' })).drafts, []);
+  const filters = { status: 'APPROVED', period: '2027-10' };
   const report = await exportProjectBilling(db, reviewer, project.id.toUpperCase(), filters);
   assert.deepEqual(report, {
     schemaVersion: 1, projectId: project.id, filters, ...await listProjectBilling(db, reviewer, project.id, filters),
   });
+  assert.deepEqual(report.drafts.map(row => row.id), [replacement.id]);
   assert.equal(report.drafts[0].amountMinor, amountMinor);
-  assert.equal((await exportProjectBilling(db, manager, project.id)).filters.status, null);
+  assert.deepEqual((await exportProjectBilling(db, manager, project.id)).filters, { status: null });
   await assert.rejects(exportProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id, filters), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(exportProjectBilling(db, { ...reviewer, role: 'sales' }, project.id, filters), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
   await assert.rejects(exportProjectBilling(db, reviewer, project.id, { status: 'INVALID' }), { code: 'PROJECT_BILLING_INVALID_STATUS' });
+  await assert.rejects(exportProjectBilling(db, reviewer, project.id, { period: '2027-10-30' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
   await assert.rejects(db.query('UPDATE erp_project_billing SET reference = $1 WHERE id = $2', ['OUTRA', replacement.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_billing WHERE id = $1', [pending.id]), { code: '55000' });
 });

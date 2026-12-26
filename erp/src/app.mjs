@@ -382,13 +382,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const billingPath = '/api/projects/:id/billing';
   app.get(billingPath, async request => {
     const actor = requireActor(request);
-    const { status } = request.query;
-    return transaction(pool, client => listProjectBilling(client, actor, request.params.id, { status }), { consistentSnapshot: true });
+    const { status, period } = request.query;
+    return transaction(pool, client => listProjectBilling(client, actor, request.params.id, { status, period }), { consistentSnapshot: true });
   });
   app.get(`${billingPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { status } = request.query;
-    const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, { status }),
+    const { status, period } = request.query;
+    const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, { status, period }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="preparacoes-cobranca-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);

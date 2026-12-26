@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const pageSize = 100;
 const billingStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
@@ -35,16 +36,21 @@ async function findDraft(db, keys, id, lock = false) {
   return draft;
 }
 
-export async function listProjectBilling(db, actor, projectId, { status } = {}) {
+export async function listProjectBilling(db, actor, projectId, { status, period } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !billingStatuses.includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação comercial.', 'PROJECT_BILLING_INVALID_STATUS');
   }
+  if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
+  }
+  const periodStart = period === undefined ? null : `${period}-01`;
   const { rowCount } = await db.query(`SELECT 1 FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, keys);
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   const [drafts, measurements] = await Promise.all([
     db.query(`${draftsQuery} AND ($4::text IS NULL OR draft.status = $4)
-      ORDER BY draft.created_at DESC, draft.id DESC LIMIT $5`, [...keys, status ?? null, pageSize + 1]),
+      AND ($5::date IS NULL OR (measurement.measured_on >= $5::date AND measurement.measured_on < $5::date + interval '1 month'))
+      ORDER BY draft.created_at DESC, draft.id DESC LIMIT $6`, [...keys, status ?? null, periodStart, pageSize + 1]),
     db.query(`SELECT measurement.id, measurement.reference, measurement.amount_minor::text AS "amountMinor", contract.currency
       FROM erp_project_measurement measurement JOIN erp_project_contract contract ON contract.id = measurement.contract_id
       WHERE measurement.company_id = $1 AND measurement.branch_id = $2 AND measurement.project_id = $3 AND measurement.status = 'APPROVED'
@@ -55,9 +61,10 @@ export async function listProjectBilling(db, actor, projectId, { status } = {}) 
     truncated: drafts.rowCount > pageSize || measurements.rowCount > pageSize };
 }
 
-export async function exportProjectBilling(db, actor, projectId, { status } = {}) {
-  const report = await listProjectBilling(db, actor, projectId, { status });
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters: { status: status ?? null }, ...report };
+export async function exportProjectBilling(db, actor, projectId, { status, period } = {}) {
+  const report = await listProjectBilling(db, actor, projectId, { status, period });
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(),
+    filters: { status: status ?? null, ...(period === undefined ? {} : { period }) }, ...report };
 }
 
 export async function createProjectBilling(client, actor, projectId, { measurementId, reference, reason } = {}) {

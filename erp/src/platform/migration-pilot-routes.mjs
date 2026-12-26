@@ -46,7 +46,7 @@ import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-pr
 import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
   listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
-import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
+import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
@@ -1152,6 +1152,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(
     pool, requireActor(request), undefined, { status: request.query.status },
   ));
+  app.get('/api/maintenance/part-reversals/export', async (request, reply) => {
+    const report = await exportMaintenancePartReversals(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="estornos-pecas-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(partReversalPath, async request => listMaintenancePartReversals(pool, requireActor(request), request.params.id));
   app.post(`${partReversalPath}/:partId`, async (request, reply) => {
     const actor = requireActor(request);
@@ -1237,12 +1242,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/planning/policies', async request => {
-    const { sku, prefix, cursor, limit } = request.query;
-    return listMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit });
+    const { sku, prefix, cursor, limit, effectiveFrom, effectiveTo } = request.query;
+    return listMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit, effectiveFrom, effectiveTo });
   });
   app.get('/api/planning/policies/export', async (request, reply) => {
-    const { sku, prefix, cursor, limit } = request.query;
-    const report = await exportMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit });
+    const { sku, prefix, cursor, limit, effectiveFrom, effectiveTo } = request.query;
+    const report = await exportMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit, effectiveFrom, effectiveTo });
     return reply.header('Content-Disposition', 'attachment; filename="politicas-materiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

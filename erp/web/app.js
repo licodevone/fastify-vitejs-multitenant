@@ -760,7 +760,9 @@ function renderMaterialPolicies(initialRegistry) {
   const submit = element("button", "Consultar políticas", "secondary");
   submit.type = "submit";
   form.append(field("scope", "Consulta", { choices: [["prefix", "Versões recentes por prefixo"], ["sku", "Histórico de um SKU"]] }),
-    field("term", "SKU ou prefixo", { optional: true }), submit);
+    field("term", "SKU ou prefixo", { optional: true }),
+    field("effectiveFrom", "Vigência a partir de", { type: "date", optional: true }),
+    field("effectiveTo", "Vigência até", { type: "date", optional: true }), submit);
   const output = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
@@ -768,7 +770,7 @@ function renderMaterialPolicies(initialRegistry) {
   let query = new URLSearchParams();
   let cursor = initialRegistry.nextCursor;
   const render = (registry, more, params) => {
-    const editable = manager && !params.has("sku");
+    const editable = manager && !params.has("sku") && !params.has("effectiveFrom") && !params.has("effectiveTo");
     const table = registry.policies.length ? makeTable(["SKU", "Versão", "Vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Justificativa", "Ações"],
       registry.policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
         policy.active ? "Ativa" : "Desativada", policy.reason, editable ? button("Revisar política", () => edit(policy)) : "—"]))
@@ -780,13 +782,14 @@ function renderMaterialPolicies(initialRegistry) {
     cursor = registry.nextCursor;
     next.hidden = !cursor;
   };
-  async function load(more) {
+  async function load(more, selected = query) {
     submit.disabled = next.disabled = true;
     try {
-      const params = new URLSearchParams(query);
+      const params = new URLSearchParams(selected);
       if (more) params.set("cursor", cursor);
       const registry = await api(`${base}?${params}`);
       render(registry, more, params);
+      if (!more) query = selected;
       status.textContent = `${registry.policies.length} revisão(ões) carregada(s).`;
     } catch (error) {
       status.textContent = error.message;
@@ -796,6 +799,7 @@ function renderMaterialPolicies(initialRegistry) {
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
+    if (submit.disabled) return;
     const fields = new FormData(form);
     const scope = fields.get("scope");
     const term = fields.get("term").trim();
@@ -803,9 +807,11 @@ function renderMaterialPolicies(initialRegistry) {
       status.textContent = "Informe o SKU para consultar o histórico.";
       return;
     }
-    query = new URLSearchParams(term ? [[scope, term]] : []);
-    next.hidden = true;
-    void load(false);
+    const params = new URLSearchParams(term ? [[scope, term]] : []);
+    for (const bound of ["effectiveFrom", "effectiveTo"]) {
+      if (fields.get(bound)) params.set(bound, fields.get(bound));
+    }
+    void load(false, params);
   });
   render(initialRegistry, false, query);
   section.append(header, form, status, output, next, renderMaterialPolicyComparison(base));
@@ -1488,7 +1494,8 @@ function renderProjectBilling(project) {
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar preparações", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da preparação", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
+  filters.append(field("period", "Competência da medição", { type: "month", optional: true }),
+    field("status", "Situação da preparação", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
   details.append(element("summary", "Preparação de cobrança"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const actor = state.actor;
@@ -1496,8 +1503,8 @@ function renderProjectBilling(project) {
   async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     output.textContent = "Consultando preparações…";
     try {
       const { drafts, eligibleMeasurements, truncated } = await api(path + query);

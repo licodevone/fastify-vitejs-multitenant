@@ -797,6 +797,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(policyRegistryDownload.json(), {
     schemaVersion: 1, filters: { sku: 'CAIXA', prefix: null, cursor: null, limit: 1 }, ...policyHistory.json(),
   });
+  const materialWindow = 'effectiveFrom=2026-12-20&effectiveTo=2026-12-20';
+  const policiesInWindow = await get(`${policyUrl}?sku=CAIXA&limit=1&${materialWindow}`, planner);
+  assert.deepEqual(policiesInWindow.policies.map(row => row.version), [1]);
+  assert.deepEqual(await get(`${policyRegistryPath}&${materialWindow}`, planner), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', prefix: null, cursor: null, limit: 1, effectiveFrom: '2026-12-20', effectiveTo: '2026-12-20' },
+    ...policiesInWindow,
+  });
+  assert.equal((await get(`${policyUrl}?sku=CAIXA&effectiveFrom=2026-12-21&effectiveTo=2026-12-20`, planner, 400)).code, 'INVALID_MATERIAL_POLICY_DATES');
   const comparedPolicy = await app.inject({
     url: policyUrl + '/compare?sku=CAIXA&from=2026-12-19&to=2026-12-20', headers: { cookie: planner },
   });
@@ -1570,6 +1578,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED' }, ...approvedBilling,
   });
   assert.deepEqual((await get(`${projectBillingPath}?status=PENDING`, controller)).drafts, []);
+  const billingForPeriod = await get(`${projectBillingPath}?status=APPROVED&period=2026-12`, controller);
+  assert.deepEqual(billingForPeriod, approvedBilling);
+  assert.deepEqual((await get(`${projectBillingPath}?status=APPROVED&period=2026-11`, controller)).drafts, []);
+  assert.deepEqual(await get(`${billingExportPath}&period=2026-12`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', period: '2026-12' }, ...billingForPeriod });
+  assert.equal((await get(`${projectBillingPath}?period=2026-13`, controller, 400)).code, 'PROJECT_BILLING_INVALID_PERIOD');
   await get(`${projectBillingPath}?status=INVALID`, projectManager, 400);
   assert.equal((await get(projectBillingPath, projectManager)).eligibleMeasurements.length, 0);
   const financialOverviewPath = `${projectUrl}/financial-overview`;
@@ -4207,6 +4221,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedMaintenanceReversals = await get(`${maintenanceReversalQueue}?status=APPROVED`, controller);
   assert.ok(approvedMaintenanceReversals.reversals.some(row => row.id === reversalIdForPart));
   assert.ok(approvedMaintenanceReversals.reversals.every(row => row.status === 'APPROVED'));
+  const maintenanceReversalExport = `${maintenanceReversalQueue}/export?status=APPROVED`;
+  await get(maintenanceReversalExport, requester, 403);
+  const maintenanceReversalFile = await app.inject({ url: maintenanceReversalExport, headers: { cookie: controller } });
+  assert.equal(maintenanceReversalFile.statusCode, 200, maintenanceReversalFile.payload);
+  assert.equal(maintenanceReversalFile.headers['content-disposition'], 'attachment; filename="estornos-pecas-manutencao.json"');
+  assert.equal(maintenanceReversalFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(maintenanceReversalFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedMaintenanceReversals });
   assert.ok(!(await get(`${maintenanceReversalQueue}?status=PENDING`, controller)).reversals.some(row => row.id === reversalIdForPart));
   assert.equal((await get(`${maintenanceReversalQueue}?status=INVALID`, controller, 400)).code, 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS');
   await get(`${maintenanceReversalQueue}?status=APPROVED`, maintenancePlanner, 403);
