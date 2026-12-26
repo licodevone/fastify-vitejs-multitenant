@@ -1,7 +1,11 @@
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()]
-    [string] $ReportPath
+    [string] $ReportPath,
+    [ValidateRange(1, 3600000)]
+    [int] $MaxDumpMs,
+    [ValidateRange(1, 3600000)]
+    [int] $MaxRestoreMs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -163,6 +167,8 @@ try {
     $dumpDuration = Measure-Command {
         Invoke-Docker -Arguments @('exec', $containerId, 'pg_dump', '-U', $owner, '-Fc', '-f', $dumpFile, $source) | Out-Null
     }
+    $archiveBytes = [long](Invoke-Docker -Arguments @('exec', $containerId, 'stat', '-c', '%s', $dumpFile))
+    if ($archiveBytes -le 0) { throw 'O arquivo do backup lógico está vazio.' }
     $restoreDuration = Measure-Command {
         Invoke-Docker -Arguments @('exec', $containerId, 'pg_restore', '-U', $owner, '--single-transaction',
             '--exit-on-error', '--no-owner', '--no-privileges', '-d', $target, $dumpFile) | Out-Null
@@ -250,6 +256,17 @@ $stopwatch.Stop()
 
 $dumpMs = [math]::Round($dumpDuration.TotalMilliseconds, 1)
 $restoreMs = [math]::Round($restoreDuration.TotalMilliseconds, 1)
+$limits = [ordered]@{}
+if ($PSBoundParameters.ContainsKey('MaxDumpMs')) { $limits.dumpMs = $MaxDumpMs }
+if ($PSBoundParameters.ContainsKey('MaxRestoreMs')) { $limits.restoreMs = $MaxRestoreMs }
+$measurements = @{ dumpMs = $dumpMs; restoreMs = $restoreMs }
+$violations = @(
+    foreach ($metric in $limits.Keys) {
+        if ($measurements[$metric] -gt $limits[$metric]) {
+            [ordered]@{ metric = $metric; observedMs = $measurements[$metric]; limitMs = $limits[$metric] }
+        }
+    }
+)
 $primary = $branches[0]
 if ($ReportPath) {
     $report = [ordered]@{
@@ -260,6 +277,7 @@ if ($ReportPath) {
         migrationCount = $migrationFiles.Count
         dumpMs = $dumpMs
         restoreMs = $restoreMs
+        archiveBytes = $archiveBytes
         restored = [ordered]@{
             purchaseCount = $primary.purchaseCount
             purchaseAuditCount = $primary.purchaseAuditCount
@@ -290,6 +308,9 @@ if ($ReportPath) {
             }
         }
     }
+    if ($limits.Count) {
+        $report.acceptance = [ordered]@{ limits = $limits; passed = $violations.Count -eq 0; violations = $violations }
+    }
     $pendingPath = Join-Path $reportDirectory ('.erp-recovery-' + [guid]::NewGuid().ToString('N') + '.tmp')
     $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)
     try {
@@ -306,7 +327,7 @@ if ($ReportPath) {
 }
 
 [pscustomobject]@{
-    Estado = 'Recuperado e conferido'
+    Estado = if ($violations.Count) { 'Recuperado com limite de tempo excedido' } else { 'Recuperado e conferido' }
     Compras = $primary.purchaseCount
     AcoesAuditadas = $primary.purchaseAuditCount
     RegistrosIdempotencia = $primary.idempotencyRecordCount
@@ -316,4 +337,9 @@ if ($ReportPath) {
     Lancamentos = $primary.ledgerEntryCount
     DumpMs = $dumpMs
     RestoreMs = $restoreMs
+    ArchiveBytes = $archiveBytes
+}
+if ($violations.Count) {
+    $failedMetrics = $violations | ForEach-Object { "$($_.metric) $($_.observedMs) ms (limite $($_.limitMs) ms)" }
+    throw "O ensaio excedeu os limites de tempo: $($failedMetrics -join ', ')."
 }

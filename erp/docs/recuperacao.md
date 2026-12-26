@@ -28,6 +28,16 @@ O JSON versionado é publicado após a conferência e a remoção do contêiner.
 
 O campo `restored.resultClosingProposal` registra a competência, o escopo, o retrato aprovado, a trilha de revisão e a confirmação das verificações de imutabilidade.
 
+O relatório registra em `archiveBytes` o tamanho do arquivo lógico. Os parâmetros opcionais `-MaxDumpMs` e `-MaxRestoreMs` aplicam limites independentes de 1 a 3.600.000 ms às fases medidas. A comparação usa a precisão de décimos de milissegundo do relatório e aceita o valor no limite.
+
+```powershell
+pwsh -NoProfile -File ./scripts/rehearse-recovery.ps1 -MaxDumpMs 10000 -MaxRestoreMs 15000 -ReportPath ./recuperacao-com-limites.json
+```
+
+Após validar o conteúdo restaurado e remover o contêiner, o script registra em `acceptance` os limites, o resultado e as violações. Se houver violação, o relatório continua disponível e o processo retorna erro. Os valores do exemplo são sintéticos.
+
+Em 26/12/2026, dois ensaios locais usaram contêineres independentes em paralelo. Ambos conferiram o conteúdo restaurado. A execução com limites de 60.000 ms por fase registrou 900.097 bytes, 844,2 ms de backup e 3.399,8 ms de restauração e terminou com saída zero. Com limite de restauração de 1 ms, a segunda execução registrou a violação de 3.419,6 ms no JSON e retornou código 1.
+
 ## Recuperação a um ponto escolhido no WAL
 
 ```powershell

@@ -1360,6 +1360,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${agenda}/export?${agendaSlotQuery}`, planner), {
     schemaVersion: 1, filters: agendaSlotFilters, ...cancelledAgendaSlots,
   });
+  const agendaPageFilters = { ...agendaSlotFilters, limit: 1, cursor: scheduledSlot.json().slot.id };
+  const agendaPageQuery = new URLSearchParams(agendaPageFilters);
+  const finalAgendaPage = await get(`${agenda}?${agendaPageQuery}`, planner);
+  assert.deepEqual(finalAgendaPage.slots, []);
+  assert.equal(finalAgendaPage.truncated, false);
+  assert.deepEqual(await get(`${agenda}/export?${agendaPageQuery}`, planner), {
+    schemaVersion: 1, filters: agendaPageFilters, ...finalAgendaPage,
+  });
   const batchAgenda = await post(planner, agenda + '/simulation', {
     resourceIds: [slotPayload.resourceId], from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00',
     requests: [1, 2].map(stepSequence => ({ orderId: production.id, stepSequence, minutes: 30 })),
@@ -3895,10 +3903,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const packageResponse = await app.inject({ url: preflight, headers: { cookie: controller } });
   assert.equal(packageResponse.statusCode, 200, packageResponse.payload);
   assert.match(packageResponse.headers['content-disposition'], /attachment; filename="conferencia-contabil-[0-9-]+\.json"/);
+  assert.equal(packageResponse.headers['cache-control'], 'private, no-store');
   const { report: ecdReport } = packageResponse.json();
   assert.equal(ecdReport.kind, 'ECD_INTERNAL_PREFLIGHT');
   assert.equal(ecdReport.readyForSubmission, false);
   assert.equal(ecdReport.schemaVersion, 2);
+  assert.deepEqual(ecdReport.ledgerIntegrity, { entryCount: String(ecdReport.entries.length), issueCount: '0', issues: [], truncated: false });
   assert.equal(ecdReport.openingBalances.status, 'AVAILABLE');
   assert.ok(ecdReport.openingBalances.balances.some(row => row.currency === 'BRL'));
   assert.match(ecdReport.balanceContinuity.previousPeriod, /^\d{4}-\d{2}$/);
@@ -4454,6 +4464,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalPreviewDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fiscalPreviewDossier.json(), { schemaVersion: 1, preview: approvedTransport });
   await get(`${transportPreview}/export`, requester, 403);
+  const transportComparisonPath = `${transportPreview}/comparison`;
+  const transportComparison = await get(transportComparisonPath, transportFiscalReviewer);
+  assert.equal(transportComparison.previewId, approvedTransport.id);
+  assert.equal(transportComparison.comparisonStatus, 'MATCHED');
+  assert.deepEqual(transportComparison.changes, []);
+  const transportComparisonFile = await app.inject({ url: `${transportComparisonPath}?download=1`, headers: { cookie: transportFiscalPreparer } });
+  assert.equal(transportComparisonFile.statusCode, 200, transportComparisonFile.payload);
+  assert.equal(transportComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-previa-fiscal-transporte.json"');
+  assert.equal(transportComparisonFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(transportComparisonFile.json(), transportComparison);
+  await get(transportComparisonPath, requester, 403);
 
   const accountingOpeningUrl = '/api/accounting/opening-balances';
   const accountingOpening = await post(controller, accountingOpeningUrl, {

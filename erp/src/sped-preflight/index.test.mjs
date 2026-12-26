@@ -94,6 +94,7 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(open.readyForSubmission, false);
   assert.equal(open.reconciliation.balanced, true);
   assert.equal(open.entries.length, 3);
+  assert.deepEqual(open.ledgerIntegrity, { entryCount: '3', issueCount: '0', issues: [], truncated: false });
   assert.equal(open.currencyTotals[0].debitMinor, '9007199254740993');
   assert.equal(open.currencyTotals[1].debitMinor, '17');
   assert.equal(open.openingBalances.status, 'AVAILABLE');
@@ -126,6 +127,34 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(divergence.checks.find(item => item.code === 'ENTRY_TOTALS').status, 'BLOCKED');
   assert.equal(divergence.checks.find(item => item.code === 'SOURCE_RECONCILIATION').status, 'BLOCKED');
   assert.equal(divergence.currencyTotals[0].netMinor, '1');
+  assert.deepEqual(divergence.ledgerIntegrity, {
+    entryCount: '3', issueCount: '1', truncated: false,
+    issues: [{ entryId: open.entries.find(entry => entry.documentId === id).id, module: 'purchase', documentId: id,
+      sourceEntryId: 'J-1', currency: 'BRL', lineCount: '3', debitMinor: '9007199254740992',
+      creditMinor: '9007199254740991', issue: 'UNBALANCED' }],
+  });
+  const insufficientId = randomUUID();
+  await db.query(`WITH header AS (
+     INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
+       source_type, source_reference, currency, occurred_at)
+     VALUES ('a','sp','2026-04-01','purchase',$1,'J-SHORT','receipt','A1','BRL','2026-04-27T12:00:00Z') RETURNING id
+    ) INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+      SELECT id, 1, 'INVENTORY', 25, 0 FROM header`, [insufficientId]);
+  await db.query(`INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
+    source_type, source_reference, currency, occurred_at)
+    SELECT 'a', branch, '2026-04-01', 'purchase', gen_random_uuid(), 'J-EMPTY', 'receipt','A1','BRL','2026-04-28T12:00:00Z'
+    FROM (SELECT 'sp' AS branch FROM generate_series(1,101) UNION ALL SELECT 'mg') scoped`);
+  const incomplete = await buildEcdPreflight(db, actor, { period });
+  assert.equal(incomplete.ledgerIntegrity.entryCount, '105');
+  assert.equal(incomplete.ledgerIntegrity.issueCount, '103');
+  assert.equal(incomplete.ledgerIntegrity.issues.length, 100);
+  assert.equal(incomplete.ledgerIntegrity.truncated, true);
+  assert.equal(incomplete.ledgerIntegrity.issues[0].documentId, insufficientId);
+  assert.equal(incomplete.ledgerIntegrity.issues[0].issue, 'INSUFFICIENT_LINES');
+  assert.ok(incomplete.ledgerIntegrity.issues.slice(1).every(row => row.issue === 'NO_LINES' && row.lineCount === '0'));
+  const otherBranch = await buildEcdPreflight(db, { ...actor, branchId: 'mg' }, { period });
+  assert.equal(otherBranch.ledgerIntegrity.issueCount, '1');
+  assert.equal(otherBranch.ledgerIntegrity.issues[0].issue, 'NO_LINES');
   const undisclosed = await buildEcdPreflight(db, actor, { period: '2026-03' });
   assert.equal(undisclosed.periodStatus, 'UNREGISTERED');
   assert.equal(undisclosed.status, 'BLOCKED');

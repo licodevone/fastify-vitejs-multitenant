@@ -114,9 +114,11 @@ A data e a hora informadas são locais. A aplicação usa o fuso contábil da em
 
 O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.
 
-`GET /api/planning/schedule/export` baixa a agenda em JSON versionado. Informe `from` e `to` em datas locais inclusivas e, se necessário, `resourceId`. O arquivo registra os filtros, o fuso, as alocações agendadas e canceladas e o indicador de truncamento acima de 200 registros. O painel usa os filtros da última consulta concluída e o download consulta novamente a agenda com as mesmas permissões de leitura da filial.
+`GET /api/planning/schedule/export` baixa a página da agenda em JSON versionado. Informe `from` e `to` em datas locais inclusivas e, se necessário, `resourceId`. O arquivo registra os filtros, o fuso e as alocações agendadas e canceladas. O download consulta novamente a agenda com as mesmas permissões de leitura da filial.
 
 A consulta e o JSON também aceitam filtros combináveis por UUID da ordem (`orderId`), SKU completo (`sku`) e situação do horário (`status=SCHEDULED|CANCELLED`). O recorte é aplicado antes do limite.
+
+A agenda ordena por instante inicial e UUID do horário. O limite padrão é de 200 e `limit` aceita valores de 1 a 200. Se houver mais registros, a resposta retorna `truncated: true` e `nextCursor`. Envie esse valor como `cursor` com os mesmos filtros para continuar. O cursor deve identificar um horário da própria filial. O painel mantém a seleção ao navegar e baixar a página atual.
 
 ### Sugestão de horário
 

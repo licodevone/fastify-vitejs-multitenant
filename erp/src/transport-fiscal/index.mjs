@@ -10,6 +10,7 @@ const jurisdictionPattern = /^BR-[A-Z]{2}$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const latest = `NOT EXISTS (SELECT 1 FROM erp_transport_fiscal_preview successor
   WHERE successor.transport_id = p.transport_id AND successor.model = p.model AND successor.version > p.version)`;
+const transportFields = `t.sale_id, t.shipment_id, t.shipped_at, t.carrier_id, t.carrier_name, t.carrier_version, t.status, b.jurisdiction`;
 
 function authorize(actor, role) {
   if (!roles.has(actor?.role) || (role && actor.role !== role) || !actor.id || !actor.companyId || !actor.branchId) {
@@ -51,13 +52,21 @@ async function event(client, id, action, actor, status, reason) {
 
 async function lockTransport(client, actor, id) {
   const { rows: [row] } = await client.query(
-    `SELECT t.id, t.sale_id, t.shipment_id, t.shipped_at, t.carrier_id, t.carrier_name, t.carrier_version, t.status, b.jurisdiction
+    `SELECT t.id, ${transportFields}
      FROM erp_transport_record t JOIN erp_branch b ON b.company_id = t.company_id AND b.id = t.branch_id
      WHERE t.company_id = $1 AND t.branch_id = $2 AND t.id = $3 FOR UPDATE OF t FOR SHARE OF b`,
     [...scope(actor), identifier(id, 'um transporte')],
   );
   if (!row) fail(404, 'Transporte não encontrado nesta filial.', 'TRANSPORT_FISCAL_SOURCE_NOT_FOUND');
   return row;
+}
+
+function captureTransport(transport) {
+  return {
+    saleId: transport.sale_id, shipmentId: transport.shipment_id, shippedAt: transport.shipped_at.toISOString(),
+    carrierId: transport.carrier_id, carrierName: transport.carrier_name,
+    carrierVersion: transport.carrier_version, transportStatus: transport.status,
+  };
 }
 
 export async function listTransportFiscalSources(db, actor) {
@@ -127,6 +136,32 @@ export async function exportTransportFiscalPreviewDossier(db, actor, id) {
   return { schemaVersion: 1, preview: await getTransportFiscalPreview(db, actor, id) };
 }
 
+export async function compareTransportFiscalPreview(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT p.id AS preview_id, p.transport_id, p.model, p.version, p.status AS preview_status,
+       p.origin_jurisdiction, p.snapshot, t.id AS current_id, ${transportFields}
+     FROM erp_transport_fiscal_preview p
+     LEFT JOIN erp_transport_record t ON t.id = p.transport_id AND t.company_id = p.company_id AND t.branch_id = p.branch_id
+     JOIN erp_branch b ON b.company_id = p.company_id AND b.id = p.branch_id
+     WHERE p.company_id = $1 AND p.branch_id = $2 AND p.id = $3`, [...scope(actor), identifier(id, 'um rascunho')],
+  );
+  if (!row) fail(404, 'Prévia fiscal não encontrada nesta filial.', 'TRANSPORT_FISCAL_PREVIEW_NOT_FOUND');
+  const changes = [];
+  if (row.current_id) {
+    const current = { ...captureTransport(row), originJurisdiction: row.jurisdiction };
+    const captured = { ...row.snapshot, originJurisdiction: row.origin_jurisdiction };
+    for (const [field, value] of Object.entries(current)) {
+      if (captured[field] !== value) changes.push({ field, captured: captured[field] ?? null, current: value });
+    }
+  }
+  return {
+    schemaVersion: 1, previewId: row.preview_id, transportId: row.transport_id, model: row.model,
+    version: row.version, previewStatus: row.preview_status,
+    comparisonStatus: !row.current_id ? 'SOURCE_UNAVAILABLE' : changes.length ? 'CHANGED' : 'MATCHED', changes,
+  };
+}
+
 export async function createTransportFiscalPreview(client, actor, { transportId, model, reason }) {
   authorize(actor, 'transport_fiscal_preparer');
   if (!models.has(model)) fail(400, 'Selecione o modelo CT-e ou MDF-e.', 'INVALID_TRANSPORT_FISCAL_MODEL');
@@ -139,11 +174,7 @@ export async function createTransportFiscalPreview(client, actor, { transportId,
     'SELECT coalesce(max(version), 0) + 1 AS version FROM erp_transport_fiscal_preview WHERE transport_id = $1 AND model = $2',
     [transport.id, model],
   );
-  const snapshot = {
-    saleId: transport.sale_id, shipmentId: transport.shipment_id, shippedAt: transport.shipped_at.toISOString(),
-    carrierId: transport.carrier_id, carrierName: transport.carrier_name,
-    carrierVersion: transport.carrier_version, transportStatus: transport.status,
-  };
+  const snapshot = captureTransport(transport);
   const id = randomUUID();
   await client.query(
     `INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version,

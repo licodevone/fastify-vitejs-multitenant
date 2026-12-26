@@ -277,6 +277,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
 
   app.get('/api/sped/ecd/preflight', async (request, reply) => {
     const report = await buildEcdPreflight(pool, requireActor(request), { period: request.query.period });
+    reply.header('Cache-Control', 'private, no-store');
     if (request.query.download === '1') {
       reply.header('Content-Disposition', `attachment; filename="conferencia-contabil-${report.period}.json"`);
     }

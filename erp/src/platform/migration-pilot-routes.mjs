@@ -73,7 +73,7 @@ import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, g
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
-import { createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
+import { compareTransportFiscalPreview, createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
   listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -1558,6 +1558,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportTransportFiscalPreviewDossier(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-previa-fiscal-transporte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/transport/previews/:id/comparison', async (request, reply) => {
+    const report = await compareTransportFiscalPreview(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-previa-fiscal-transporte.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fiscal/transport/previews', async (request, reply) => {
     const actor = requireActor(request);

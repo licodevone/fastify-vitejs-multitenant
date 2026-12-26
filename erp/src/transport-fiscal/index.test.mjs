@@ -8,7 +8,7 @@ import { actOnTransportRecord, createTransportRecord } from '../transport/index.
 import { actOnTransportLoad, createTransportLoad } from '../transport/loads.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from './load-packets.mjs';
 import {
-  createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews,
+  compareTransportFiscalPreview, createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews,
   listTransportFiscalSources, reviewTransportFiscalPreview,
 } from './index.mjs';
 
@@ -67,6 +67,21 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     saleId: actual.saleId, shipmentId: actual.shipmentId, shippedAt: '2026-12-20T12:00:00.000Z',
     carrierId: carrier, carrierName: 'Transportador piloto', carrierVersion: 1, transportStatus: 'READY',
   });
+  assert.deepEqual(await compareTransportFiscalPreview(db, preparer, current.id), {
+    schemaVersion: 1, previewId: current.id, transportId: actual.id, model: 'CTE', version: 2,
+    previewStatus: 'DRAFT', comparisonStatus: 'MATCHED', changes: [],
+  });
+  await assert.rejects(compareTransportFiscalPreview(db, other, current.id), { code: 'TRANSPORT_FISCAL_PREVIEW_NOT_FOUND' });
+  await assert.rejects(compareTransportFiscalPreview(db, { ...preparer, role: 'warehouse' }, current.id),
+    { code: 'TRANSPORT_FISCAL_ACCESS_DENIED' });
+  const unavailable = randomUUID();
+  await db.query(`INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version,
+    status, origin_jurisdiction, snapshot, created_by) VALUES ($1, 'co', 'main', $2, 'CTE', 1, 'DRAFT', 'BR-SP', '{}', 'preparer')`,
+  [unavailable, foreign.id]);
+  const unavailableReport = await compareTransportFiscalPreview(db, reviewer, unavailable);
+  assert.equal(unavailableReport.comparisonStatus, 'SOURCE_UNAVAILABLE');
+  assert.deepEqual(unavailableReport.changes, []);
+  await db.query('DELETE FROM erp_transport_fiscal_preview WHERE id = $1', [unavailable]);
   const review = (actor, id, decision = 'APPROVED') => transaction(db, client =>
     reviewTransportFiscalPreview(client, actor, id, { decision, reason: 'Revisão interna de teste' }));
   await assert.rejects(review(reviewer, old.id), { code: 'TRANSPORT_FISCAL_STATE_CONFLICT' });
@@ -80,6 +95,10 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
 
   await transaction(db, client => actOnTransportRecord(client, { ...preparer, id: 'desk', role: 'transport_dispatcher' }, actual.id,
     'dispatch', { reason: 'Expedição piloto' }));
+  const changed = await compareTransportFiscalPreview(db, reviewer, current.id);
+  assert.equal(changed.comparisonStatus, 'CHANGED');
+  assert.equal(changed.previewStatus, 'RETURNED');
+  assert.deepEqual(changed.changes, [{ field: 'transportStatus', captured: 'READY', current: 'DISPATCHED' }]);
   const revised = await create(preparer, 'CTE');
   assert.equal(revised.version, 3);
   assert.equal(revised.snapshot.transportStatus, 'DISPATCHED');

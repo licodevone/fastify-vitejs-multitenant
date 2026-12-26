@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const readers = new Set(['controller', 'accounting_manager']);
 const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const continuityDetailLimit = 100;
+const integrityDetailLimit = 100;
 const officialGaps = Object.freeze([
   { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
   { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Conferência dos saldos no livro da entidade, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
@@ -12,14 +13,6 @@ const officialGaps = Object.freeze([
   { code: 'FINANCIAL_STATEMENTS', description: 'Demonstrações contábeis e registros complementares conforme o enquadramento.' },
   { code: 'SIGNATURE_AND_OFFICIAL_VALIDATION', description: 'Arquivo no leiaute vigente, validação no programa oficial, assinaturas exigidas e confirmação da transmissão.' },
 ].map(Object.freeze));
-
-function sumLines(lines) {
-  return lines.reduce((totals, line) => {
-    totals.debit += BigInt(line.debitMinor);
-    totals.credit += BigInt(line.creditMinor);
-    return totals;
-  }, { debit: 0n, credit: 0n });
-}
 
 export function summarizeLedgerMovements(accountBalances) {
   const groups = new Map();
@@ -71,15 +64,38 @@ export function compareBalanceContinuity(previousPeriod, previousBalances, curre
   return { previousPeriod, status, comparedCount: accounts.size, differenceCount, differences, truncated: differenceCount > differences.length };
 }
 
+async function readLedgerIntegrity(client, params) {
+  const { rows: [result] } = await client.query(`
+    WITH per_entry AS (
+      SELECT e.id, e.module, e.document_id, e.source_entry_id, e.currency, e.occurred_at,
+        count(l.entry_id) AS line_count, coalesce(sum(l.debit_minor), 0) AS debit, coalesce(sum(l.credit_minor), 0) AS credit
+      FROM erp_ledger_entry e LEFT JOIN erp_ledger_line l ON l.entry_id = e.id
+      WHERE e.company_id = $1 AND e.branch_id = $2 AND e.period = $3
+      GROUP BY e.id
+    ), classified AS (
+      SELECT *, CASE WHEN line_count = 0 THEN 'NO_LINES' WHEN line_count < 2 THEN 'INSUFFICIENT_LINES'
+        WHEN debit <> credit THEN 'UNBALANCED' WHEN debit <= 0 THEN 'ZERO_TOTAL' END AS issue
+      FROM per_entry
+    ), details AS (
+      SELECT * FROM classified WHERE issue IS NOT NULL ORDER BY occurred_at, id LIMIT $4
+    )
+    SELECT count(*)::text AS "entryCount", count(*) FILTER (WHERE issue IS NOT NULL)::text AS "issueCount",
+      coalesce((SELECT jsonb_agg(jsonb_build_object('entryId', id::text, 'module', module,
+        'documentId', document_id, 'sourceEntryId', source_entry_id, 'currency', currency,
+        'lineCount', line_count::text, 'debitMinor', debit::text, 'creditMinor', credit::text, 'issue', issue)
+        ORDER BY occurred_at, id) FROM details), '[]'::jsonb) AS issues
+    FROM classified`, [...params, integrityDetailLimit]);
+  return { ...result, truncated: BigInt(result.issueCount) > BigInt(result.issues.length) };
+}
+
 async function assemble(client, actor, period) {
+  const params = [actor.companyId, actor.branchId, `${period}-01`];
   const { rows: [scope] } = await client.query(
     `SELECT company.name AS "companyName", branch.name AS "branchName",
-       coalesce(period.status, 'UNREGISTERED') AS "periodStatus",
-       (SELECT count(*) FROM erp_ledger_entry ledger
-        WHERE ledger.company_id = $1 AND ledger.branch_id = $2 AND ledger.period = $3)::text AS "entryCount"
+       coalesce(period.status, 'UNREGISTERED') AS "periodStatus"
      FROM erp_branch branch JOIN erp_company company ON company.id = branch.company_id
      LEFT JOIN erp_accounting_period period ON period.company_id = branch.company_id AND period.period = $3
-     WHERE branch.company_id = $1 AND branch.id = $2`, [actor.companyId, actor.branchId, `${period}-01`],
+     WHERE branch.company_id = $1 AND branch.id = $2`, params,
   );
   if (!scope) fail(404, 'Filial contábil não encontrada.', 'ECD_PREFLIGHT_SCOPE_NOT_FOUND');
 
@@ -89,18 +105,14 @@ async function assemble(client, actor, period) {
   const previousBalances = previousPeriod ? (await listPeriodBalances(client, actor, { period: previousPeriod })).balances : [];
   const balanceContinuity = compareBalanceContinuity(previousPeriod, previousBalances, balances);
   const reconciliation = await reconcileLedger(client, actor, { period });
+  const ledgerIntegrity = await readLedgerIntegrity(client, params);
   const currencyTotals = summarizeLedgerMovements(ledger.balances);
-  const entriesComplete = BigInt(scope.entryCount) === BigInt(ledger.entries.length);
-  const entryBalanced = ledger.entries.every(entry => {
-    const { debit, credit } = sumLines(entry.lines);
-    return entry.lines.length >= 2 && debit > 0n && debit === credit;
-  });
   const checks = [
     check('PERIOD_CLOSED', scope.periodStatus === 'CLOSED',
       'O período contábil está fechado.', 'Feche o período contábil depois da conferência interna.'),
     check('MOVEMENT_EXISTS', ledger.entries.length > 0,
       'Foram encontrados movimentos da filial no período.', 'A amostra está vazia. Confira o escopo e documente a ausência de movimentos.'),
-    check('ENTRY_TOTALS', entriesComplete && entryBalanced && currencyTotals.every(total => total.balanced),
+    check('ENTRY_TOTALS', ledgerIntegrity.issueCount === '0' && currencyTotals.every(total => total.balanced),
       'Os débitos e créditos dos movimentos retornados conferem, por lançamento e por moeda.',
       'Revise lançamentos com linhas ausentes ou valores desbalanceados.'),
     check('SOURCE_RECONCILIATION', reconciliation.balanced,
@@ -120,7 +132,7 @@ async function assemble(client, actor, period) {
     status: checks.every(item => item.status === 'PASS') ? 'INTERNAL_REVIEW' : 'BLOCKED',
     readyForSubmission: false,
     openingBalances: { status: balances.length ? 'AVAILABLE' : 'NO_LEDGER_DATA', balances },
-    currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, balanceContinuity, checks,
+    currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, ledgerIntegrity, balanceContinuity, checks,
     missingOfficialData: officialGaps,
   };
 }

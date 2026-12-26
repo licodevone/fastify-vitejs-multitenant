@@ -1747,13 +1747,12 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     field("status", "Situação do horário", { optional: true, choices: [["", "Todas"], ["SCHEDULED", "Agendada"], ["CANCELLED", "Cancelada"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadPage(params) {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando agenda…";
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     try {
-      const { slots, timeZone, truncated } = await api(`${scheduleUrl}?${params}`);
+      const { slots, timeZone, nextCursor } = await api(`${scheduleUrl}?${params}`);
       const dateTime = new Intl.DateTimeFormat("pt-BR", { timeZone, dateStyle: "short", timeStyle: "short" });
       const rows = slots.map(slot => {
         const order = element("details");
@@ -1768,12 +1767,28 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
       output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`),
         rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], rows)
           : element("p", "Nenhuma etapa no recorte consultado."));
-      if (truncated) output.append(element("p", "Exibindo os primeiros 200 horários do recorte."));
-      const download = element("a", "Baixar agenda em JSON", "secondary");
+      const controls = element("div", undefined, "filter");
+      if (params.has("cursor")) {
+        const firstPage = new URLSearchParams(params);
+        firstPage.delete("cursor");
+        controls.append(button("Primeira página da agenda", () => loadPage(firstPage)));
+      }
+      if (nextCursor) {
+        const nextPage = new URLSearchParams(params);
+        nextPage.set("cursor", nextCursor);
+        controls.append(button("Próximos horários", () => loadPage(nextPage)));
+      }
+      const download = element("a", "Baixar página da agenda em JSON", "secondary");
       download.href = `${scheduleUrl}/export?${params}`;
-      output.append(download);
+      controls.append(download);
+      output.append(controls);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void loadPage(params);
   });
   section.append(header, form, output, renderProductionResourceRegistry(registry, { api, element, field, makeTable }));
   if (resourceChoices.length) section.append(renderResourceCalendar(resourceChoices, today, {

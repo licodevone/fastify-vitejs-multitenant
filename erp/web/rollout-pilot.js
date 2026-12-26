@@ -28,6 +28,15 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
       if (report.currencyTotals.length) result.append(makeTable(['Moeda', 'Débito', 'Crédito', 'Movimento líquido'], report.currencyTotals.map(row => [row.currency,
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
       ])));
+      const integrity = report.ledgerIntegrity;
+      const issueLabels = { NO_LINES: 'Sem partidas', INSUFFICIENT_LINES: 'Partidas insuficientes',
+        UNBALANCED: 'Débito e crédito divergentes', ZERO_TOTAL: 'Total nulo' };
+      result.append(element('h3', 'Integridade dos lançamentos'),
+        element('p', `${integrity.issueCount} de ${integrity.entryCount} lançamentos requerem conferência.`));
+      if (integrity.issues.length) result.append(makeTable(['Lançamento', 'Origem', 'Moeda', 'Partidas', 'Débito', 'Crédito', 'Pendência'],
+        integrity.issues.map(row => [row.entryId, row.module, row.currency, row.lineCount,
+          accountingMoney(row.debitMinor, row.currency), accountingMoney(row.creditMinor, row.currency), issueLabels[row.issue]])));
+      if (integrity.truncated) result.append(element('p', 'Exibindo os primeiros 100 lançamentos com pendências.'));
       const balances = report.openingBalances.balances;
       result.append(element('h3', 'Saldos internos por conta'), balances.length
         ? makeTable(['Conta', 'Moeda', 'Saldo anterior', 'Abertura do mês', 'Saldo inicial', 'Movimento líquido', 'Saldo final'],

@@ -137,6 +137,25 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.deepEqual(await exportProductionSchedule(db, { ...manager, branchId: 'other' }, range), {
     schemaVersion: 1, filters: { ...range, resourceId: null }, slots: [], timeZone: 'America/Sao_Paulo', truncated: false,
   });
+  const pagedSelection = { ...range, resourceId: machine.id, sku: stored.sku, limit: '1' };
+  const firstPage = await listProductionSchedule(db, manager, pagedSelection);
+  assert.equal(firstPage.nextCursor, firstPage.slots[0].id);
+  const secondSelection = { ...pagedSelection, cursor: firstPage.nextCursor.toUpperCase() };
+  const secondPage = await listProductionSchedule(db, manager, secondSelection);
+  assert.equal(secondPage.slots[0].startsAt, firstPage.slots[0].startsAt);
+  assert.deepEqual(await exportProductionSchedule(db, manager, secondSelection), {
+    schemaVersion: 1, filters: { ...secondSelection, limit: 1, cursor: firstPage.nextCursor }, ...secondPage,
+  });
+  const lastPage = await listProductionSchedule(db, manager, { ...pagedSelection, cursor: secondPage.nextCursor });
+  assert.deepEqual([...firstPage.slots, ...secondPage.slots, ...lastPage.slots], listing.slots);
+  assert.equal(lastPage.truncated, false);
+  assert.equal(lastPage.nextCursor, undefined);
+  await assert.rejects(listProductionSchedule(db, manager, { ...range, cursor: 'invalido' }),
+    { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
+  await assert.rejects(listProductionSchedule(db, { ...manager, branchId: 'other' }, secondSelection),
+    { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
+  await assert.rejects(listProductionSchedule(db, manager, { ...range, limit: 201 }),
+    { code: 'INVALID_PRODUCTION_SCHEDULE_LIMIT' });
   await t.test('sugere primeiro intervalo local válido sem reservar e respeita conflitos', async () => {
     const request = { orderId: stored.orderId, stepSequence: 2, resourceIds: [otherMachine.id, machine.id],
       from: '2026-12-20', to: '2026-12-20', dayStartsAt: '09:00', dayEndsAt: '10:30', minutes: 30 };

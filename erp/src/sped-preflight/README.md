@@ -8,6 +8,8 @@ Na versão 2, `openingBalances.balances` inclui, por conta e moeda, o saldo ante
 
 O campo `balanceContinuity` compara o saldo final do balancete anterior com o saldo anterior do balancete atual antes dos ajustes de abertura. A comparação usa a mesma filial, separa conta e moeda, considera saldo zero quando a combinação aparece em apenas uma competência e conserva os valores em unidades mínimas textuais. O JSON distingue ausência de saldos e primeiro mês suportado. Uma divergência bloqueia a conferência interna, e o total de divergências abrange todas as contas, com detalhes das primeiras 100.
 
+O painel e o campo `ledgerIntegrity` no JSON identificam lançamentos sem partidas, com quantidade insuficiente de partidas, com débitos e créditos diferentes ou com total nulo. A contagem inclui todos os lançamentos da filial e competência. Os primeiros 100 casos mostram identificação de origem, moeda, quantidade de partidas e totais exatos.
+
 A continuidade do livro oficial da entidade, o mapeamento de registros e contas, as demonstrações contábeis, a assinatura e a validação oficial seguem pendentes. `readyForSubmission` é sempre falso. O artefato disponível é um JSON para conferência interna.
 
 - O portal oficial apresenta os manuais e o leiaute da ECD. O responsável contábil deve selecionar a versão e os dados aplicáveis ao caso concreto antes de preparar o arquivo. [ECD no portal SPED](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd) · [Manuais e documentos técnicos](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd/manuais-e-documentos-tecnicos/)
