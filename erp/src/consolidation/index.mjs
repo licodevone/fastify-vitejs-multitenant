@@ -108,6 +108,48 @@ export async function exportConsolidatedTrialBalance(db, actor, selection) {
   return { schemaVersion: 1, ...snapshot };
 }
 
+export async function readConsolidationBranchReview(db, actor, { groupId, period } = {}) {
+  validateGroupPeriod(actor, groupId, period);
+  const { rows: [report] } = await db.query(`WITH allowed AS (
+    ${authorizedGroups} AND groups.id = $4
+  ), members AS (
+    SELECT membership.company_id, company.name, coalesce(calendar.status, 'UNREGISTERED') AS period_status
+    FROM allowed JOIN erp_consolidation_member membership ON membership.group_id = allowed.id
+    JOIN erp_company company ON company.id = membership.company_id
+    LEFT JOIN erp_accounting_period calendar ON calendar.company_id = membership.company_id AND calendar.period = $5
+    WHERE membership.first_period <= $5 AND (membership.after_last_period IS NULL OR membership.after_last_period > $5)
+  ), entries AS (
+    SELECT ledger.company_id, ledger.branch_id, ledger.id, count(line.entry_id) AS line_count,
+      count(line.entry_id) FILTER (WHERE mapping.group_account IS NULL) AS unmapped,
+      coalesce(sum(line.debit_minor), 0) AS debit, coalesce(sum(line.credit_minor), 0) AS credit
+    FROM members JOIN erp_ledger_entry ledger ON ledger.company_id = members.company_id AND ledger.period = $5
+    LEFT JOIN erp_ledger_line line ON line.entry_id = ledger.id
+    LEFT JOIN erp_consolidation_account_map mapping ON (mapping.group_id, mapping.company_id, mapping.local_account) =
+      ($4, ledger.company_id, line.account)
+    GROUP BY ledger.id
+  ), coverage AS (
+    SELECT company_id, branch_id, count(*) AS entry_count, coalesce(sum(line_count), 0) AS line_count,
+      count(*) FILTER (WHERE line_count = 0) AS empty_count,
+      count(*) FILTER (WHERE line_count > 0 AND (line_count < 2 OR debit <> credit OR debit = 0)) AS invalid_count,
+      coalesce(sum(unmapped), 0) AS unmapped_count
+    FROM entries GROUP BY company_id, branch_id
+  ), companies AS (
+    SELECT members.company_id AS "companyId", members.name, members.period_status AS "periodStatus",
+      ARRAY(SELECT jsonb_build_object('branchId', branch.id, 'name', branch.name,
+        'entryCount', coalesce(coverage.entry_count, 0)::text, 'lineCount', coalesce(coverage.line_count, 0)::text,
+        'entriesWithoutLines', coalesce(coverage.empty_count, 0)::text, 'invalidEntries', coalesce(coverage.invalid_count, 0)::text,
+        'unmappedLines', coalesce(coverage.unmapped_count, 0)::text)
+        FROM erp_branch branch LEFT JOIN coverage ON (coverage.company_id, coverage.branch_id) = (branch.company_id, branch.id)
+        WHERE branch.company_id = members.company_id ORDER BY branch.id) AS branches
+    FROM members
+  )
+  SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
+    ARRAY(SELECT to_jsonb(companies) FROM companies ORDER BY "companyId") AS companies
+  FROM allowed`, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`]);
+  if (!report) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+  return { schemaVersion: 1, ...report, period };
+}
+
 export async function readConsolidationMappingGaps(db, actor, { groupId, period, companyId, currency, afterAccount } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (typeof companyId !== 'string' || !companyId.trim() || companyId.length > 120 || companyId.includes('\0')

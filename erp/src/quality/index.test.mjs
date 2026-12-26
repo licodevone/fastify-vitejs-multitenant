@@ -83,12 +83,26 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     inspectedQuantity: 5, defectiveQuantity: 1, specification: null, minSampleQuantity: 1, maxDefectiveQuantity: 0,
     result: 'FAIL', opensCorrectiveTreatment: true });
   assert.deepEqual(await listInspections(db, inspector), []);
+  await db.query("ALTER TABLE erp_quality_inspection ALTER COLUMN inspected_at SET DEFAULT (statement_timestamp() - interval '36 hours')");
   const raced = await Promise.allSettled([record(inspector, first.id), record(inspector, first.id)]);
+  await db.query('ALTER TABLE erp_quality_inspection ALTER COLUMN inspected_at SET DEFAULT clock_timestamp()');
   const tested = raced.find(result => result.status === 'fulfilled').value;
   assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'QUALITY_DUPLICATE_INSPECTION');
   assert.equal(tested.result, 'FAIL');
   assert.equal(tested.producedQuantity, 10);
   assert.equal(tested.treatment.status, 'OPEN');
+  assert.equal(tested.treatment.pendingDays, 1);
+  assert.deepEqual((await listInspections(db, inspector, { pendingDays: '0' })).map(row => row.id), [tested.id]);
+  await assert.rejects(listInspections(null, inspector, { pendingDays: '-1' }), { code: 'INVALID_QUALITY_PENDING_DAYS' });
+  const pendingSelection = { pendingDays: '1', limit: '1' };
+  const pendingPage = await listInspectionPage(db, inspector, pendingSelection);
+  assert.deepEqual(pendingPage.inspections.map(row => [row.id, row.treatment.pendingDays]), [[tested.id, 1]]);
+  assert.deepEqual(pendingPage.summary, summaryOfInspection(pendingPage.inspections[0]));
+  assert.deepEqual(await exportQualityInspections(db, inspector, pendingSelection), {
+    schemaVersion: 1, filters: { productionOrderId: null, result: null, pendingDays: 1, limit: 1 }, ...pendingPage,
+  });
+  assert.deepEqual(await listInspections(db, inspector, { pendingDays: '2' }), []);
+  assert.deepEqual(await listInspections(db, other, pendingSelection), []);
   await assert.rejects(simulate(inspector, first.id), { code: 'QUALITY_DUPLICATE_INSPECTION' });
   assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: ' AA ' })).map(row => row.id), [tested.id]);
   assert.deepEqual(await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: 'A' }), []);
@@ -104,7 +118,9 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_NOT_ASSIGNED' });
   await assert.rejects(assign(inspector, owner), { code: 'QUALITY_ACCESS_DENIED' });
   await assert.rejects(assign({ ...manager, branchId: other.branchId }, owner), { code: 'QUALITY_TREATMENT_NOT_FOUND' });
-  assert.equal((await assign(manager, owner)).treatment.status, 'ASSIGNED');
+  const assigned = await assign(manager, owner);
+  assert.equal(assigned.treatment.status, 'ASSIGNED');
+  assert.equal(assigned.treatment.pendingDays, 1);
   assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'ASSIGNED', result: 'FAIL' })).map(row => row.id), [tested.id]);
   assert.deepEqual((await listInspections(db, inspector, { treatmentOwnerId: owner.id, treatmentStatus: 'ASSIGNED' })).map(row => row.id), [tested.id]);
   assert.deepEqual(await listInspections(db, other, { treatmentOwnerId: owner.id }), []);
@@ -115,6 +131,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
   const resolved = await resolve(alternate);
   assert.equal(resolved.treatment.status, 'RESOLVED');
+  assert.equal(resolved.treatment.pendingDays, null);
+  assert.deepEqual(await listInspections(db, inspector, { pendingDays: '0' }), []);
   assert.equal(resolved.treatment.resolvedBy, alternate.id);
   assert.equal(resolved.result, 'FAIL');
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);

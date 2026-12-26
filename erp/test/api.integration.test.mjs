@@ -1719,6 +1719,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
   const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
   assert.deepEqual(qualityPageExport, { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL', limit: 1 }, ...qualityPage });
+  const pendingQualityQuery = `productionOrderId=${production.id}&result=FAIL&limit=1&pendingDays=0`;
+  assert.equal(qualityPage.inspections[0].treatment.pendingDays, 0);
+  assert.deepEqual(await get(`${qualityUrl}?${pendingQualityQuery}`, inspector), qualityPage);
+  assert.deepEqual(await get(`${qualityUrl}/export?${pendingQualityQuery}`, inspector), {
+    ...qualityPageExport, filters: { ...qualityPageExport.filters, pendingDays: 0 },
+  });
+  assert.equal((await get(`${inspectionQuery}&pendingDays=-1`, inspector, 400)).code, 'INVALID_QUALITY_PENDING_DAYS');
   assert.equal((await get(`${qualityUrl}?cursor=invalid`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_CURSOR');
   assert.deepEqual(failedInspections.inspections.map(({ id, result }) => [id, result]), [[inspected.id, 'FAIL']]);
   assert.deepEqual((await get(`${inspectionQuery}&result=PASS`, inspector)).inspections, []);
@@ -1745,6 +1752,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
+  assert.equal(resolved.json().inspection.treatment.pendingDays, null);
+  assert.deepEqual((await get(`${qualityUrl}?${pendingQualityQuery}`, inspector)).inspections, []);
   const inspectionDayUtc = new Date(inspected.inspectedAt).toISOString().slice(0, 10);
   const resolvedInspectionQuery = new URLSearchParams({ productionOrderId: production.id, result: 'FAIL', sku: inspected.sku,
     treatmentStatus: 'RESOLVED', treatmentOwnerId: resolved.json().inspection.treatment.ownerId,
@@ -3402,6 +3411,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const groupMapping = reportGroup.json().report.mappingCoverage;
   assert.ok(groupMapping.some(row => row.companyId === 'horizonte' && row.currency === 'BRL' && row.mappedRows > 0));
   assert.equal(groupMapping.reduce((total, row) => total + row.unmappedRows, 0), reportGroup.json().report.unmappedBalanceRows);
+  const branchReviewPath = `${groupUrl}/${groupId}/branch-review?period=${date}`;
+  await get(branchReviewPath, controller, 403);
+  const groupBranchReview = await get(branchReviewPath, groupController);
+  assert.deepEqual(groupBranchReview.companies.map(row => row.companyId), ['horizonte', 'vertice']);
+  assert.ok(groupBranchReview.companies[0].branches.some(row => row.branchId === 'horizonte-sp' && BigInt(row.entryCount) > 0n));
+  const groupBranchDownload = await app.inject({ url: `${branchReviewPath}&download=1`, headers: { cookie: groupController } });
+  assert.equal(groupBranchDownload.statusCode, 200, groupBranchDownload.payload);
+  assert.equal(groupBranchDownload.headers['content-disposition'], 'attachment; filename="conferencia-filiais-grupo.json"');
+  assert.deepEqual(groupBranchDownload.json(), groupBranchReview);
   const mappingGapsPath = `${groupUrl}/${groupId}/mapping-gaps?period=${date}&companyId=horizonte&currency=BRL`;
   await get(mappingGapsPath, controller, 403);
   const mappingGaps = await get(mappingGapsPath, groupController);
@@ -4340,6 +4358,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ecdReport.periodStatus, 'OPEN');
   assert.ok(ecdReport.currencyTotals.some(row => row.currency === 'BRL' && row.balanced));
   assert.equal((await app.inject({ url: preflight, headers: { cookie: requester } })).statusCode, 403);
+  const companyPreflightPath = `/api/sped/ecd/company-preflight?period=${date}`;
+  await get(companyPreflightPath, controller, 403);
+  const companyPreflight = await get(companyPreflightPath, localAccountingManager);
+  assert.equal(companyPreflight.report.period, date);
+  assert.equal(companyPreflight.report.readyForSubmission, false);
+  assert.ok(companyPreflight.report.branches.some(branch => branch.id === 'horizonte-sp'));
+  const companyPreflightDownload = await app.inject({
+    url: `${companyPreflightPath}&download=1`, headers: { cookie: localAccountingManager },
+  });
+  assert.equal(companyPreflightDownload.statusCode, 200, companyPreflightDownload.payload);
+  assert.equal(companyPreflightDownload.headers['content-disposition'], `attachment; filename="conferencia-empresa-${date}.json"`);
+  assert.deepEqual(companyPreflightDownload.json(), companyPreflight);
 
   const serviceUrl = '/api/fiscal/services';
   const serviceProfile = await post(fiscalReviewer, `${serviceUrl}/profiles`, { municipalityCode: '3550308', municipalityName: 'São Paulo',
@@ -4425,6 +4455,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(wave.statusCode, 201, wave.payload);
   const wavePath = `${rolloutUrl}/${wave.json().wave.id}`;
   const cutoverBundlePath = `${wavePath}/evidence-bundle`;
+  const rolloutClosurePath = `${wavePath}/closure-readiness`;
+  await get(rolloutClosurePath, requester, 403);
+  const rolloutClosure = await get(rolloutClosurePath, rolloutApprover);
+  assert.equal(rolloutClosure.mode, 'CHECKLIST');
+  assert.equal(rolloutClosure.status, 'BLOCKED');
+  assert.deepEqual(rolloutClosure.blockers, ['WAVE_NOT_IN_PROGRESS', 'CHECKLIST_INCOMPLETE']);
+  assert.equal(rolloutClosure.missingCriteria.length, 4);
+  const rolloutClosureDownload = await app.inject({ url: `${rolloutClosurePath}?download=1`, headers: { cookie: rolloutPlanner } });
+  assert.equal(rolloutClosureDownload.statusCode, 200, rolloutClosureDownload.payload);
+  assert.match(rolloutClosureDownload.headers['content-disposition'], /prontidao-conclusao-onda\.json/);
+  assert.equal(rolloutClosureDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(rolloutClosureDownload.json(), rolloutClosure);
   await get(cutoverBundlePath, requester, 403);
   const initialBundle = (await get(cutoverBundlePath, rolloutApprover)).bundle;
   assert.equal(initialBundle.schemaVersion, 1);

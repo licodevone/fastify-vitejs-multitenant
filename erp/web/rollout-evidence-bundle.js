@@ -41,3 +41,48 @@ export function renderCutoverEvidenceBundle(wavePath, { api, element, makeTable 
   });
   return panel;
 }
+
+export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, activityDate }) {
+  const path = `${wavePath}/closure-readiness`;
+  const panel = element('details');
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Prontidão para conclusão da onda'), result);
+  const statuses = { READY: 'Controles da conclusão atendidos', BLOCKED: 'Conclusão pendente', CONCLUDED: 'Onda concluída' };
+  const issueStatuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em tratamento', RESOLVED: 'Resolvida, aguardando encerramento' };
+  const labels = { ...gapLabels, WAVE_NOT_IN_PROGRESS: 'A conclusão exige uma onda em andamento' };
+  let loading = false;
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    result.textContent = 'Consultando controles da conclusão…';
+    try {
+      const report = await api(path);
+      result.replaceChildren(element('p', statuses[report.status]));
+      if (report.blockers.length) {
+        const list = element('ul');
+        list.append(...report.blockers.map(code => element('li', labels[code])));
+        result.append(list);
+      }
+      if (report.evidence) {
+        const { rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated } = report.evidence;
+        const describe = item => item ? [item.reference, item.reviewedBy, activityDate(item.reviewedAt)] : ['—', '—', '—'];
+        result.append(makeTable(['Evidência vigente', 'Referência', 'Revisão', 'Data'], [
+          ['Ensaio confirmado', ...describe(rehearsal)],
+          ['Janela confirmada', ...describe(window)],
+          [effectiveDecision?.decision === 'INTERRUPT' ? 'Interrupção confirmada'
+            : effectiveDecision ? 'Retomada confirmada' : 'Decisão de interrupção ou retomada', ...describe(effectiveDecision)],
+        ]), element('p', `${report.summary.openSevereIssues} ocorrências graves aguardam encerramento.`));
+        if (severeIssues.length) result.append(makeTable(['Ocorrência', 'Gravidade', 'Situação'], severeIssues.map(issue => [
+          issue.reference, issue.severity === 'CRITICAL' ? 'Crítica' : 'Alta', issueStatuses[issue.status],
+        ])));
+        if (severeIssuesTruncated) result.append(element('p', 'Exibindo até 25 ocorrências graves, com prioridade para as críticas.'));
+      } else result.append(element('p', 'A conclusão desta onda segue os controles do checklist.'));
+      const download = element('a', 'Baixar prontidão da conclusão em JSON');
+      download.href = `${path}?download=1`;
+      result.append(download);
+    } catch (error) { result.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
+}

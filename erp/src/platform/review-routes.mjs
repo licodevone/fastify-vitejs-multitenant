@@ -8,7 +8,8 @@ import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFisc
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
-import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
+import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
+  listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
@@ -19,7 +20,7 @@ import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAt
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
-import { buildEcdPreflight } from '../sped-preflight/index.mjs';
+import { buildCompanyEcdPreflight, buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { compareTaxRuleVersion, createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications, listTaxCatalogPublications,
   reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
@@ -306,6 +307,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { report };
   });
 
+  app.get('/api/sped/ecd/company-preflight', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => buildCompanyEcdPreflight(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="conferencia-empresa-${report.period}.json"`);
+    return reply.header('Cache-Control', 'private, no-store').send({ report });
+  });
+
   app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), request.query));
   app.get('/api/fiscal/services/drafts/export', async (request, reply) => {
     const report = await exportServiceFiscalDrafts(pool, requireActor(request), request.query);
@@ -367,6 +375,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(page);
   });
   app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
+  app.get('/api/rollout/waves/:id/closure-readiness', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => getWaveClosureReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-conclusao-onda.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/rollout/waves/:id/evidence-bundle', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

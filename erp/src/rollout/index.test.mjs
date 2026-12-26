@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
-import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
+import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
@@ -45,6 +45,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   const draft = await create(planner);
   const bundleFor = (waveId, actor = planner) => transaction(db, client =>
     getCutoverEvidenceBundle(client, actor, waveId), { consistentSnapshot: true });
+  const closureFor = (waveId, actor = planner) => transaction(db, client =>
+    getWaveClosureReadiness(client, actor, waveId), { consistentSnapshot: true });
   const compare = (waveId, attestationId, actor = planner) => transaction(db, client =>
     compareEvidenceAttestation(client, actor, waveId, attestationId), { consistentSnapshot: true });
   const worklist = (params, actor = planner) => transaction(db, client =>
@@ -410,6 +412,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal((await getParallelRun(db, planner, id)).observations.length, 3);
     await assert.rejects(waveAction(approver, 'conclude'), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
     assert.deepEqual((await bundleFor(id)).gaps, ['CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING']);
+    const closure = await closureFor(id);
+    assert.equal(closure.status, 'BLOCKED');
+    assert.equal(closure.mode, 'AUTHORIZED_CUTOVER');
+    assert.deepEqual(closure.blockers, ['CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING']);
+    assert.equal(closure.evidence.cutoverId, cutover.id);
+    await assert.rejects(closureFor(id, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('2025-11-16', '9007199254740993'), { code: 'PARALLEL_RUN_AUTHORIZED' });
     await assert.rejects(db.query('UPDATE erp_rollout_parallel_observation SET reason = $2 WHERE id = $1',
       [mismatch.id, 'alteração direta']), { code: 'P0001' });
@@ -545,6 +553,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       });
       const conclude = () => actOnRolloutWave(client, approver, id, 'conclude', { reason: 'Controle verificado' });
       const untouched = await getRolloutWave(client, planner, id);
+      const open = await getWaveClosureReadiness(client, planner, id);
+      assert.deepEqual(open.blockers, ['SEVERE_ISSUES_OPEN']);
+      assert.equal(open.evidence.rehearsal.reviewedBy, approver.id);
+      assert.equal(open.evidence.window.reviewedBy, approver.id);
+      assert.ok(open.evidence.severeIssues.some(item => item.id === issue.id));
       await assert.rejects(conclude(), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
       assert.deepEqual(await getRolloutWave(client, planner, id), untouched);
       const propose = decision => createRolloutException(client, planner, id, {
@@ -553,15 +566,24 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const confirm = proposal => reviewRolloutException(client, approver, id, proposal.id, {
         decision: 'confirm', reason: 'Revisão independente',
       });
-      await confirm(await propose('INTERRUPT'));
+      const interruption = await propose('INTERRUPT');
+      await confirm(interruption);
       for (const action of ['start', 'resolve', 'close']) {
         await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, issue.id, {
           action, reason: 'Tratativa da ocorrência grave', ...(action === 'resolve' ? { evidenceReference: 'CORRECAO-01' } : {}),
         });
       }
       await assert.rejects(conclude(), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
+      const blocked = await getWaveClosureReadiness(client, planner, id);
+      assert.deepEqual(blocked.blockers, ['INTERRUPTION_IN_EFFECT']);
+      assert.equal(blocked.evidence.effectiveDecision.id, interruption.id);
+      assert.deepEqual(blocked.evidence.severeIssues, []);
       await confirm(await propose('CONTINUE'));
+      assert.equal((await getWaveClosureReadiness(client, approver, id)).status, 'READY');
       assert.equal((await conclude()).status, 'CONCLUDED');
+      const concluded = await getWaveClosureReadiness(client, planner, id);
+      assert.equal(concluded.status, 'CONCLUDED');
+      assert.deepEqual(concluded.blockers, []);
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

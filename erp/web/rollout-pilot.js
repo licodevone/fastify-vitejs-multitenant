@@ -1,8 +1,8 @@
-import { renderCutoverEvidenceBundle } from './rollout-evidence-bundle.js';
+import { renderCutoverEvidenceBundle, renderWaveClosureReadiness } from './rollout-evidence-bundle.js';
 import { renderEvidenceAttestations } from './rollout-evidence-attestations.js';
 import { renderEvidenceAttestationWorklist } from './rollout-attestation-worklist.js';
 
-export function renderEcdPreflight(container, { api, element, field, makeTable, accountingMoney, initialMonth }) {
+export function renderEcdPreflight(container, { actor, api, element, field, makeTable, accountingMoney, initialMonth }) {
   const endpoint = '/api/sped/ecd/preflight';
   const title = element('h2', 'Pré-conferência contábil');
   const form = element('form', undefined, 'filter');
@@ -72,7 +72,45 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
     finally { submit.disabled = false; }
   }
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  if (actor.role === 'accounting_manager') container.append(renderCompanyEcdPreflight({ api, element, field, makeTable, accountingMoney, initialMonth }));
   void load();
+}
+
+function renderCompanyEcdPreflight({ api, element, field, makeTable, accountingMoney, initialMonth }) {
+  const path = '/api/sped/ecd/company-preflight';
+  const section = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Conferir filiais', 'secondary');
+  submit.type = 'submit';
+  form.append(field('period', 'Competência da empresa', { type: 'month', value: initialMonth }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const states = { OPEN: 'Aberta', CLOSED: 'Fechada', UNREGISTERED: 'Sem registro' };
+  const labels = { ENTRY_TOTALS: 'Integridade das partidas', SOURCE_RECONCILIATION: 'Conciliação das origens' };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams(new FormData(form));
+    submit.disabled = true;
+    output.textContent = 'Conferindo a escrituração interna das filiais…';
+    try {
+      const { report } = await api(`${path}?${params}`);
+      const download = element('a', 'Baixar conferência da empresa em JSON', 'secondary');
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(element('h3', `${report.company.name} · ${report.period}`),
+        element('p', `Competência ${states[report.periodStatus].toLowerCase()}. ${report.status === 'BLOCKED'
+          ? 'Há pendências na conferência interna.' : 'Conferência interna disponível.'}`),
+        makeTable(['Filial', 'Movimentos', 'Lançamentos', 'Lançamentos com pendência', 'Conciliação', 'Pendências'], report.branches.map(branch =>
+          [branch.name, branch.movement === 'NO_MOVEMENTS' ? 'Sem movimentos' : 'Registrados', branch.entryCount, branch.issueCount,
+            branch.reconciliationBalanced ? 'Conferida' : 'Divergente', branch.blockers.map(code => labels[code]).join(', ') || '—'])));
+      if (report.currencyTotals.length) output.append(makeTable(['Moeda', 'Débito', 'Crédito', 'Movimento líquido'], report.currencyTotals.map(row =>
+        [row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency))])));
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element('summary', 'Conferência da escrituração por empresa'), form, output);
+  return section;
 }
 
 export function renderServiceFiscal(container, { data, actor, api, element, field, button, makeTable, accountingMoney, activityDate, openOperationalForm }) {
@@ -264,6 +302,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
       ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
+      renderWaveClosureReadiness(path, { api, element, makeTable, activityDate }),
       renderEvidenceAttestations(path, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }));
     return section;
   };

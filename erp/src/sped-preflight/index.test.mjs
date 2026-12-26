@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
-import { buildEcdPreflight, compareBalanceContinuity, summarizeLedgerMovements } from './index.mjs';
+import { buildCompanyEcdPreflight, buildEcdPreflight, compareBalanceContinuity, summarizeLedgerMovements } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controlador', role: 'controller', companyId: 'a', branchId: 'sp' };
@@ -126,6 +126,19 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(readyForReview.readyForSubmission, false);
   assert.equal(readyForReview.checks.every(item => item.status === 'PASS'), true);
   assert.deepEqual(await buildEcdPreflight(db, actor, { period }), readyForReview);
+  await db.query("INSERT INTO erp_branch (company_id, id, name, jurisdiction) VALUES ('a','pr','Filial sem movimentos','BR-PR')");
+  const manager = { ...actor, role: 'accounting_manager' };
+  await assert.rejects(buildCompanyEcdPreflight(null, actor, { period }), { code: 'ECD_PREFLIGHT_ACCESS_DENIED' });
+  const company = await transaction(db, client => buildCompanyEcdPreflight(client, manager, { period }), { consistentSnapshot: true });
+  assert.equal(company.status, 'INTERNAL_REVIEW');
+  assert.equal(company.readyForSubmission, false);
+  assert.deepEqual(company.branches.map(row => [row.id, row.movement, row.entryCount, row.issueCount]), [
+    ['mg', 'AVAILABLE', '1', '0'], ['pr', 'NO_MOVEMENTS', '0', '0'], ['sp', 'AVAILABLE', '3', '0'],
+  ]);
+  assert.deepEqual(company.currencyTotals, [
+    { currency: 'BRL', debitMinor: '9007199254741023', creditMinor: '9007199254741023', netMinor: '0', balanced: true },
+    { currency: 'USD', debitMinor: '17', creditMinor: '17', netMinor: '0', balanced: true },
+  ]);
 
   await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
     SELECT id, 3, 'INVENTORY', 1, 0 FROM erp_ledger_entry WHERE document_id = $1`, [id]);
@@ -135,6 +148,10 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(divergence.checks.find(item => item.code === 'ENTRY_TOTALS').status, 'BLOCKED');
   assert.equal(divergence.checks.find(item => item.code === 'SOURCE_RECONCILIATION').status, 'BLOCKED');
   assert.equal(divergence.currencyTotals[0].netMinor, '1');
+  const companyDivergence = await buildCompanyEcdPreflight(db, manager, { period });
+  assert.equal(companyDivergence.status, 'BLOCKED');
+  assert.deepEqual(companyDivergence.branches.find(row => row.id === 'sp').blockers, ['ENTRY_TOTALS', 'SOURCE_RECONCILIATION']);
+  assert.equal(companyDivergence.currencyTotals[0].netMinor, '1');
   assert.deepEqual(divergence.ledgerIntegrity, {
     entryCount: '3', issueCount: '1', filteredIssueCount: '1', truncated: false,
     issueSummary: [{ currency: 'BRL', issue: 'UNBALANCED', count: '1' }],

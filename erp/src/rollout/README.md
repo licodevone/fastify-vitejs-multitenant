@@ -124,3 +124,11 @@ Na própria fila, os dois perfis podem comparar o último retrato conferido com 
 A operação paralela aceita `from` e `to` como datas de negócio inclusivas e `status=PENDING|APPROVED|REJECTED` para a lista de revisões. Use `revision=LATEST` para consultar a última revisão registrada de cada dia ou `revision=SUPERSEDED` para consultar revisões substituídas. A última revisão é determinada antes do filtro de situação, mesmo quando ainda está pendente. A consulta e a exportação em `GET /api/rollout/waves/:id/parallel-run/export` aplicam os filtros antes do limite. A prontidão considera a última revisão de cada dia em toda a onda e a autorização existente.
 
 A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cujas métricas coincidem e `reconciliation=DIVERGENT` para observações com pelo menos uma diferença. O filtro combina com data, situação e revisão. A lista identifica o resultado de cada conciliação e a prontidão mantém o escopo da onda inteira.
+
+## Prontidão para conclusão da onda
+
+`GET /api/rollout/waves/:id/closure-readiness` consulta os controles aplicados à ação de conclusão. O planejamento e a aprovação podem consultar ondas da própria empresa e filial. O parâmetro `download=1` baixa a mesma estrutura em JSON.
+
+Uma onda em andamento exige os quatro critérios do checklist. Se houver corte autorizado, a consulta também identifica o ensaio e a janela confirmados, a decisão efetiva e as ocorrências graves que aguardam encerramento. As contagens abrangem todo o corte. A lista inclui até 25 ocorrências, com prioridade para as críticas e, em cada gravidade, para as mais antigas. Os identificadores, as referências e a revisão independente permitem localizar os registros de origem.
+
+O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

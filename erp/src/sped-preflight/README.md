@@ -17,3 +17,9 @@ A continuidade do livro oficial da entidade, o mapeamento de registros e contas,
 - O portal oficial apresenta os manuais e o leiaute da ECD. O responsável contábil deve selecionar a versão e os dados aplicáveis ao caso concreto antes de preparar o arquivo. [ECD no portal SPED](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd) · [Manuais e documentos técnicos](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd/manuais-e-documentos-tecnicos/)
 - A Receita Federal descreve a recuperação da escrituração imediatamente anterior pelo programa oficial quando aplicável. O piloto deixa essa etapa e seus saldos para conferência. [Recuperação da ECD anterior](https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/perguntas-frequentes/sped/ecd/ecd/como-e-realizada-a-recuperacao)
 - A validação oficial usa os programas disponibilizados pela Receita Federal. A saída deste módulo não incorpora verificação por esses programas. [Programas do SPED](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/download/sped/)
+
+## Conferência interna por empresa
+
+A gestão contábil pode consultar `GET /api/sped/ecd/company-preflight?period=AAAA-MM` para a própria empresa. O painel e o JSON reúnem todas as filiais, inclusive as que estiverem sem lançamentos, e mostram a quantidade de lançamentos, as falhas de integridade e o resumo da conciliação com as origens por filial. Os débitos e créditos totalizados no nível da empresa permanecem separados por moeda. As verificações usam a mesma competência e uma leitura consistente.
+
+O estado `INTERNAL_REVIEW` exige competência fechada, ao menos um movimento na empresa e ausência de falhas de integridade e conciliação em todas as filiais. O JSON versionado identifica a leitura como conferência interna e mantém `readyForSubmission` falso. Use `download=1` para baixar o pacote.

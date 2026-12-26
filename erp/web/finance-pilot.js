@@ -564,6 +564,7 @@ export function renderConsolidation(container, options) {
         element("p", "Os totais incluem contas mapeadas por moeda. O relatório não aplica câmbio ou eliminações entre empresas."),
         report.totals.length ? makeTable(columns, report.totals.map(row => [row.account, ...amounts(row)]))
           : element("p", "Nenhum movimento mapeado neste período."));
+      result.append(renderConsolidationBranchReview(base, period, options));
       if (report.mappingCoverage.length) {
         const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
         result.append(element("h4", "Cobertura das equivalências contábeis"),
@@ -588,6 +589,37 @@ export function renderConsolidation(container, options) {
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
+}
+
+function renderConsolidationBranchReview(base, period, { api, element, makeTable }) {
+  const path = `${base}/branch-review`;
+  const query = new URLSearchParams({ period });
+  const section = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const periodLabels = { OPEN: "Aberta", CLOSED: "Fechada", UNREGISTERED: "Sem cadastro" };
+  let loading = false;
+  section.addEventListener("toggle", async () => {
+    if (!section.open || loading) return;
+    loading = true;
+    output.textContent = "Conferindo lançamentos por filial…";
+    try {
+      const { companies } = await api(`${path}?${query}`);
+      const rows = companies.flatMap(company => company.branches.map(branch => [
+        company.name, branch.name, periodLabels[company.periodStatus], branch.entryCount, branch.lineCount,
+        branch.entriesWithoutLines, branch.invalidEntries, branch.unmappedLines,
+      ]));
+      output.replaceChildren(rows.length ? makeTable(["Empresa", "Filial", "Competência da empresa", "Lançamentos", "Partidas",
+        "Sem partidas", "Partidas insuficientes ou valores inconsistentes", "Partidas sem equivalência"], rows)
+        : element("p", "Nenhuma filial participante nesta competência."));
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      download.href = `${path}?${query}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  section.append(element("summary", "Conferir cobertura das filiais"), output);
+  return section;
 }
 
 function renderMappingGaps(base, period, { companyId, currency }, { api, element, makeTable, accountingMoney }) {

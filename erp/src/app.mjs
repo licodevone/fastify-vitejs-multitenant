@@ -1316,7 +1316,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
     inspectionId: query.inspectionId,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
-    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, limit: query.limit, cursor: query.cursor });
+    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays, limit: query.limit, cursor: query.cursor });
   app.get('/api/quality/inspections', async request => listInspectionPage(pool, requireActor(request), inspectionFilters(request)));
   app.get('/api/quality/inspections/export', async (request, reply) => {
     const report = await exportQualityInspections(pool, requireActor(request), inspectionFilters(request));

@@ -7,6 +7,8 @@ const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const continuityDetailLimit = 100;
 const integrityDetailLimit = 100;
 const integrityIssues = new Set(['NO_LINES', 'INSUFFICIENT_LINES', 'UNBALANCED', 'ZERO_TOTAL']);
+const classifyIntegrity = `CASE WHEN line_count = 0 THEN 'NO_LINES' WHEN line_count < 2 THEN 'INSUFFICIENT_LINES'
+  WHEN debit <> credit THEN 'UNBALANCED' WHEN debit <= 0 THEN 'ZERO_TOTAL' END`;
 const officialGaps = Object.freeze([
   { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
   { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Conferência dos saldos no livro da entidade, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
@@ -74,8 +76,7 @@ async function readLedgerIntegrity(client, params, { issue, currency, entryId })
       WHERE e.company_id = $1 AND e.branch_id = $2 AND e.period = $3
       GROUP BY e.id
     ), classified AS (
-      SELECT *, CASE WHEN line_count = 0 THEN 'NO_LINES' WHEN line_count < 2 THEN 'INSUFFICIENT_LINES'
-        WHEN debit <> credit THEN 'UNBALANCED' WHEN debit <= 0 THEN 'ZERO_TOTAL' END AS issue
+      SELECT *, ${classifyIntegrity} AS issue
       FROM per_entry
     ), selected AS (
       SELECT * FROM classified WHERE issue IS NOT NULL AND ($5::text IS NULL OR issue = $5)
@@ -96,6 +97,57 @@ async function readLedgerIntegrity(client, params, { issue, currency, entryId })
   const filters = Object.fromEntries(Object.entries({ issue, currency, entryId }).filter(([, value]) => value !== undefined));
   return { ...result, ...(Object.keys(filters).length ? { filters } : {}),
     truncated: BigInt(result.filteredIssueCount) > BigInt(result.issues.length) };
+}
+
+export async function buildCompanyEcdPreflight(client, actor, { period } = {}) {
+  if (actor?.role !== 'accounting_manager' || !actor.companyId || !actor.branchId) {
+    fail(403, 'Somente a gestão contábil pode consultar a conferência da empresa.', 'ECD_PREFLIGHT_ACCESS_DENIED');
+  }
+  if (typeof period !== 'string' || period.length !== 7 || !validPeriod.test(period)) {
+    fail(400, 'Informe o mês contábil no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  const { rows: [dataset] } = await client.query(`WITH per_entry AS (
+      SELECT entry.branch_id, entry.currency, count(line.entry_id) AS line_count,
+        coalesce(sum(line.debit_minor), 0) AS debit, coalesce(sum(line.credit_minor), 0) AS credit
+      FROM erp_ledger_entry entry LEFT JOIN erp_ledger_line line ON line.entry_id = entry.id
+      WHERE entry.company_id = $1 AND entry.period = $2 GROUP BY entry.id
+    ), classified AS (
+      SELECT *, ${classifyIntegrity} AS issue FROM per_entry
+    ), branch_counts AS (
+      SELECT branch_id, count(*)::text AS "entryCount", count(*) FILTER (WHERE issue IS NOT NULL)::text AS "issueCount"
+      FROM classified GROUP BY branch_id
+    ), branch_coverage AS (
+      SELECT branch.id, branch.name, coalesce(counts."entryCount", '0') AS "entryCount",
+        coalesce(counts."issueCount", '0') AS "issueCount" FROM erp_branch branch
+      LEFT JOIN branch_counts counts ON counts.branch_id = branch.id WHERE branch.company_id = $1
+    ), currency_totals AS (
+      SELECT currency, sum(debit)::text AS "debitMinor", sum(credit)::text AS "creditMinor",
+        (sum(debit) - sum(credit))::text AS "netMinor", sum(debit) = sum(credit) AS balanced
+      FROM per_entry GROUP BY currency
+    )
+    SELECT company.name, coalesce(period.status, 'UNREGISTERED') AS "periodStatus",
+      ARRAY(SELECT to_jsonb(branch_coverage) FROM branch_coverage ORDER BY id) AS branches,
+      ARRAY(SELECT to_jsonb(currency_totals) FROM currency_totals ORDER BY currency) AS "currencyTotals"
+    FROM erp_company company
+    LEFT JOIN erp_accounting_period period ON period.company_id = company.id AND period.period = $2
+    WHERE company.id = $1 AND EXISTS (
+      SELECT 1 FROM erp_branch own WHERE own.company_id = company.id AND own.id = $3
+    )`, [actor.companyId, `${period}-01`, actor.branchId]);
+  if (!dataset) fail(404, 'Empresa não encontrada no escopo contábil.', 'ECD_PREFLIGHT_SCOPE_NOT_FOUND');
+  const branches = [];
+  for (const branch of dataset.branches) {
+    const reconciliation = await reconcileLedger(client, { ...actor, branchId: branch.id }, { period });
+    const blockers = [];
+    if (branch.issueCount !== '0') blockers.push('ENTRY_TOTALS');
+    if (!reconciliation.balanced) blockers.push('SOURCE_RECONCILIATION');
+    branches.push({ ...branch, movement: branch.entryCount === '0' ? 'NO_MOVEMENTS' : 'AVAILABLE',
+      reconciliationBalanced: reconciliation.balanced, reconciliationSummary: reconciliation.summary, blockers });
+  }
+  const ready = dataset.periodStatus === 'CLOSED' && branches.some(branch => branch.entryCount !== '0')
+    && branches.every(branch => !branch.blockers.length);
+  return { schemaVersion: 1, kind: 'ECD_COMPANY_INTERNAL_PREFLIGHT', company: { id: actor.companyId, name: dataset.name },
+    period, periodStatus: dataset.periodStatus, status: ready ? 'INTERNAL_REVIEW' : 'BLOCKED', readyForSubmission: false,
+    currencyTotals: dataset.currencyTotals, branches };
 }
 
 async function assemble(client, actor, period, selection) {

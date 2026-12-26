@@ -8,7 +8,7 @@ import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
-  readConsolidationMappingGaps,
+  readConsolidationBranchReview, readConsolidationMappingGaps,
 } from './index.mjs';
 import {
   compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
@@ -115,6 +115,34 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     { companyId: 'vertice', currency: 'USD', mappedRows: 2, unmappedRows: 0,
       unmappedDebitMinor: '0', unmappedCreditMinor: '0', unmappedNetMinor: '0' },
   ]);
+  const branchReview = await readConsolidationBranchReview(db, reviewer, april);
+  assert.deepEqual(branchReview.companies, [
+    { companyId: 'horizonte', name: 'Horizonte', periodStatus: 'OPEN', branches: [
+      { branchId: 'horizonte-mg', name: 'Minas Gerais', entryCount: '1', lineCount: '2', entriesWithoutLines: '0', invalidEntries: '0', unmappedLines: '0' },
+      { branchId: 'horizonte-sp', name: 'São Paulo', entryCount: '2', lineCount: '4', entriesWithoutLines: '0', invalidEntries: '0', unmappedLines: '1' },
+    ] },
+    { companyId: 'vertice', name: 'Vértice', periodStatus: 'CLOSED', branches: [
+      { branchId: 'vertice-pr', name: 'Paraná', entryCount: '3', lineCount: '6', entriesWithoutLines: '0', invalidEntries: '0', unmappedLines: '1' },
+    ] },
+  ]);
+  await assert.rejects(readConsolidationBranchReview(db, { ...controller, branchId: 'horizonte-mg' }, april),
+    { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+  const rollbackReview = new Error('Descartar lançamentos sintéticos da conferência');
+  await assert.rejects(transaction(db, async client => {
+    const { rows } = await client.query(`INSERT INTO erp_ledger_entry
+      (company_id, branch_id, period, module, document_id, source_entry_id, source_type, source_reference, currency, occurred_at)
+      SELECT 'horizonte', 'horizonte-sp', date '2026-04-01', 'purchase', gen_random_uuid(),
+        source, 'receipt', 'sintetico', 'BRL', '2026-04-02T12:00:00Z'
+      FROM unnest(ARRAY['SEM-PARTIDA','INCONSISTENTE']) AS source RETURNING id, source_entry_id`);
+    const inconsistent = rows.find(row => row.source_entry_id === 'INCONSISTENTE');
+    await client.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,1,'INVENTORY',1,0)", [inconsistent.id]);
+    const evidence = await readConsolidationBranchReview(client, controller, april);
+    assert.deepEqual(evidence.companies[0].branches[1], {
+      branchId: 'horizonte-sp', name: 'São Paulo', entryCount: '4', lineCount: '5', entriesWithoutLines: '1',
+      invalidEntries: '1', unmappedLines: '1',
+    });
+    throw rollbackReview;
+  }), error => error === rollbackReview);
   const snapshot = await exportConsolidatedTrialBalance(db, controller, april);
   assert.equal(snapshot.updatedAt instanceof Date, true);
   assert.deepEqual({ ...snapshot, updatedAt: view.updatedAt }, { schemaVersion: 1, ...view });
@@ -126,6 +154,10 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.equal(may.entities[0].periodStatus, 'UNREGISTERED');
   assert.deepEqual(may.totals, []);
   assert.deepEqual(may.mappingCoverage, []);
+  const mayReview = await readConsolidationBranchReview(db, controller, { ...april, period: '2026-05' });
+  assert.deepEqual(mayReview.companies.map(row => row.companyId), ['horizonte']);
+  assert.equal(mayReview.companies[0].periodStatus, 'UNREGISTERED');
+  assert.deepEqual(mayReview.companies[0].branches.map(row => row.entryCount), ['0', '0']);
   const marchPosting = { account: localAccount.code, occurredAt: '2026-03-20T10:00:00Z' };
   await book(controller, max, marchPosting);
   await book({ ...controller, branchId: 'horizonte-mg' }, max, marchPosting);

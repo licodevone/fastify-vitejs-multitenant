@@ -189,6 +189,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/projects/:id/budget-revisions` versiona propostas de alteração do orçamento com evidência e revisão independente. A aprovação atualiza o limite vigente e preserva os valores anterior e original.
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
 - `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.
+- `/api/quality/inspections` e a exportação JSON aceitam `pendingDays` de 0 a 3650 para filtrar tratativas abertas ou atribuídas. A idade conta períodos completos de 24 horas desde a inspeção e aparece em `treatment.pendingDays`.
 - `/api/quality/purchase-quarantine` retém quantidades fisicamente separadas de recebimentos ativos de compras. A retenção protege o saldo genérico e a liberação exige outro responsável.
 - `/api/quality/purchase-quarantine/:purchaseId/:holdId/samples` registra amostras documentadas com revisão independente. Se houver amostragem, a liberação exige aprovação da revisão vigente dentro do limite de defeitos.
 - `/api/quality/purchase-quarantine/sampling-report` agrega amostras por fornecedor e SKU. Os totais usam a última amostra revisada por retenção e mostram reinspeções em contagem separada.

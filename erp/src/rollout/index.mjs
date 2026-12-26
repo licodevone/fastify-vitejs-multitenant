@@ -103,6 +103,23 @@ export async function getRolloutWave(db, actor, id) {
   return { ...serialize(row), history: row.history };
 }
 
+export async function getWaveClosureReadiness(client, actor, id) {
+  const wave = await getRolloutWave(client, actor, id);
+  const controls = await readCutoverControls(client, wave.id, { includeEvidence: true });
+  const missingCriteria = ROLLOUT_CRITERIA.filter(criterion =>
+    !wave.checklist.some(item => item.criterion === criterion && item.evidenceReference));
+  const concluded = wave.status === 'CONCLUDED';
+  const blockers = concluded ? [] : [
+    ...(wave.status === 'IN_PROGRESS' ? [] : ['WAVE_NOT_IN_PROGRESS']),
+    ...(missingCriteria.length ? ['CHECKLIST_INCOMPLETE'] : []),
+    ...(controls?.gaps ?? []),
+  ];
+  return { schemaVersion: 1, waveId: wave.id, waveStatus: wave.status,
+    checklist: wave.checklist, missingCriteria, mode: controls ? 'AUTHORIZED_CUTOVER' : 'CHECKLIST',
+    status: concluded ? 'CONCLUDED' : blockers.length ? 'BLOCKED' : 'READY',
+    blockers, summary: controls?.summary ?? null, evidence: controls?.evidence ?? null };
+}
+
 export async function createRolloutWave(client, actor, { name, plannedStartDate }) {
   authorize(actor, 'rollout_planner');
   if (plannedStartDate != null && !isBusinessDate(plannedStartDate)) {

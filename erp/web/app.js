@@ -1433,7 +1433,7 @@ function renderQuality(container) {
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
       inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
-      labels[treatment?.status] ?? "—", showPerson(treatment?.ownerId),
+      labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
   const results = element("div");
@@ -1447,7 +1447,7 @@ function renderQuality(container) {
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
-      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Responsável", "Registros", "Ações"],
         records.map(inspectionRow))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
@@ -1482,6 +1482,7 @@ function renderQuality(container) {
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+  field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
   async function loadInspections(params) {
