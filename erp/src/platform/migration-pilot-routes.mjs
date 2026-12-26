@@ -1,7 +1,7 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { fail } from './errors.mjs';
 import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
-  readOpeningStockCoverage, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
+  readOpeningStockCoverage, readOpeningStockCurrentEvidence, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
@@ -1516,6 +1516,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
+  app.get('/api/stock/opening-batches/:id/current-evidence', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool,
+      client => readOpeningStockCurrentEvidence(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-atual-estoque-inicial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/opening-coverage', async (request, reply) => {
     const report = await readOpeningStockCoverage(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-abertura-estoque.json"');

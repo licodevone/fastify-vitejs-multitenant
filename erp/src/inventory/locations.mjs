@@ -7,6 +7,7 @@ const pattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const coverageStatuses = new Set(['ASSIGNED', 'UNASSIGNED']);
 const countAddressStatuses = new Set(['UNCHANGED', 'CHANGED', 'ASSIGNED_AFTER_OPENING', 'UNASSIGNED']);
+const countResults = new Set(['UNCOUNTED', 'MATCH', 'SHORTAGE', 'SURPLUS']);
 const locationColumns = `id, code, name, zone, reason, created_by AS "createdBy", created_at AS "createdAt"`;
 const assignmentQuery = `SELECT assignment.sku, assignment.location_id AS "locationId", location.code AS "locationCode",
     location.name AS "locationName", location.zone, assignment.reason, assignment.assigned_by AS "assignedBy",
@@ -112,9 +113,13 @@ export async function exportStockLocationCoverage(db, actor, filters) {
   return { schemaVersion: 1, ...coverage };
 }
 
-export async function listStockCountLocationReview(db, actor, { sku, status, afterSku, limit = pageSize } = {}) {
+export async function listStockCountLocationReview(db, actor, {
+  sku, status, openingLocationCode, currentLocationCode, countResult, afterSku, limit = pageSize,
+} = {}) {
   const params = scope(actor);
   const product = sku === undefined ? null : requiredText(sku, 'o SKU', 120);
+  const openingCode = openingLocationCode === undefined ? null : normalizedCode(openingLocationCode, 'o endereço na abertura');
+  const currentCode = currentLocationCode === undefined ? null : normalizedCode(currentLocationCode, 'o endereço atual');
   if (afterSku !== undefined && (typeof afterSku !== 'string' || !afterSku.trim() || afterSku.length > 120 || afterSku.includes('\0'))) {
     fail(400, 'Informe um cursor de SKU válido para a conferência de contagens.', 'INVALID_STOCK_COUNT_LOCATION_REVIEW_CURSOR');
   }
@@ -123,10 +128,19 @@ export async function listStockCountLocationReview(db, actor, { sku, status, aft
   if ((status !== undefined && !countAddressStatuses.has(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de conferência e um limite de 1 a 100 válidos.', 'INVALID_STOCK_COUNT_LOCATION_REVIEW_FILTER');
   }
+  if (countResult !== undefined && !countResults.has(countResult)) {
+    fail(400, 'Informe um resultado válido para a contagem.', 'INVALID_STOCK_COUNT_LOCATION_RESULT');
+  }
   const { rows: [report] } = await db.query(`WITH classified AS (
     SELECT count_row.id AS "countId", count_row.sku, count_row.status AS "countStatus",
       count_row.opened_at AS "openedAt", to_jsonb(opened_address) AS "openingAddress",
       to_jsonb(current_address) AS "currentAddress",
+      count_row.expected_on_hand::text AS "expectedOnHand", count_row.counted_quantity::text AS "countedQuantity",
+      (count_row.counted_quantity - count_row.expected_on_hand)::text AS "varianceQuantity",
+      CASE WHEN count_row.counted_quantity IS NULL THEN 'UNCOUNTED'
+        WHEN count_row.counted_quantity < count_row.expected_on_hand THEN 'SHORTAGE'
+        WHEN count_row.counted_quantity > count_row.expected_on_hand THEN 'SURPLUS'
+        ELSE 'MATCH' END AS "countResult",
       CASE WHEN current_address.revision IS NULL THEN 'UNASSIGNED'
         WHEN opened_address.revision IS NULL THEN 'ASSIGNED_AFTER_OPENING'
         WHEN opened_address.revision <> current_address.revision THEN 'CHANGED'
@@ -141,18 +155,25 @@ export async function listStockCountLocationReview(db, actor, { sku, status, aft
     ) current_address ON true
     WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status IN ('OPEN', 'COUNTED')
       AND ($3::text IS NULL OR count_row.sku = $3)
+      AND ($7::text IS NULL OR opened_address."locationCode" = $7)
+      AND ($8::text IS NULL OR current_address."locationCode" = $8)
+  ), selected AS (
+    SELECT * FROM classified WHERE ($9::text IS NULL OR "countResult" = $9)
   ), summary AS (
-    SELECT status, count(*)::text AS "count" FROM classified GROUP BY status
+    SELECT status, count(*)::text AS "count" FROM selected GROUP BY status
   ), page AS (
-    SELECT * FROM classified WHERE ($4::text IS NULL OR status = $4) AND ($5::text IS NULL OR sku COLLATE "C" > $5)
+    SELECT * FROM selected WHERE ($4::text IS NULL OR status = $4) AND ($5::text IS NULL OR sku COLLATE "C" > $5)
     ORDER BY sku COLLATE "C" LIMIT $6
   )
   SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY status) AS summary,
     ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku COLLATE "C") AS counts`,
-  [...params, product, status ?? null, cursor, size + 1]);
+  [...params, product, status ?? null, cursor, size + 1, openingCode, currentCode, countResult ?? null]);
   const counts = report.counts.slice(0, size);
   const truncated = report.counts.length > size;
-  return { schemaVersion: 1, filters: { sku: product, status: status ?? null, afterSku: cursor, limit: size },
+  return { schemaVersion: 1, filters: { sku: product, status: status ?? null, afterSku: cursor, limit: size,
+    ...(openingCode === null ? {} : { openingLocationCode: openingCode }),
+    ...(currentCode === null ? {} : { currentLocationCode: currentCode }),
+    ...(countResult === undefined ? {} : { countResult }) },
     summary: report.summary, counts, truncated, nextCursor: truncated ? counts.at(-1).sku : null };
 }
 

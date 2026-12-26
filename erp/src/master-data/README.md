@@ -4,6 +4,7 @@ O painel de cadastros oferece um download JSON para cada parceiro e produto. Os 
 
 - `GET /api/catalog/partners/:id/export` inclui os metadados vigentes e por versão, com UUID, país fiscal, tipo, situação e versão. O arquivo omite o nome e o identificador fiscal.
 - `GET /api/catalog/products/:sku/export` inclui o cadastro vigente e os dados do produto antes e depois de cada alteração registrada.
+- `GET /api/catalog/products/:sku/comparison?fromVersion=1&toVersion=2` compara duas versões registradas do mesmo produto e destaca diferenças de nome, unidade e situação. A consulta por versão independe do limite do dossiê e usa o mesmo escopo. O painel oferece `download=1` para o resultado em JSON.
 
 Os dossiês incluem autoria e data em até 100 versões registradas, da mais recente para a mais antiga. `historyTruncated` sinaliza versões adicionais. A criação registrada tem `before: null`. Um cadastro sem eventos registrados tem histórico vazio.
 

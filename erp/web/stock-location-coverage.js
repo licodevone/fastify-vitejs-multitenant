@@ -67,12 +67,16 @@ function renderStockCountLocationReview({ api, element, field, makeTable }) {
   const path = '/api/stock/locations/count-review';
   const statuses = { UNCHANGED: 'Mantido', CHANGED: 'Revisão mudou', ASSIGNED_AFTER_OPENING: 'Atribuído após a abertura',
     UNASSIGNED: 'Sem endereço padrão' };
+  const results = { UNCOUNTED: 'Ainda não contada', MATCH: 'Sem diferença', SHORTAGE: 'Falta', SURPLUS: 'Sobra' };
   const panel = element('details');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar contagens', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU', { optional: true, maxLength: 120 }),
-    field('status', 'Situação do endereço', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+    field('openingLocationCode', 'Código do endereço na abertura', { optional: true, maxLength: 80 }),
+    field('currentLocationCode', 'Código do endereço atual', { optional: true, maxLength: 80 }),
+    field('status', 'Situação do endereço', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+    field('countResult', 'Resultado da contagem', { optional: true, choices: [['', 'Todos'], ...Object.entries(results)] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -87,9 +91,11 @@ function renderStockCountLocationReview({ api, element, field, makeTable }) {
       output.replaceChildren();
       if (summary.length) output.append(makeTable(['Situação do endereço', 'Contagens no recorte'],
         summary.map(row => [statuses[row.status], row.count])));
-      output.append(counts.length ? makeTable(['Contagem', 'SKU', 'Etapa', 'Endereço na abertura', 'Endereço atual', 'Conferência'],
+      output.append(counts.length ? makeTable(['Contagem', 'SKU', 'Etapa', 'Endereço na abertura', 'Endereço atual',
+        'Conferência do endereço', 'Saldo na abertura', 'Quantidade contada', 'Diferença', 'Resultado da contagem'],
         counts.map(row => [row.countId, row.sku, row.countStatus === 'OPEN' ? 'Aberta' : 'Em revisão',
-          address(row.openingAddress), address(row.currentAddress), statuses[row.status]]))
+          address(row.openingAddress), address(row.currentAddress), statuses[row.status], row.expectedOnHand,
+          row.countedQuantity ?? '—', row.varianceQuantity ?? '—', results[row.countResult]]))
         : element('p', 'Nenhuma contagem ativa neste recorte.'));
       const controls = element('div', undefined, 'filter');
       if (params.has('afterSku')) {
@@ -125,6 +131,6 @@ function renderStockCountLocationReview({ api, element, field, makeTable }) {
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
   panel.append(element('summary', 'Conferir endereços de contagens ativas'),
-    element('p', 'A comparação acompanha as revisões do endereço padrão da abertura até a revisão atual.'), form, output);
+    element('p', 'Os endereços são referências do SKU. As quantidades e diferenças correspondem à contagem da filial.'), form, output);
   return panel;
 }

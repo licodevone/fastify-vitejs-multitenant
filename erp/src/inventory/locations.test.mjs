@@ -164,6 +164,10 @@ test('endereços preservam o histórico por filial e registram atribuições con
   await assign(warehouse, first.id);
   await assign(warehouse, second.id);
   await assign(warehouse, first.id, 'C');
+  await db.query(`UPDATE erp_inventory_count SET status = 'COUNTED',
+      counted_quantity = CASE sku WHEN 'A' THEN 0 ELSE expected_on_hand END,
+      counted_by = 'warehouse', counted_at = clock_timestamp()
+    WHERE company_id = 'co' AND branch_id = 'main' AND sku IN ('A', 'D')`);
   const review = await listStockCountLocationReview(db, warehouse, { limit: '2' });
   assert.deepEqual(review.summary, [
     { status: 'ASSIGNED_AFTER_OPENING', count: '1' }, { status: 'CHANGED', count: '1' },
@@ -172,6 +176,9 @@ test('endereços preservam o histórico por filial e registram atribuições con
   assert.deepEqual(review.counts.map(row => [row.sku, row.status, row.openingAddress?.revision, row.currentAddress?.revision]),
     [['A', 'CHANGED', 2, 4], ['B', 'UNASSIGNED', undefined, undefined]]);
   assert.equal(review.counts[0].openingAddress.locationCode, review.counts[0].currentAddress.locationCode);
+  assert.deepEqual(review.counts.map(row => [row.countResult, row.countedQuantity, row.varianceQuantity]), [
+    ['SHORTAGE', '0', String(-BigInt(review.counts[0].expectedOnHand))], ['UNCOUNTED', null, null],
+  ]);
   const nextReview = await listStockCountLocationReview(db, controller, { afterSku: review.nextCursor });
   assert.deepEqual(nextReview.counts.map(row => [row.sku, row.status]),
     [['C', 'ASSIGNED_AFTER_OPENING'], ['D', 'UNCHANGED'], ['legado+1', 'UNASSIGNED'], ['legado+2', 'UNASSIGNED']]);
@@ -181,6 +188,20 @@ test('endereços preservam o histórico por filial e registram atribuições con
   assert.equal((await listStockCountLocationReview(db, warehouse, { sku: 'legado+1' })).counts[0].sku, 'legado+1');
   assert.deepEqual(nextReview.summary, review.summary);
   assert.deepEqual((await listStockCountLocationReview(db, warehouse, { status: 'UNCHANGED' })).counts.map(row => row.sku), ['D']);
+  const sameAddressShortage = { openingLocationCode: ' a-02 ', currentLocationCode: 'a-02', countResult: 'SHORTAGE', limit: '1' };
+  const shortage = await listStockCountLocationReview(db, controller, sameAddressShortage);
+  assert.deepEqual(shortage.filters, { sku: null, status: null, afterSku: null, limit: 1,
+    openingLocationCode: 'A-02', currentLocationCode: 'A-02', countResult: 'SHORTAGE' });
+  assert.deepEqual(shortage.summary, [{ status: 'CHANGED', count: '1' }]);
+  assert.deepEqual(shortage.counts, [review.counts[0]]);
+  assert.equal(shortage.nextCursor, null);
+  assert.deepEqual((await listStockCountLocationReview(db, warehouse, { ...sameAddressShortage, currentLocationCode: 'A-01' })).counts, []);
+  assert.deepEqual((await listStockCountLocationReview(db, warehouse, { currentLocationCode: 'A-01', countResult: 'MATCH' }))
+    .counts.map(row => [row.sku, row.varianceQuantity]), [['D', '0']]);
+  assert.deepEqual((await listStockCountLocationReview(db, target, sameAddressShortage)).counts, []);
+  await assert.rejects(listStockCountLocationReview(db, warehouse, { countResult: 'INVALID' }), {
+    code: 'INVALID_STOCK_COUNT_LOCATION_RESULT',
+  });
   assert.deepEqual((await listStockCountLocationReview(db, target)).counts, []);
   assert.deepEqual((await listStockCountLocationReview(db, outside)).counts, []);
 });

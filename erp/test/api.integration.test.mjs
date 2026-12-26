@@ -548,6 +548,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${productCatalogExport}?${productFilterQuery}`, otherBranch), {
     schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true }, ...selectedProducts,
   });
+  const productUpdate = await post(masterData, '/api/catalog/products/CX-01/revisions', { version: 1, name: 'Caixa revisada' });
+  assert.equal(productUpdate.statusCode, 200, productUpdate.payload);
+  const productComparisonPath = '/api/catalog/products/CX-01/comparison?fromVersion=1&toVersion=2';
+  await get(productComparisonPath, requester, 403);
+  const productComparison = await get(productComparisonPath, masterData);
+  assert.deepEqual(productComparison.changes, [{ field: 'name', before: 'Caixa', after: 'Caixa revisada' }]);
+  const productComparisonFile = await app.inject({ url: `${productComparisonPath}&download=1`, headers: { cookie: masterData } });
+  assert.equal(productComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-versoes-produto.json"');
+  assert.deepEqual(productComparisonFile.json(), productComparison);
   const importUrl = '/api/catalog/imports';
   const newMaster = { sku: 'IMPORT-01', name: 'Produto do legado', unit: 'UN' };
   const badImport = { products: [newMaster, { ...newMaster, sku: 'CX-01' }] };
@@ -1532,6 +1541,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${executionQueueExport}&readiness=READY_TO_START`, planner), {
     ...executionQueueFile.json(), filters: { ...executionQueueFile.json().filters, readiness: 'READY_TO_START' },
   });
+  const routeTerminalCursor = `${production.id}/1`;
+  const routeTerminal = await get(`${routeWorklist}&orderId=${production.id}&stepSequence=1&status=NO_RECORDED_TIME&cursor=${encodeURIComponent(routeTerminalCursor)}`, planner);
+  assert.deepEqual(routeTerminal.steps, []);
+  assert.equal(routeTerminal.nextCursor, null);
+  assert.deepEqual(routeTerminal.timingSummary, scopedRoute.timingSummary);
+  assert.equal((await get(`${routeWorklist}&cursor=invalido`, planner, 400)).code, 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR');
   assert.deepEqual((await get(`${routeWorklist}&orderId=${randomUUID()}`, planner)).steps, []);
   await get(`${routeWorklist}&stepSequence=0`, planner, 400);
   await get(`${routeWorklist}&orderId=invalida`, planner, 400);
@@ -4855,6 +4870,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const applied = await post(controller, openingUrl + '/' + openingBatch.json().batch.id + '/actions/apply', { reason: 'Saldo de corte conciliado' });
   assert.equal(applied.statusCode, 200, applied.payload);
   assert.equal(applied.json().batch.status, 'APPLIED');
+  const cutEvidencePath = `${openingUrl}/${applied.json().batch.id}/current-evidence?sku=CX-01&result=MATCHED`;
+  await get(cutEvidencePath, requester, 403);
+  const cutEvidence = await get(cutEvidencePath, warehouse);
+  assert.deepEqual(cutEvidence.rows.map(row => [row.sku, row.actualQuantity, row.result]), [['CX-01', '8', 'MATCHED']]);
+  assert.equal(cutEvidence.summary.filteredCount, '1');
+  const cutEvidenceFile = await app.inject({ url: `${cutEvidencePath}&download=1`, headers: { cookie: controller } });
+  assert.equal(cutEvidenceFile.headers['content-disposition'], 'attachment; filename="evidencia-atual-estoque-inicial.json"');
+  assert.deepEqual(cutEvidenceFile.json(), cutEvidence);
   const openingStockRegistry = await get(openingUrl, controller);
   const openingStockExportPath = `${openingUrl}/export`;
   await get(openingStockExportPath, requester, 403);
@@ -6688,6 +6711,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(addressCountReview.counts[0].countId, addressCountId);
   assert.equal(addressCountReview.counts[0].openingAddress, null);
   assert.equal(addressCountReview.counts[0].currentAddress.locationCode, 'A-01');
+  assert.equal(addressCountReview.counts[0].countResult, 'UNCOUNTED');
+  assert.equal(addressCountReview.counts[0].countedQuantity, null);
+  assert.equal(addressCountReview.counts[0].varianceQuantity, null);
+  assert.deepEqual((await get(`${addressCountPath}&currentLocationCode=a-01&countResult=UNCOUNTED`, warehouse)).counts, addressCountReview.counts);
+  assert.deepEqual((await get(`${addressCountPath}&openingLocationCode=A-01`, warehouse)).counts, []);
   const addressCountDownload = await app.inject({ url: `${addressCountPath}&download=1`, headers: { cookie: controller } });
   assert.equal(addressCountDownload.statusCode, 200, addressCountDownload.payload);
   assert.equal(addressCountDownload.headers['content-disposition'], 'attachment; filename="conferencia-enderecos-contagens.json"');

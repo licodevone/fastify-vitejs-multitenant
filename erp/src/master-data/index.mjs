@@ -168,6 +168,37 @@ export async function exportProductDossier(db, actor, sku) {
   return readDossier(db, actor.companyId, 'product', validateSku(sku));
 }
 
+function readComparisonVersion(value) {
+  const version = typeof value === 'string' && /^[1-9][0-9]{0,9}$/.test(value) && value === String(Number(value))
+    ? Number(value) : value;
+  if (!Number.isInteger(version) || version < 1 || version > 2147483647) {
+    fail(400, 'Informe versões inteiras e positivas do produto.', 'INVALID_PRODUCT_COMPARISON_VERSION');
+  }
+  return version;
+}
+
+export async function compareProductVersions(db, actor, value, { fromVersion, toVersion } = {}) {
+  assertDossierAccess(actor);
+  const sku = validateSku(value);
+  const from = readComparisonVersion(fromVersion);
+  const to = readComparisonVersion(toVersion);
+  if (from >= to) fail(400, 'A versão inicial deve ser anterior à versão final.', 'INVALID_PRODUCT_COMPARISON_VERSION');
+  const { rows: [row] } = await db.query(`SELECT product.version AS "currentVersion", ARRAY(
+    SELECT jsonb_build_object('version', change.version, 'product', change.after_snapshot, 'occurredAt', change.occurred_at)
+    FROM erp_master_change change
+    WHERE change.company_id = product.company_id AND change.entity = 'product' AND change.entity_id = product.sku
+      AND change.version IN ($3, $4)
+    ORDER BY change.version
+  ) AS versions FROM erp_product product WHERE product.company_id = $1 AND product.sku = $2`,
+  [actor.companyId, sku, from, to]);
+  if (!row) fail(404, 'Produto não encontrado.', 'PRODUCT_NOT_FOUND');
+  if (row.versions.length !== 2) fail(404, 'Versão sem registro na trilha do produto.', 'PRODUCT_VERSION_NOT_FOUND');
+  const [before, after] = row.versions;
+  const changes = ['name', 'unit', 'active'].filter(field => before.product[field] !== after.product[field])
+    .map(field => ({ field, before: before.product[field], after: after.product[field] }));
+  return { schemaVersion: 1, companyId: actor.companyId, sku, currentVersion: row.currentVersion, before, after, changes };
+}
+
 export async function createPartner(client, actor, payload) {
   allowWrite(actor);
   const { name, taxId, taxCountry, kind: partnerKind } = normalizePartnerDraft(payload);

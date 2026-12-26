@@ -45,8 +45,7 @@ async function getBatch(db, params, lock = false) {
   return batch;
 }
 
-async function snapshot(db, params) {
-  const { rows } = await db.query(`WITH expected AS (
+const evidenceQuery = `WITH expected AS (
       SELECT line, sku, quantity FROM erp_opening_stock_line WHERE company_id = $1 AND branch_id = $2 AND batch_id = $3
     ), movements AS (
       SELECT sku, count(*)::text AS count, min(id)::text AS id, sum(on_hand_delta) AS quantity, sum(reserved_delta) AS reserved
@@ -60,11 +59,46 @@ async function snapshot(db, params) {
           WHEN movements.count = '1' AND movements.quantity = expected.quantity AND movements.reserved = 0 THEN 'MATCHED'
           ELSE 'MISMATCHED' END AS result
       FROM expected FULL JOIN movements USING (sku)
-    )
+    )`;
+
+async function snapshot(db, params) {
+  const { rows } = await db.query(`${evidenceQuery}
     SELECT compared.*, count(*) FILTER (WHERE result <> 'MATCHED') OVER ()::integer AS differences,
       count(*) OVER () > 250 AS truncated FROM compared ORDER BY "lineNumber" NULLS LAST, sku LIMIT 250`, params);
   if (!rows.length) fail(409, 'O lote aplicado não tem linhas ou movimentos para conferência.', 'OPENING_STOCK_RECONCILIATION_EMPTY');
   return { differenceCount: rows[0].differences, rowsTruncated: rows[0].truncated, rows: rows.map(({ differences, truncated, ...row }) => row) };
+}
+
+export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku, result, cursor, limit = 50 } = {}) {
+  const key = [...scope(actor), identifier(batchId).toLowerCase()];
+  if (result !== undefined && !['MATCHED', 'MISSING', 'MISMATCHED', 'UNEXPECTED'].includes(result)) {
+    fail(400, 'Selecione um resultado válido para o confronto.', 'INVALID_OPENING_STOCK_EVIDENCE_RESULT');
+  }
+  const selectedSku = sku === undefined ? null : requiredText(sku, 'o SKU', 120);
+  const afterSku = cursor === undefined ? null : requiredText(cursor, 'o cursor', 120);
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_OPENING_STOCK_EVIDENCE_LIMIT');
+  }
+  const { reference, cutoffDate } = await getBatch(db, key);
+  const { rows: [report] } = await db.query(`${evidenceQuery}, filtered AS (
+      SELECT * FROM compared WHERE ($4::text IS NULL OR sku = $4) AND ($5::text IS NULL OR result = $5)
+    ), page AS (
+      SELECT * FROM filtered WHERE ($6::text IS NULL OR sku COLLATE "C" > $6)
+      ORDER BY sku COLLATE "C" LIMIT $7
+    )
+    SELECT jsonb_build_object(
+      'total', count(*)::text, 'matched', count(*) FILTER (WHERE result = 'MATCHED')::text,
+      'missing', count(*) FILTER (WHERE result = 'MISSING')::text,
+      'mismatched', count(*) FILTER (WHERE result = 'MISMATCHED')::text,
+      'unexpected', count(*) FILTER (WHERE result = 'UNEXPECTED')::text,
+      'filteredCount', (SELECT count(*)::text FROM filtered)
+    ) AS summary, ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku COLLATE "C") AS rows
+    FROM compared`, [...key, selectedSku, result ?? null, afterSku, size + 1]);
+  const rows = report.rows.slice(0, size);
+  return { schemaVersion: 1, batchId: key[2], reference, cutoffDate,
+    filters: { sku: selectedSku, result: result ?? null, cursor: afterSku, limit: size }, summary: report.summary,
+    rows, nextCursor: report.rows.length > size ? rows.at(-1).sku : null };
 }
 
 async function getRecord(db, params, batchId, id) {

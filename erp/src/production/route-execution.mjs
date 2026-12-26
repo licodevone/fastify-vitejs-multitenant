@@ -93,11 +93,17 @@ export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) 
 }
 
 async function readRouteExecutionWorklist(db, actor, {
-  sku, orderId, stepSequence, status, lifecycleStatus, readiness, timingStatus, limit = pageSize,
+  sku, orderId, stepSequence, status, lifecycleStatus, readiness, timingStatus, limit = pageSize, cursor,
 } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  const position = typeof cursor === 'string' && cursor.trim() === cursor ? cursor.split('/') : [];
+  const [cursorOrder, cursorStep] = position;
+  if (cursor !== undefined && (position.length !== 2 || !uuid.test(cursorOrder)
+    || !/^(?:[1-4]\d|50|[1-9])$/.test(cursorStep))) {
+    fail(400, 'Informe um cursor válido para a fila de etapas.', 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR');
+  }
   if ((sku !== undefined && (typeof sku !== 'string' || !skuPattern.test(sku)))
       || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
       || (sequence !== undefined && (!Number.isInteger(sequence) || sequence < 1 || sequence > 50))
@@ -108,7 +114,7 @@ async function readRouteExecutionWorklist(db, actor, {
       || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe filtros válidos. A sequência da etapa e o limite devem estar entre 1 e 50.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
   }
-  const { rows: [{ steps, timingSummary }] } = await db.query(`
+  const { rows: [{ steps, timingSummary, cursorFound }] } = await db.query(`
     WITH released AS (
       SELECT id, sku, released_at, routing_snapshot FROM erp_production_order
       WHERE company_id = $1 AND branch_id = $2 AND status = 'RELEASED' AND routing_snapshot IS NOT NULL
@@ -148,12 +154,18 @@ async function readRouteExecutionWorklist(db, actor, {
         AND ($9::boolean IS NULL OR ("lifecycleStatus" = 'NOT_STARTED' AND "canStart" = $9))
     ), selected AS (
       SELECT * FROM classified WHERE ($10::text IS NULL OR "timingStatus" = $10)
+    ), anchor AS (
+      SELECT id, released_at FROM erp_production_order
+      WHERE company_id = $1 AND branch_id = $2 AND id = $11::uuid AND released_at IS NOT NULL
     ), page AS (
       SELECT released_at, "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes",
         "actualMinutes"::text AS "actualMinutes", "entryCount", status, "lifecycleStatus", "canStart", "timingStatus",
         CASE WHEN "timingStatus" IN ('OVER_PLAN', 'AT_PLAN', 'UNDER_PLAN')
           THEN ("actualMinutes" - "plannedMinutes")::text END AS "varianceMinutes"
-      FROM selected ORDER BY released_at, "orderId", "stepSequence" LIMIT $8
+      FROM selected
+      WHERE $11::uuid IS NULL OR (released_at, "orderId", "stepSequence") >
+        (SELECT released_at, id, $12::integer FROM anchor)
+      ORDER BY released_at, "orderId", "stepSequence" LIMIT $8
     ), summary AS (
       SELECT "timingStatus", count(*)::text AS "stepCount", sum("plannedMinutes")::text AS "plannedMinutes",
         sum("actualMinutes")::text AS "actualMinutes",
@@ -161,20 +173,26 @@ async function readRouteExecutionWorklist(db, actor, {
       FROM selected GROUP BY "timingStatus"
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) - 'released_at' ORDER BY released_at, "orderId", "stepSequence") FROM page), '[]') AS steps,
-      coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "timingStatus") FROM summary), '[]') AS "timingSummary"`,
+      coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "timingStatus") FROM summary), '[]') AS "timingSummary",
+      ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
   [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1,
-    readiness === undefined ? null : readiness === 'READY_TO_START', timingStatus ?? null]);
+    readiness === undefined ? null : readiness === 'READY_TO_START', timingStatus ?? null, cursorOrder ?? null, cursorStep ?? null]);
+  if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR');
+  const truncated = steps.length > size;
+  const last = steps[size - 1];
   return {
     filters: { sku: sku ?? null, orderId: orderId?.toLowerCase() ?? null, stepSequence: sequence ?? null,
       status: status ?? null, lifecycleStatus: lifecycleStatus ?? null, limit: size,
-      ...(readiness === undefined ? {} : { readiness }), ...(timingStatus === undefined ? {} : { timingStatus }) },
-    steps: steps.slice(0, size), truncated: steps.length > size, timingSummary,
+      ...(readiness === undefined ? {} : { readiness }), ...(timingStatus === undefined ? {} : { timingStatus }),
+      ...(cursor === undefined ? {} : { cursor: `${cursorOrder.toLowerCase()}/${cursorStep}` }) },
+    steps: steps.slice(0, size), truncated, timingSummary,
+    ...(truncated || cursor !== undefined ? { nextCursor: truncated ? `${last.orderId}/${last.stepSequence}` : null } : {}),
   };
 }
 
 export async function listRouteExecutionWorklist(db, actor, selection) {
-  const { steps, truncated, timingSummary } = await readRouteExecutionWorklist(db, actor, selection);
-  return { steps, truncated, timingSummary };
+  const { filters, ...report } = await readRouteExecutionWorklist(db, actor, selection);
+  return report;
 }
 
 export async function exportRouteExecutionWorklist(db, actor, selection) {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+import { compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
   listPartners, listProducts, revisePartner, reviseProduct } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -127,4 +127,17 @@ test('dossiês guardam autoria e versões no escopo da empresa, com metadados mi
   assert.deepEqual(productDossier.history[0].after, revised);
   assert.equal(productDossier.history.length, 2);
   assert.equal((await exportProductDossier(db, { ...master, companyId: 'other' }, product.sku)).history.length, 1);
+  const inactive = await reviseProduct(db, master, product.sku, { version: 2, active: false });
+  const comparison = await compareProductVersions(db, reviewer, product.sku, { fromVersion: '1', toVersion: '3' });
+  assert.equal(comparison.currentVersion, 3);
+  assert.deepEqual(comparison.before.product, product);
+  assert.deepEqual(comparison.after.product, inactive);
+  assert.deepEqual(comparison.changes, [
+    { field: 'name', before: 'Produto inicial', after: 'Produto revisado' },
+    { field: 'active', before: true, after: false },
+  ]);
+  await assert.rejects(compareProductVersions(db, { ...reviewer, companyId: 'other' }, product.sku, { fromVersion: 1, toVersion: 2 }),
+    { code: 'PRODUCT_VERSION_NOT_FOUND' });
+  await assert.rejects(compareProductVersions(null, reviewer, product.sku, { fromVersion: 3, toVersion: 1 }),
+    { code: 'INVALID_PRODUCT_COMPARISON_VERSION' });
 });

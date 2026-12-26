@@ -153,6 +153,58 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
   const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  function showCurrentEvidence(id) {
+    const evidencePath = `${base}/${encodeURIComponent(id)}/current-evidence`;
+    const evidence = element('details');
+    const form = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar evidência atual', 'secondary');
+    const panel = element('div');
+    submit.type = 'submit';
+    panel.setAttribute('aria-live', 'polite');
+    form.append(field('sku', 'SKU exato', { optional: true, maxLength: 120 }),
+      field('result', 'Resultado por SKU', { optional: true, choices: [['', 'Todos'], ...Object.entries(results)] }), submit);
+    async function loadEvidence(params) {
+      if (submit.disabled) return;
+      submit.disabled = true;
+      panel.textContent = 'Consultando movimentos da abertura…';
+      try {
+        const { summary, rows, nextCursor } = await api(`${evidencePath}?${params}`);
+        const download = element('a', 'Baixar página da evidência em JSON', 'secondary');
+        download.href = `${evidencePath}?${params}&download=1`;
+        panel.replaceChildren(
+          makeTable(['SKUs no lote e nos movimentos', 'Conferidos', 'Ausentes', 'Divergentes', 'Adicionais', 'No recorte'],
+            [[summary.total, summary.matched, summary.missing, summary.mismatched, summary.unexpected, summary.filteredCount]]),
+          rows.length ? makeTable(['SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimentos', 'Resultado'],
+            rows.map(row => [row.sku, row.expectedQuantity ?? '—', row.actualQuantity ?? '—',
+              row.reservedDelta ?? '—', row.movementCount, results[row.result]]))
+            : element('p', 'Nenhum SKU nesta página.'),
+          download,
+        );
+        if (params.has('cursor')) panel.append(button('Primeira página', () => {
+          const first = new URLSearchParams(params);
+          first.delete('cursor');
+          void loadEvidence(first);
+        }));
+        if (nextCursor) panel.append(button('Próxima página', () => {
+          const next = new URLSearchParams(params);
+          next.set('cursor', nextCursor);
+          void loadEvidence(next);
+        }));
+        evidence.dataset.loaded = 'true';
+      } catch (error) { panel.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      void loadEvidence(params);
+    });
+    evidence.addEventListener('toggle', () => {
+      if (evidence.open && !evidence.dataset.loaded) void loadEvidence(new URLSearchParams());
+    });
+    evidence.append(element('summary', 'Inspecionar evidência atual por SKU'), form, panel);
+    return evidence;
+  }
   function downloadReport({ id, reference }) {
     const download = element('a', 'Baixar conferências do lote em JSON', 'secondary');
     download.href = `${base}/${encodeURIComponent(id)}/reconciliations/export`;
@@ -201,7 +253,7 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     try {
       const { reconciliations, truncated } = await api(path + query);
       output.replaceChildren();
-      if (batch) output.append(downloadReport(batch));
+      if (batch) output.append(showCurrentEvidence(batch.id), downloadReport(batch));
       else {
         const download = element('a', 'Baixar resumo deste recorte em JSON', 'secondary');
         download.href = `${path}/export${query}`;
@@ -218,7 +270,7 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
         const recordPath = `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}`;
         controls.append(showComparison(recordPath));
         if (!batch && !linkedBatches.has(record.batchId)) {
-          controls.append(downloadReport({ id: record.batchId, reference: record.reference }));
+          controls.append(showCurrentEvidence(record.batchId), downloadReport({ id: record.batchId, reference: record.reference }));
           linkedBatches.add(record.batchId);
         }
         if (actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {

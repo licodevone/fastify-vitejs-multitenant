@@ -23,7 +23,7 @@ import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegis
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
   exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
-import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+import { compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
   listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
@@ -781,6 +781,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       return { [resource]: result };
     });
   }
+
+  app.get('/api/catalog/products/:id/comparison', async (request, reply) => {
+    const report = await compareProductVersions(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versoes-produto.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
 
   app.post('/api/catalog/imports/preview', async request => ({
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),

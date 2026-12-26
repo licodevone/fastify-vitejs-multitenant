@@ -3993,9 +3993,12 @@ function renderCatalogSection(type) {
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
     dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
+    const evidence = element("div");
+    evidence.append(dossier);
+    if (!partner && record.version > 1) evidence.append(renderProductVersionComparison(record));
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
-      record.active ? "Ativo" : "Inativo", record.version, dossier];
+      record.active ? "Ativo" : "Inativo", record.version, evidence];
   });
   section.append(heading, form, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
@@ -4014,6 +4017,38 @@ function renderCatalogSection(type) {
     section.append(controls);
   }
   return section;
+}
+
+function renderProductVersionComparison(product) {
+  const path = `/api/catalog/products/${encodeURIComponent(product.sku)}/comparison`;
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar", "secondary");
+  submit.type = "submit";
+  form.append(field("fromVersion", "Versão inicial", { type: "number", min: 1, max: product.version - 1, value: product.version - 1 }),
+    field("toVersion", "Versão final", { type: "number", min: 2, max: product.version, value: product.version }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const labels = { name: "Nome", unit: "Unidade", active: "Situação" };
+  const showValue = value => typeof value === "boolean" ? (value ? "Ativo" : "Inativo") : value;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando versões do produto…";
+    const params = new URLSearchParams(new FormData(form));
+    try {
+      const { before, after, changes } = await api(`${path}?${params}`);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(changes.length ? makeTable(["Campo", `Versão ${before.version}`, `Versão ${after.version}`],
+        changes.map(change => [labels[change.field], showValue(change.before), showValue(change.after)]))
+        : element("p", "Os campos do cadastro coincidem nas versões selecionadas."), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", "Comparar versões"), form, output);
+  return details;
 }
 
 function renderMasterImportBatches() {

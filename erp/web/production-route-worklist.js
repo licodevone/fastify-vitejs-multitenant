@@ -19,6 +19,7 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
     field('timingStatus', 'Desvio de tempo', { choices: [['', 'Todos'], ...Object.entries(timingLabels)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
+  output.tabIndex = -1;
   let loaded = false;
 
   function orderReference(orderId) {
@@ -37,15 +38,19 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
       [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }], `${step.sku} · Etapa ${step.stepSequence} · ${step.description}`));
   }
 
-  async function load() {
+  function selection() {
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    return params;
+  }
+
+  async function load(params = selection()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando etapas das ordens liberadas…';
     try {
-      const params = new URLSearchParams();
-      for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
       const query = params.size ? `?${params}` : '';
-      const { steps, truncated, timingSummary } = await api(`${path}${query}`);
+      const { steps, nextCursor, timingSummary } = await api(`${path}${query}`);
       output.replaceChildren();
       if (timingSummary.length) output.append(makeTable([
         'Desvio de tempo', 'Etapas no recorte', 'Minutos previstos', 'Minutos apontados', 'Minutos acima do previsto',
@@ -58,10 +63,23 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
           ? readinessLabels[step.canStart ? 'READY_TO_START' : 'WAITING_FOR_PREDECESSOR'] : lifecycleLabels[step.lifecycleStatus],
         step.varianceMinutes === null ? timingLabels[step.timingStatus] : `${timingLabels[step.timingStatus]} · ${step.varianceMinutes} min`, stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as primeiras 50 etapas. Use os filtros para refinar a consulta.'));
-      const download = element('a', 'Baixar este recorte de etapas em JSON', 'secondary');
+      const controls = element('div', undefined, 'filter');
+      const download = element('a', 'Baixar esta página de etapas em JSON', 'secondary');
       download.href = `${path}/export${query}`;
-      output.append(download);
+      controls.append(download);
+      if (params.has('cursor')) controls.append(button('Primeira página', async () => {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        await load(first);
+        output.focus();
+      }));
+      if (nextCursor) controls.append(button('Próxima página', async () => {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        await load(next);
+        output.focus();
+      }));
+      output.append(controls);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

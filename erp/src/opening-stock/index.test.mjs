@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
 import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
-  readOpeningStockCoverage, reviewOpeningStockReconciliation } from './reconciliation.mjs';
+  readOpeningStockCoverage, readOpeningStockCurrentEvidence, reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('saldo inicial usa aprovação segregada e bloqueia posição com histórico mesmo que retornasse a zero', { skip: !url }, async t => {
@@ -302,5 +302,25 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(partial.recorded.rowsTruncated, true);
     assert.equal(partial.current.differenceCount, 251);
     assert.deepEqual(partial.changes, []);
+
+    const selection = { result: 'UNEXPECTED', limit: '100' };
+    const firstEvidencePage = await readOpeningStockCurrentEvidence(db, checker, divergent.id, selection);
+    assert.deepEqual(firstEvidencePage.summary, { total: '251', matched: '0', missing: '0', mismatched: '1',
+      unexpected: '250', filteredCount: '250' });
+    const secondEvidencePage = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { ...selection, cursor: firstEvidencePage.nextCursor });
+    const lastEvidencePage = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { ...selection, cursor: secondEvidencePage.nextCursor });
+    assert.deepEqual([firstEvidencePage.rows.length, secondEvidencePage.rows.length, lastEvidencePage.rows.length], [100, 100, 50]);
+    assert.equal(lastEvidencePage.nextCursor, null);
+    assert.equal(new Set([...firstEvidencePage.rows, ...secondEvidencePage.rows, ...lastEvidencePage.rows].map(row => row.sku)).size, 250);
+    assert.deepEqual(lastEvidencePage.summary, firstEvidencePage.summary);
+    const exact = await readOpeningStockCurrentEvidence(db, warehouse, divergent.id, { sku: 'C' });
+    assert.deepEqual(exact.rows.map(row => [row.sku, row.expectedQuantity, row.actualQuantity, row.result]), [['C', '6', '7', 'MISMATCHED']]);
+    assert.equal(exact.summary.filteredCount, '1');
+    await assert.rejects(readOpeningStockCurrentEvidence(db, { ...checker, branchId: 'other' }, divergent.id),
+      { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
+    await assert.rejects(readOpeningStockCurrentEvidence(db, { ...checker, role: 'requester' }, divergent.id),
+      { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await assert.rejects(readOpeningStockCurrentEvidence(db, checker, divergent.id, { limit: '101' }),
+      { code: 'INVALID_OPENING_STOCK_EVIDENCE_LIMIT' });
   });
 });

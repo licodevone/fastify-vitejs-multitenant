@@ -563,6 +563,15 @@ test('ordens congelam a estrutura e concluem com consumo at√¥mico, saldo dispon√
     const summaryCheck = await worklist({ orderId: order.id, timingStatus: 'NO_RECORDED_TIME', limit: 1 });
     assert.equal(summaryCheck.steps.length, 1);
     assert.deepEqual(summaryCheck.timingSummary, [{ ...noTime('30'), stepCount: '2' }]);
+    assert.equal(summaryCheck.nextCursor, `${order.id}/1`);
+    const nextFilters = { orderId: order.id, timingStatus: 'NO_RECORDED_TIME', limit: 1, cursor: summaryCheck.nextCursor };
+    const nextPage = await listRouteExecutionWorklist(db, planner, nextFilters);
+    assert.deepEqual(nextPage, { steps: [visible[1]], truncated: false, timingSummary: summaryCheck.timingSummary, nextCursor: null });
+    assert.deepEqual(await exportRouteExecutionWorklist(db, planner, nextFilters), {
+      schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...nextFilters }, ...nextPage,
+    });
+    await assert.rejects(listRouteExecutionWorklist(db, other, nextFilters), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR' });
+    await assert.rejects(worklist({ cursor: `${order.id}/51` }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR' });
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, { sku: 'AA', status: 'NO_RECORDED_TIME', limit: '1' }), {
       schemaVersion: 1,
       filters: { sku: 'AA', orderId: null, stepSequence: null, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 1 },
