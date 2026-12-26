@@ -52,12 +52,17 @@ const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS poste
     JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
       AND account.id = entry.account_id`;
 
-async function statementRegistry(db, actor, { accountCode, reference, status, from, to, currency, direction, amountMinor, cursor, limit } = {}) {
-  authorize(actor, ['treasury', 'controller']);
-  if (accountCode !== undefined) code(accountCode);
+function statementReferenceTerm(reference) {
   if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
     fail(400, 'Informe até 120 caracteres da referência do extrato.', 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   }
+  return reference?.trim().normalize('NFC') || null;
+}
+
+async function statementRegistry(db, actor, { accountCode, reference, status, from, to, currency, direction, amountMinor, cursor, limit } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  if (accountCode !== undefined) code(accountCode);
+  const term = statementReferenceTerm(reference);
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
     fail(400, 'Informe uma situação válida da conciliação do extrato.', 'INVALID_BANK_STATEMENT_STATUS');
   }
@@ -79,7 +84,6 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 || (typeof limit === 'string' && limit !== String(pageSize))) {
     fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_BANK_STATEMENT_LIMIT');
   }
-  const term = reference?.trim().normalize('NFC') || null;
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
   const { rows: [{ entries, summary }] } = await db.query(
@@ -290,9 +294,10 @@ function validateReceiptReconciliationStatus(status) {
   }
 }
 
-async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus, from, to } = {}) {
+async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus, from, to, reference } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const accountFilter = accountCode === undefined ? null : code(accountCode);
+  const term = statementReferenceTerm(reference);
   validateReceiptReconciliationStatus(reconciliationStatus);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
     fail(400, 'Informe um intervalo válido de datas de importação em UTC.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_DATES');
@@ -314,6 +319,9 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
          AND ($3::text IS NULL OR account.code = $3)
          AND ($7::date IS NULL OR receipt.imported_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
          AND ($8::date IS NULL OR receipt.imported_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         AND ($9::text IS NULL OR EXISTS (
+           SELECT 1 FROM (${receiptLineClassification}) evidence WHERE strpos(lower(evidence.reference), lower($9)) > 0
+         ))
      ), cursor_position AS (
        SELECT sequence FROM scoped WHERE id = $4::uuid
      ), page AS (
@@ -336,7 +344,7 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
      )
      SELECT ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cursor_position)) AS "validCursor",
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS receipts`,
-    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null, from ?? null, to ?? null],
+    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null, from ?? null, to ?? null, term],
   );
   if (!registry.validCursor) {
     fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
@@ -346,6 +354,7 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
   return {
     filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size,
       ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }),
+      ...(term ? { reference: term } : {}),
       ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) },
     report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null },
   };
@@ -367,10 +376,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
   validateReceiptReconciliationStatus(reconciliationStatus);
-  if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
-    fail(400, 'Informe até 120 caracteres da referência do extrato.', 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
-  }
-  const term = reference?.trim().normalize('NFC') || null;
+  const term = statementReferenceTerm(reference);
   const { rows: [record] } = await db.query(
     `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
        receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,

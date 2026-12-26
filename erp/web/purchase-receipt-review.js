@@ -10,14 +10,18 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
   const submit = element('button', 'Consultar conferência', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU da conferência', { optional: true,
-    choices: [['', 'Todos os SKUs'], ...purchase.items.map(({ sku }) => [sku, sku])] }), submit);
+    choices: [['', 'Todos os SKUs'], ...purchase.items.map(({ sku }) => [sku, sku])] }),
+    field('invoiceStatus', 'Situação das notas no histórico', { optional: true,
+      choices: [['', 'Todas'], ['ACTIVE', 'Vigentes'], ['BLOCKED', 'Bloqueadas'], ['REVERSED', 'Estornadas']] }), submit);
   let loading = false;
   async function load() {
     if (!section.open || loading) return;
     loading = true;
     submit.disabled = true;
-    const sku = new FormData(form).get('sku');
-    const query = sku ? `?${new URLSearchParams({ sku })}` : '';
+    const data = new FormData(form);
+    const params = new URLSearchParams([...data].filter(([, value]) => value));
+    const invoiceStatusFilter = params.get('invoiceStatus');
+    const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
       const { items, receipts, invoiceReview } = await api(path + query);
@@ -39,10 +43,13 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
           'Pedido menos faturado', 'Recebido menos faturado'], invoiceReview.items.map(row => [row.sku, row.orderedQuantity,
           row.receivedQuantity, row.invoicedQuantity, row.blockedInvoiceQuantity, row.reversedInvoiceQuantity,
           row.orderedMinusInvoicedQuantity, row.receivedMinusInvoicedQuantity])));
+      output.append(element('h4', 'Histórico das notas'));
+      if (invoiceStatusFilter) output.append(element('p', 'Os totais por SKU incluem todas as situações.'));
       if (invoices.length) output.append(makeTable(['Nota', 'SKU', 'Quantidade', 'Situação', 'Registrada em', 'Estornada em'],
         invoices.flatMap(invoice => invoice.items.map(({ sku, quantity }) => [invoice.id, sku, quantity,
           invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
           invoice.reversedAt ? activityDate(invoice.reversedAt) : '—']))));
+      else output.append(element('p', 'Nenhuma nota no recorte do histórico.'));
       const download = element('a', 'Baixar conferência em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'conferencia-recebimentos-compra.json';

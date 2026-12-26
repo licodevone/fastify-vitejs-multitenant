@@ -78,6 +78,9 @@ Depois da aprovação, o planejador pode converter uma sugestão de fabricação
 O botão **Baixar prévia em JSON** exporta a resposta versionada que está no painel, incluindo a estrutura, os saldos da filial e a falta estimada ou o motivo do bloqueio. O download usa a mesma fotografia da consulta exibida, sem recalcular os saldos.
 
 Na fotografia agregada, `positionRecorded` distingue uma posição com saldo zero da ausência de cadastro para o insumo na filial. O quadro `summary` divide os componentes entre saldo suficiente (`covered`), saldo insuficiente em posição cadastrada (`shortWithPosition`) e posição ausente (`withoutPosition`). As três contagens correspondem à estrutura da ordem na prévia.
+
+Quando a estrutura tem insumos cobertos e itens com falta ou sem posição, o painel permite concentrar a tabela nestes últimos. O quadro e o JSON da prévia preservam todos os insumos da consulta.
+
 A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitante as sugestões de compra já aprovadas na própria filial, com o número estável de cada linha e os vínculos já registrados. O solicitante seleciona o fornecedor cadastrado, informa preço unitário em unidades mínimas da moeda e justifica a conversão em `POST /api/planning/proposals/:id/purchases`. A moeda padrão é BRL.
 
 `POST /api/planning/proposals/:id/purchases/preview` usa os mesmos dados da conversão e permite ao solicitante conferir a sugestão com o fornecedor ativo e o preço informado. A prévia retorna as linhas e totais em unidades monetárias mínimas, em texto, ou um bloqueio operacional. Ela consulta a atualidade e os vínculos da proposta sem criar requisição. A conversão revalida as condições antes de gravar.

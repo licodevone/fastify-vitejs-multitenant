@@ -112,6 +112,17 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor }), {
     schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1 }, ...next,
   });
+  const foundReceipts = { limit: 1, reference: '  l1  ', reconciliationStatus: 'UNMATCHED' };
+  assert.deepEqual(await listBankStatementImportReceipts(db, controller, foundReceipts), page);
+  assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...foundReceipts, cursor: page.nextCursor }), {
+    schemaVersion: 1, filters: { accountCode: null, cursor: page.nextCursor, limit: 1, reference: 'l1', reconciliationStatus: 'UNMATCHED' },
+    ...next,
+  });
+  assert.deepEqual((await listBankStatementImportReceipts(db, controller, { reference: '%_' })).receipts, []);
+  await assert.rejects(listBankStatementImportReceipts(db, controller, { reference: 'B2', cursor: page.nextCursor }),
+    { code: 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR' });
+  await assert.rejects(listBankStatementImportReceipts(null, controller, { reference: ['L1'] }),
+    { code: 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH' });
   for (const isolated of [remote, external]) {
     assert.deepEqual(await listBankStatementImportReceipts(db, isolated), { receipts: [], truncated: false, nextCursor: null });
     await assert.rejects(listBankStatementImportReceipts(db, isolated, { cursor: page.nextCursor }),
@@ -132,6 +143,9 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     (id, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary)
     SELECT $1, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary
     FROM erp_bank_statement_import_receipt WHERE id = $2`, [legacyId, first.receipt.id]);
+  assert.deepEqual((await listBankStatementImportReceipts(db, controller, {
+    reference: 'L1', reconciliationStatus: 'UNAVAILABLE',
+  })).receipts, []);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, legacyId), {
     schemaVersion: 1, receipt: { ...first.receipt, id: legacyId }, lineEvidenceStatus: 'UNAVAILABLE',
     filters: { reconciliationStatus: null }, lines: [], reconciliationSummary: [],

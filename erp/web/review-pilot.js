@@ -191,6 +191,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
   const states = { MATCHED: "Conciliado", UNMATCHED: "Com linhas a conciliar", UNAVAILABLE: "Conciliação indisponível" };
   form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
+    field("reference", "Trecho da referência no lote", { optional: true, maxLength: 120 }),
     field("from", "Importados a partir de (UTC)", { type: "date", optional: true }),
     field("to", "Importados até (UTC)", { type: "date", optional: true }),
     field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), submit);
@@ -217,6 +218,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
             row.count, accountingMoney(row.amountMinor, row.currency)])));
         totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, {
           api, element, field, button, makeTable, accountingMoney,
+          initialReference: params.get("reference") ?? "",
           openPending: reference => openReceiptWorklist(receipt.id, reference),
         }));
         const pending = receipt.unmatchedLineCount > 0
@@ -241,7 +243,8 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   form.addEventListener("submit", event => {
     event.preventDefault();
     const data = new FormData(form);
-    const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim().toUpperCase()]).filter(([, value]) => value));
+    const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (params.has("accountCode")) params.set("accountCode", params.get("accountCode").toUpperCase());
     void load(params);
   });
   details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
@@ -249,18 +252,19 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   return details;
 }
 
-function renderBankImportReceiptDossier(path, { api, element, field, button, makeTable, accountingMoney, openPending }) {
+function renderBankImportReceiptDossier(path, { api, element, field, button, makeTable, accountingMoney, initialReference, openPending }) {
   const details = element("details");
   const form = element("form", undefined, "filter");
   const statuses = { MATCHED: "Conciliada", UNMATCHED: "A conciliar", UNAVAILABLE: "Indisponível" };
   const submit = element("button", "Consultar linhas", "secondary");
   submit.type = "submit";
   form.append(field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }),
-    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), submit);
+    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120, value: initialReference }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const download = element("a", "Baixar dossiê em JSON", "secondary");
-  download.href = `${path}/export`;
+  const initialQuery = new URLSearchParams({ reference: initialReference });
+  download.href = initialReference ? `${path}/export?${initialQuery}` : `${path}/export`;
   let loaded = false;
   details.append(element("summary", "Linhas do recibo"), form, output, download);
   async function load() {

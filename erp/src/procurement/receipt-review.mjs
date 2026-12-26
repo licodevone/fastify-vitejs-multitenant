@@ -1,10 +1,11 @@
 import { fail } from '../platform/errors.mjs';
 import { isPostedInvoice } from './index.mjs';
 
-function summarizePurchaseInvoices(documents, items) {
+function summarizePurchaseInvoices(documents, items, selectedStatus) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
-  const invoices = documents.map(invoice => {
+  const invoices = [];
+  for (const invoice of documents) {
     const group = isPostedInvoice(invoice) ? 'active'
       : invoice.status === 'BLOCKED' ? 'blocked' : invoice.status === 'REVERSED' ? 'reversed' : null;
     if (group) summary[group] += 1n;
@@ -17,9 +18,11 @@ function summarizePurchaseInvoices(documents, items) {
       }
       return { sku, quantity: amount.toString() };
     });
-    return { id: invoice.id, status: invoice.status, occurredAt: invoice.occurredAt ?? null,
-      reversedAt: invoice.reversal?.occurredAt ?? null, items: lines };
-  });
+    if (selectedStatus === undefined || group === selectedStatus) {
+      invoices.push({ id: invoice.id, status: invoice.status, occurredAt: invoice.occurredAt ?? null,
+        reversedAt: invoice.reversal?.occurredAt ?? null, items: lines });
+    }
+  }
   return {
     summary: Object.fromEntries(Object.entries(summary).map(([key, value]) => [key, value.toString()])),
     items: items.map(({ sku, orderedQuantity, receivedQuantity }) => {
@@ -41,10 +44,13 @@ function selectDocuments(documents, sku) {
   });
 }
 
-export function summarizePurchaseReceipts(purchase, { sku } = {}) {
+export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
     fail(400, 'Informe um SKU válido para a conferência da compra.', 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
+  }
+  if (invoiceStatus !== undefined && !['ACTIVE', 'BLOCKED', 'REVERSED'].includes(invoiceStatus)) {
+    fail(400, 'Informe uma situação válida para o histórico das notas.', 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_STATUS');
   }
   const selectedSku = sku?.trim();
   const totals = new Map();
@@ -68,8 +74,10 @@ export function summarizePurchaseReceipts(purchase, { sku } = {}) {
       reversedQuantity: reversed.toString(), pendingQuantity: (pending > 0n ? pending : 0n).toString() };
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
-  return { ...(selectedSku === undefined ? {} : { filters: { sku: selectedSku } }),
-    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items) };
+  const filters = { ...(selectedSku === undefined ? {} : { sku: selectedSku }),
+    ...(invoiceStatus === undefined ? {} : { invoiceStatus }) };
+  return { ...(Object.keys(filters).length ? { filters } : {}),
+    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase()) };
 }
 
 export function exportPurchaseReceiptReview(purchase, filters) {

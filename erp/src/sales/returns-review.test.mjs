@@ -225,6 +225,20 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(dossierNext.refundAllocation, allocation);
   assert.equal(dossierNext.returns[0].allocatedRefundMinor, '99');
   assert.equal(dossierNext.nextCursor, null);
+  const olderOptions = { before: '2025-01-03', limit: 1 };
+  const olderPage = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, olderOptions);
+  assert.equal(olderPage.before, olderOptions.before);
+  assert.deepEqual(olderPage.returns.map(row => row.returnId), [legacyB.id]);
+  assert.equal(olderPage.selectedAllocatedMinor, '99');
+  const olderNext = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id,
+    { ...olderOptions, cursor: olderPage.nextCursor });
+  assert.deepEqual(olderNext.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[legacyA.id, '99']]);
+  assert.equal(olderNext.selectedAllocatedMinor, olderPage.selectedAllocatedMinor);
+  assert.deepEqual(olderNext.invoiceSummary, dossier.invoiceSummary);
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { cursor: olderPage.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { before: '2025-01-02', cursor: olderPage.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const pendingDossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { exception: 'RECONCILIATION_PENDING' });
   assert.deepEqual(pendingDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[legacyB.id, '0']]);
   assert.deepEqual(pendingDossier.refundAllocation, allocation);
@@ -310,6 +324,13 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(boundaryWork.summary[0].partialAllocationInvoiceCount, '1');
   assert.equal(boundaryWork.summary[0].unknownCeilingInvoiceCount, '1');
   assert.equal(boundaryWork.summary[0].returnCount, '2');
+  const priorReturns = await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceA.id, { before: boundaryWork.from });
+  assert.deepEqual(priorReturns.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[earlier.id, '60']]);
+  assert.equal(priorReturns.selectedAllocatedMinor, '60');
+  assert.equal(priorReturns.summary.returnCount, '1');
+  assert.equal(priorReturns.invoiceSummary.returnCount, '3');
+  assert.equal((await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceD.id,
+    { before: boundaryWork.from })).selectedAllocatedMinor, null);
   const partialFilters = { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder, allocation: 'PARTIAL', limit: 1 };
   const partialAllocation = await listSalesInvoiceRefundWorklist(db, actor, partialFilters);
   assert.equal(partialAllocation.allocation, 'PARTIAL');

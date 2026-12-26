@@ -46,18 +46,32 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
       const positions = new Map((stock?.components ?? []).map(row => [row.sku, row]));
       const columns = ["Componente", "Quantidade necessária"];
       if (stock) columns.push("Saldo físico", "Reservado", "Saldo sem reserva", "Falta estimada", "Posição na filial");
+      const componentTable = element("div");
+      const reviewRows = stock ? draft.components.filter(row => {
+        const position = positions.get(row.sku);
+        return position && (position.positionRecorded === false || position.shortfall !== "0");
+      }) : [];
+      const showComponents = rows => componentTable.replaceChildren(makeTable(columns, rows.map(row => {
+        const position = positions.get(row.sku);
+        return stock ? [row.sku, row.quantity, position?.onHand ?? "—", position?.reserved ?? "—",
+          position?.unreserved ?? "—", position?.shortfall ?? "—",
+          position?.positionRecorded === undefined ? "—" : position.positionRecorded ? "Cadastrada" : "Sem posição cadastrada"]
+          : [row.sku, row.quantity];
+      })));
       output.replaceChildren(element("p", `${draft.quantity} × ${draft.sku} · Revisão da estrutura ${draft.billRevision}`),
-        element("p", draft.routing ? `Roteiro revisão ${draft.routing.revision} · ${draft.routing.stepCount} etapa(s)` : "Sem roteiro ativo"),
-        makeTable(columns, draft.components.map(row => {
-          const position = positions.get(row.sku);
-          return stock ? [row.sku, row.quantity, position.onHand, position.reserved, position.unreserved, position.shortfall,
-            position.positionRecorded === undefined ? "—" : position.positionRecorded ? "Cadastrada" : "Sem posição cadastrada"]
-            : [row.sku, row.quantity];
-        })));
+        element("p", draft.routing ? `Roteiro revisão ${draft.routing.revision} · ${draft.routing.stepCount} etapa(s)` : "Sem roteiro ativo"));
       if (stock?.summary) {
         const { covered, shortWithPosition, withoutPosition } = stock.summary;
         output.append(element("p", `Insumos na filial · ${covered} com quantidade suficiente · ${shortWithPosition} com saldo insuficiente · ${withoutPosition} sem posição cadastrada`));
       }
+      if (reviewRows.length > 0 && reviewRows.length < draft.components.length) {
+        const focus = field("reviewComponents", "Mostrar só insumos com falta ou sem posição", { type: "checkbox", optional: true });
+        const input = focus.querySelector("input");
+        input.addEventListener("change", () => showComponents(input.checked ? reviewRows : draft.components));
+        output.append(focus);
+      }
+      showComponents(draft.components);
+      output.append(componentTable);
       if (stock) output.append(element("p", "Saldo agregado da filial. A disponibilidade por lote é conferida no consumo."));
       output.append(download, button("Criar rascunho conferido", () => create(reason)));
     } catch (error) { output.textContent = error.message; }

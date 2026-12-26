@@ -161,7 +161,7 @@ function renderSalesInvoiceRefundWorklist(context) {
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
         'Parcela após priorização', 'Redução por prioridade', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
-        renderSalesInvoiceReturnsDossier(row, context),
+        renderSalesInvoiceReturnsDossier(row, context, report.from),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));
       if (report.truncated) output.append(element('p', 'Há mais faturas neste recorte. Os totais incluem todas as páginas.'));
       params.set('from', report.from);
@@ -184,7 +184,7 @@ function renderSalesInvoiceRefundWorklist(context) {
   return details;
 }
 
-function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }) {
+function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }, periodStart) {
   const path = `/api/sales/${encodeURIComponent(row.orderId)}/returns-review/invoices/${encodeURIComponent(row.invoiceId)}`;
   const details = element('details');
   const result = element('div');
@@ -206,10 +206,24 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   });
   next.hidden = true;
   details.append(element('summary', 'Conferir fatura e teto compartilhado'), filters, result, download, next);
+  const changeWindow = row.deferredEligibleRefundMinor && row.deferredEligibleRefundMinor !== '0'
+    ? button(`Ver devoluções anteriores a ${periodStart}`, () => {
+      const before = current.has('before') ? null : periodStart;
+      void load(dossierFilters(before));
+    }) : null;
+  if (changeWindow) filters.after(changeWindow);
+  function dossierFilters(before) {
+    const params = new URLSearchParams();
+    if (before) params.set('before', before);
+    const exception = new FormData(filters).get('exception');
+    if (exception) params.set('exception', exception);
+    return params;
+  }
   async function load(params) {
     if (loading) return;
     loading = true;
     next.disabled = submit.disabled = true;
+    if (changeWindow) changeWindow.disabled = true;
     result.textContent = 'Consultando fatura…';
     try {
       const query = params.size ? `?${params}` : '';
@@ -226,6 +240,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
         refundSummaryByStatus.map(group => [statuses[group.status], group.refundCount, amount(group.amountMinor),
           amount(invoiceRefundSummaryByStatus.find(total => total.status === group.status).amountMinor)])));
       result.append(element('p', `Distribuição simulada da fatura, da devolução mais antiga para a mais recente. Valor distribuído: ${amount(refundAllocation.totalAllocatedMinor)}. Teto restante: ${amount(refundAllocation.unallocatedCeilingMinor)}.`));
+      if (report.before) result.append(element('p', `Devoluções anteriores a ${report.before} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
       if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual', 'Elegível individual',
         'Parcela simulada'], returns.map(record => [
         record.returnId, record.returnedOn, amount(record.creditMinor), amount(record.residualCreditMinor),
@@ -235,14 +250,17 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       nextCursor = report.nextCursor;
       next.hidden = !nextCursor;
       current = params;
+      if (changeWindow) changeWindow.textContent = report.before ? 'Voltar à fatura inteira' : `Ver devoluções anteriores a ${periodStart}`;
       loaded = true;
     } catch (error) { result.textContent = error.message; }
-    finally { loading = next.disabled = submit.disabled = false; }
+    finally {
+      loading = next.disabled = submit.disabled = false;
+      if (changeWindow) changeWindow.disabled = false;
+    }
   }
   filters.addEventListener('submit', event => {
     event.preventDefault();
-    const exception = new FormData(filters).get('exception');
-    void load(new URLSearchParams(exception ? { exception } : {}));
+    void load(dossierFilters(current.get('before')));
   });
   details.addEventListener('toggle', () => { if (details.open && !loaded) void load(current); });
   return details;
