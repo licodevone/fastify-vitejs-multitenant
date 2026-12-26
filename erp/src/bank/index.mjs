@@ -316,25 +316,47 @@ export async function exportBankStatementImportReceipts(db, actor, filters) {
   return { schemaVersion: 1, filters: applied, ...report };
 }
 
-export async function getBankStatementImportReceiptDossier(db, actor, receiptId) {
+export async function getBankStatementImportReceiptDossier(db, actor, receiptId, { reconciliationStatus } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof receiptId !== 'string' || !uuid.test(receiptId)) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
+  if (reconciliationStatus !== undefined && !['MATCHED', 'UNMATCHED', 'UNAVAILABLE'].includes(reconciliationStatus)) {
+    fail(400, 'Informe uma situação de conciliação válida para as linhas do recibo.',
+      'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS');
+  }
   const { rows: [record] } = await db.query(
     `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
        receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
-       receipt.line_evidence AS "lineEvidence"
+       CASE WHEN receipt.line_evidence IS NULL THEN 'UNAVAILABLE' ELSE 'RECORDED' END AS "lineEvidenceStatus",
+       dossier.lines
      FROM erp_bank_statement_import_receipt receipt
      JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id
        AND account.branch_id = receipt.branch_id AND account.id = receipt.account_id
+     CROSS JOIN LATERAL (
+       SELECT coalesce(jsonb_agg(classified.evidence || jsonb_build_object('reconciliationStatus', classified.status)
+         ORDER BY classified.ordinal), '[]'::jsonb) AS lines
+       FROM (
+         SELECT line.evidence, line.ordinal, CASE
+           WHEN entry.id IS NULL THEN 'UNAVAILABLE'
+           WHEN entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL THEN 'MATCHED'
+           ELSE 'UNMATCHED' END AS status
+         FROM jsonb_array_elements(receipt.line_evidence) WITH ORDINALITY AS line(evidence, ordinal)
+         LEFT JOIN erp_bank_statement_entry entry ON entry.company_id = receipt.company_id AND entry.branch_id = receipt.branch_id
+           AND entry.account_id = receipt.account_id AND entry.id = (line.evidence->>'statementEntryId')::uuid
+       ) classified
+       WHERE $4::text IS NULL OR classified.status = $4
+     ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
-    [actor.companyId, actor.branchId, receiptId],
+    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null],
   );
   if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
-  const { lineEvidence, ...receipt } = record;
-  return { schemaVersion: 1, receipt, lineEvidenceStatus: lineEvidence === null ? 'UNAVAILABLE' : 'RECORDED',
-    lines: lineEvidence ?? [] };
+  const { lineEvidenceStatus, lines, ...receipt } = record;
+  const totals = new Map();
+  for (const line of lines) addImportTotal(totals, line, line.reconciliationStatus);
+  const reconciliationSummary = importSummary(totals).map(({ status, ...group }) => ({ ...group, reconciliationStatus: status }));
+  return { schemaVersion: 1, receipt, lineEvidenceStatus, filters: { reconciliationStatus: reconciliationStatus ?? null },
+    lines, reconciliationSummary };
 }
 
 export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {

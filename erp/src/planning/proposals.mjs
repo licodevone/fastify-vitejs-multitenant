@@ -19,6 +19,7 @@ const scenarioFields = ['reference', 'reason', 'asOf', 'demands', 'policies', 's
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const replacementStatuses = new Set(['CURRENT', 'REPLACED']);
 const replacementChainDepth = 25;
+const differenceStatuses = new Set(['ADDED', 'REMOVED', 'CHANGED']);
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem permissão para esta operação de reposição.', 'REPLENISHMENT_ACCESS_DENIED');
@@ -286,9 +287,7 @@ export async function replaceSelectedReplenishmentProposal(client, actor, id, pa
 export async function recheckSelectedReplenishmentProposal(client, actor, id, { differenceStatus } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
-  if (differenceStatus !== undefined && !['ADDED', 'REMOVED', 'CHANGED'].includes(differenceStatus)) {
-    fail(400, 'Informe um tipo válido de diferença nas sugestões.', 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS');
-  }
+  validateDifferenceStatus(differenceStatus);
   const { rows: [proposal] } = await client.query(
     `SELECT id, scenario, plan, statement_timestamp() AS "checkedAt"
      FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
@@ -301,6 +300,39 @@ export async function recheckSelectedReplenishmentProposal(client, actor, id, { 
     ...report, checkedAt: proposal.checkedAt.toISOString(), filters: { differenceStatus: differenceStatus ?? null },
     suggestionDiff: current ? summarizeSuggestionDiff(report.recorded.suggestions, current, differenceStatus) : null,
   };
+}
+
+export async function compareReplenishmentReplacement(db, actor, id, { differenceStatus } = {}) {
+  authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  validateDifferenceStatus(differenceStatus);
+  const { rows: [pair] } = await db.query(`
+    SELECT statement_timestamp() AS "comparedAt", replacement.id AS "replacementId",
+      jsonb_build_object('id', original.id, 'reference', original.reference, 'status', original.status,
+        'asOf', original.scenario->>'asOf', 'selectedId', original.plan->'selection'->>'selectedId') AS original,
+      jsonb_build_object('id', replacement.id, 'reference', replacement.reference, 'status', replacement.status,
+        'asOf', replacement.scenario->>'asOf', 'selectedId', replacement.plan->'selection'->>'selectedId') AS replacement,
+      original.plan->'suggestions' AS "originalSuggestions", replacement.plan->'suggestions' AS "replacementSuggestions"
+    FROM erp_replenishment_proposal original
+    LEFT JOIN erp_replenishment_proposal replacement ON replacement.company_id = original.company_id
+      AND replacement.branch_id = original.branch_id AND replacement.id = original.replacement_proposal_id
+    WHERE original.company_id = $1 AND original.branch_id = $2 AND original.id = $3`,
+  [actor.companyId, actor.branchId, id]);
+  if (!pair) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  if (!pair.replacementId) {
+    fail(409, 'A proposta não tem uma substituta registrada.', 'REPLENISHMENT_REPLACEMENT_NOT_FOUND');
+  }
+  return {
+    schemaVersion: 1, comparedAt: pair.comparedAt.toISOString(), filters: { differenceStatus: differenceStatus ?? null },
+    original: pair.original, replacement: pair.replacement,
+    suggestionDiff: summarizeSuggestionDiff(pair.originalSuggestions, pair.replacementSuggestions, differenceStatus),
+  };
+}
+
+function validateDifferenceStatus(value) {
+  if (value !== undefined && !differenceStatuses.has(value)) {
+    fail(400, 'Informe um tipo válido de diferença nas sugestões.', 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS');
+  }
 }
 
 function summarizeSuggestionDiff(recorded, recalculated, differenceStatus) {

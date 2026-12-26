@@ -56,7 +56,7 @@ import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBackt
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
+import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
   getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
   reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -990,6 +990,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${replacementChainPath}/export`, async (request, reply) => {
     const report = await getReplenishmentReplacementChain(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="historico-reapresentacoes-reposicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const replacementComparisonPath = '/api/planning/proposals/:id/replacement-comparison';
+  const replacementComparison = request => compareReplenishmentReplacement(pool, requireActor(request), request.params.id,
+    { differenceStatus: request.query.differenceStatus });
+  app.get(replacementComparisonPath, async request => replacementComparison(request));
+  app.get(`${replacementComparisonPath}/export`, async (request, reply) => {
+    const report = await replacementComparison(request);
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-propostas-reposicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/planning/proposals/:id/replacement', async (request, reply) => {

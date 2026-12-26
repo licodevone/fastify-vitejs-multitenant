@@ -141,7 +141,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
           makeTable(["Moeda", "Direção", "Situação", "Linhas", "Valor"], receipt.summary.map(row => [row.currency,
             row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
             row.count, accountingMoney(row.amountMinor, row.currency)])));
-        totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, makeTable, accountingMoney }));
+        totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, field, makeTable, accountingMoney }));
         return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated, totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
@@ -166,31 +166,44 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   return details;
 }
 
-function renderBankImportReceiptDossier(path, { api, element, makeTable, accountingMoney }) {
+function renderBankImportReceiptDossier(path, { api, element, field, makeTable, accountingMoney }) {
   const details = element("details");
+  const form = element("form", undefined, "filter");
+  const statuses = { MATCHED: "Conciliada", UNMATCHED: "A conciliar", UNAVAILABLE: "Indisponível" };
+  const submit = element("button", "Consultar linhas", "secondary");
+  submit.type = "submit";
+  form.append(field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const download = element("a", "Baixar dossiê em JSON", "secondary");
   download.href = `${path}/export`;
   let loaded = false;
-  let loading = false;
-  details.append(element("summary", "Linhas do recibo"), output, download);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || loaded || loading) return;
-    loading = true;
+  details.append(element("summary", "Linhas do recibo"), form, output, download);
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Consultando linhas do recibo…";
     try {
-      const dossier = await api(path);
-      output.replaceChildren(dossier.lineEvidenceStatus === "RECORDED"
-        ? makeTable(["Posição no arquivo", "ID da linha", "Direção", "Situação na importação", "Valor"], dossier.lines.map(line => [
-          line.lineNumber, line.statementEntryId, line.direction === "DEBIT" ? "Saída" : "Entrada",
-          line.status === "NEW" ? "Inserida" : "Repetida", accountingMoney(line.amountMinor, line.currency),
-        ]))
-        : element("p", "Este recibo foi registrado antes da trilha por linha."));
+      const reconciliationStatus = new FormData(form).get("reconciliationStatus");
+      const query = reconciliationStatus ? `?${new URLSearchParams({ reconciliationStatus })}` : "";
+      const dossier = await api(path + query);
+      output.replaceChildren();
+      if (dossier.reconciliationSummary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação atual", "Linhas", "Valor"],
+        dossier.reconciliationSummary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
+          statuses[row.reconciliationStatus], row.count, accountingMoney(row.amountMinor, row.currency)])));
+      if (dossier.lineEvidenceStatus === "RECORDED") output.append(dossier.lines.length
+        ? makeTable(["Posição no arquivo", "ID da linha", "Direção", "Situação na importação", "Conciliação atual", "Valor"], dossier.lines.map(line => [
+          line.lineNumber, line.statementEntryId, line.direction === "DEBIT" ? "Saída" : "Entrada", line.status === "NEW" ? "Inserida" : "Repetida",
+          statuses[line.reconciliationStatus], accountingMoney(line.amountMinor, line.currency),
+        ])) : element("p", "Nenhuma linha neste recorte."));
+      else output.append(element("p", "Este recibo foi registrado antes da trilha por linha."));
+      download.href = `${path}/export${query}`;
       loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
-  });
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  details.addEventListener("toggle", () => { if (details.open && !loaded) void load(); });
   return details;
 }
 

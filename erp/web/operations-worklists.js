@@ -1,5 +1,22 @@
 import { downloadJson } from './migration-pilot.js';
 
+const replenishmentDiffLabels = { ADDED: "Incluída", REMOVED: "Removida", CHANGED: "Alterada" };
+
+function renderReplenishmentDiff(diff, { element, makeTable }) {
+  const fields = { quantity: "Quantidade", releaseDate: "Liberação", late: "Atraso", grossDemand: "Demanda bruta",
+    availableBeforeDemand: "Disponível antes da demanda", safetyStock: "Estoque de segurança", sources: "Origens da demanda" };
+  const section = element("div");
+  section.append(element("p", `${diff.summary.added} incluída(s) · ${diff.summary.removed} removida(s) · ${diff.summary.changed} alterada(s) na comparação completa`),
+    diff.rows.length ? makeTable(["SKU", "Ação", "Necessário em", "Mudança", "Quantidade anterior", "Quantidade nova",
+      "Liberação anterior", "Liberação nova", "Campos alterados"], diff.rows.map(row => [
+      row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.dueDate, replenishmentDiffLabels[row.status],
+      row.before?.quantity ?? "—", row.after?.quantity ?? "—", row.before?.releaseDate ?? "—", row.after?.releaseDate ?? "—",
+      row.changedFields.map(key => fields[key] ?? key).join(" · ") || "—",
+    ])) : element("p", "Nenhuma diferença neste recorte."));
+  if (diff.truncated) section.append(element("p", `Exibindo ${diff.rows.length} de ${diff.filteredCount} diferenças no recorte.`));
+  return section;
+}
+
 export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/planning/proposals";
   const section = element("section", undefined, "accounting-section");
@@ -49,6 +66,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
         return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
       })));
     if (proposal.replacementProposalId) evidence.append(element("p", `Proposta substituta: ${proposal.replacementProposalId}`));
+    if (proposal.replacementProposalId) evidence.append(renderReplacementComparison(`${base}/${encodeURIComponent(proposal.id)}/replacement-comparison`,
+      { api, element, field, makeTable, activityDate }));
     if (proposal.plan.selection?.replacesProposalId) evidence.append(element("p", `Proposta de origem: ${proposal.plan.selection.replacesProposalId}`));
     if (proposal.replacementProposalId || proposal.plan.selection?.replacesProposalId) {
       const path = `${base}/${encodeURIComponent(proposal.id)}/replacement-chain`;
@@ -75,8 +94,7 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     if (proposal.plan.selection) {
       const diagnostic = element("div");
       diagnostic.setAttribute("aria-live", "polite");
-      const changes = { ADDED: "Incluída", REMOVED: "Removida", CHANGED: "Alterada" };
-      const filter = field("differenceStatus", "Tipo de diferença", { choices: [["", "Todas"], ...Object.entries(changes)], optional: true });
+      const filter = field("differenceStatus", "Tipo de diferença", { choices: [["", "Todas"], ...Object.entries(replenishmentDiffLabels)], optional: true });
       const differenceStatus = filter.querySelector("select");
       const check = button("Conferir seleção com dados atuais", async () => {
         check.disabled = true;
@@ -98,18 +116,7 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
             diagnostic.append(element("p", `Vencedor registrado: ${report.recorded.selectedId}. Resultado atual: ${outcome}.`));
             const suggestions = report.recalculated.suggestions;
             const diff = report.suggestionDiff;
-            if (diff) {
-              const fields = { quantity: "Quantidade", releaseDate: "Liberação", late: "Atraso", grossDemand: "Demanda bruta",
-                availableBeforeDemand: "Disponível antes da demanda", safetyStock: "Estoque de segurança", sources: "Origens da demanda" };
-              diagnostic.append(element("p", `${diff.summary.added} incluída(s) · ${diff.summary.removed} removida(s) · ${diff.summary.changed} alterada(s) no cenário completo`),
-                diff.rows.length ? makeTable(["SKU", "Ação", "Necessário em", "Mudança", "Quantidade anterior", "Quantidade atual",
-                  "Liberação anterior", "Liberação atual", "Campos alterados"], diff.rows.map(row => [
-                  row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.dueDate, changes[row.status],
-                  row.before?.quantity ?? "—", row.after?.quantity ?? "—", row.before?.releaseDate ?? "—", row.after?.releaseDate ?? "—",
-                  row.changedFields.map(key => fields[key] ?? key).join(" · ") || "—",
-                ])) : element("p", "Nenhuma diferença neste recorte."));
-              if (diff.truncated) diagnostic.append(element("p", `Exibindo ${diff.rows.length} de ${diff.filteredCount} diferenças no recorte.`));
-            }
+            if (diff) diagnostic.append(renderReplenishmentDiff(diff, { element, makeTable }));
             if (!proposal.replacementProposalId && proposal.status !== "REJECTED" && actor.role === "manufacturing_planner"
               && report.status === "CHANGED" && report.recalculated.selectedId && suggestions?.length) {
               diagnostic.append(button("Preparar proposta substituta", () => openOperationalForm("Preparar proposta substituta",
@@ -199,6 +206,34 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   show(registry);
   section.append(filters, notice, output);
   return section;
+}
+
+function renderReplacementComparison(path, { api, element, field, makeTable, activityDate }) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar propostas registradas", "secondary");
+  submit.type = "submit";
+  form.append(field("differenceStatus", "Tipo de diferença", { choices: [["", "Todas"], ...Object.entries(replenishmentDiffLabels)], optional: true }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Comparar original e substituta"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando propostas…";
+    const differenceStatus = new FormData(form).get("differenceStatus");
+    const query = differenceStatus ? `?${new URLSearchParams({ differenceStatus })}` : "";
+    try {
+      const report = await api(path + query);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.replaceChildren(element("p", `${activityDate(report.comparedAt)} · ${report.original.reference} → ${report.replacement.reference}`),
+        renderReplenishmentDiff(report.suggestionDiff, { element, makeTable }), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return details;
 }
 
 export function renderReplenishmentPurchaseProposals(container, { proposals, truncated }, { element, button, makeTable, openOperationalForm, purchaseNumber }) {

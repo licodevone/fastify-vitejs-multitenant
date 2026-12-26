@@ -13,7 +13,8 @@ import {
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
 import {
-  convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, getReplenishmentReplacementChain, listReplenishmentProposals,
+  compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal,
+  getReplenishmentReplacementChain, listReplenishmentProposals,
   getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
 } from './proposals.mjs';
 
@@ -495,6 +496,28 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.equal(dossier.proposals[1].selectedId, replacement.plan.selection.selectedId);
       assert.deepEqual((await getReplenishmentReplacementChain(pool, planner, stale.id)).proposals, dossier.proposals);
       await assert.rejects(getReplenishmentReplacementChain(pool, otherBranch, stale.id), { code: 'REPLENISHMENT_NOT_FOUND' });
+      const comparison = await compareReplenishmentReplacement(pool, manager, stale.id.toUpperCase());
+      assert.equal(comparison.schemaVersion, 1);
+      assert.equal(new Date(comparison.comparedAt).toISOString(), comparison.comparedAt);
+      assert.deepEqual([comparison.original.id, comparison.replacement.id], [stale.id, replacement.id]);
+      assert.deepEqual([comparison.original.status, comparison.replacement.status], ['APPROVED', 'PENDING']);
+      assert.deepEqual([comparison.original.asOf, comparison.replacement.asOf], [stale.scenario.asOf, replacement.scenario.asOf]);
+      assert.equal(comparison.original.selectedId, stale.plan.selection.selectedId);
+      assert.deepEqual(comparison.filters, { differenceStatus: null });
+      assert.ok(comparison.suggestionDiff.summary.changed > 0);
+      const kitDiff = comparison.suggestionDiff.rows.find(row => row.sku === 'KIT' && row.action === 'MANUFACTURE');
+      assert.equal(kitDiff.status, 'CHANGED');
+      assert.deepEqual([kitDiff.before.quantity, kitDiff.after.quantity], [3, 2]);
+      const additions = await compareReplenishmentReplacement(pool, planner, stale.id, { differenceStatus: 'ADDED' });
+      assert.deepEqual(additions.suggestionDiff, { ...comparison.suggestionDiff, rows: [], filteredCount: 0, truncated: false });
+      assert.deepEqual(additions.filters, { differenceStatus: 'ADDED' });
+      await assert.rejects(compareReplenishmentReplacement(pool, otherBranch, stale.id), { code: 'REPLENISHMENT_NOT_FOUND' });
+      await assert.rejects(compareReplenishmentReplacement(pool, requester, stale.id), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+      await assert.rejects(compareReplenishmentReplacement(pool, planner, replacement.id), { code: 'REPLENISHMENT_REPLACEMENT_NOT_FOUND' });
+      await assert.rejects(compareReplenishmentReplacement(pool, planner, stale.id, { differenceStatus: 'OTHER' }),
+        { code: 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS' });
+      await pool.query("UPDATE erp_stock_position SET on_hand = 2 WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp' AND sku = 'KIT'");
+      assert.deepEqual((await compareReplenishmentReplacement(pool, planner, stale.id)).suggestionDiff, comparison.suggestionDiff);
       await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
       await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
     });

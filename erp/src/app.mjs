@@ -58,7 +58,8 @@ import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchM
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
-import { exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesReturnsReview } from './sales/returns-review.mjs';
+import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesInvoiceRefundWorklist,
+  listSalesReturnsReview } from './sales/returns-review.mjs';
 import { exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
@@ -860,6 +861,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/sales/returns-review/export', async (request, reply) => {
     const report = await exportSalesReturnsReview(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="conferencia-devolucoes-reembolsos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const invoiceRefundWorklistPath = '/api/sales/invoice-refund-worklist';
+  app.get(invoiceRefundWorklistPath, async request =>
+    listSalesInvoiceRefundWorklist(pool, requireActor(request), request.query));
+  app.get(`${invoiceRefundWorklistPath}/export`, async (request, reply) => {
+    const report = await exportSalesInvoiceRefundWorklist(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-reembolsos-faturas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const returnsInvoicePath = '/api/sales/:id/returns-review/invoices/:invoiceId';

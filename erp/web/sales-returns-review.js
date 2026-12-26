@@ -103,8 +103,59 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
 
   section.addEventListener('toggle', () => { if (section.open && !loaded) void loadFirstPage(); });
   form.addEventListener('submit', event => { event.preventDefault(); void loadFirstPage(); });
-  section.append(element('summary', 'Conferência de devoluções e reembolsos'), form, output, next);
+  section.append(element('summary', 'Conferência de devoluções e reembolsos'), form, output, next,
+    renderSalesInvoiceRefundWorklist({ api, element, field, button, makeTable, accountingMoney }));
   return section;
+}
+
+function renderSalesInvoiceRefundWorklist(context) {
+  const { api, element, field, makeTable, accountingMoney } = context;
+  const path = '/api/sales/invoice-refund-worklist';
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar faturas', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
+    field('to', 'Data final da devolução', { type: 'date', optional: true }),
+    field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true }),
+    field('currency', 'Moeda', { maxLength: 3, optional: true }),
+    field('exception', 'Pendência da fatura', { choices: [['', 'Todas as pendências'], ...exceptionChoices.slice(1)], optional: true }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  details.append(element('summary', 'Fila de reembolsos por fatura'), form, output);
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando faturas…';
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
+    try {
+      const report = await api(`${path}?${params}`);
+      const values = row => [accountingMoney(row.residualCreditMinor, row.currency),
+        row.eligibleRefundMinor === null ? 'Sem evidência' : accountingMoney(row.eligibleRefundMinor, row.currency),
+        accountingMoney(row.pendingRefundMinor, row.currency), accountingMoney(row.reconciledRefundMinor, row.currency)];
+      output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
+      if (report.summary.length) output.append(makeTable(['Moeda', 'Faturas', 'Crédito residual', 'Elegível a reembolso', 'A conciliar', 'Conciliado'],
+        report.summary.map(row => [row.currency, row.invoiceCount, ...values(row)])));
+      output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
+        'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
+        row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
+        renderSalesInvoiceReturnsDossier(row, context),
+      ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));
+      if (report.truncated) output.append(element('p', 'A tabela exibe as faturas mais recentes. Os totais incluem o recorte completo.'));
+      params.set('from', report.from);
+      params.set('to', report.to);
+      const download = element('a', 'Baixar fila em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      output.append(download);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
+  return details;
 }
 
 function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }) {

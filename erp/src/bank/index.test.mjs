@@ -9,7 +9,7 @@ import {
   exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
   listBankStatementImportReceipts, matchBankStatementEntry,
-  previewBankStatementImport, readBankStatementRegistry,
+  previewBankStatementImport, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -65,10 +65,14 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   ]);
   const firstDossier = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id);
   assert.deepEqual(firstDossier, { schemaVersion: 1, receipt: first.receipt, lineEvidenceStatus: 'RECORDED',
+    filters: { reconciliationStatus: null },
     lines: first.entries.map((entry, index) => ({
       lineNumber: index + 1, statementEntryId: entry.id, currency: 'BRL', direction: 'DEBIT',
-      status: index === 2 ? 'REPEATED' : 'NEW', amountMinor: String(base.amountMinor),
+      status: index === 2 ? 'REPEATED' : 'NEW', amountMinor: String(base.amountMinor), reconciliationStatus: 'UNMATCHED',
     })),
+    reconciliationSummary: [
+      { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNMATCHED', count: '3', amountMinor: String(BigInt(base.amountMinor) * 3n) },
+    ],
   });
   const repeat = await importEntries(entries);
   assert.equal(repeat.receipt.inserted, 0);
@@ -110,8 +114,39 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     SELECT $1, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary
     FROM erp_bank_statement_import_receipt WHERE id = $2`, [legacyId, first.receipt.id]);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, legacyId), {
-    schemaVersion: 1, receipt: { ...first.receipt, id: legacyId }, lineEvidenceStatus: 'UNAVAILABLE', lines: [],
+    schemaVersion: 1, receipt: { ...first.receipt, id: legacyId }, lineEvidenceStatus: 'UNAVAILABLE',
+    filters: { reconciliationStatus: null }, lines: [], reconciliationSummary: [],
   });
+
+  const purchase = {
+    id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
+    payments: [{ id: 'PAY-1', status: 'RECORDED', amountMinor: base.amountMinor }],
+  };
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [purchase.id, purchase.companyId, purchase.branchId, purchase]);
+  const statementEntryId = first.entries[0].id;
+  await transaction(db, client => matchBankStatementEntry(client, controller, { statementEntryId, purchase, paymentId: 'PAY-1' }));
+
+  const matched = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'MATCHED' });
+  assert.deepEqual(matched, {
+    ...firstDossier, filters: { reconciliationStatus: 'MATCHED' },
+    lines: [firstDossier.lines[0], firstDossier.lines[2]].map(line => ({ ...line, reconciliationStatus: 'MATCHED' })),
+    reconciliationSummary: [
+      { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'MATCHED', count: '2', amountMinor: String(BigInt(base.amountMinor) * 2n) },
+    ],
+  });
+  await assert.rejects(getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'INVALID' }),
+    { code: 'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS' });
+  await transaction(db, client => unmatchPurchaseBankStatementEntry(client, controller,
+    { statementEntryId, purchaseId: purchase.id, paymentId: 'PAY-1' }));
+  assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
+
+  await db.query('DELETE FROM erp_bank_statement_entry WHERE id = $1', [first.entries[1].id]);
+  const unavailable = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'UNAVAILABLE' });
+  assert.deepEqual(unavailable.lines, [{ ...firstDossier.lines[1], reconciliationStatus: 'UNAVAILABLE' }]);
+  assert.deepEqual(unavailable.reconciliationSummary, [
+    { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNAVAILABLE', count: '1', amountMinor: String(base.amountMinor) },
+  ]);
 });
 
 test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {

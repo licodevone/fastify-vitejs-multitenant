@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesReturnsReview } from './returns-review.mjs';
+import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier,
+  listSalesInvoiceRefundWorklist, listSalesReturnsReview } from './returns-review.mjs';
 
 const actor = { companyId: 'a', branchId: 'sp', id: 'controller', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -229,6 +230,20 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(pendingDossier.refundAllocation, allocation);
   const tiedDossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id);
   assert.deepEqual(tiedDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [['DEV-C', '4'], ['DEV-D', '8']]);
+  const worklistFilters = { from: '2025-01-01', to: '2025-01-03', orderId: dossierOrder.toUpperCase(), currency: 'BRL', limit: 1 };
+  const worklist = await listSalesInvoiceRefundWorklist(db, actor, worklistFilters);
+  assert.equal(worklist.orderId, dossierOrder);
+  assert.equal(worklist.truncated, true);
+  assert.deepEqual(worklist.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor]), [[invoiceA.id, '99']]);
+  assert.deepEqual(worklist.summary.map(row => [row.invoiceCount, row.returnCount, row.eligibleRefundMinor, row.pendingRefundMinor]),
+    [['2', '4', '111', '5']]);
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, worklistFilters), { schemaVersion: 1, ...worklist });
+  const pendingWork = await listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, exception: 'RECONCILIATION_PENDING' });
+  assert.equal(pendingWork.truncated, false);
+  assert.deepEqual(pendingWork.invoices.map(row => [row.invoiceId, row.returnCount]), [[invoiceA.id, '2']]);
+  const outOfScope = await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, worklistFilters);
+  assert.deepEqual(outOfScope.invoices, []);
+  assert.deepEqual(outOfScope.summary, []);
   await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id, { cursor: dossier.nextCursor }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, dossierOrder, invoiceA.id),

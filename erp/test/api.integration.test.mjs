@@ -921,6 +921,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replacementChainFile.statusCode, 200, replacementChainFile.payload);
   assert.equal(replacementChainFile.headers['content-disposition'], 'attachment; filename="historico-reapresentacoes-reposicao.json"');
   assert.deepEqual(replacementChainFile.json(), replacementChain);
+  const recordedComparisonPath = `/api/planning/proposals/${originalSelectionId}/replacement-comparison`;
+  await get(recordedComparisonPath, requester, 403);
+  await get(`/api/planning/proposals/${replacement.id}/replacement-comparison`, planner, 409);
+  const recordedComparison = await get(`${recordedComparisonPath}?differenceStatus=CHANGED`, planner);
+  assert.equal(recordedComparison.original.id, originalSelectionId);
+  assert.equal(recordedComparison.replacement.id, replacement.id);
+  const recordedBoxSuggestion = recordedComparison.suggestionDiff.rows.find(row => row.sku === 'CAIXA');
+  assert.deepEqual([recordedBoxSuggestion.before.quantity, recordedBoxSuggestion.after.quantity], [17, 27]);
+  const recordedComparisonFile = await app.inject({
+    url: `${recordedComparisonPath}/export?differenceStatus=CHANGED`, headers: { cookie: planner },
+  });
+  assert.equal(recordedComparisonFile.statusCode, 200, recordedComparisonFile.payload);
+  assert.equal(recordedComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-propostas-reposicao.json"');
+  assert.deepEqual(recordedComparisonFile.json().suggestionDiff, recordedComparison.suggestionDiff);
   const batchSelectionPath = '/api/planning/proposals/selection-review';
   const selectionBatchInput = { proposalIds: [originalSelectionId, replacement.id] };
   assert.equal((await post(requester, batchSelectionPath, selectionBatchInput)).statusCode, 403);
@@ -2651,6 +2665,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const receiptDossier = await get(receiptDossierPath, controller);
   assert.deepEqual(receiptDossier.receipt, originalImportReceipt);
   assert.equal(receiptDossier.lineEvidenceStatus, 'RECORDED');
+  assert.ok(receiptDossier.lines.every(line => line.reconciliationStatus === 'UNMATCHED'));
   assert.deepEqual(receiptDossier.lines.map(line => [line.statementEntryId, line.status, line.amountMinor]),
     bankEntries.map(entry => [entry.id, 'NEW', String(entry.amountMinor)]));
   assert.deepEqual(await get(`${receiptDossierPath}/export`, controller), receiptDossier);
@@ -2676,6 +2691,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const reconciledReceipt = await get(`${receiptDossierPath}?reconciliationStatus=MATCHED`, controller);
+  assert.deepEqual(reconciledReceipt.lines.map(line => [line.statementEntryId, line.status, line.reconciliationStatus]),
+    [[correctEntry.id, 'NEW', 'MATCHED']]);
+  assert.deepEqual(reconciledReceipt.reconciliationSummary, [
+    { reconciliationStatus: 'MATCHED', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: '2000' },
+  ]);
   const bankRegistryQuery = '?accountCode=TES-01&status=MATCHED';
   const matchedBankRegistry = await get(`${bankUrl}${bankRegistryQuery}`, controller);
   assert.deepEqual(matchedBankRegistry.entries.map(row => row.id), [correctEntry.id]);
@@ -2747,8 +2768,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const unsettledReturns = await get(reconciliationExceptionsPath, treasury);
   assert.equal(unsettledReturns.exception, 'RECONCILIATION_PENDING');
   assert.ok(unsettledReturns.returns.some(row => row.orderId === refunded.id && row.returnId === 'DEV-1'));
+  const invoiceRefundWorklistPath = '/api/sales/invoice-refund-worklist';
+  const invoiceRefundQuery = `?orderId=${refunded.id}&exception=RECONCILIATION_PENDING`;
+  await get(invoiceRefundWorklistPath, warehouse, 403);
+  const openInvoiceRefunds = await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}`, treasury);
+  assert.equal(openInvoiceRefunds.invoices.length, 1);
+  assert.equal(openInvoiceRefunds.invoices[0].orderId, refunded.id);
+  assert.equal(openInvoiceRefunds.summary[0].invoiceCount, '1');
+  const invoiceRefundExportQuery = `${invoiceRefundQuery}&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${invoiceRefundExportQuery}`, treasury),
+    { schemaVersion: 1, ...openInvoiceRefunds });
   const relinkedRefund = await saleAction(controller, 'reconcile', refundLink);
   assert.equal(relinkedRefund.refunds[0].reconciliation.version, settledRefund.refunds[0].reconciliation.version + 1);
+  assert.deepEqual((await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}`, treasury)).invoices, []);
   const returnsReviewPath = '/api/sales/returns-review?currency=BRL';
   await get(returnsReviewPath, warehouse, 403);
   const returnsReview = await get(returnsReviewPath, treasury);

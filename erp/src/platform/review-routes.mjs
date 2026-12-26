@@ -57,10 +57,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.header('Content-Disposition', 'attachment; filename="recibos-importacao-extratos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get(`${importReceiptsPath}/:id`, async request =>
-    getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id));
+  const importReceiptDossier = request => getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id,
+    { reconciliationStatus: request.query.reconciliationStatus });
+  app.get(`${importReceiptsPath}/:id`, async request => importReceiptDossier(request));
   app.get(`${importReceiptsPath}/:id/export`, async (request, reply) => {
-    const dossier = await getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id);
+    const dossier = await importReceiptDossier(request);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-recibo-importacao-extrato.json"')
       .header('Cache-Control', 'private, no-store').send(dossier);
   });

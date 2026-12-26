@@ -30,7 +30,8 @@ function readCursor(value, invoiceId, exception) {
   fail(400, 'Informe um cursor de devolução válido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
 }
 
-const query = `WITH scope AS (
+function reviewedQuery(invoiceId) {
+  return `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
               ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
                                                   THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
@@ -45,8 +46,8 @@ const query = `WITH scope AS (
     'totalMinor', invoice->>'totalMinor', 'outstandingMinor', invoice->>'outstandingMinor',
     'refundableMinor', invoice->>'refundableMinor') AS info
   FROM erp_sales_order sale CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'invoices') invoice
-  WHERE $12::text IS NOT NULL AND sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = $8
-    AND invoice->>'id' = $12
+  WHERE ${invoiceId} IS NOT NULL AND sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = $8
+    AND invoice->>'id' = ${invoiceId}
   LIMIT 1
 ), selected AS MATERIALIZED (
   SELECT sale.id AS order_id, sale.snapshot->>'currency' AS currency, sale.snapshot->'refunds' AS refunds,
@@ -56,10 +57,10 @@ const query = `WITH scope AS (
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
-    AND (($12::text IS NULL
+    AND ((${invoiceId} IS NULL
       AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
       AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone))
-      OR (EXISTS (SELECT 1 FROM invoice_dossier) AND document->>'invoiceId' = $12))
+      OR (EXISTS (SELECT 1 FROM invoice_dossier) AND document->>'invoiceId' = ${invoiceId}))
 ), reviewed AS MATERIALIZED (
   SELECT selected.*, totals.rows, totals.pending, totals.reconciled
   FROM selected CROSS JOIN LATERAL (
@@ -68,7 +69,7 @@ const query = `WITH scope AS (
         'status', CASE WHEN bank.id IS NOT NULL THEN 'RECONCILED'
                        WHEN refund->'reconciliation'->>'statementEntryId' IS NOT NULL THEN 'LINK_UNCONFIRMED'
                        ELSE 'PENDING' END)
-        || CASE WHEN $12::text IS NULL THEN '{}'::jsonb
+        || CASE WHEN ${invoiceId} IS NULL THEN '{}'::jsonb
                 ELSE jsonb_build_object('reconciliation', refund->'reconciliation',
                   'reconciliationHistory', coalesce(nullif(refund->'reconciliationHistory', 'null'::jsonb), '[]'::jsonb)) END
         ORDER BY (refund->>'occurredAt')::timestamptz, refund->>'id'), '[]') AS rows,
@@ -96,7 +97,10 @@ const query = `WITH scope AS (
     SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
     WHERE row->>'id' = document->>'invoiceId' LIMIT 1
   ) invoice ON true
-), invoice_allocations AS (
+)`;
+}
+
+const query = `${reviewedQuery('$12::text')}, invoice_allocations AS (
   SELECT order_id, occurred_at, document->>'id' AS return_id,
     CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
       coalesce(sum(residual) OVER (ORDER BY occurred_at, document->>'id'
@@ -167,6 +171,38 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 
+const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS (
+  SELECT order_id, document->>'invoiceId' AS invoice_id, currency, zone, max(occurred_at) AS last_returned_at,
+    count(*) AS return_count, sum((document->>'amountMinor')::numeric) AS credit,
+    sum(residual) AS residual, least(sum(residual), max(refundable)) AS eligible,
+    sum(pending) AS pending, sum(reconciled) AS reconciled, count(refundable) > 0 AS ceiling_known
+  FROM classified
+  WHERE document->>'invoiceId' IS NOT NULL
+  GROUP BY order_id, document->>'invoiceId', currency, zone
+), cases AS MATERIALIZED (
+  SELECT order_id AS "orderId", invoice_id AS "invoiceId", currency,
+    to_char(last_returned_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "lastReturnedOn",
+    last_returned_at AS last_returned_at, return_count::text AS "returnCount", credit::text AS "creditMinor",
+    residual::text AS "residualCreditMinor", CASE WHEN ceiling_known THEN eligible::text END AS "eligibleRefundMinor",
+    pending::text AS "pendingRefundMinor", reconciled::text AS "reconciledRefundMinor"
+  FROM invoice_groups
+  WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
+     OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
+), page AS (
+  SELECT * FROM cases ORDER BY last_returned_at DESC, "orderId", "invoiceId" LIMIT $6
+), summary AS (
+  SELECT currency, count(*)::text AS "invoiceCount", sum("returnCount"::numeric)::text AS "returnCount",
+    sum("creditMinor"::numeric)::text AS "creditMinor", sum("residualCreditMinor"::numeric)::text AS "residualCreditMinor",
+    coalesce(sum("eligibleRefundMinor"::numeric), 0)::text AS "eligibleRefundMinor",
+    sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
+    sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
+  FROM cases GROUP BY currency
+)
+SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
+  coalesce((SELECT jsonb_agg(to_jsonb(page) - 'last_returned_at' ORDER BY last_returned_at DESC, "orderId", "invoiceId") FROM page), '[]') AS invoices,
+  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency) FROM summary), '[]') AS summary
+FROM bounds`;
+
 function authorize(actor) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à conferência de devoluções.', 'SALES_RETURN_REVIEW_ACCESS_DENIED');
@@ -216,6 +252,35 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
 export async function exportSalesReturnsReview(db, actor, filters) {
   const report = await listSalesReturnsReview(db, actor, filters);
   return { schemaVersion: 1, ...report };
+}
+
+export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, limit = 50 } = {}) {
+  authorize(actor);
+  const size = pageLimit(limit);
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
+    || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
+    || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
+    || (exception !== undefined && !exceptions.has(exception)) || !Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  }
+  const normalizedOrderId = orderId?.toLowerCase();
+  const { rows: [report] } = await db.query(invoiceWorklistQuery, [
+    actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1, exception ?? null, normalizedOrderId ?? null,
+  ]);
+  if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
+  if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  return {
+    ...report,
+    ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
+    ...(currency === undefined ? {} : { currency }),
+    ...(exception === undefined ? {} : { exception }),
+    invoices: report.invoices.slice(0, size),
+    truncated: report.invoices.length > size,
+  };
+}
+
+export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
+  return { schemaVersion: 1, ...await listSalesInvoiceRefundWorklist(db, actor, filters) };
 }
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, exception, limit = 50 } = {}) {
