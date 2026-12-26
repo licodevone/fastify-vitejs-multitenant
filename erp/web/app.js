@@ -19,7 +19,8 @@ import { renderSupplierCorrectiveActions } from './supplier-corrective-actions.j
 import { renderSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
-import { renderInventoryAdjustmentPostingRules, renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
+import { renderInventoryAdjustmentPostingRules, renderInventoryAdjustmentReview,
+  renderInventoryValuationReconciliationQueue } from './inventory-adjustment-review.js';
 import { renderProductionLotStockQueue } from './production-lot-stock-queue.js';
 import { renderProductionRouteWorklist } from './production-route-worklist.js';
 import { renderStockLocationCoverage } from './stock-location-coverage.js';
@@ -811,17 +812,18 @@ function renderMaterialPolicySelection(scenario) {
         safetyStock: Number(data.get(`stock${id}`)),
         leadTimeDays: Number(data.get(`lead${id}`)),
       }] }));
-      const report = await api("/api/planning/materials/select", {
+      const selection = {
         ...scenario, objective: data.get("objective"), ...materialSelectionLimits(data), candidates,
-      });
-      showMaterialPolicySelection(output, report, labels);
+      };
+      const report = await api("/api/planning/materials/select", selection);
+      showMaterialPolicySelection(output, report, labels, selection);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
   return details;
 }
 
-function showMaterialPolicySelection(output, report, labels) {
+function showMaterialPolicySelection(output, report, labels, selection) {
   const outcome = {
     INFEASIBLE: "Nenhum cenário atende aos limites informados.",
     SELECTED: `Cenário selecionado: ${labels[report.selectedId] ?? report.selectedId}.`,
@@ -834,6 +836,15 @@ function showMaterialPolicySelection(output, report, labels) {
       [labels[id] ?? id, feasible ? "Dentro dos limites" : violations.map(code => restrictions[code] ?? code).join(" · "), metrics.lateSuggestions,
         metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
     button("Baixar seleção em JSON", () => downloadJson(element, report, "selecao-politica-reposicao.json")));
+  if (state.actor.role === "manufacturing_planner" && report.status === "SELECTED"
+    && report.candidates.some(row => row.id === report.selectedId && row.metrics.suggestions > 0)) {
+    output.append(button("Criar proposta para revisão", () => openOperationalForm("Propor reposição do cenário selecionado",
+      "/api/planning/proposals/from-selection", [
+        { name: "reference", label: "Referência", options: { maxLength: 120 } },
+        { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+      ], "A seleção será recalculada com os dados atuais antes de registrar a proposta em revisão.",
+      { selection, expectedSelectedId: report.selectedId })));
+  }
 }
 
 function materialSelectionLimitFields() {
@@ -874,15 +885,16 @@ function renderMaterialPolicyGeneration(scenario) {
     const data = new FormData(form);
     const integers = value => value.split(",").map(item => /^\s*\d+\s*$/.test(item) ? Number(item) : null);
     try {
-      const report = await api("/api/planning/materials/generate", {
+      const selection = {
         ...scenario, objective: data.get("objective"), ...materialSelectionLimits(data),
         grid: { sku: data.get("sku").trim(), safetyStocks: integers(data.get("stocks")), leadTimeDays: integers(data.get("days")) },
-      });
+      };
+      const report = await api("/api/planning/materials/generate", selection);
       const labels = { BASE: "Base" };
       for (const { id, policies: [policy] } of report.generatedCandidates) {
         labels[id] = `Estoque de segurança ${policy.safetyStock} · Prazo de ${policy.leadTimeDays} dias`;
       }
-      showMaterialPolicySelection(output, report, labels);
+      showMaterialPolicySelection(output, report, labels, selection);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -1654,13 +1666,15 @@ function renderProjectBillingFiscalQueue() {
   status.setAttribute("role", "status");
   const output = element("div");
   const customers = { ACTIVE: "Ativo", INACTIVE: "Inativo", MISSING: "Sem tomador" };
+  const references = { MISSING: "Sem referência", PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const blockers = { CUSTOMER_NOT_LINKED: "Tomador ausente", CUSTOMER_INACTIVE: "Tomador inativo",
     FISCAL_OPERATION_NOT_LINKED: "Referência de operação fiscal pendente",
     FISCAL_OPERATION_INTEGRATION_REQUIRED: "Integração fiscal pendente" };
   const submit = element("button", "Consultar fila fiscal", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência da medição", { type: "month", optional: true }),
-    field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }), submit);
+    field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }),
+    field("fiscalReferenceStatus", "Situação da referência fiscal", { choices: [["", "Todas"], ...Object.entries(references)], optional: true }), submit);
   const next = button("Próxima página", () => {
     const params = new URLSearchParams(current);
     params.set("cursor", cursor);
@@ -1679,12 +1693,12 @@ function renderProjectBillingFiscalQueue() {
       const rows = report.rows.map(row => {
         const dossier = element("a", "Baixar dossiê em JSON", "secondary");
         dossier.href = `/api/projects/${encodeURIComponent(row.projectId)}/billing/${encodeURIComponent(row.id)}/readiness/export`;
-        return [row.reference, row.projectId, row.period, customers[row.customerStatus],
+        return [row.reference, row.projectId, row.period, customers[row.customerStatus], references[row.fiscalReferenceStatus],
           row.fiscalBlockerCodes.map(code => blockers[code] ?? code).join(" · "), dossier];
       });
       const exportPage = element("a", "Baixar página em JSON", "secondary");
       exportPage.href = `${path}/export?${params}`;
-      output.replaceChildren(rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Pendências fiscais", "Dossiê"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal", "Pendências fiscais", "Dossiê"], rows)
         : element("p", "Nenhuma cobrança aprovada no recorte."), exportPage);
       status.textContent = `${rows.length} preparação(ões) de cobrança nesta página.`;
       current = params;
@@ -2878,6 +2892,9 @@ function renderAccounting(container) {
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ actor: state.actor, api, element, field, button, makeTable, activityDate, openOperationalForm }));
   container.append(renderInventoryAdjustmentPostingRules({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
+  container.append(renderInventoryValuationReconciliationQueue({
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+  }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, field, button, makeTable, accountingMoney, openOperationalForm,
   }));

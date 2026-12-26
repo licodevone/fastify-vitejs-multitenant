@@ -8,6 +8,7 @@ const accountPattern = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const pageSize = 100;
 const billingStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const customerStatuses = ['ACTIVE', 'INACTIVE', 'MISSING'];
+const fiscalReferenceStatuses = ['MISSING', ...billingStatuses];
 const customerStatusField = `CASE
     WHEN coalesce(contract.customer_id, amendment.customer_id) IS NULL THEN 'MISSING'
     WHEN customer.active AND customer.kind IN ('customer', 'both') THEN 'ACTIVE'
@@ -105,13 +106,16 @@ function fiscalBillingBlockers(customerStatus, approvedReference) {
   return blockers;
 }
 
-export async function listProjectBillingFiscalQueue(db, actor, { period, customerStatus, cursor, limit = 50 } = {}) {
+export async function listProjectBillingFiscalQueue(db, actor, { period, customerStatus, fiscalReferenceStatus, cursor, limit = 50 } = {}) {
   requireBillingRole(actor, ['controller']);
   if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
   }
   if (customerStatus !== undefined && !customerStatuses.includes(customerStatus)) {
     fail(400, 'Informe um estado válido para o tomador.', 'PROJECT_BILLING_INVALID_CUSTOMER_STATUS');
+  }
+  if (fiscalReferenceStatus !== undefined && !fiscalReferenceStatuses.includes(fiscalReferenceStatus)) {
+    fail(400, 'Informe uma situação válida para a referência fiscal.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido da fila.', 'PROJECT_BILLING_INVALID_QUEUE_CURSOR');
@@ -124,8 +128,7 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   const normalizedCursor = cursor?.toLowerCase() ?? null;
   const { rows } = await db.query(`SELECT draft.id, draft.project_id AS "projectId", draft.reference,
       to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus",
-      EXISTS (SELECT 1 FROM erp_project_billing_fiscal_reference fiscal
-        WHERE fiscal.billing_id = draft.id AND fiscal.status = 'APPROVED') AS "approvedReference"
+      coalesce(fiscal.status, 'MISSING') AS "fiscalReferenceStatus"
     FROM erp_project_billing draft
     JOIN erp_project_measurement measurement ON measurement.company_id = draft.company_id
       AND measurement.branch_id = draft.branch_id AND measurement.project_id = draft.project_id
@@ -134,17 +137,24 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
       AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
       AND contract.id = measurement.contract_id
     ${effectiveCustomerJoin}
+    LEFT JOIN LATERAL (
+      SELECT reference.status FROM erp_project_billing_fiscal_reference reference
+      WHERE reference.billing_id = draft.id ORDER BY reference.sequence DESC LIMIT 1
+    ) fiscal ON true
     WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.status = 'APPROVED'
       AND ($3::date IS NULL OR (measurement.measured_on >= $3::date AND measurement.measured_on < $3::date + interval '1 month'))
       AND ($4::text IS NULL OR (${customerStatusField}) = $4)
       AND ($5::uuid IS NULL OR draft.id > $5)
-    ORDER BY draft.id LIMIT $6`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null, normalizedCursor, size + 1]);
+      AND ($6::text IS NULL OR coalesce(fiscal.status, 'MISSING') = $6)
+    ORDER BY draft.id LIMIT $7`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null,
+    normalizedCursor, fiscalReferenceStatus ?? null, size + 1]);
   const truncated = rows.length > size;
-  const page = rows.slice(0, size).map(({ approvedReference, ...row }) => ({
-    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, approvedReference).map(blocker => blocker.code),
+  const page = rows.slice(0, size).map(row => ({
+    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, row.fiscalReferenceStatus === 'APPROVED').map(blocker => blocker.code),
   }));
   return {
-    filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size },
+    filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size,
+      ...(fiscalReferenceStatus === undefined ? {} : { fiscalReferenceStatus }) },
     rows: page, truncated, nextCursor: truncated ? page.at(-1).id : null,
   };
 }

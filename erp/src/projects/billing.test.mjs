@@ -194,13 +194,13 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     const fiscalQueue = filters => listProjectBillingFiscalQueue(db, reviewer, filters);
     const period = '2027-10';
     const missing = { id: legacyDraft.id, projectId: legacy.id, reference: legacyDraft.reference, period, customerStatus: 'MISSING',
-      fiscalBlockerCodes: before.readiness.fiscal.blockers.map(row => row.code) };
+      fiscalReferenceStatus: 'MISSING', fiscalBlockerCodes: before.readiness.fiscal.blockers.map(row => row.code) };
     const inactive = { id: replacement.id, projectId: project.id, reference: replacement.reference, period, customerStatus: 'INACTIVE',
-      fiscalBlockerCodes: unavailable.readiness.fiscal.blockers.map(row => row.code) };
-    const firstPage = await fiscalQueue({ period, limit: '1' });
+      fiscalReferenceStatus: 'MISSING', fiscalBlockerCodes: unavailable.readiness.fiscal.blockers.map(row => row.code) };
+    const firstPage = await fiscalQueue({ period, fiscalReferenceStatus: 'MISSING', limit: '1' });
     assert.equal(firstPage.truncated, true);
     assert.equal(firstPage.nextCursor, firstPage.rows[0].id);
-    const secondPage = await fiscalQueue({ period, limit: 1, cursor: firstPage.nextCursor });
+    const secondPage = await fiscalQueue({ period, fiscalReferenceStatus: 'MISSING', limit: 1, cursor: firstPage.nextCursor });
     assert.deepEqual([...firstPage.rows, ...secondPage.rows], [missing, inactive].sort((left, right) => left.id.localeCompare(right.id)));
     assert.equal(secondPage.truncated, false);
     assert.equal(secondPage.nextCursor, null);
@@ -210,12 +210,13 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.deepEqual((await fiscalQueue({ period: '2027-11' })).rows, []);
     assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' })).rows, []);
     assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, companyId: 'other' })).rows, []);
-    const fiscalFilters = { period, customerStatus: 'MISSING', limit: 1 };
+    const fiscalFilters = { period, customerStatus: 'MISSING', fiscalReferenceStatus: 'MISSING', limit: 1 };
     assert.deepEqual(await exportProjectBillingFiscalQueue(db, reviewer, fiscalFilters),
       { schemaVersion: 1, ...await fiscalQueue(fiscalFilters) });
     await assert.rejects(listProjectBillingFiscalQueue(null, manager), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
     await assert.rejects(fiscalQueue({ period: '2027-11-01' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
     await assert.rejects(fiscalQueue({ customerStatus: 'PENDING' }), { code: 'PROJECT_BILLING_INVALID_CUSTOMER_STATUS' });
+    await assert.rejects(fiscalQueue({ fiscalReferenceStatus: 'ACTIVE' }), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS' });
     await assert.rejects(fiscalQueue({ cursor: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_CURSOR' });
     await assert.rejects(fiscalQueue({ limit: '101' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_LIMIT' });
 
@@ -260,6 +261,8 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
       createProjectBillingFiscalReference(client, actor, project.id, billingId, { reference: 'OPERACAO-01', reason: 'Referência interna conferida' }));
     const decideFiscal = (id, decision, actor = reviewer) => transaction(db, client =>
       reviewProjectBillingFiscalReference(client, actor, project.id, replacement.id, id, { decision, reason: 'Verificação interna' }));
+    const fiscalQueue = fiscalReferenceStatus =>
+      listProjectBillingFiscalQueue(db, reviewer, { period: '2027-10', fiscalReferenceStatus, limit: 1 });
     await assert.rejects(declare(reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
     await assert.rejects(declare({ ...manager, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
     await assert.rejects(declare(manager, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
@@ -267,12 +270,19 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     const first = declarations.find(result => result.status === 'fulfilled').value;
     assert.equal(declarations.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_FISCAL_REFERENCE_CONFLICT');
     assert.equal((await getProjectBillingReadiness(db, manager, project.id, replacement.id)).fiscalReference.status, 'PENDING');
+    const pendingFiscal = await fiscalQueue('PENDING');
+    assert.deepEqual(pendingFiscal.rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'PENDING']]);
+    assert.equal(pendingFiscal.truncated, false);
+    assert.equal((await fiscalQueue('REJECTED')).rows.length, 0);
     await assert.rejects(decideFiscal(first.id, 'approve', { ...reviewer, id: manager.id }),
       { code: 'PROJECT_BILLING_FISCAL_REFERENCE_SEGREGATION' });
     await assert.rejects(decideFiscal(first.id, 'approve', { ...reviewer, branchId: 'other' }),
       { code: 'PROJECT_BILLING_NOT_FOUND' });
     assert.equal((await decideFiscal(first.id, 'reject')).status, 'REJECTED');
+    assert.deepEqual((await fiscalQueue('REJECTED')).rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'REJECTED']]);
     const second = await declare();
+    assert.equal((await fiscalQueue('REJECTED')).rows.length, 0);
+    assert.deepEqual((await fiscalQueue('PENDING')).rows.map(row => row.id), [replacement.id]);
     const decisions = await Promise.allSettled([decideFiscal(second.id, 'approve'), decideFiscal(second.id, 'approve')]);
     assert.equal(decisions.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_FISCAL_REFERENCE_REVIEWED');
@@ -285,10 +295,15 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.equal(documented.readiness.accounting.status, 'BLOCKED');
     assert.deepEqual(documented.readiness.fiscal.blockers.map(blocker => blocker.code), ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
     assert.equal((await preview()).status, 'BLOCKED');
-    const queue = await exportProjectBillingFiscalQueue(db, reviewer, { period: '2027-10' });
-    const row = queue.rows.find(entry => entry.id === replacement.id);
+    const approvedFilters = { period: '2027-10', fiscalReferenceStatus: 'APPROVED', limit: 1 };
+    const queue = await exportProjectBillingFiscalQueue(db, reviewer, approvedFilters);
+    assert.deepEqual(queue, { schemaVersion: 1, ...await fiscalQueue('APPROVED') });
+    assert.equal(queue.filters.fiscalReferenceStatus, 'APPROVED');
+    assert.deepEqual(queue.rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'APPROVED']]);
+    const [row] = queue.rows;
     assert.deepEqual(row.fiscalBlockerCodes, ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
     assert.equal(Object.hasOwn(row, 'fiscalReference'), false);
+    assert.doesNotMatch(JSON.stringify(queue), /OPERACAO-01|Referência interna conferida|Verificação interna/);
     await assert.rejects(db.query('DELETE FROM erp_project_billing_fiscal_reference WHERE id = $1', [first.id]), { code: '55000' });
     await assert.rejects(db.query("UPDATE erp_project_billing_fiscal_reference SET reference = 'ALTERADA' WHERE id = $1", [second.id]),
       { code: '55000' });

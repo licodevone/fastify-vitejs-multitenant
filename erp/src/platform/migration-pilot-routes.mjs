@@ -56,7 +56,9 @@ import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBackt
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
+  exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
+  reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -957,6 +959,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const payload = bodyObject(request);
     const proposal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'replenishment-proposal', action: 'create', payload },
       client => createReplenishmentProposal(client, actor, payload, calculateMaterialPlan), { consistentSnapshot: true });
+    return reply.code(201).send({ proposal });
+  });
+  app.post('/api/planning/proposals/from-selection', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'replenishment-proposal', action: 'create-from-selection', payload },
+      client => createSelectedReplenishmentProposal(client, actor, payload), { consistentSnapshot: true });
     return reply.code(201).send({ proposal });
   });
   app.post('/api/planning/proposals/:id/review', async request => {

@@ -11,6 +11,7 @@ import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
+import { createSelectedReplenishmentProposal, listReplenishmentProposals } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_manager' };
@@ -49,6 +50,10 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   }
   const candidate = { id: 'fast', policies: [{ sku: 'CX-01', leadTimeDays: 0 }] };
   const selection = { objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0, candidates: [candidate] };
+  await assert.rejects(createSelectedReplenishmentProposal(null, manager, {}), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+  await assert.rejects(createSelectedReplenishmentProposal(null, planner, {
+    reference: 'SOL-01', reason: 'Planejamento', expectedSelectedId: 'fast', selection: { ...selection, grid: {} },
+  }), { code: 'INVALID_REPLENISHMENT_PROPOSAL' });
   for (const invalid of [
     { ...selection, maxLateSuggestions: -1 },
     { ...selection, maxLateSuggestions: 50_001 },
@@ -314,6 +319,33 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.equal(constrainedReport.maxPurchaseSuggestions, 0);
   assert.deepEqual(constrainedGrid, grid);
   assert.deepEqual(constrainedReport, await select(planner, { ...constrainedSearch, candidates: constrainedCandidates }));
+  const proposalInput = { reference: 'RP-SELECAO-01', reason: 'Planejamento da filial', expectedSelectedId: 'FAST', selection: selectionScenario };
+  const createSelected = input => transaction(pool, client => createSelectedReplenishmentProposal(client, planner, input),
+    { consistentSnapshot: true });
+  await assert.rejects(createSelected({ ...proposalInput, expectedSelectedId: 'SLOW' }), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
+  await assert.rejects(createSelected({ ...proposalInput, selection: { ...selectionScenario, maxLateSuggestions: 1 } }),
+    { code: 'REPLENISHMENT_SELECTION_NOT_UNIQUE' });
+  await assert.rejects(createSelected({ ...proposalInput, selection: { ...selectionScenario, maxPurchaseSuggestions: 0 } }),
+    { code: 'REPLENISHMENT_SELECTION_NOT_UNIQUE' });
+  assert.deepEqual((await listReplenishmentProposals(pool, planner)).proposals, []);
+  const proposal = await createSelected(proposalInput);
+  assert.equal(proposal.status, 'PENDING');
+  assert.deepEqual(proposal.scenario, { asOf, demands, policies: override, scheduledReceipts: [] });
+  assert.deepEqual(proposal.plan.suggestions, (await calculateMaterialPlan(pool, planner, proposal.scenario)).suggestions);
+  assert.deepEqual(proposal.plan.policyVersions, []);
+  assert.deepEqual(proposal.plan.selection, {
+    schemaVersion: 1, selectedId: 'FAST', objective: selectionScenario.objective, maxLateSuggestions: 0,
+    stock: selected.scenario.stock, boms: selected.scenario.boms, candidates: JSON.parse(JSON.stringify(selected.candidates)),
+  });
+  await assert.rejects(createSelected({ ...proposalInput, reference: 'rp-selecao-01' }), { code: 'REPLENISHMENT_REFERENCE_CONFLICT' });
+  assert.equal((await listReplenishmentProposals(pool, planner)).proposals[0].id, proposal.id);
+  assert.deepEqual((await listReplenishmentProposals(pool, otherBranch)).proposals, []);
+  const generatedProposal = await createSelected({
+    ...proposalInput, reference: 'RP-GRADE-01', expectedSelectedId: generated.selectedId, selection: searchScenario,
+  });
+  assert.deepEqual(generatedProposal.plan.selection.grid, grid);
+  assert.equal(generatedProposal.plan.selection.selectedId, generated.selectedId);
+
   const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
   const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
   const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,

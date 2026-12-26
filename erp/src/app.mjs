@@ -46,7 +46,8 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
-import { createInventoryAdjustmentValuationReconciliation, listInventoryAdjustmentValuationReconciliations,
+import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
+  listInventoryAdjustmentValuationReconciliations, listInventoryAdjustmentValuationReconciliationQueue,
   reviewInventoryAdjustmentValuationReconciliation } from './inventory/adjustment-valuation-reconciliation.mjs';
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness,
   listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
@@ -412,7 +413,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const billingPath = '/api/projects/:id/billing';
   const fiscalQueuePath = '/api/projects/billing/fiscal-queue';
-  const fiscalQueueFilters = ({ query }) => ({ period: query.period, customerStatus: query.customerStatus, cursor: query.cursor, limit: query.limit });
+  const fiscalQueueFilters = ({ query }) => ({ period: query.period, customerStatus: query.customerStatus,
+    fiscalReferenceStatus: query.fiscalReferenceStatus, cursor: query.cursor, limit: query.limit });
   app.get(fiscalQueuePath, async request => listProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request)));
   app.get(`${fiscalQueuePath}/export`, async (request, reply) => {
     const report = await exportProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request));
@@ -754,6 +756,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const basis = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-basis', action: 'review', id, basisId, payload },
       client => reviewInventoryAdjustmentValuationBasis(client, actor, id, basisId, payload));
     return { basis };
+  });
+  const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
+  const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku, cursor: query.cursor, limit: query.limit });
+  app.get(reconciliationQueuePath, async request =>
+    listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
+  app.get(`${reconciliationQueuePath}/export`, async (request, reply) => {
+    const report = await exportInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="fila-conferencias-valoracao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   const adjustmentReconciliationPath = '/api/stock/inventory-adjustments/:id/valuation-reconciliations';
   app.get(adjustmentReconciliationPath, async request =>

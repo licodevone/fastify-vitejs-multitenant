@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { createProductionOrder } from '../production/index.mjs';
+import { planMaterialRequirements } from './index.mjs';
+import { generateMaterialPolicyCandidates, selectMaterialPolicyCandidate } from './materials.mjs';
 
 const columns = `id, reference, reason, status, scenario, plan, created_by AS "createdBy", created_at AS "createdAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
@@ -77,9 +79,9 @@ export async function createReplenishmentProposal(client, actor, payload, calcul
   const reference = requiredText(payload.reference, 'a referência', 100);
   const reason = requiredText(payload.reason, 'a justificativa', 400);
   const scenario = { asOf, demands, policies, scheduledReceipts };
-  const { suggestions, policyVersions = [] } = await calculatePlan(client, actor, scenario);
+  const { suggestions, policyVersions = [], selection } = await calculatePlan(client, actor, scenario);
   if (!suggestions.length) fail(422, 'O cenário não apresentou necessidade de reposição.', 'REPLENISHMENT_EMPTY_PLAN');
-  const plan = { asOf, suggestions, policyVersions };
+  const plan = { asOf, suggestions, policyVersions, ...(selection === undefined ? {} : { selection }) };
   const snapshot = JSON.stringify(plan);
   if (Buffer.byteLength(snapshot) > 256 * 1024) {
     fail(422, 'O cenário gerou uma proposta acima de 256 KiB. Reduza as linhas de entrada.', 'REPLENISHMENT_PLAN_LIMIT');
@@ -91,6 +93,40 @@ export async function createReplenishmentProposal(client, actor, payload, calcul
   );
   if (!proposal) fail(409, 'Já existe proposta com essa referência nesta filial.', 'REPLENISHMENT_REFERENCE_CONFLICT');
   return { ...proposal, productionConversions: [] };
+}
+
+export async function createSelectedReplenishmentProposal(client, actor, payload = {}) {
+  authorize(actor, ['manufacturing_planner']);
+  const { reference, reason, expectedSelectedId, selection } = payload;
+  if (Object.keys(payload).some(key => !['reference', 'reason', 'expectedSelectedId', 'selection'].includes(key))
+      || typeof expectedSelectedId !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(expectedSelectedId)
+      || !selection || typeof selection !== 'object' || Array.isArray(selection)
+      || (Object.hasOwn(selection, 'grid') && Object.hasOwn(selection, 'candidates'))) {
+    invalid('Informe a seleção e o identificador do cenário vencedor.');
+  }
+  requiredText(reference, 'a referência', 100);
+  requiredText(reason, 'a justificativa', 400);
+  const evaluate = Object.hasOwn(selection, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;
+  const report = await evaluate(client, actor, selection);
+  if (report.status !== 'SELECTED') {
+    fail(409, 'A proposta exige um único cenário vencedor dentro dos limites.', 'REPLENISHMENT_SELECTION_NOT_UNIQUE');
+  }
+  if (report.selectedId !== expectedSelectedId) {
+    fail(409, 'O cenário vencedor mudou. Consulte novamente a seleção antes de propor.', 'REPLENISHMENT_SELECTION_CHANGED');
+  }
+
+  const { asOf, selectedId, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, grid,
+    scenario: { demands, scheduledReceipts, stock, boms }, candidates } = report;
+  const { policies, policyVersions } = candidates.find(candidate => candidate.id === selectedId);
+  const evidence = {
+    schemaVersion: 1, selectedId, objective, maxLateSuggestions,
+    ...(secondaryObjective === undefined ? {} : { secondaryObjective }),
+    ...(maxPurchaseSuggestions === undefined ? {} : { maxPurchaseSuggestions }),
+    ...(grid === undefined ? {} : { grid }),
+    stock, boms, candidates,
+  };
+  return createReplenishmentProposal(client, actor, { reference, reason, asOf, demands, policies, scheduledReceipts },
+    () => ({ ...planMaterialRequirements({ asOf, demands, scheduledReceipts, stock, boms, policies }), policyVersions, selection: evidence }));
 }
 
 export async function reviewReplenishmentProposal(client, actor, id, payload) {

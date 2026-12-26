@@ -800,6 +800,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(selectedMaterial.statusCode, 200, selectedMaterial.payload);
   assert.equal(selectedMaterial.json().selectedId, 'BASE');
   assert.deepEqual(selectedMaterial.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['LONG', false]]);
+  const selectedProposalPath = '/api/planning/proposals/from-selection';
+  const selectedProposalInput = { reference: 'REPOSICAO-CENARIO-01', reason: 'Aplicar cenário vencedor', expectedSelectedId: 'BASE',
+    selection: { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
+      candidates: [{ id: 'LONG', policies: comparisonInput.alternativePolicies }] } };
+  assert.equal((await post(planner, selectedProposalPath, { ...selectedProposalInput, expectedSelectedId: 'LONG' })).statusCode, 409);
+  const selectedProposalKey = randomUUID();
+  const selectionProposal = await post(planner, selectedProposalPath, selectedProposalInput, selectedProposalKey);
+  assert.equal(selectionProposal.statusCode, 201, selectionProposal.payload);
+  assert.equal(selectionProposal.json().proposal.status, 'PENDING');
+  assert.equal(selectionProposal.json().proposal.plan.selection.selectedId, 'BASE');
+  assert.deepEqual((await post(planner, selectedProposalPath, selectedProposalInput, selectedProposalKey)).json(), selectionProposal.json());
   const generatedMaterialsPath = '/api/planning/materials/generate';
   const materialGrid = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
     grid: { sku: 'KIT', safetyStocks: [0], leadTimeDays: [10, 0] } };
@@ -1379,6 +1390,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledPostingPreview = await get(inventoryPostingPreviewPath, controller);
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
+  const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
+  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&limit=1';
+  await get(valuationQueuePath, warehouse, 403);
+  const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
+  assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
+    [[valuationReconciliationId, 'CAIXA', 'APPROVED', []]]);
+  const valuationQueueDownload = await app.inject({ url: `${valuationQueuePath}/export${valuationQueueQuery}`, headers: { cookie: controller } });
+  assert.equal(valuationQueueDownload.statusCode, 200, valuationQueueDownload.payload);
+  assert.equal(valuationQueueDownload.headers['content-disposition'], 'attachment; filename="fila-conferencias-valoracao.json"');
+  assert.deepEqual(valuationQueueDownload.json(), { schemaVersion: 1, ...valuationQueue });
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1704,7 +1725,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const fiscalQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller);
   assert.deepEqual(fiscalQueue.rows, [{
     id: preparedBilling.json().draft.id, projectId: projectRes.json().project.id, reference: 'COBRANCA-PILOTO-01',
-    period: '2026-12', customerStatus: 'ACTIVE', fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
+    period: '2026-12', customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
   }]);
   assert.deepEqual((await get(`${fiscalQueuePath}?period=2026-12&customerStatus=MISSING`, controller)).rows, []);
   const fiscalQueueDownload = await app.inject({ url: `${fiscalQueuePath}/export${fiscalQueueQuery}`, headers: { cookie: controller } });
@@ -1725,6 +1746,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(linkedBillingReadiness.readiness.fiscal.status, 'BLOCKED');
   assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller)).rows[0].fiscalBlockerCodes,
     ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
+  const approvedReferenceQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=APPROVED`, controller);
+  assert.equal(approvedReferenceQueue.rows[0].fiscalReferenceStatus, 'APPROVED');
+  assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=MISSING`, controller)).rows, []);
   const billingPostingPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/posting-preview`;
   const postingInput = { period: date, debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };
   assert.equal((await post(projectManager, billingPostingPath, postingInput)).statusCode, 403);

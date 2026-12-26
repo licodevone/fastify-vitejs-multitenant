@@ -49,6 +49,8 @@ O planejador envia um cenário de demanda, estoque de segurança e recebimentos 
 
 A gerência da mesma filial revisa a proposta com justificativa. A decisão é única e fica na trilha junto com o autor e a data. Mudanças no estoque ou nas políticas depois do registro exigem um novo cenário para avaliação.
 
+`POST /api/planning/proposals/from-selection` permite ao planejador registrar a opção vencedora como proposta pendente. Informe `reference`, `reason`, `expectedSelectedId` e `selection`. O campo `selection` aceita os parâmetros de seleção com candidatos explícitos ou de geração por grade. O cálculo é refeito com os dados atuais da filial e exige vencedor único com o mesmo identificador exibido anteriormente. Mudança de vencedor, empate e cenário inviável impedem a gravação. A proposta congela a política efetiva do vencedor, as sugestões e as evidências da seleção em `plan.selection`, incluindo objetivos, limites, candidatos avaliados, saldos e estruturas utilizados. A compra ou a produção segue o fluxo separado após revisão independente.
+
 `GET /api/planning/proposals` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. A consulta filtra na filial ativa antes do limite de 100. A listagem geral prioriza as pendentes de revisão e o indicador de truncamento se refere à consulta efetuada.
 
 `GET /api/planning/proposals/export` baixa o mesmo recorte em JSON versionado. O arquivo inclui `filters.status`, as propostas com seus cenários, sugestões e vínculos de produção, e `truncated`. O painel usa a situação da última consulta concluída no link de download.

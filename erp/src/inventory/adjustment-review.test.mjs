@@ -10,7 +10,8 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, preview
   previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
-import { createInventoryAdjustmentValuationReconciliation, listInventoryAdjustmentValuationReconciliations,
+import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
+  listInventoryAdjustmentValuationReconciliationQueue, listInventoryAdjustmentValuationReconciliations,
   reviewInventoryAdjustmentValuationReconciliation } from './adjustment-valuation-reconciliation.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
@@ -23,6 +24,17 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
     await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
+  }
+  const reviewer = { ...actor, id: 'reviewer' };
+  const denied = { ...reviewer, role: 'warehouse' };
+  await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, denied), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
+  await assert.rejects(exportInventoryAdjustmentValuationReconciliationQueue(db, denied), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
+  for (const [filters, suffix] of [
+    [{ status: 'INVALID' }, 'STATUS'], [{ sku: '\0SKU' }, 'SKU'], [{ limit: '101' }, 'LIMIT'],
+    [{ cursor: '9223372036854775808' }, 'CURSOR'], [{ cursor: ['1'] }, 'CURSOR'],
+  ]) {
+    await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
+      { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
   }
 });
 
@@ -58,7 +70,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
     './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
-    './182-inventory-adjustment-valuation-reconciliations.sql']) {
+    './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -247,6 +259,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(row.postingReadiness.valuationBasis.id, proposed.id);
     assert.ok(row.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
     await basisTest.test('confere declaração exata por movimento sem liberar o lançamento', async () => {
+      await db.query(`SELECT setval(pg_get_serial_sequence('erp_inventory_adjustment_valuation_reconciliation', 'sequence'),
+        9007199254740995, false)`);
       const evidence = { valuationReference: 'VAL-EXTERNA-17', reason: 'Conferência da referência declarada',
         currency: proposed.currency, movementId: proposed.movementId, quantityDelta: proposed.quantityDelta,
         valueDeltaMinor: proposed.valueDeltaMinor };
@@ -275,6 +289,28 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
       assert.deepEqual((await listInventoryAdjustmentValuationReconciliations(db, reviewer, trace)).reconciliations.map(entry =>
         [entry.status, entry.mismatches]), [['APPROVED', []], ['REJECTED', divergent.mismatches]]);
+      const queue = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { limit: '1', sku: ' ABC-01 ' });
+      assert.deepEqual(queue, {
+        reconciliations: [{
+          id: matching.id, countId: trace, sku: 'ABC-01', valuationReference: matching.valuationReference, status: 'APPROVED',
+          mismatches: [], createdBy: manager.id, createdAt: matching.createdAt, reviewedAt: reviewed.reviewedAt,
+        }],
+        filters: { status: null, sku: 'ABC-01', cursor: null, limit: 1 }, truncated: true, nextCursor: '9007199254740996',
+      });
+      const next = { limit: 1, sku: 'ABC-01', cursor: queue.nextCursor };
+      const last = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, next);
+      assert.deepEqual(last.reconciliations.map(entry => [entry.id, entry.mismatches]), [[divergent.id, divergent.mismatches]]);
+      assert.equal(last.truncated, false);
+      assert.equal(last.nextCursor, null);
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, next), { schemaVersion: 1, ...last });
+      const filtered = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { sku: 'ABC-01', status: 'REJECTED', limit: 1 });
+      assert.deepEqual(filtered.reconciliations, last.reconciliations);
+      for (const [scope, filters] of [
+        [reviewer, { sku: 'XYZ-02' }], [reviewer, { status: 'PENDING' }],
+        [{ ...reviewer, branchId: 'other' }, {}], [{ ...reviewer, companyId: 'foreign' }, {}],
+      ]) {
+        assert.deepEqual((await listInventoryAdjustmentValuationReconciliationQueue(db, scope, filters)).reconciliations, []);
+      }
       const current = await diagnostic();
       assert.equal(current.postingReadiness.valuationReconciliation.id, matching.id);
       assert.ok(current.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));

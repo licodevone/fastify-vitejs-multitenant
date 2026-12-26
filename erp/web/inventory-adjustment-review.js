@@ -128,7 +128,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   return section;
 }
 
-function renderValuationReconciliations(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm }) {
+function renderValuationReconciliations(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm, allowCreate = true }) {
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -159,7 +159,7 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
           record.reviewedBy ? `${record.reviewedBy} · ${activityDate(record.reviewedAt)} · ${record.reviewReason}` : '—', controls];
       });
       output.replaceChildren();
-      if (actor.role === 'accounting_manager' && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status))) {
+      if (allowCreate && actor.role === 'accounting_manager' && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status))) {
         output.append(button('Declarar referência de valoração', () => openOperationalForm('Declarar referência de valoração', path, [
           { name: 'valuationReference', label: 'Referência da valoração', options: { maxLength: 160 } },
           { name: 'movementId', label: 'Identificador do movimento' },
@@ -175,6 +175,64 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });
+  return details;
+}
+
+export function renderInventoryValuationReconciliationQueue(context) {
+  const { api, element, field, button, makeTable, activityDate } = context;
+  const base = '/api/stock/inventory-adjustments';
+  const path = `${base}/valuation-reconciliations`;
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const fields = { MOVEMENT: 'Movimento', CURRENCY: 'Moeda', QUANTITY: 'Quantidade', AMOUNT: 'Valor' };
+  const details = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  const output = element('div');
+  const submit = element('button', 'Consultar conferências', 'secondary');
+  submit.type = 'submit';
+  form.append(field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true, value: 'PENDING' }),
+    field('sku', 'SKU', { maxLength: 120, optional: true }), submit);
+  let current;
+  let cursor;
+  let loaded = false;
+  const next = button('Próxima página', () => {
+    const params = new URLSearchParams(current);
+    params.set('cursor', cursor);
+    void load(params);
+  });
+  next.hidden = true;
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = next.disabled = true;
+    status.textContent = 'Consultando conferências…';
+    try {
+      const report = await api(`${path}?${params}`);
+      const rows = report.reconciliations.map(row => [
+        row.sku, row.valuationReference, statuses[row.status], row.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
+        `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—',
+        renderValuationReconciliations(`${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`,
+          { ...context, allowCreate: false }),
+      ]);
+      const download = element('a', 'Baixar página em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      output.replaceChildren(rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências', 'Declaração', 'Data de revisão', 'Conferências'], rows)
+        : element('p', 'Nenhuma conferência no recorte.'), download);
+      status.textContent = `${rows.length} conferência(s) nesta página.`;
+      current = params;
+      cursor = report.nextCursor;
+      next.hidden = !cursor;
+      loaded = true;
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = next.disabled = false; }
+  }
+  function loadFirstPage() {
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(params);
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); loadFirstPage(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) loadFirstPage(); });
+  details.append(element('summary', 'Fila de conferências de valoração da filial'), form, status, output, next);
   return details;
 }
 
