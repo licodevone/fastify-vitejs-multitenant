@@ -12,4 +12,6 @@ Cada revisão tem um dossiê JSON em `GET /api/access-review/reviews/:id/export`
 
 O painel compara o papel e a alçada preservados na revisão com o catálogo atual da filial. `GET /api/access-review/reviews/:id/comparison` retorna `MATCHED`, `CHANGED` ou `UNAVAILABLE` e identifica os campos alterados quando a concessão está disponível. O caminho `/comparison/export` baixa a mesma consulta em JSON, respeitando o acesso à revisão e o escopo da filial.
 
+`GET /api/access-review/coverage` consulta todas as concessões do catálogo atual da filial. Para cada perfil, apresenta a última decisão registrada, as diferenças de papel ou alçada em relação à concessão atual e a revisão pendente quando existir. As contagens distinguem concessões sem decisão, concessões correspondentes à última decisão e concessões modificadas. As pendências são contadas separadamente e podem coexistir com uma decisão anterior. O painel oferece o download em JSON por `?download=1`. A consulta usa as mesmas permissões do catálogo e preserva o escopo da filial.
+
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

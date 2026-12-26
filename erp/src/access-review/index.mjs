@@ -55,6 +55,37 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
+export async function readAccessReviewCoverage(db, actor) {
+  const { grants } = listAccessGrants(db, actor);
+  const { rows } = await db.query(
+    `SELECT subject.persona_id AS "personaId", completed.id AS "reviewId", completed.decision,
+       completed.decided_at AS "decidedAt", completed.grant_role AS "recordedRole",
+       completed.approval_limit_minor AS "recordedLimit", pending.id AS "pendingReviewId"
+     FROM unnest($3::text[]) AS subject(persona_id)
+     LEFT JOIN LATERAL (
+       SELECT id, decision, decided_at, grant_role, approval_limit_minor FROM erp_access_review
+       WHERE company_id = $1 AND branch_id = $2 AND persona_id = subject.persona_id AND decision IS NOT NULL
+       ORDER BY decided_at DESC, id DESC LIMIT 1
+     ) completed ON true
+     LEFT JOIN erp_access_review pending ON pending.company_id = $1 AND pending.branch_id = $2
+       AND pending.persona_id = subject.persona_id AND pending.decision IS NULL`,
+    [...scope(actor), grants.map(grant => grant.personaId)]);
+  const byPersona = new Map(rows.map(row => [row.personaId, row]));
+  const totals = { withoutDecision: 0, matchingDecision: 0, changedGrant: 0, pending: 0 };
+  const coverage = grants.map(grant => {
+    const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId } = byPersona.get(grant.personaId);
+    const recordedGrant = reviewId ? { role: recordedRole, approvalLimitMinor: recordedLimit === null ? null : Number(recordedLimit) } : null;
+    const latestDecision = reviewId ? { reviewId, decision, decidedAt } : null;
+    const changedFields = recordedGrant ? grantDifferences(recordedGrant, grant) : [];
+    if (pendingReviewId) totals.pending += 1;
+    if (!latestDecision) totals.withoutDecision += 1;
+    else if (changedFields.length) totals.changedGrant += 1;
+    else totals.matchingDecision += 1;
+    return { grant, latestDecision, pendingReviewId, changedFields };
+  });
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, totals, coverage };
+}
+
 async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo } = {}, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
@@ -104,14 +135,16 @@ export async function exportAccessReview(db, actor, id) {
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(row) };
 }
 
+function grantDifferences(recordedGrant, currentGrant) {
+  return ['role', 'approvalLimitMinor'].filter(key => recordedGrant[key] !== currentGrant[key]);
+}
+
 export async function compareAccessReview(db, actor, id) {
   const { schemaVersion, companyId, branchId, review } = await exportAccessReview(db, actor, id);
   const recordedGrant = review.grant;
   const persona = findPersona(actor, recordedGrant.personaId);
   const currentGrant = persona ? snapshot(persona) : null;
-  const changedFields = currentGrant
-    ? ['role', 'approvalLimitMinor'].filter(key => recordedGrant[key] !== currentGrant[key])
-    : [];
+  const changedFields = currentGrant ? grantDifferences(recordedGrant, currentGrant) : [];
   const comparisonStatus = !currentGrant ? 'UNAVAILABLE' : changedFields.length ? 'CHANGED' : 'MATCHED';
   return { schemaVersion, companyId, branchId, reviewId: review.id, reviewStatus: review.status, comparisonStatus,
     recordedGrant, currentGrant, changedFields };

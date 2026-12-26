@@ -57,6 +57,38 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const snapshot = element("details", undefined, "accounting-section");
   snapshot.append(element("summary", "Perfis de demonstração da filial"), makeTable(["Perfil", "Papel", "Alçada de aprovação"],
     grants.map(grant => [personLabel(grant.personaId), roleLabel(grant.role), grant.approvalLimitMinor != null ? money(grant.approvalLimitMinor) : "—"])));
+  const coverage = element("details", undefined, "accounting-section");
+  const coverageOutput = element("div");
+  const coveragePath = "/api/access-review/coverage";
+  coverageOutput.setAttribute("aria-live", "polite");
+  coverage.append(element("summary", "Cobertura das revisões de acesso"), coverageOutput);
+  coverage.addEventListener("toggle", async () => {
+    if (!coverage.open || coverage.dataset.loading) return;
+    coverage.dataset.loading = "true";
+    coverageOutput.textContent = "Consultando a cobertura do catálogo…";
+    try {
+      const report = await api(coveragePath);
+      const { totals } = report;
+      const link = (id, label) => {
+        const download = element("a", label, "secondary");
+        download.href = `${base}/${encodeURIComponent(id)}/export`;
+        return download;
+      };
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      download.href = `${coveragePath}?download=1`;
+      coverageOutput.replaceChildren(makeTable(["Sem decisão", "Decisão para a concessão atual", "Concessão alterada desde a decisão", "Revisões pendentes"],
+        [[totals.withoutDecision, totals.matchingDecision, totals.changedGrant, totals.pending]]),
+      report.coverage.length ? makeTable(["Perfil", "Papel atual", "Última decisão", "Conferência", "Revisão pendente"],
+        report.coverage.map(({ grant, latestDecision, pendingReviewId, changedFields }) => [
+          personLabel(grant.personaId), roleLabel(grant.role),
+          latestDecision ? link(latestDecision.reviewId, decisionLabels[latestDecision.decision]) : "—",
+          latestDecision ? changedFields.map(key => key === "role" ? "Papel alterado" : "Alçada alterada").join(", ") || "Concessão correspondente"
+            : "Sem decisão registrada",
+          pendingReviewId ? link(pendingReviewId, "Baixar dossiê pendente") : "—",
+        ])) : element("p", "Nenhuma concessão cadastrada para esta filial."), download);
+    } catch (error) { coverageOutput.textContent = error.message; }
+    finally { delete coverage.dataset.loading; }
+  });
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar revisões", "secondary");
   submit.type = "submit";
@@ -92,7 +124,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     }
   });
   show(registry);
-  container.replaceChildren(header, form, notice, output, snapshot);
+  container.replaceChildren(header, form, notice, output, coverage, snapshot);
 }
 
 export function renderCommercialContacts(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

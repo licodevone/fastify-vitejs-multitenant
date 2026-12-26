@@ -3443,6 +3443,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
   const bankEntries = bankImport.json().imported.entries;
   const originalImportReceipt = bankImport.json().imported.receipt;
+  const bankOpeningPath = `${liquidityRecordPath}/bank-opening?accountCode=TES-01&baselineOn=2026-12-19&baselineMinor=7000`;
+  await get(bankOpeningPath, requester, 403);
+  const bankOpening = await get(bankOpeningPath, treasury);
+  assert.equal(bankOpening.entryCount, '0');
+  assert.equal(bankOpening.differenceMinor, '0');
+  const bankOpeningDownload = await app.inject({ url: `${bankOpeningPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(bankOpeningDownload.statusCode, 200, bankOpeningDownload.payload);
+  assert.equal(bankOpeningDownload.headers['content-disposition'], 'attachment; filename="conferencia-abertura-liquidez.json"');
+  assert.deepEqual(bankOpeningDownload.json(), bankOpening);
   const entryDossierPath = `${bankUrl}/${bankEntries[0].id}`;
   const entryDossier = await get(entryDossierPath, controller);
   assert.equal(entryDossier.reconciliationStatus, 'UNMATCHED');
@@ -4120,9 +4129,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(outboundDossierFile.json(), { schemaVersion: 1, draft: reviewedDraft.json().draft });
   const outboundComparisonPath = `${fiscalListPath}/${reviewedDraft.json().draft.id}/comparison`;
   const outboundComparison = await get(outboundComparisonPath, fiscalReviewer);
+  const reviewedOutboundLines = reviewedDraft.json().draft.lines;
   assert.deepEqual(outboundComparison, { schemaVersion: 1, draftId: reviewedDraft.json().draft.id,
     status: 'READY', environment: 'sandbox', verification: 'unverified',
-    comparisonStatus: 'MATCHED', originIssue: null, changedSections: [], canReview: false });
+    comparisonStatus: 'MATCHED', originIssue: null, changedSections: [], canReview: false, lineComparison: {
+      summary: { matched: reviewedOutboundLines.length, changed: 0, added: 0, removed: 0 },
+      rows: reviewedOutboundLines.map(line => ({ sku: line.sku, shipmentId: line.shipmentId,
+        status: 'MATCHED', changedFields: [], recorded: line, current: line })),
+    } });
   await get(outboundComparisonPath, requester, 403);
   const outboundComparisonFile = await app.inject({ url: `${outboundComparisonPath}?download=1`, headers: { cookie: fiscalReviewer } });
   assert.equal(outboundComparisonFile.statusCode, 200, outboundComparisonFile.payload);
@@ -5553,6 +5567,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-concessao-acesso.json"');
   assert.equal(accessComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accessComparisonDownload.json(), accessComparison);
+  const accessCoveragePath = '/api/access-review/coverage';
+  await get(accessCoveragePath, controller, 403);
+  const accessCoverage = await get(accessCoveragePath, accessReviewer);
+  const coveredGrant = accessCoverage.coverage.find(row => row.grant.personaId === approverGrant.personaId);
+  assert.deepEqual(coveredGrant, { grant: approverGrant, latestDecision: {
+    reviewId: review.id, decision: 'remove', decidedAt: decision.json().review.decidedAt,
+  }, pendingReviewId: null, changedFields: [] });
+  assert.equal(accessCoverage.totals.matchingDecision, 1);
+  const accessCoverageDownload = await app.inject({ url: `${accessCoveragePath}?download=1`, headers: { cookie: accessRequester } });
+  assert.equal(accessCoverageDownload.statusCode, 200, accessCoverageDownload.payload);
+  assert.equal(accessCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-revisao-acessos.json"');
+  assert.equal(accessCoverageDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accessCoverageDownload.json(), accessCoverage);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 
@@ -6583,6 +6610,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     serverErrorCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.serverErrorCount), 0n)),
     intervalsWithServerErrors: completeBuckets.filter(row => BigInt(row.serverErrorCount) > 0n).length,
   });
+  const { count: failureStreakCount, recent: recentFailureStreaks, truncated: failureStreaksTruncated } = exportedHistory.failureStreaks;
+  assert.equal(recentFailureStreaks.length, Math.min(failureStreakCount, 20));
+  assert.equal(failureStreaksTruncated, failureStreakCount > 20);
+  const failureIntervals = recentFailureStreaks.reduce((sum, row) => sum + row.intervalCount, 0);
+  assert.ok(failureIntervals <= exportedHistory.completeTotals.intervalsWithServerErrors);
+  if (!failureStreaksTruncated) assert.equal(failureIntervals, exportedHistory.completeTotals.intervalsWithServerErrors);
   await get(metricsHistoryExportPath, requester, 403);
   await get('/api/ops/metrics/history/export?hours=337', technicalActor, 400);
   assert.equal((await get('/api/ops/metrics/history?hours=336', technicalActor)).hours, 336);

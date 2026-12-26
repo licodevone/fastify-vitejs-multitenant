@@ -108,6 +108,7 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   });
   const outsideHistory = await listOperationalMetricsHistory(db, outside);
   assert.deepEqual(outsideHistory.buckets, []);
+  assert.deepEqual(outsideHistory.failureStreaks, { count: 0, truncated: false, recent: [] });
   assert.deepEqual(outsideHistory.completeTotals, { requestCount: '0', clientErrorCount: '0', serverErrorCount: '0', intervalsWithServerErrors: 0 });
   assert.equal(outsideHistory.coverage.observedIntervals, 0);
   assert.equal(outsideHistory.coverage.missingIntervals, 288);
@@ -115,4 +116,34 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [old])).rows[0].remaining, 0);
   await assert.rejects(listOperationalMetricsHistory(db, actor), { code: 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED' });
   await assert.rejects(listOperationalMetricsHistory(db, controller, { hours: '169' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });
+
+  await t.test('agrupa janelas completas consecutivas e interrompe a sequência quando falta uma amostra', async () => {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [{ start }] } = await client.query(
+        "SELECT date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz) AS start");
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT 'outside', 'main', $1::timestamptz - offset_number * interval '5 minutes', $2::uuid,
+          90071992547409915, 0, CASE WHEN offset_number = 6 THEN 0 ELSE 3 END
+        FROM (SELECT unnest(ARRAY[0,1,2,4,5,6,8]) AS offset_number
+          UNION ALL SELECT generate_series(10,52,2)) fixture`, [start, randomUUID()]);
+      const at = offset => new Date(start.getTime() - offset * 300000).toISOString();
+      const report = await listOperationalMetricsHistory(client, outside, { hours: 5 });
+      const { count, recent, truncated } = report.failureStreaks;
+      assert.equal(count, 25);
+      assert.equal(recent.length, 20);
+      assert.equal(truncated, true);
+      assert.deepEqual(recent.slice(0, 3), [
+        { startAt: at(2), endBefore: at(0), intervalCount: 2, requestCount: '180143985094819830', serverErrorCount: '6' },
+        { startAt: at(5), endBefore: at(3), intervalCount: 2, requestCount: '180143985094819830', serverErrorCount: '6' },
+        { startAt: at(8), endBefore: at(7), intervalCount: 1, requestCount: '90071992547409915', serverErrorCount: '3' },
+      ]);
+      assert.equal(recent.at(-1).startAt, at(42));
+      assert.equal((await listOperationalMetricsHistory(client, other)).failureStreaks.count, 1);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
 });

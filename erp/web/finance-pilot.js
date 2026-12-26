@@ -925,6 +925,41 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     return section;
   }
 
+  function bankOpeningForm(plan, current) {
+    const section = element("details");
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Conferir saldo de abertura", "secondary");
+    submit.type = "submit";
+    form.append(field("accountCode", "Código da conta no extrato", { maxLength: 32 }),
+      field("baselineOn", "Data do saldo de fechamento informado", { type: "date" }),
+      field("baselineMinor", "Saldo informado em unidades mínimas", { maxLength: 31 }), submit);
+    const result = element("div");
+    result.setAttribute("aria-live", "polite");
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const params = new URLSearchParams(new FormData(form));
+      const endpoint = `${path}/${encodeURIComponent(plan.id)}/bank-opening`;
+      submit.disabled = true;
+      result.textContent = "Conferindo os lançamentos do extrato…";
+      try {
+        const report = await api(`${endpoint}?${params}`);
+        if (current !== version) return;
+        const amount = value => accountingMoney(value, plan.currency);
+        const download = element("a", "Baixar conferência em JSON", "secondary");
+        download.href = `${endpoint}?${params}&download=1`;
+        result.replaceChildren(element("p", `${report.account.code} · ${report.account.label} · ${report.entryCount} lançamentos importados`),
+          makeTable(["Saldo informado", "Créditos", "Débitos", "Abertura calculada para a conta", "Abertura do plano", "Diferença"],
+            [[report.baselineMinor, report.creditMinor, report.debitMinor, report.calculatedOpeningMinor, report.planOpeningMinor,
+              report.differenceMinor].map(amount)]), download);
+      } catch (error) { if (current === version) result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    section.append(element("summary", "Conferir a abertura com uma conta de extrato"),
+      element("p", "A comparação usa o fechamento informado e os lançamentos importados depois dessa data e antes do início do plano."), form, result);
+    return section;
+  }
+
   async function loadProjection(id) {
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
@@ -974,7 +1009,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         ["AFTER_HORIZON", projection.beyondHorizonInflowMinor, projection.beyondHorizonOutflowMinor],
       ].map(([reason, inflow, outflow]) => [reasonLabels[reason], amount(inflow), amount(outflow),
         button(`Ver documentos · ${reasonLabels[reason]}`, () => loadDocuments({ reason }))])),
-      evidence, download, scenarioForm(plan, current));
+      evidence, download, bankOpeningForm(plan, current), scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
   function planFilters() {

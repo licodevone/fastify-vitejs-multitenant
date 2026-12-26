@@ -9,6 +9,7 @@ const cleanupLimit = 4096;
 const maxBufferedBuckets = 2048;
 const defaultRetentionDays = 7;
 const maxRetentionDays = 30;
+const failureStreakLimit = 20;
 
 export function createOperationalMetricsHistory(pool, { now = Date.now, retentionDays = defaultRetentionDays } = {}) {
   if (typeof retentionDays === 'string' && /^[1-9]\d?$/.test(retentionDays)) retentionDays = Number(retentionDays);
@@ -87,6 +88,31 @@ export function createOperationalMetricsHistory(pool, { now = Date.now, retentio
   return { observe, close, flush, list: (actor, query) => listOperationalMetricsHistory(pool, actor, query, maxHours) };
 }
 
+function summarizeFailureStreaks(buckets, partialStart) {
+  const streaks = [];
+  const completeBefore = partialStart.getTime();
+  for (const bucket of buckets) {
+    const start = Date.parse(bucket.windowStart);
+    const failures = BigInt(bucket.serverErrorCount);
+    if (start >= completeBefore || failures === 0n) continue;
+
+    let streak = streaks.at(-1);
+    if (streak?.end !== start) {
+      streak = { start, end: start, intervals: 0, requests: 0n, failures: 0n };
+      streaks.push(streak);
+    }
+    streak.end = start + bucketMs;
+    streak.intervals += 1;
+    streak.requests += BigInt(bucket.requestCount);
+    streak.failures += failures;
+  }
+  const recent = streaks.slice(-failureStreakLimit).reverse().map(streak => ({
+    startAt: new Date(streak.start).toISOString(), endBefore: new Date(streak.end).toISOString(),
+    intervalCount: streak.intervals, requestCount: streak.requests.toString(), serverErrorCount: streak.failures.toString(),
+  }));
+  return { count: streaks.length, truncated: streaks.length > failureStreakLimit, recent };
+}
+
 export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
@@ -120,7 +146,7 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   [actor.companyId, actor.branchId, hours]);
   const { asOf, buckets, completeTotals, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
-  return { hours, maxHours, asOf, completeTotals, buckets, coverage: {
+  return { hours, maxHours, asOf, completeTotals, buckets, failureStreaks: summarizeFailureStreaks(buckets, partialStart), coverage: {
     intervalMinutes: bucketMinutes,
     requestedIntervals,
     observedIntervals,

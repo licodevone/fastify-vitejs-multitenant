@@ -15,7 +15,7 @@ import {
 } from '../consolidation/index.mjs';
 import { compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+import { compareLiquidityBankOpening, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanDossier, exportLiquidityPlanExclusions, exportLiquidityPlanScenario, getLiquidityPlanDay, getLiquidityPlanExclusions,
   listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -26,6 +26,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   }
   const liquidityPath = '/api/treasury/liquidity-plans';
   app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request), request.query));
+  app.get(`${liquidityPath}/:id/bank-opening`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareLiquidityBankOpening(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-abertura-liquidez.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${liquidityPath}/export`, async (request, reply) => {
     const report = await exportLiquidityPlanRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="planos-liquidez.json"')

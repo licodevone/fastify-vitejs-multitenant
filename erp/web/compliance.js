@@ -240,19 +240,23 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
     FISCAL_OUT_INVOICE_TOTAL_MISMATCH: "Linhas e valores da origem inconsistentes",
   };
   const sections = { CUSTOMER: "Cliente", TOTAL: "Valores", LINES: "Itens" };
+  const lineStatuses = { MATCHED: "Correspondente", CHANGED: "Alterada", ADDED: "Incluída na origem", REMOVED: "Removida da origem" };
+  const lineFields = { line: "posição", quantity: "quantidade", unitPriceMinor: "preço unitário", totalMinor: "total" };
   function renderComparison(path) {
     const details = element("details");
     const status = element("p");
     status.setAttribute("role", "status");
+    const lines = element("div");
     const download = element("a", "Baixar pré-conferência em JSON", "secondary");
     download.href = `${path}/comparison?download=1`;
     download.hidden = true;
-    details.append(element("summary", "Comparar com a origem atual"), status, download);
+    details.append(element("summary", "Comparar com a origem atual"), status, lines, download);
     details.addEventListener("toggle", async () => {
       if (!details.open || details.dataset.loading) return;
       details.dataset.loading = "true";
       download.hidden = true;
       status.textContent = "Comparando a origem…";
+      lines.replaceChildren();
       try {
         const report = await api(`${path}/comparison`);
         status.textContent = {
@@ -260,6 +264,15 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
           CHANGED: `Dados alterados na origem. ${report.changedSections.map(section => sections[section]).join(", ")}.`,
           UNAVAILABLE: originIssues[report.originIssue],
         }[report.comparisonStatus];
+        if (report.lineComparison) {
+          const { rows, summary } = report.lineComparison;
+          const side = line => line ? `Linha ${line.line} · ${line.quantity} un. × ${accountingMoney(line.unitPriceMinor, "BRL")} · ${accountingMoney(line.totalMinor, "BRL")}` : "—";
+          lines.append(element("p", `${summary.matched} correspondentes, ${summary.changed} alteradas, ${summary.added} incluídas e ${summary.removed} removidas.`),
+            makeTable(["Expedição", "SKU", "Conferência", "Preparação", "Origem atual", "Campos alterados"], rows.map(row => [
+              row.shipmentId, row.sku, lineStatuses[row.status], side(row.recorded), side(row.current),
+              row.changedFields.map(field => lineFields[field]).join(", ") || "—",
+            ])));
+        }
         download.hidden = false;
       } catch (error) { status.textContent = error.message; }
       finally { delete details.dataset.loading; }

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
-  listAccessGrants, listAccessReviews } from './index.mjs';
+  listAccessGrants, listAccessReviews, readAccessReviewCoverage } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -50,6 +50,11 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   await assert.rejects(create(requester, { ...input, grantRole: 'controller' }), { code: 'INVALID_ACCESS_REVIEW_INPUT' });
   const pending = await create(requester);
   assert.equal(pending.status, 'PENDING');
+  const initialCoverage = await readAccessReviewCoverage(db, requester);
+  assert.deepEqual(initialCoverage.totals, { withoutDecision: initialCoverage.coverage.length, matchingDecision: 0, changedGrant: 0, pending: 1 });
+  assert.deepEqual(initialCoverage.coverage.find(row => row.grant.personaId === input.personaId), {
+    grant: pending.grant, latestDecision: null, pendingReviewId: pending.id, changedFields: [],
+  });
   assert.equal(pending.grant.approvalLimitMinor, 10_000_000);
   const dossier = review => ({ schemaVersion: 1, companyId: requester.companyId, branchId: requester.branchId, review });
   assert.deepEqual(await exportAccessReview(db, requester, pending.id.toUpperCase()), dossier(pending));
@@ -145,6 +150,24 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(changed.changedFields, ['role', 'approvalLimitMinor']);
   assert.equal(changed.recordedGrant.role, 'controller');
   assert.deepEqual(changed.currentGrant, pending.grant);
+  const withPending = await readAccessReviewCoverage(db, reviewer);
+  const approved = successful[0].value;
+  assert.deepEqual(withPending.coverage.find(row => row.grant.personaId === input.personaId), {
+    grant: pending.grant, latestDecision: { reviewId: pending.id, decision: approved.decision, decidedAt: approved.decidedAt },
+    pendingReviewId: changedId, changedFields: [],
+  });
+  assert.deepEqual(withPending.totals, { withoutDecision: withPending.coverage.length - 2, matchingDecision: 2, changedGrant: 0, pending: 1 });
+  const changedDecision = await decide(backup, changedId, 'investigate');
+  const coverage = await readAccessReviewCoverage(db, reviewer);
+  assert.deepEqual(coverage.coverage.find(row => row.grant.personaId === input.personaId), {
+    grant: pending.grant, latestDecision: { reviewId: changedId, decision: 'investigate', decidedAt: changedDecision.decidedAt },
+    pendingReviewId: null, changedFields: ['role', 'approvalLimitMinor'],
+  });
+  assert.deepEqual(coverage.totals, { withoutDecision: coverage.coverage.length - 2, matchingDecision: 1, changedGrant: 1, pending: 0 });
+  const remoteCoverage = await readAccessReviewCoverage(db, remote);
+  assert.deepEqual(remoteCoverage.totals, { withoutDecision: remoteCoverage.coverage.length, matchingDecision: 0, changedGrant: 0, pending: 0 });
+  assert.ok(remoteCoverage.coverage.every(row => row.grant.personaId.startsWith('horizonte-mg-')));
+  await assert.rejects(readAccessReviewCoverage(null, { ...reviewer, role: 'controller' }), { code: 'ACCESS_REVIEW_DENIED' });
   const unavailable = await compareAccessReview(db, reviewer, unavailableId);
   assert.equal(unavailable.comparisonStatus, 'UNAVAILABLE');
   assert.equal(unavailable.currentGrant, null);

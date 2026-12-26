@@ -35,7 +35,7 @@ function requiredText(value, label, max) {
 
 function amount(value, signed) {
   const input = Number.isSafeInteger(value) ? String(value) : value;
-  if (typeof input !== 'string' || !/^-?(0|[1-9][0-9]{0,29})$/.test(input) || (!signed && input.startsWith('-'))) {
+  if (typeof input !== 'string' || input.trim() !== input || !/^-?(0|[1-9][0-9]{0,29})$/.test(input) || (!signed && input.startsWith('-'))) {
     fail(400, 'Informe saldo e limite em unidades monetárias mínimas. O limite deve ser não negativo.', 'INVALID_LIQUIDITY_PLAN_AMOUNT');
   }
   return BigInt(input).toString();
@@ -146,6 +146,34 @@ async function approvedPlan(db, actor, id) {
   const plan = await getPlan(db, scope(actor), identifier(id));
   if (plan.status !== 'APPROVED') fail(409, 'A projeção exige um plano aprovado.', 'LIQUIDITY_PLAN_NOT_APPROVED');
   return plan;
+}
+
+export async function compareLiquidityBankOpening(db, actor, id, { accountCode, baselineOn, baselineMinor } = {}) {
+  const plan = await approvedPlan(db, actor, id);
+  const normalizedCode = typeof accountCode === 'string' ? accountCode.trim().toUpperCase() : '';
+  if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(normalizedCode)) {
+    fail(400, 'Informe o código interno da conta do extrato.', 'INVALID_LIQUIDITY_BANK_ACCOUNT');
+  }
+  if (!isBusinessDate(baselineOn) || baselineOn >= plan.asOf) {
+    fail(400, 'Informe uma data de saldo bancário anterior ao início do plano.', 'INVALID_LIQUIDITY_BANK_BASELINE_DATE');
+  }
+  const baseline = amount(baselineMinor, true);
+  const { rows: [statement] } = await db.query(`SELECT account.code, account.label, count(entry.id)::text AS "entryCount",
+      coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'CREDIT'), 0)::text AS "creditMinor",
+      coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'DEBIT'), 0)::text AS "debitMinor"
+    FROM erp_bank_statement_account account LEFT JOIN erp_bank_statement_entry entry
+      ON (entry.company_id, entry.branch_id, entry.account_id) = (account.company_id, account.branch_id, account.id)
+      AND entry.currency = $4 AND entry.posted_on > $5::date AND entry.posted_on < $6::date
+    WHERE account.company_id = $1 AND account.branch_id = $2 AND account.code = $3
+    GROUP BY account.id`, [...scope(actor), normalizedCode, plan.currency, baselineOn, plan.asOf]);
+  if (!statement) fail(404, 'Conta de extrato não encontrada nesta filial.', 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND');
+  const { code, label, entryCount, creditMinor, debitMinor } = statement;
+  const net = BigInt(creditMinor) - BigInt(debitMinor);
+  const calculated = BigInt(baseline) + net;
+  return { schemaVersion: 1, basis: 'DECLARED_CLOSING_AND_IMPORTED_ENTRIES', planId: plan.id, currency: plan.currency,
+    account: { code, label }, baselineOn, baselineMinor: baseline, planAsOf: plan.asOf, entryCount,
+    creditMinor, debitMinor, netMinor: String(net), calculatedOpeningMinor: String(calculated), planOpeningMinor: plan.openingMinor,
+    differenceMinor: String(calculated - BigInt(plan.openingMinor)) };
 }
 
 const exclusionReasons = new Set(['BLOCKED', 'UNDATED', 'AFTER_HORIZON']);

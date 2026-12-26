@@ -4,7 +4,8 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
-import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
+import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
+  readAccessReviewCoverage } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
@@ -971,6 +972,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/access-review/grants', async request => listAccessGrants(pool, requireActor(request, { accessReview: true })));
+  app.get('/api/access-review/coverage', async (request, reply) => {
+    const report = await readAccessReviewCoverage(pool, requireActor(request, { accessReview: true }));
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-revisao-acessos.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/access-review/reviews', async request => listAccessReviews(
     pool, requireActor(request, { accessReview: true }), request.query,
   ));

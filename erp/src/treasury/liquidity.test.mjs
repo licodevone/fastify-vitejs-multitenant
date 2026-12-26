@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+import { compareLiquidityBankOpening, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanExclusions, exportLiquidityPlanScenario, getLiquidityPlanDay, getLiquidityPlanExclusions, listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
@@ -33,7 +33,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
   const pool = new pg.Pool({ connectionString, options: `-c search_path=${schema}` });
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
-    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './079-liquidity-plans.sql']) {
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      '../bank/022-bank-statement.sql', './079-liquidity-plans.sql']) {
       await pool.query(await readFile(new URL(file, import.meta.url), 'utf8'));
     }
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
@@ -72,6 +73,35 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const decisions = await Promise.allSettled([review(controller), review(controller)]);
     assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+    const bankSelection = { accountCode: ' c-01 ', baselineOn: '2026-12-17', baselineMinor: '-100' };
+    const localAccount = randomUUID();
+    const remoteAccount = randomUUID();
+    await pool.query(`INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
+      VALUES ($1,'comp1','sp','C-01','Conta principal',$3), ($2,'comp1','mg','C-01','Conta remota',$3)`,
+    [localAccount, remoteAccount, treasury.id]);
+    await pool.query(`INSERT INTO erp_bank_statement_entry (id, company_id, branch_id, account_id, reference, posted_on, currency, direction, amount_minor, imported_by)
+      SELECT gen_random_uuid(), 'comp1', branch, account_id, reference, posted_on, currency, direction, quantity, $3 FROM (VALUES
+        ('sp',$1::uuid,'BASE',date '2026-12-17','BRL','CREDIT',990::bigint),
+        ('sp',$1::uuid,'C1',date '2026-12-18','BRL','CREDIT',9007199254740991),
+        ('sp',$1::uuid,'C2',date '2026-12-19','BRL','CREDIT',9007199254740991),
+        ('sp',$1::uuid,'D1',date '2026-12-19','BRL','DEBIT',10),
+        ('sp',$1::uuid,'OUTRA-MOEDA',date '2026-12-19','USD','CREDIT',900),
+        ('sp',$1::uuid,'ABERTURA',date '2026-12-20','BRL','CREDIT',900),
+        ('mg',$2::uuid,'REMOTO',date '2026-12-19','BRL','CREDIT',900)
+      ) AS movements(branch,account_id,reference,posted_on,currency,direction,quantity)`,
+    [localAccount, remoteAccount, treasury.id]);
+    assert.deepEqual(await compareLiquidityBankOpening(pool, controller, plan.id, bankSelection), {
+      schemaVersion: 1, basis: 'DECLARED_CLOSING_AND_IMPORTED_ENTRIES', planId: plan.id, currency: 'BRL',
+      account: { code: 'C-01', label: 'Conta principal' }, baselineOn: '2026-12-17', baselineMinor: '-100',
+      planAsOf: '2026-12-20', entryCount: '3', creditMinor: '18014398509481982', debitMinor: '10', netMinor: '18014398509481972',
+      calculatedOpeningMinor: '18014398509481872', planOpeningMinor: scenario.openingMinor, differenceMinor: '9007199254740873',
+    });
+    await assert.rejects(compareLiquidityBankOpening(pool, { ...controller, branchId: 'mg' }, plan.id, bankSelection),
+      { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    await assert.rejects(compareLiquidityBankOpening(pool, controller, plan.id, { ...bankSelection, baselineOn: plan.asOf }),
+      { code: 'INVALID_LIQUIDITY_BANK_BASELINE_DATE' });
+    await assert.rejects(compareLiquidityBankOpening(pool, controller, plan.id, { ...bankSelection, accountCode: 'DESCONHECIDA' }),
+      { code: 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND' });
     const report = await projectLiquidityPlan(pool, controller, plan.id);
     assert.deepEqual(await exportLiquidityPlanDossier(pool, treasury, plan.id), { schemaVersion: 1, plan: report.plan });
     const { projection } = report;

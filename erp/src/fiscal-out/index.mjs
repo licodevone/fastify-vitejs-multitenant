@@ -47,6 +47,10 @@ function expose(row) {
 
 function positive(value) { return Number.isSafeInteger(value) && value > 0; }
 
+function lineKey({ shipmentId, sku }) {
+  return JSON.stringify([shipmentId, sku]);
+}
+
 async function readOrigin(client, actor, saleId, invoiceId, { lock = true } = {}) {
   const lockClause = lock ? ' FOR SHARE' : '';
   const { rows: [origin] } = await client.query(
@@ -74,7 +78,7 @@ async function readOrigin(client, actor, saleId, invoiceId, { lock = true } = {}
   const lines = invoice.items.map(({ sku, shipmentId, quantity, unitPriceMinor, totalMinor }, index) => ({
     line: index + 1, sku, shipmentId, quantity, unitPriceMinor, totalMinor,
   }));
-  if (!positive(invoice.totalMinor) || lines.length === 0
+  if (!positive(invoice.totalMinor) || lines.length === 0 || new Set(lines.map(lineKey)).size !== lines.length
       || lines.some(line => typeof line.sku !== 'string' || !line.sku || typeof line.shipmentId !== 'string' || !line.shipmentId
         || !positive(line.quantity) || !positive(line.unitPriceMinor) || !positive(line.totalMinor)
         || BigInt(line.quantity) * BigInt(line.unitPriceMinor) !== BigInt(line.totalMinor))
@@ -134,6 +138,26 @@ function changedSections(draft, origin) {
   return changes;
 }
 
+function compareLines(recorded, current) {
+  const pairs = new Map(recorded.map(line => [lineKey(line), { recorded: line, current: null }]));
+  for (const line of current) {
+    const key = lineKey(line);
+    const pair = pairs.get(key) ?? { recorded: null };
+    pairs.set(key, { ...pair, current: line });
+  }
+  const summary = { matched: 0, changed: 0, added: 0, removed: 0 };
+  const rows = [...pairs.values()].map(pair => {
+    const { recorded, current } = pair;
+    const changedFields = recorded && current ? ['line', 'quantity', 'unitPriceMinor', 'totalMinor']
+      .filter(field => recorded[field] !== current[field]) : [];
+    const status = !recorded ? 'ADDED' : !current ? 'REMOVED' : changedFields.length ? 'CHANGED' : 'MATCHED';
+    summary[status.toLowerCase()] += 1;
+    const { sku, shipmentId } = recorded ?? current;
+    return { sku, shipmentId, status, changedFields, ...pair };
+  });
+  return { summary, rows };
+}
+
 export async function inspectOutboundFiscalDraft(db, actor, id) {
   const draft = await readDraft(db, actor, id);
   const report = { schemaVersion: 1, draftId: draft.id, status: draft.status, environment: draft.environment, verification: draft.verification };
@@ -142,10 +166,11 @@ export async function inspectOutboundFiscalDraft(db, actor, id) {
     origin = await readOrigin(db, actor, draft.sale_id, draft.invoice_id, { lock: false });
   } catch (error) {
     if (!originIssues.has(error.code)) throw error;
-    return { ...report, comparisonStatus: 'UNAVAILABLE', originIssue: error.code, changedSections: [], canReview: false };
+    return { ...report, comparisonStatus: 'UNAVAILABLE', originIssue: error.code, changedSections: [], lineComparison: null, canReview: false };
   }
   const changes = changedSections(draft, origin);
   return { ...report, comparisonStatus: changes.length ? 'CHANGED' : 'MATCHED', originIssue: null, changedSections: changes,
+    lineComparison: compareLines(draft.line_snapshot, origin.lines),
     canReview: !changes.length && draft.status === 'DRAFT' && actor.role === 'fiscal_reviewer' && actor.id !== draft.created_by };
 }
 

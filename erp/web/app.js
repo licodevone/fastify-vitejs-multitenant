@@ -2817,7 +2817,7 @@ function renderOperationalMetricsHistory() {
     output.textContent = "Consultando métricas…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { asOf, buckets, maxHours, completeTotals, coverage } = await api(`${path}?${query}`);
+      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks } = await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -2829,7 +2829,16 @@ function renderOperationalMetricsHistory() {
         element("p", "Totais dos intervalos completos com amostras"),
         makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
           [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
-        ]),
+        ]));
+      if (failureStreaks.recent.length) {
+        output.append(element("h4", "Sequências de intervalos com erros 5xx"),
+          element("p", failureStreaks.truncated ? `Exibindo as 20 sequências mais recentes de ${failureStreaks.count} encontradas.`
+            : `${failureStreaks.count} sequências em intervalos completos.`),
+          makeTable(["Início", "Término exclusivo", "Intervalos", "Respostas", "Erros 5xx"], failureStreaks.recent.map(row => [
+            activityDate(row.startAt), activityDate(row.endBefore), row.intervalCount, row.requestCount, row.serverErrorCount,
+          ])));
+      }
+      output.append(
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
           Date.parse(row.windowStart) === Date.parse(partialInterval.windowStart) ? `${activityDate(row.windowStart)} · Em curso` : activityDate(row.windowStart),
           row.requestCount, row.clientErrorCount, row.serverErrorCount,

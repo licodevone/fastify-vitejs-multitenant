@@ -40,4 +40,6 @@ Cada instância consolida as contagens em memória e grava os valores cumulativo
 
 `GET /api/ops/metrics/history` inclui em `completeTotals` as contagens exatas de respostas e erros gravados em intervalos completos, além do número de intervalos completos com erro 5xx. Os contadores de respostas e erros são textos decimais. A janela em curso aparece separadamente na cobertura e na lista de amostras.
 
+O campo `failureStreaks` reúne intervalos completos consecutivos com pelo menos uma resposta 5xx. Uma janela sem amostra ou com zero erros 5xx interrompe a sequência. A janela parcial fica fora da apuração. O painel e o JSON mostram o total do recorte e até 20 sequências recentes, com início inclusivo, término exclusivo, quantidade de intervalos e contagens exatas de respostas e erros.
+
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.
