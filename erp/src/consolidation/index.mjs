@@ -108,6 +108,68 @@ export async function exportConsolidatedTrialBalance(db, actor, selection) {
   return { schemaVersion: 1, ...snapshot };
 }
 
+export async function readConsolidationMappingGaps(db, actor, { groupId, period, companyId, currency, afterAccount } = {}) {
+  validateGroupPeriod(actor, groupId, period);
+  if (typeof companyId !== 'string' || !companyId.trim() || companyId.length > 120 || companyId.includes('\0')
+      || typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)
+      || (afterAccount !== undefined && (typeof afterAccount !== 'string' || !afterAccount.trim() || afterAccount.includes('\0')))) {
+    fail(400, 'Informe empresa participante, moeda e cursor válidos para consultar as equivalências.', 'INVALID_CONSOLIDATION_MAPPING_FILTERS');
+  }
+  const pageSize = 50;
+  const { rows: [row] } = await db.query(`WITH allowed AS (
+    ${authorizedGroups} AND groups.id = $4
+  ), entity AS (
+    SELECT allowed.id AS group_id, allowed.name AS group_name, company.id, company.name
+    FROM allowed JOIN erp_consolidation_member member ON member.group_id = allowed.id
+    JOIN erp_company company ON company.id = member.company_id
+    WHERE member.company_id = $6 AND member.first_period <= $5
+      AND (member.after_last_period IS NULL OR member.after_last_period > $5)
+  ), branch_balances AS MATERIALIZED (
+    SELECT line.account, branch.id AS branch_id, branch.name AS branch_name, count(*) AS line_count,
+      sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit
+    FROM entity JOIN erp_ledger_entry ledger ON ledger.company_id = entity.id AND ledger.period = $5 AND ledger.currency = $7
+    JOIN erp_branch branch ON (branch.company_id, branch.id) = (ledger.company_id, ledger.branch_id)
+    JOIN erp_ledger_line line ON line.entry_id = ledger.id
+    WHERE NOT EXISTS (
+      SELECT 1 FROM erp_consolidation_account_map mapping
+      WHERE (mapping.group_id, mapping.company_id, mapping.local_account) = (entity.group_id, entity.id, line.account)
+    )
+    GROUP BY line.account, branch.id, branch.name
+  ), account_balances AS (
+    SELECT account, sum(line_count) AS line_count, sum(debit) AS debit, sum(credit) AS credit
+    FROM branch_balances GROUP BY account
+  ), totals AS (
+    SELECT count(*) AS account_count, coalesce(sum(line_count), 0) AS line_count,
+      coalesce(sum(debit), 0) AS debit, coalesce(sum(credit), 0) AS credit
+    FROM account_balances
+  ), page AS (
+    SELECT * FROM account_balances WHERE ($8::text IS NULL OR account COLLATE "C" > $8)
+    ORDER BY account COLLATE "C" LIMIT $9
+  ), page_branches AS (
+    SELECT branch_balances.account, jsonb_agg(jsonb_build_object('branchId', branch_id, 'name', branch_name,
+      'lineCount', branch_balances.line_count::text, 'debitMinor', branch_balances.debit::text,
+      'creditMinor', branch_balances.credit::text, 'netMinor', (branch_balances.debit - branch_balances.credit)::text)
+      ORDER BY branch_id) AS value
+    FROM branch_balances JOIN page USING (account) GROUP BY branch_balances.account
+  )
+  SELECT jsonb_build_object('id', entity.group_id, 'name', entity.group_name) AS "group",
+    jsonb_build_object('id', entity.id, 'name', entity.name) AS company,
+    jsonb_build_object('accountCount', totals.account_count::text, 'lineCount', totals.line_count::text,
+      'debitMinor', totals.debit::text, 'creditMinor', totals.credit::text, 'netMinor', (totals.debit - totals.credit)::text) AS totals,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('account', page.account,
+      'name', chart.name, 'type', chart.type, 'active', chart.active, 'postable', chart.postable, 'lineCount', page.line_count::text,
+      'debitMinor', page.debit::text, 'creditMinor', page.credit::text, 'netMinor', (page.debit - page.credit)::text,
+      'branches', page_branches.value) ORDER BY page.account COLLATE "C")
+      FROM page JOIN page_branches USING (account)
+      LEFT JOIN erp_chart_account chart ON chart.company_id = entity.id AND chart.code = page.account), '[]') AS accounts
+  FROM entity CROSS JOIN totals`,
+  [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, companyId, currency, afterAccount ?? null, pageSize + 1]);
+  if (!row) fail(404, 'Empresa participante do grupo não encontrada nesta competência.', 'CONSOLIDATION_MEMBER_NOT_FOUND');
+  const accounts = row.accounts.slice(0, pageSize);
+  return { schemaVersion: 1, ...row, period, currency, accounts,
+    afterAccount: afterAccount ?? null, nextAfterAccount: row.accounts.length > pageSize ? accounts.at(-1).account : null };
+}
+
 const eliminationLines = `
 WITH allowed AS (
   ${authorizedGroups} AND groups.id = $4

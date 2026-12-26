@@ -314,10 +314,28 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       }
       appendInputs(firstPage.inputs);
       more.hidden = !cursor;
-      const summary = makeTable(['Situação', 'Apontamentos'], [
-        ...Object.entries(statuses).map(([status, label]) => [label, preview.counts[status]]),
-        ['Total', preview.total],
-        ['Fora da vigência do vínculo', preview.invalidAssignments],
+      const readinessLabels = {
+        EMPTY: 'A competência está sem apontamentos.',
+        PENDING: 'Há pendências na conferência interna da competência.',
+        REVIEWED: 'Todos os apontamentos da competência estão aprovados internamente e com vínculo vigente na data registrada.',
+      };
+      const summaryCount = (status, validity, count) => {
+        if (count === 0) return 0;
+        const link = button(String(count), () => {
+          form.reset();
+          form.elements.namedItem('period').value = period;
+          form.elements.namedItem('status').value = status;
+          form.elements.namedItem('assignmentValidity').value = validity;
+          void load();
+        }, 'table-button');
+        const validityLabel = { VALID: 'dentro da vigência do vínculo', INVALID: 'fora da vigência do vínculo' };
+        link.setAttribute('aria-label', `Ver ${count} apontamento(s). ${statuses[status] ?? 'Todas as situações'}, ${validityLabel[validity] ?? 'todos os vínculos'}.`);
+        return link;
+      };
+      const summary = makeTable(['Situação', 'Apontamentos', 'Dentro da vigência do vínculo', 'Fora da vigência do vínculo'], [
+        ...preview.readiness.byStatus.map(({ status, valid, invalid }) => [statuses[status],
+          summaryCount(status, '', valid + invalid), summaryCount(status, 'VALID', valid), summaryCount(status, 'INVALID', invalid)]),
+        ['Total', preview.total, preview.total - preview.invalidAssignments, summaryCount('', 'INVALID', preview.invalidAssignments)],
       ]);
       const categorySummary = preview.categoryTotals.length
         ? makeTable(['Categoria', 'Unidade', 'Movimentos', 'Fora da vigência do vínculo', 'Aprovados com vínculo válido', 'Quantidade aprovada com vínculo válido'],
@@ -329,7 +347,8 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         : element('p', 'Nenhuma categoria com movimentos nesta competência.');
       const monthDownload = element('a', 'Baixar conferência mensal em JSON', 'secondary');
       monthDownload.href = `${base}/preview/export?${query}`;
-      result.replaceChildren(controls, element('h4', 'Resumo da competência'), summary,
+      result.replaceChildren(controls, element('h4', 'Conferência da competência'),
+        element('p', readinessLabels[preview.readiness.status]), summary,
         element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }

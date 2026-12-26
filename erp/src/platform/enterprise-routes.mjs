@@ -10,7 +10,7 @@ import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTea
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
   listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from '../transport/carrier-performance.mjs';
-import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
+import { exportTransportLoadDeadlines, getTransportLoadDeadlineEvidence, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -88,6 +88,13 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     const report = await exportTransportLoadDeadlines(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-cargas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/transport/load-deadlines/:id', async (request, reply) => {
+    const report = await getTransportLoadDeadlineEvidence(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="prazos-embarques-carga.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/records/:id', async request => ({ record: await getTransportRecord(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/records', async (request, reply) => {

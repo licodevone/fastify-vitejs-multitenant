@@ -288,6 +288,11 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
        SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
        WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
      ), detail AS (SELECT * FROM current_inputs ORDER BY id LIMIT $4),
+     status_totals AS (
+       SELECT status, count(*) FILTER (WHERE "assignmentValid") AS valid,
+         count(*) FILTER (WHERE NOT "assignmentValid") AS invalid
+       FROM current_inputs GROUP BY status
+     ),
      category_totals AS (
        SELECT "categoryCode", "categoryName", unit, count(*)::int AS total,
          count(*) FILTER (WHERE NOT "assignmentValid")::int AS "invalidAssignments",
@@ -295,19 +300,29 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
          trim_scale(coalesce(sum(quantity::numeric) FILTER (WHERE status = 'APPROVED' AND "assignmentValid"), 0))::text AS "approvedQuantity"
        FROM current_inputs GROUP BY "categoryCode", "categoryName", unit
      )
-     SELECT jsonb_build_object('DRAFT', count(*) FILTER (WHERE status = 'DRAFT'),
-       'SUBMITTED', count(*) FILTER (WHERE status = 'SUBMITTED'),
-       'APPROVED', count(*) FILTER (WHERE status = 'APPROVED'), 'REJECTED', count(*) FILTER (WHERE status = 'REJECTED')) AS counts,
+     SELECT coalesce((SELECT jsonb_object_agg(status, jsonb_build_object('valid', valid, 'invalid', invalid))
+         FROM status_totals), '{}') AS "statusTotals",
        coalesce((SELECT jsonb_agg(to_jsonb(detail) ORDER BY id) FROM detail), '[]') AS inputs,
-       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals",
-       count(*)::int AS total, count(*) FILTER (WHERE NOT "assignmentValid")::int AS "invalidAssignments"
-     FROM current_inputs`, [actor.companyId, actor.branchId, month(period), pageSize],
+       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals"`,
+    [actor.companyId, actor.branchId, month(period), pageSize],
   );
+  const { statusTotals, inputs, categoryTotals } = result;
+  const byStatus = [...inputStatuses].map(status => ({ status, ...(statusTotals[status] ?? { valid: 0, invalid: 0 }) }));
+  const counts = Object.fromEntries(byStatus.map(({ status, valid, invalid }) => [status, valid + invalid]));
+  const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const invalidAssignments = byStatus.reduce((sum, row) => sum + row.invalid, 0);
+  const blockers = [
+    { code: 'DRAFT_INPUTS', count: counts.DRAFT },
+    { code: 'SUBMITTED_INPUTS', count: counts.SUBMITTED },
+    { code: 'REJECTED_INPUTS', count: counts.REJECTED },
+    { code: 'INVALID_ASSIGNMENTS', count: invalidAssignments },
+  ].filter(({ count }) => count > 0);
+  const readiness = { status: total === 0 ? 'EMPTY' : blockers.length ? 'PENDING' : 'REVIEWED', byStatus, blockers };
   return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
-    ...result, truncated: result.total > result.inputs.length };
+    counts, total, invalidAssignments, categoryTotals, readiness, inputs, truncated: total > inputs.length };
 }
 
 export async function exportPayrollMonthSummary(db, actor, selection) {
-  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals } = await previewPayrollMonth(db, actor, selection);
-  return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals };
+  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness } = await previewPayrollMonth(db, actor, selection);
+  return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness };
 }

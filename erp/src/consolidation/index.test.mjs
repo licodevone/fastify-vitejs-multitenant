@@ -8,6 +8,7 @@ import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
+  readConsolidationMappingGaps,
 } from './index.mjs';
 import {
   compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
@@ -29,6 +30,8 @@ test('exige papel de grupo e parâmetros válidos antes de consultar o razão', 
   await assert.rejects(previewElimination(null, controller, { ...april, lines: [
     { entryId: '9223372036854775808', lineNumber: 1 }, { entryId: '1', lineNumber: 1 },
   ] }), { code: 'INVALID_ELIMINATION_SELECTION' });
+  await assert.rejects(readConsolidationMappingGaps(null, controller, { ...april, companyId: 'vertice', currency: 'brl' }),
+    { code: 'INVALID_CONSOLIDATION_MAPPING_FILTERS' });
 });
 
 test('balancete por grupo usa concessão explícita, vigência, mês local, equivalência contábil e moeda', { skip: !testUrl }, async t => {
@@ -125,10 +128,49 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.deepEqual(may.mappingCoverage, []);
   const marchPosting = { account: localAccount.code, occurredAt: '2026-03-20T10:00:00Z' };
   await book(controller, max, marchPosting);
-  await book(controller, max, marchPosting);
+  await book({ ...controller, branchId: 'horizonte-mg' }, max, marchPosting);
   const march = await getConsolidatedTrialBalance(db, controller, { ...april, period: '2026-03' });
   assert.deepEqual(march.mappingCoverage, [{ companyId: 'horizonte', currency: 'BRL', mappedRows: 1, unmappedRows: 1,
     unmappedDebitMinor: '18014398509481982', unmappedCreditMinor: '0', unmappedNetMinor: '18014398509481982' }]);
+  await t.test('localiza contas sem equivalência com total exato e detalhe por filial', async () => {
+    const selection = { ...april, period: '2026-03', companyId: 'horizonte', currency: 'BRL' };
+    const details = await readConsolidationMappingGaps(db, controller, selection);
+    assert.deepEqual(details, { schemaVersion: 1, group: { id: april.groupId, name: 'Grupo piloto' },
+      company: { id: 'horizonte', name: 'Horizonte' }, period: selection.period, currency: 'BRL', afterAccount: null, nextAfterAccount: null,
+      totals: { accountCount: '1', lineCount: '2', debitMinor: '18014398509481982', creditMinor: '0', netMinor: '18014398509481982' },
+      accounts: [{ account: localAccount.code, name: localAccount.name, type: 'ASSET', active: true, postable: true, lineCount: '2',
+        debitMinor: '18014398509481982', creditMinor: '0', netMinor: '18014398509481982',
+        branches: [{ branchId: 'horizonte-mg', name: 'Minas Gerais', lineCount: '1', debitMinor: String(max), creditMinor: '0', netMinor: String(max) },
+          { branchId: 'horizonte-sp', name: 'São Paulo', lineCount: '1', debitMinor: String(max), creditMinor: '0', netMinor: String(max) }],
+      }],
+    });
+    const empty = await readConsolidationMappingGaps(db, controller, { ...selection, currency: 'USD' });
+    assert.deepEqual(empty.totals, { accountCount: '0', lineCount: '0', debitMinor: '0', creditMinor: '0', netMinor: '0' });
+    assert.deepEqual(empty.accounts, []);
+    await assert.rejects(readConsolidationMappingGaps(db, { ...controller, branchId: 'horizonte-mg' }, selection),
+      { code: 'CONSOLIDATION_MEMBER_NOT_FOUND' });
+    await assert.rejects(readConsolidationMappingGaps(db, controller, { ...selection, companyId: 'outside' }),
+      { code: 'CONSOLIDATION_MEMBER_NOT_FOUND' });
+    await assert.rejects(readConsolidationMappingGaps(db, controller, { ...selection, companyId: 'vertice', period: '2026-05' }),
+      { code: 'CONSOLIDATION_MEMBER_NOT_FOUND' });
+    await transaction(db, client => postJournalDelta(client, controller, { module: 'purchase', documentId: randomUUID(),
+      entries: Array.from({ length: 51 }, (_, index) => ({ id: `J-${index}`, sourceType: 'receipt', sourceId: 'ref',
+        occurredAt: '2026-07-15T12:00:00Z', currency: 'BRL', lines: [
+          { account: `SEM-PLANO-${String(index + 1).padStart(2, '0')}`, debitMinor: 1, creditMinor: 0 },
+          { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 1 },
+        ],
+      })),
+    }));
+    const july = { ...selection, period: '2026-07' };
+    const first = await readConsolidationMappingGaps(db, controller, july);
+    assert.equal(first.accounts.length, 50);
+    assert.equal(first.nextAfterAccount, 'SEM-PLANO-50');
+    const second = await readConsolidationMappingGaps(db, controller, { ...july, afterAccount: first.nextAfterAccount });
+    assert.deepEqual(second.accounts.map(row => [row.account, row.type]), [['SEM-PLANO-51', null]]);
+    assert.deepEqual(second.totals, first.totals);
+    assert.equal(second.totals.accountCount, '51');
+    assert.equal(second.nextAfterAccount, null);
+  });
   await t.test('prévia usa linhas mapeadas, escopo, valores exatos e lançamentos ainda vigentes', async previewTest => {
     const reversible = { id: 'original', sourceType: 'receipt', sourceId: 'estornado', currency: 'BRL', occurredAt: '2026-04-28T12:00:00.000Z',
       lines: [{ account: 'INVENTORY', debitMinor: 800, creditMinor: 0 }, { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 800 }] };

@@ -20,7 +20,9 @@ function authorize(actor, role) {
 }
 
 function identifier(value, name) {
-  if (typeof value !== 'string' || !uuidPattern.test(value)) fail(400, `Informe ${name} válido.`, 'INVALID_CRM_IDENTIFIER');
+  if (typeof value !== 'string' || value.length !== 36 || !uuidPattern.test(value)) {
+    fail(400, `Informe ${name} válido.`, 'INVALID_CRM_IDENTIFIER');
+  }
   return value;
 }
 
@@ -70,27 +72,55 @@ async function insertEvent(client, opportunityId, action, actor, previous, next,
   );
 }
 
-async function readOpportunityRegistry(db, actor, status) {
+async function queryOpportunityRegistry(db, actor, { status, currency, partnerId } = {}) {
   authorize(actor);
   if (status !== undefined && !opportunityStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as oportunidades.', 'INVALID_CRM_OPPORTUNITY_STATUS');
   }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_CRM_CURRENCY');
+  }
+  const selectedPartner = partnerId === undefined ? undefined : identifier(partnerId, 'um parceiro').toLowerCase();
   const { rows } = await db.query(
-    `SELECT * FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
+    `WITH selected AS (
+       SELECT id, status, currency, estimated_amount_minor, sales_order_id, updated_at
+       FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT $4`, [...scope(actor), status ?? null, opportunityLimit + 1],
+       AND ($5::text IS NULL OR currency = $5) AND ($6::uuid IS NULL OR partner_id = $6)
+     ), page AS (
+       SELECT opportunity.* FROM (SELECT id FROM selected ORDER BY updated_at DESC, id DESC LIMIT $4) ids
+       JOIN erp_crm_opportunity opportunity USING (id)
+     ), pipeline AS (
+       SELECT status, currency, count(*)::text AS "opportunityCount",
+         count(*) FILTER (WHERE estimated_amount_minor IS NULL)::text AS "missingEstimateCount",
+         count(sales_order_id)::text AS "linkedSaleCount",
+         coalesce(sum(estimated_amount_minor), 0)::text AS "estimatedTotalMinor"
+       FROM selected GROUP BY status, currency
+     )
+     SELECT page.*, totals.summary FROM (
+       SELECT coalesce(jsonb_agg(to_jsonb(pipeline) ORDER BY status, currency), '[]') AS summary FROM pipeline
+     ) totals LEFT JOIN page ON true ORDER BY page.updated_at DESC, page.id DESC`,
+    [...scope(actor), status ?? null, opportunityLimit + 1, currency ?? null, selectedPartner ?? null],
   );
-  return { opportunities: rows.slice(0, opportunityLimit).map(opportunity), truncated: rows.length > opportunityLimit };
+  return { filters: { status: status ?? null, ...(currency === undefined ? {} : { currency }),
+    ...(selectedPartner === undefined ? {} : { partnerId: selectedPartner }) },
+    registry: { opportunities: rows[0].id ? rows.slice(0, opportunityLimit).map(opportunity) : [],
+      truncated: rows.length > opportunityLimit, summary: rows[0].summary } };
 }
 
-export async function listOpportunities(db, actor, { status } = {}) {
-  const { opportunities } = await readOpportunityRegistry(db, actor, status);
+export async function readOpportunityRegistry(db, actor, selection) {
+  const { registry } = await queryOpportunityRegistry(db, actor, selection);
+  return registry;
+}
+
+export async function listOpportunities(db, actor, selection) {
+  const { opportunities } = await readOpportunityRegistry(db, actor, selection);
   return opportunities;
 }
 
-export async function exportOpportunityRegistry(db, actor, { status } = {}) {
-  const registry = await readOpportunityRegistry(db, actor, status);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function exportOpportunityRegistry(db, actor, selection) {
+  const { filters, registry } = await queryOpportunityRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function getOpportunity(db, actor, id) {

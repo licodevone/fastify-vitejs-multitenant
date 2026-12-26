@@ -11,6 +11,7 @@ import {
 } from '../budget/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
+  readConsolidationMappingGaps,
 } from '../consolidation/index.mjs';
 import { compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
@@ -141,6 +142,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     });
     return reply.header('Content-Disposition', 'attachment; filename="balancete-consolidado.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/consolidation/groups/:id/mapping-gaps', async (request, reply) => {
+    const actor = requireActor(request, { group: true });
+    const { period, companyId, currency, afterAccount, download } = request.query;
+    const report = await readConsolidationMappingGaps(pool, actor, { groupId: request.params.id, period, companyId, currency, afterAccount });
+    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="contas-sem-equivalencia.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/consolidation/groups/:id/elimination-preview', async request => listEliminationLines(
     pool, requireActor(request, { group: true }), { ...request.query, groupId: request.params.id },

@@ -98,6 +98,12 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(preview.readyForSubmission, false);
   assert.equal(preview.inputs[0].quantity, '2.75');
   assert.equal(preview.invalidAssignments, 0);
+  assert.deepEqual(preview.readiness, { status: 'REVIEWED', blockers: [], byStatus: [
+    { status: 'DRAFT', valid: 0, invalid: 0 },
+    { status: 'SUBMITTED', valid: 0, invalid: 0 },
+    { status: 'APPROVED', valid: 1, invalid: 0 },
+    { status: 'REJECTED', valid: 0, invalid: 0 },
+  ] });
   assert.deepEqual(preview.categoryTotals, [{ categoryCode: category.code, categoryName: category.name, unit: category.unit,
     total: 1, invalidAssignments: 0, validApproved: 1, approvedQuantity: '2.75' }]);
   const detail = await getPayrollInput(db, officer, initial.id);
@@ -134,6 +140,14 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(fullMonth.inputs.length, 100);
   assert.deepEqual(fullMonth.counts, { APPROVED: 1, DRAFT: 101, SUBMITTED: 0, REJECTED: 0 });
   assert.equal(fullMonth.invalidAssignments, 2);
+  assert.deepEqual(fullMonth.readiness, { status: 'PENDING', blockers: [
+    { code: 'DRAFT_INPUTS', count: 101 }, { code: 'INVALID_ASSIGNMENTS', count: 2 },
+  ], byStatus: [
+    { status: 'DRAFT', valid: 100, invalid: 1 },
+    { status: 'SUBMITTED', valid: 0, invalid: 0 },
+    { status: 'APPROVED', valid: 0, invalid: 1 },
+    { status: 'REJECTED', valid: 0, invalid: 0 },
+  ] });
   assert.deepEqual(fullMonth.categoryTotals, [{ ...preview.categoryTotals[0], total: 102, invalidAssignments: 2,
     validApproved: 0, approvedQuantity: '0' }]);
   const { inputs, truncated, ...summary } = fullMonth;
@@ -155,6 +169,12 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   await assert.rejects(listPayrollInputs(db, officer, { ...selection, reference: '%' }), { code: 'INVALID_PAYROLL_SEARCH' });
   const otherBranch = await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, { period });
   assert.deepEqual(otherBranch.counts, { APPROVED: 0, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
+  assert.deepEqual(otherBranch.readiness, { status: 'EMPTY', blockers: [], byStatus: [
+    { status: 'DRAFT', valid: 0, invalid: 0 },
+    { status: 'SUBMITTED', valid: 0, invalid: 0 },
+    { status: 'APPROVED', valid: 0, invalid: 0 },
+    { status: 'REJECTED', valid: 0, invalid: 0 },
+  ] });
   assert.deepEqual((await exportPayrollMonthSummary(db, { ...officer, branchId: 'mg' }, { period })).categoryTotals, []);
   assert.deepEqual((await exportPayrollMonthSummary(db, { ...officer, companyId: 'b' }, { period })).categoryTotals, []);
   await assert.rejects(exportPayrollMonthSummary(db, { ...officer, role: 'requester' }, { period }), { code: 'PAYROLL_ACCESS_DENIED' });
@@ -165,6 +185,15 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   });
   await approve(validDrafts.inputs[0]);
   await approve(validDrafts.inputs[1]);
+  await transaction(db, async client => {
+    await applyPayrollAction(client, preparer, validDrafts.inputs[2].id, 'submit', { version: 1 });
+    await applyPayrollAction(client, preparer, validDrafts.inputs[3].id, 'submit', { version: 1 });
+    await applyPayrollAction(client, officer, validDrafts.inputs[3].id, 'review', { version: 2, decision: 'reject', reason: 'Em desacordo' });
+  });
+  assert.deepEqual((await previewPayrollMonth(db, preparer, { period })).readiness.blockers, [
+    { code: 'DRAFT_INPUTS', count: 97 }, { code: 'SUBMITTED_INPUTS', count: 1 },
+    { code: 'REJECTED_INPUTS', count: 1 }, { code: 'INVALID_ASSIGNMENTS', count: 2 },
+  ]);
   const dayCategory = { code: 'DIAS-PILOTO', unit: 'days', name: 'Dias conferidos' };
   await transaction(db, client => createPayrollCategory(client, officer, dayCategory));
   await approve(await create({ ...draft, eventDate: '2026-04-14', categoryCode: dayCategory.code, reference: 'D-01', quantity: '1.2' }));

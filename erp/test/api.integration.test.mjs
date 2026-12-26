@@ -2613,6 +2613,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(crmDownload.headers['content-disposition'], 'attachment; filename="oportunidades-crm.json"');
   assert.equal(crmDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(crmDownload.json(), { schemaVersion: 1, filters: { status: 'WON' }, ...wonOpportunities, truncated: false });
+  const crmSelectedFilters = { status: 'WON', currency: 'BRL', partnerId: attached.json().opportunity.partnerId };
+  const crmSelectedQuery = new URLSearchParams(crmSelectedFilters);
+  const crmSelected = await get(`${crmBase}?${crmSelectedQuery}`, crmAgent);
+  assert.ok(crmSelected.opportunities.some(row => row.id === wonOpportunity));
+  assert.ok(crmSelected.summary.every(row => row.currency === 'BRL' && row.status === 'WON'));
+  assert.ok(BigInt(crmSelected.summary[0].linkedSaleCount) >= 1n);
+  assert.deepEqual(await get(`${crmBase}/export?${crmSelectedQuery}`, crmAgent),
+    { schemaVersion: 1, filters: crmSelectedFilters, ...crmSelected });
 
   const analyticsUrl = '/api/analytics/operations';
   const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
@@ -3314,6 +3322,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const groupMapping = reportGroup.json().report.mappingCoverage;
   assert.ok(groupMapping.some(row => row.companyId === 'horizonte' && row.currency === 'BRL' && row.mappedRows > 0));
   assert.equal(groupMapping.reduce((total, row) => total + row.unmappedRows, 0), reportGroup.json().report.unmappedBalanceRows);
+  const mappingGapsPath = `${groupUrl}/${groupId}/mapping-gaps?period=${date}&companyId=horizonte&currency=BRL`;
+  await get(mappingGapsPath, controller, 403);
+  const mappingGaps = await get(mappingGapsPath, groupController);
+  const horizonteMapping = groupMapping.find(row => row.companyId === 'horizonte' && row.currency === 'BRL');
+  assert.equal(mappingGaps.totals.accountCount, String(horizonteMapping.unmappedRows));
+  assert.equal(mappingGaps.totals.debitMinor, horizonteMapping.unmappedDebitMinor);
+  assert.equal(mappingGaps.totals.creditMinor, horizonteMapping.unmappedCreditMinor);
+  const mappingGapsDownload = await app.inject({ url: `${mappingGapsPath}&download=1`, headers: { cookie: groupController } });
+  assert.equal(mappingGapsDownload.headers['content-disposition'], 'attachment; filename="contas-sem-equivalencia.json"');
+  assert.equal(mappingGapsDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(mappingGapsDownload.json(), mappingGaps);
   const trialBalanceExport = `${groupUrl}/${groupId}/trial-balance/export?period=${date}`;
   await get(trialBalanceExport, controller, 403);
   const trialBalanceDownload = await app.inject({ url: trialBalanceExport, headers: { cookie: groupController } });
@@ -4706,6 +4725,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(payrollReport.preview.total, 1);
   assert.equal(payrollReport.preview.counts.SUBMITTED, 0);
   assert.equal(payrollReport.preview.readyForSubmission, false);
+  assert.equal(payrollReport.preview.readiness.status, 'REVIEWED');
+  assert.deepEqual(payrollReport.preview.readiness.blockers, []);
+  assert.deepEqual(payrollReport.preview.readiness.byStatus.find(row => row.status === 'APPROVED'),
+    { status: 'APPROVED', valid: 1, invalid: 0 });
   assert.deepEqual(await get(`${payrollInputsPath}&assignmentValidity=VALID`, payrollOfficer), approvedPayrollInputs);
   assert.deepEqual((await get(`${payrollInputsPath}&assignmentValidity=INVALID`, payrollOfficer)).inputs, []);
   assert.equal(payrollReport.preview.categoryTotals[0].validApproved, 1);
@@ -5665,6 +5688,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(loadDeadlinesDownload.headers['content-disposition'], 'attachment; filename="fila-prazos-cargas.json"');
   assert.equal(loadDeadlinesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(loadDeadlinesDownload.json(), { schemaVersion: 1, ...loadDeadlines });
+  const loadDeadlineEvidencePath = `${loadDeadlinesPath}/${stagedLoad.json().load.id}`;
+  await get(loadDeadlineEvidencePath, requester, 403);
+  const loadDeadlineEvidence = await get(loadDeadlineEvidencePath, deliveryReceiver);
+  assert.equal(loadDeadlineEvidence.loadId, pendingLoad.id);
+  assert.equal(loadDeadlineEvidence.timeZone, loadDeadlines.timeZone);
+  assert.equal(loadDeadlineEvidence.shipments.length, 2);
+  assert.ok(loadDeadlineEvidence.shipments.every(row => row.status === 'READY' && row.deadlineStatus === 'NO_DEADLINE'));
+  const loadDeadlineEvidenceDownload = await app.inject({ url: `${loadDeadlineEvidencePath}?download=1`, headers: { cookie: dispatcher } });
+  assert.equal(loadDeadlineEvidenceDownload.statusCode, 200, loadDeadlineEvidenceDownload.payload);
+  assert.equal(loadDeadlineEvidenceDownload.headers['content-disposition'], 'attachment; filename="prazos-embarques-carga.json"');
+  assert.equal(loadDeadlineEvidenceDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(loadDeadlineEvidenceDownload.json(), loadDeadlineEvidence);
 
   const freightPath = loadUrl + '/freight-estimates';
   const freightDraft = await post(dispatcher, freightPath, {

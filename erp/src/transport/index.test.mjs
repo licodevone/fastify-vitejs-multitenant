@@ -11,7 +11,7 @@ import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, g
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
 import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from './carrier-performance.mjs';
-import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from './load-deadlines.mjs';
+import { exportTransportLoadDeadlines, getTransportLoadDeadlineEvidence, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -319,6 +319,19 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(listTransportLoadDeadlines(db, actor('warehouse')), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
     await assert.rejects(listTransportLoadDeadlines(db, receiver, { days: '181' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
     await assert.rejects(listTransportLoadDeadlines(db, receiver, { status: 'UNKNOWN' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
+    const evidence = id => getTransportLoadDeadlineEvidence(db, receiver, id);
+    const initial = await evidence(overdue.id);
+    assert.equal(initial.loadStatus, 'RELEASED');
+    assert.equal(initial.asOf, dates.today);
+    assert.equal(initial.timeZone, report.timeZone);
+    assert.deepEqual(initial.shipments.map(row => [row.transportId, row.status, row.promisedDeliveryOn, row.deadlineStatus]),
+      [[overdue.transports[0].id, 'READY', dates.yesterday, 'OVERDUE'], [overdue.transports[1].id, 'READY', dates.next, 'UPCOMING']]);
+    assert.deepEqual((await evidence(today.id)).shipments.map(row => row.deadlineStatus), ['DUE_TODAY', 'NO_DEADLINE']);
+    assert.deepEqual((await evidence(cancelled.id)).shipments, []);
+    await assert.rejects(evidence(foreign.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+    await assert.rejects(evidence('invalid'), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+    await assert.rejects(getTransportLoadDeadlineEvidence(db, external, overdue.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+    await assert.rejects(getTransportLoadDeadlineEvidence(db, actor('warehouse'), overdue.id), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
 
     async function deliver(transport) {
       await transaction(db, client => actOnTransportRecord(client, dispatchShift, transport.id, 'dispatch', { reason: 'Despachar no teste' }));
@@ -328,8 +341,19 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const partiallyDelivered = (await listTransportLoadDeadlines(db, receiver)).loads.find(row => row.id === overdue.id);
     assert.equal(partiallyDelivered.pendingShipments, 1);
     assert.equal(partiallyDelivered.dueOn, dates.next);
+    const afterFirst = (await evidence(overdue.id)).shipments;
+    assert.equal(afterFirst[0].deadlineStatus, 'LATE_DELIVERED');
+    assert.equal(afterFirst[0].dispatchedOn, dates.today);
+    assert.equal(afterFirst[0].deliveredOn, dates.today);
+    assert.ok(afterFirst[0].dispatchedAt);
+    assert.ok(afterFirst[0].deliveredAt);
+    assert.equal(afterFirst[1].deadlineStatus, 'UPCOMING');
     await deliver(overdue.transports[1]);
     assert.equal((await listTransportLoadDeadlines(db, receiver)).loads.some(row => row.id === overdue.id), false);
+    assert.deepEqual((await evidence(overdue.id)).shipments.map(row => row.deadlineStatus), ['LATE_DELIVERED', 'ON_TIME_DELIVERED']);
+    await transaction(db, client => actOnTransportLoad(client, dispatchShift, today.id, 'release', { reason: 'Conferir entrega no prazo limite' }));
+    await deliver(today.transports[0]);
+    assert.equal((await evidence(today.id)).shipments[0].deadlineStatus, 'ON_TIME_DELIVERED');
   });
 
   await t.test('desempenho usa a data local de despacho e prazo registrado, com corte histórico e isolamento', async () => {

@@ -328,12 +328,12 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const [{ opportunities }, contacts, quotations, serviceTickets, serviceLevels, portalGrant] = await Promise.all([
+    const [opportunityRegistry, contacts, quotations, serviceTickets, serviceLevels, portalGrant] = await Promise.all([
       api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"), api("/api/crm/service-levels"),
       state.actor.role === "crm_manager" ? api("/api/crm/customer-portal/grant") : null,
     ]);
     if (version !== state.selectionVersion) return;
-    state.opportunities = opportunities;
+    state.opportunityRegistry = opportunityRegistry;
     state.commercialContacts = contacts;
     state.commercialQuotations = quotations;
     state.serviceTickets = serviceTickets;
@@ -2378,36 +2378,45 @@ function renderCrm(container) {
   const filter = element("form", undefined, "filter");
   const submit = element("button", "Consultar oportunidades", "secondary");
   submit.type = "submit";
-  filter.append(field("status", "Etapa comercial", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filter.append(field("status", "Etapa comercial", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("partnerId", "UUID do cliente", { optional: true, maxLength: 36 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  const showOpportunities = (opportunities, stage) => {
-    const query = stage ? `?${new URLSearchParams({ status: stage })}` : "";
+  const showOpportunities = ({ opportunities, summary, truncated }, query = "") => {
     const download = element("a", "Baixar este recorte de oportunidades em JSON", "secondary");
     download.href = `${base}/export${query}`;
-    results.replaceChildren(opportunities.length
+    results.replaceChildren();
+    if (summary.length) results.append(makeTable(["Etapa", "Moeda", "Oportunidades no recorte", "Estimativas somadas", "Sem estimativa", "Com venda vinculada"],
+      summary.map(row => [statuses[row.status], row.currency, row.opportunityCount, accountingMoney(row.estimatedTotalMinor, row.currency),
+        row.missingEstimateCount, row.linkedSaleCount])));
+    results.append(opportunities.length
       ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
-      : element("p", stage ? "Nenhuma oportunidade nesta etapa." : "Nenhuma oportunidade nesta filial.", "empty"), download);
+      : element("p", "Nenhuma oportunidade neste recorte.", "empty"), download);
+    status.textContent = truncated ? `Exibindo ${opportunities.length} oportunidades. O resumo abrange todo o recorte.` : "";
   };
   filter.addEventListener("submit", async event => {
     event.preventDefault();
-    const stage = new FormData(filter).get("status");
-    const path = stage ? `${base}?${new URLSearchParams({ status: stage })}` : base;
+    if (submit.disabled) return;
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(filter)) {
+      const selected = value.trim();
+      if (selected) params.set(key, key === "currency" ? selected.toUpperCase() : selected);
+    }
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando oportunidades…";
     try {
-      const { opportunities } = await api(path);
-      showOpportunities(opportunities, stage);
-      status.textContent = `${opportunities.length} oportunidade(s) nesta consulta.`;
+      showOpportunities(await api(base + query), query);
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
   });
-  showOpportunities(state.opportunities);
-  container.replaceChildren(header, filter, status, results, renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
+  showOpportunities(state.opportunityRegistry);
+  container.replaceChildren(header, filter, status, results, renderCommercialQuotations(state.commercialQuotations, state.opportunityRegistry.opportunities, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber,

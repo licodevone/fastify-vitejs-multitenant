@@ -480,9 +480,10 @@ export function renderConsolidation(container, options) {
         const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
         result.append(element("h4", "Cobertura das equivalências contábeis"),
           makeTable(["Empresa", "Moeda", "Contas mapeadas", "Contas sem equivalência", "Débitos fora do total",
-            "Créditos fora do total", "Movimento líquido fora do total"], report.mappingCoverage.map(row => [
+            "Créditos fora do total", "Movimento líquido fora do total", "Detalhes"], report.mappingCoverage.map(row => [
             companyNames.get(row.companyId), row.currency, row.mappedRows, row.unmappedRows,
             ...[row.unmappedDebitMinor, row.unmappedCreditMinor, row.unmappedNetMinor].map(value => accountingMoney(value, row.currency)),
+            row.unmappedRows ? renderMappingGaps(base, period, row, options) : "—",
           ])));
       }
       const periodLabels = { OPEN: "Competência aberta", CLOSED: "Competência fechada", UNREGISTERED: "Competência sem cadastro" };
@@ -499,6 +500,57 @@ export function renderConsolidation(container, options) {
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
+}
+
+function renderMappingGaps(base, period, { companyId, currency }, { api, element, makeTable, accountingMoney }) {
+  const path = `${base}/mapping-gaps`;
+  const section = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const columns = ["Filial", "Partidas", "Débito", "Crédito", "Movimento líquido"];
+  const money = row => [row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, currency));
+  const types = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
+  let loaded = false;
+  let loading = false;
+  async function load(afterAccount) {
+    if (loading) return;
+    loading = true;
+    const query = new URLSearchParams({ period, companyId, currency });
+    if (afterAccount !== undefined) query.set("afterAccount", afterAccount);
+    output.textContent = "Consultando contas locais…";
+    try {
+      const { totals, accounts, nextAfterAccount } = await api(`${path}?${query}`);
+      const download = element("a", "Baixar esta página em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${path}?${query}`;
+      output.replaceChildren(download, makeTable(["Contas no recorte", ...columns.slice(1)], [[totals.accountCount, totals.lineCount, ...money(totals)]]));
+      for (const account of accounts) {
+        const title = account.name ? `${account.account} · ${account.name}` : account.account;
+        const classification = account.type ? `${types[account.type]} · ${account.active ? "Ativa" : "Inativa"} · ${account.postable ? "Lançável" : "Não lançável"}`
+          : "Ausente do plano local";
+        output.append(element("h4", title), element("p", classification),
+          makeTable(columns, account.branches.map(branch => [branch.name, branch.lineCount, ...money(branch)])));
+      }
+      if (!accounts.length) output.append(element("p", "Nenhuma conta sem equivalência nesta página."));
+      if (afterAccount !== undefined) {
+        const first = element("button", "Primeira página", "secondary");
+        first.type = "button";
+        first.addEventListener("click", () => { void load(); });
+        output.append(first);
+      }
+      if (nextAfterAccount !== null) {
+        const next = element("button", "Próxima página", "secondary");
+        next.type = "button";
+        next.addEventListener("click", () => { void load(nextAfterAccount); });
+        output.append(next);
+      }
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  }
+  section.addEventListener("toggle", () => { if (section.open && !loaded) void load(); });
+  section.append(element("summary", "Ver contas e filiais"), output);
+  return section;
 }
 
 function renderEliminationPreview(base, period, { actor, api, element, field, makeTable, accountingMoney }, refreshReconciliations) {

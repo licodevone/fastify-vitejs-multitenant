@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './index.mjs';
+import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities,
+  readOpportunityRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -17,6 +18,8 @@ test('filtro de situação rejeita valores inválidos antes de consultar oportun
   await assert.rejects(listOpportunities(null, { ...agent, role: 'employee' }, { status: 'OPEN' }),
     { code: 'CRM_ACCESS_DENIED' });
   await assert.rejects(exportOpportunityRegistry(null, { ...agent, role: 'employee' }), { code: 'CRM_ACCESS_DENIED' });
+  await assert.rejects(readOpportunityRegistry(null, agent, { currency: 'brl' }), { code: 'INVALID_CRM_CURRENCY' });
+  await assert.rejects(readOpportunityRegistry(null, agent, { partnerId: 'parceiro' }), { code: 'INVALID_CRM_IDENTIFIER' });
 });
 
 test('oportunidades preservam identidade, escopo, segregação e histórico de vínculo', { skip: !url }, async t => {
@@ -131,16 +134,33 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
     assert.deepEqual(await listOpportunities(db, externalAgent, { status: 'LOST' }), []);
 
     const openReport = await exportOpportunityRegistry(db, agent, { status: 'OPEN' });
-    assert.deepEqual(openReport, { schemaVersion: 1, filters: { status: 'OPEN' }, opportunities: open, truncated: true });
+    const openSummary = { status: 'OPEN', currency: 'BRL', opportunityCount: '101', estimatedTotalMinor: '0',
+      missingEstimateCount: '101', linkedSaleCount: '0' };
+    assert.deepEqual(openReport, { schemaVersion: 1, filters: { status: 'OPEN' }, opportunities: open, truncated: true, summary: [openSummary] });
     const unfilteredReport = await exportOpportunityRegistry(db, agent);
-    assert.deepEqual(unfilteredReport, { ...openReport, filters: { status: null } });
+    assert.deepEqual(unfilteredReport.summary, [
+      { ...openSummary, status: 'LOST', opportunityCount: '1', estimatedTotalMinor: '2300', missingEstimateCount: '0' },
+      openSummary, { ...openSummary, status: 'WON', opportunityCount: '3', estimatedTotalMinor: '6900', missingEstimateCount: '0', linkedSaleCount: '2' },
+    ]);
+    assert.deepEqual(unfilteredReport.opportunities, open);
     const lostReport = await exportOpportunityRegistry(db, manager, { status: 'LOST' });
     assert.equal(lostReport.truncated, false);
     assert.equal(lostReport.opportunities[0].estimatedAmountMinor, 2300);
     assert.deepEqual(lostReport.opportunities, await listOpportunities(db, manager, { status: 'LOST' }));
     for (const actor of [other, externalAgent]) {
       const report = await exportOpportunityRegistry(db, actor, { status: 'LOST' });
-      assert.deepEqual(report, { ...lostReport, opportunities: [] });
+      assert.deepEqual(report, { ...lostReport, opportunities: [], summary: [] });
     }
+    await db.query(`INSERT INTO erp_crm_opportunity (id, company_id, branch_id, partner_id, partner_name,
+      partner_version, title, currency, status, created_by, estimated_amount_minor)
+      SELECT gen_random_uuid(), 'co', 'main', $1, 'Outro cliente', 1, 'Projeto', 'USD', 'OPEN', 'agent', 9007199254740991
+      FROM generate_series(1, 2)`, [differentCustomer]);
+    const selection = { status: 'OPEN', currency: 'USD', partnerId: differentCustomer.toUpperCase() };
+    const filtered = await readOpportunityRegistry(db, agent, selection);
+    assert.equal(filtered.opportunities.length, 2);
+    assert.deepEqual(filtered.summary, [{ ...openSummary, currency: 'USD', opportunityCount: '2',
+      estimatedTotalMinor: '18014398509481982', missingEstimateCount: '0' }]);
+    assert.deepEqual(await exportOpportunityRegistry(db, agent, selection),
+      { schemaVersion: 1, filters: { ...selection, partnerId: differentCustomer }, ...filtered });
   });
 });

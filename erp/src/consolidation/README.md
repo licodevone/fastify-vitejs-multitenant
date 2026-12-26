@@ -10,6 +10,8 @@ Uma única consulta retorna a posição do grupo. Ela usa as equivalências cada
 
 O painel e o JSON do balancete mostram a cobertura das equivalências em `mappingCoverage`, agrupada por empresa e moeda. Cada linha conta as contas locais com movimento mapeadas e sem equivalência e mostra os débitos, créditos e o movimento líquido excluídos dos totais do grupo. Os valores permanecem em texto nas unidades monetárias mínimas da moeda. A tabela de cada empresa exibe a situação da competência e a equivalência de cada conta local.
 
+Em **Ver contas e filiais**, a consulta `GET /api/consolidation/groups/:id/mapping-gaps?period=AAAA-MM&companyId=...&currency=...` detalha as contas sem equivalência de uma empresa participante na competência solicitada. Exibe nome, tipo e situação do plano local quando cadastrados e discrimina por filial a quantidade de partidas e os valores excluídos. Os totais da empresa e da moeda abrangem todo o recorte. Cada página apresenta até 50 contas em ordem de código. Para avançar, informe o `nextAfterAccount` da resposta em `afterAccount`. O download usa `download=1` e preserva o mesmo recorte e a página consultada.
+
 ## Prévia de eliminação intercompanhia
 
 Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.
