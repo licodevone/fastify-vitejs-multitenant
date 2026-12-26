@@ -17,6 +17,7 @@ test('exige dezena decimal textual, data real, escala explícita e papéis próp
   await assert.rejects(exportFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
   await assert.rejects(exportFxQuotes(null, maker, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listFxQuotes(null, maker, { status: 'ARCHIVED' }), { code: 'FX_INVALID_STATUS' });
+  await assert.rejects(listFxQuotes(null, maker, { approvalUse: 'ANY' }), { code: 'INVALID_FX_APPROVAL_USE' });
   await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
   for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
     await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
@@ -71,9 +72,16 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal(next.rate, '4.8');
   const usingApproved = await convertFx(db, maker, conversion);
   assert.equal(usingApproved.quote.version, 1);
+  const usableQuotes = { source: quoteInput.source, approvalUse: 'CURRENT' };
+  assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [quote.id]);
   await review(checker, next.id, 'reject');
   const third = await create(maker, { ...quoteInput, rate: '0.000000000001' });
+  assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [quote.id]);
   await review(checker, third.id, 'approve');
+  assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [third.id]);
+  const historical = { ...usableQuotes, approvalUse: 'HISTORICAL' };
+  assert.deepEqual((await listFxQuotes(db, maker, historical)).quotes.map(row => row.id), [quote.id]);
+  assert.deepEqual((await listFxQuotes(db, maker, { ...historical, status: 'REJECTED' })).quotes, []);
   const precise = await convertFx(db, maker, { ...conversion, amountMinor: '90071992547409939999999999', baseScale: 0, quoteScale: 6 });
   assert.equal(precise.outputMinor, '90071992547409940000');
   assert.equal(precise.quote.version, 3);
@@ -96,10 +104,17 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     schemaVersion: 1, ...firstPage, filters: { ...filters, source, cursor: null, limit: 100 },
   })));
   assert.equal(firstPage.quotes[0].rate, '123456789012.123456789012');
+  assert.ok(firstPage.quotes.every(row => row.approvalUse === 'HISTORICAL'));
   const secondPage = await exportFxQuotes(db, maker, { ...filters, cursor: firstPage.nextCursor.toUpperCase() });
   assert.equal(secondPage.quotes.length, 1);
   assert.equal(secondPage.nextCursor, null);
   assert.equal(secondPage.filters.cursor, firstPage.nextCursor);
+  const currentPage = await listFxQuotes(db, maker, { ...filters, approvalUse: 'CURRENT' });
+  assert.equal(currentPage.nextCursor, null);
+  assert.deepEqual(currentPage.quotes.map(row => [row.version, row.approvalUse]), [[101, 'CURRENT']]);
+  assert.deepEqual(await exportFxQuotes(db, maker, { ...filters, approvalUse: 'CURRENT' }), {
+    schemaVersion: 1, ...currentPage, filters: { ...filters, source, approvalUse: 'CURRENT', cursor: null, limit: 100 },
+  });
   assert.equal((await exportFxQuotes(db, { ...maker, companyId: 'b' }, filters)).quotes.length, 0);
 
   const rejectedId = 'abcdef12-0000-4000-8000-000000000102';
@@ -119,7 +134,7 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   const following = await create(maker, { ...quoteInput, rateDate: '2026-04-02' });
   const window = { baseCurrency: 'USD', source: quoteInput.source, rateFrom: '2026-04-02', rateTo: '2026-04-02', status: 'PENDING' };
   const windowPage = await listFxQuotes(db, maker, window);
-  assert.deepEqual(windowPage, { quotes: [following], nextCursor: null });
+  assert.deepEqual(windowPage, { quotes: [{ ...following, approvalUse: null }], nextCursor: null });
   assert.deepEqual(await exportFxQuotes(db, maker, window), {
     schemaVersion: 1, ...windowPage, filters: { ...window, quoteCurrency: null, cursor: null, rateDate: null, limit: 100 },
   });

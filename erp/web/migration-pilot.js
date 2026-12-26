@@ -453,6 +453,19 @@ export function downloadJson(element, document, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+const crossBorderIssues = {
+  MISSING_PARTNER_LINK: 'O documento precisa de um parceiro cadastrado.',
+  PARTNER_UNAVAILABLE: 'O parceiro informado está indisponível.',
+  UNSUPPORTED_CORRIDOR: 'A origem e o destino estão fora do recorte Brasil–Portugal.',
+  INVALID_PARTNER_TAX_ID_STRUCTURE: 'A estrutura do identificador fiscal do parceiro precisa de correção.',
+  PARTNER_VERSION_CHANGED: 'O cadastro do parceiro mudou após o vínculo com o documento.',
+  SOURCE_UNAVAILABLE: 'A situação do documento impede a conferência.',
+  UNSUPPORTED_CURRENCY: 'A moeda do documento está fora do recorte da conferência.',
+  INVALID_SOURCE_TOTAL: 'O valor registrado precisa de conferência.',
+  MISSING_SOURCE_DATE: 'A data de criação do documento está ausente.',
+  DATE_BEFORE_SOURCE: 'A data de referência é anterior à criação do documento.',
+};
+
 export function renderCrossBorderPreflight(container, registry, context) {
   const { actor, api, element, field, button, makeTable, accountingMoney, statusText, purchaseNumber, openOperationalForm } = context;
   const heading = element('h2', 'Conferência Brasil–Portugal');
@@ -472,18 +485,6 @@ export function renderCrossBorderPreflight(container, registry, context) {
     JSON.stringify({ sourceId: source.sourceId, sourceKind: source.sourceKind }),
     `${kinds[source.sourceKind]} ${purchaseNumber({ id: source.sourceId })} · ${source.partnerName} · ${source.currency}`,
   ]) }), field('businessDate', 'Data de referência', { type: 'date', value: today }), submit);
-  const labels = {
-    MISSING_PARTNER_LINK: 'O documento precisa de um parceiro cadastrado.',
-    PARTNER_UNAVAILABLE: 'O parceiro informado está indisponível.',
-    UNSUPPORTED_CORRIDOR: 'A origem e o destino estão fora do recorte Brasil–Portugal.',
-    INVALID_PARTNER_TAX_ID_STRUCTURE: 'A estrutura do identificador fiscal do parceiro precisa de correção.',
-    PARTNER_VERSION_CHANGED: 'O cadastro do parceiro mudou após o vínculo com o documento.',
-    SOURCE_UNAVAILABLE: 'A situação do documento impede a conferência.',
-    UNSUPPORTED_CURRENCY: 'A moeda do documento está fora do recorte da conferência.',
-    INVALID_SOURCE_TOTAL: 'O valor registrado precisa de conferência.',
-    MISSING_SOURCE_DATE: 'A data de criação do documento está ausente.',
-    DATE_BEFORE_SOURCE: 'A data de referência é anterior à criação do documento.',
-  };
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const fields = new FormData(form);
@@ -505,7 +506,7 @@ export function renderCrossBorderPreflight(container, registry, context) {
         ].map(([label, endpoint]) => [label, endpoint?.country ?? '—', endpoint?.jurisdiction ?? '—', endpoint?.timeZone ?? '—'])));
       if (preflight.issues.length) {
         const list = element('ul');
-        list.append(...preflight.issues.map(issue => element('li', labels[issue.code] ?? issue.code)));
+        list.append(...preflight.issues.map(issue => element('li', crossBorderIssues[issue.code] ?? issue.code)));
         result.append(list);
       }
       if (actor.role === 'controller') result.append(button('Registrar conferência para revisão', () => openOperationalForm(
@@ -538,6 +539,35 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   const evidenceRow = record => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
+    const comparison = element('details');
+    const comparisonOutput = element('div');
+    comparisonOutput.setAttribute('aria-live', 'polite');
+    comparison.append(element('summary', 'Comparar com os dados atuais'), comparisonOutput);
+    const resultLabels = { MATCHED: 'A evidência corresponde aos dados atuais.',
+      CHANGED: 'Os dados da conferência mudaram desde o registro.',
+      SOURCE_UNAVAILABLE: 'O documento de origem está indisponível nesta filial.' };
+    const changedLabels = { SOURCE: 'Documento', PARTNER: 'Parceiro', ENDPOINTS: 'Origem e destino', CHECKS: 'Verificações internas' };
+    let loadingComparison = false;
+    comparison.addEventListener('toggle', async () => {
+      if (!comparison.open || loadingComparison) return;
+      loadingComparison = true;
+      comparisonOutput.textContent = 'Comparando a evidência com os dados atuais…';
+      try {
+        const { comparisonStatus, changedSections, currentIssues } = await api(`${path}/comparison`);
+        comparisonOutput.replaceChildren(element('p', resultLabels[comparisonStatus]));
+        if (changedSections.length) comparisonOutput.append(element('p', `Áreas alteradas · ${changedSections.map(code => changedLabels[code]).join(', ')}`));
+        if (currentIssues.length) {
+          const issues = element('ul');
+          issues.append(...currentIssues.map(code => element('li', crossBorderIssues[code] ?? code)));
+          comparisonOutput.append(issues);
+        }
+        const download = element('a', 'Baixar comparação em JSON', 'secondary');
+        download.href = `${path}/comparison?download=1`;
+        comparisonOutput.append(download);
+      } catch (error) { comparisonOutput.textContent = error.message; }
+      finally { loadingComparison = false; }
+    });
+    controls.append(comparison);
     if (actor.role === 'accounting_manager' && record.status === 'DRAFT') {
       const decisions = record.snapshot.ready ? [['approve', 'Aprovar'], ['return', 'Devolver']] : [['return', 'Devolver']];
       for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,

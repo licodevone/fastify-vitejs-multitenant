@@ -278,7 +278,17 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="dossie-alerta-operacional.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/ops/metrics/history', async request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours }));
+  const metricHistoryPath = '/api/ops/metrics/history';
+  const metricHistory = request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours });
+  app.get(metricHistoryPath, async (request, reply) => {
+    const history = await metricHistory(request);
+    return reply.header('Cache-Control', 'private, no-store').send(history);
+  });
+  app.get(`${metricHistoryPath}/export`, async (request, reply) => {
+    const history = await metricHistory(request);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-respostas-http.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...history });
+  });
   app.post(alertPath, async (request, reply) => {
     const actor = requireActor(request, { operations: true });
     const payload = bodyObject(request);

@@ -515,6 +515,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     ...keyFields, { name: "rate", label: "Taxa decimal, com ponto" },
   ])));
   const states = { DRAFT: "Em análise", PENDING: "Em análise", PENDING_REVIEW: "Em análise", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const approvalUses = { CURRENT: "Utilizada por padrão", HISTORICAL: "Histórica" };
   const quoteRow = quote => {
     const actions = element("div", undefined, "filter");
     const dossier = element("a", "Baixar dossiê da cotação em JSON", "secondary");
@@ -524,7 +525,8 @@ export function renderFx(container, { data, actor, api, element, button, field, 
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
     }
-    return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, states[quote.status] ?? quote.status, actions];
+    return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, states[quote.status] ?? quote.status,
+      approvalUses[quote.approvalUse] ?? "—", actions];
   };
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar cotações", "secondary");
@@ -534,14 +536,15 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     field("rateTo", "Data final da cotação", { optional: true, type: "date" }),
     field("status", "Situação da revisão", { optional: true, choices: [
       ["", "Todas"], ...["PENDING", "APPROVED", "REJECTED"].map(status => [status, states[status]]),
-    ] }), search);
+    ] }),
+    field("approvalUse", "Uso da versão aprovada", { optional: true, choices: [["", "Todos"], ...Object.entries(approvalUses)] }), search);
   const history = element("div");
   history.setAttribute("aria-live", "polite");
   function display({ quotes, nextCursor }, query) {
     const download = element("a", "Baixar página em JSON", "secondary");
     download.href = `${base}/export?${query}`;
     download.download = "historico-cotacoes-cambiais.json";
-    history.replaceChildren(quotes.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Ações"],
+    history.replaceChildren(quotes.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Uso", "Ações"],
       quotes.map(quoteRow)) : element("p", "Nenhuma cotação no recorte."), download);
     if (nextCursor) history.append(button("Próxima página", () => {
       const nextQuery = new URLSearchParams(query);

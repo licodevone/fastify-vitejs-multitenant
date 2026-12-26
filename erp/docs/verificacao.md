@@ -124,3 +124,15 @@ Cada limite é comparado ao percentil da fase mista de cada rodada, na precisão
 O código de saída é 1 se houver uma violação de latência ou falha funcional. Violações de latência deixam o ensaio percorrer todas as rodadas para reunir as ocorrências. Falhas funcionais continuam interrompendo a sequência. Os limites mostrados no exemplo são sintéticos.
 
 Em 21 de dezembro de 2026, a verificação com PostgreSQL descartável executou dois ensaios de três rodadas com 48 requisições por rodada e concorrência 8. Com os dois limites em 1.000 ms, a saída foi 0. Com os dois em 0,01 ms, foi 1 e o relatório registrou seis violações. As verificações funcionais passaram em todas as rodadas dos dois ensaios.
+
+### Duração mínima do ensaio
+
+No modo misto, `--duration-seconds` substitui a quantidade fixa de rodadas. Aceita de 1 a 3.600 segundos. A contagem começa após preparar as compras iniciais e inclui a carga e a verificação de cada rodada. O ensaio termina ao concluir a primeira rodada que alcança a duração pedida ou ao detectar uma falha funcional.
+
+```powershell
+node scripts/bench-purchases.mjs 48 8 mixed --duration-seconds=60
+```
+
+O JSON registra a duração solicitada e medida, as rodadas concluídas, o total de requisições e as métricas e verificações por rodada. Os limites opcionais de latência continuam valendo para todas as rodadas. O ensaio usa PostgreSQL local e tráfego sintético em processo.
+
+Em 26 de dezembro de 2026, um ensaio com duração mínima de 60 segundos, 96 requisições por rodada e concorrência 12 concluiu 132 rodadas e 12.672 requisições em 60,46 segundos. As verificações de escopo, idempotência e auditoria passaram em todas as rodadas. Cada uma das três filiais terminou com 1.057 compras e 1.057 ações de criação auditadas, incluindo a compra de preparação.

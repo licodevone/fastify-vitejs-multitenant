@@ -120,12 +120,15 @@ export async function reviewFxQuote(client, actor, id, input) {
 }
 
 async function queryFxQuotes(db, actor, {
-  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo,
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo, approvalUse,
 } = {}) {
   readPermission(actor);
   if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação de revisão válida.', 'FX_INVALID_STATUS');
+  }
+  if (approvalUse !== undefined && !['CURRENT', 'HISTORICAL'].includes(approvalUse)) {
+    fail(400, 'Selecione a aprovação utilizável ou as aprovações históricas.', 'INVALID_FX_APPROVAL_USE');
   }
   const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
   const to = rateTo === undefined ? undefined : validateDate(rateTo);
@@ -138,15 +141,28 @@ async function queryFxQuotes(db, actor, {
     cursor: cursor?.toLowerCase() ?? null,
     ...(status === undefined ? {} : { status }),
     ...(from === undefined ? {} : { rateFrom: from }), ...(to === undefined ? {} : { rateTo: to }),
+    ...(approvalUse === undefined ? {} : { approvalUse }),
   };
   const { rows } = await db.query(
-    `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
+    `SELECT ${fields}, usage.approval_use AS "approvalUse"
+    FROM erp_fx_quote quote
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN quote.status <> 'APPROVED' THEN NULL
+        WHEN EXISTS (
+          SELECT 1 FROM erp_fx_quote later
+          WHERE later.company_id = quote.company_id AND later.base_currency = quote.base_currency
+            AND later.quote_currency = quote.quote_currency AND later.rate_date = quote.rate_date
+            AND later.source = quote.source AND later.status = 'APPROVED' AND later.version > quote.version
+        ) THEN 'HISTORICAL' ELSE 'CURRENT' END AS approval_use
+    ) usage
+    WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
      AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
      AND ($7::text IS NULL OR status = $7) AND ($9::date IS NULL OR rate_date >= $9)
-     AND ($10::date IS NULL OR rate_date <= $10) ORDER BY id LIMIT $8`,
+     AND ($10::date IS NULL OR rate_date <= $10)
+     AND ($11::text IS NULL OR usage.approval_use = $11) ORDER BY id LIMIT $8`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
-      filters.source, filters.cursor, status ?? null, pageSize + 1, from ?? null, to ?? null],
+      filters.source, filters.cursor, status ?? null, pageSize + 1, from ?? null, to ?? null, approvalUse ?? null],
   );
   return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null, filters };
 }

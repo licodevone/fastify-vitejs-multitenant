@@ -20,13 +20,19 @@ function integer(value, option, maximum) {
 
 const positional = [];
 const limits = {};
+let durationSeconds;
 for (const arg of process.argv.slice(2)) {
   if (!arg.startsWith('--')) {
     positional.push(arg);
     continue;
   }
+  if (arg.startsWith('--duration-seconds=')) {
+    if (durationSeconds !== undefined) throw new Error('Informe a duração apenas uma vez.');
+    durationSeconds = integer(arg.slice('--duration-seconds='.length), 'Duração em segundos', 3600);
+    continue;
+  }
   const option = /^--max-(p95|p99)-ms=([0-9]+(?:\.[0-9]{1,2})?)$/.exec(arg);
-  if (!option) throw new Error('Use --max-p95-ms=VALOR ou --max-p99-ms=VALOR com até duas casas decimais.');
+  if (!option) throw new Error('Use --duration-seconds=SEGUNDOS, --max-p95-ms=VALOR ou --max-p99-ms=VALOR.');
   const metric = `${option[1]}Ms`;
   const value = Number(option[2]);
   if (!Number.isFinite(value) || value <= 0 || Object.hasOwn(limits, metric)) {
@@ -47,6 +53,9 @@ if (scenario === 'reference' && rounds !== 1) {
 }
 if (scenario === 'reference' && Object.keys(limits).length) {
   throw new Error('Os limites por rodada requerem o modo mixed.');
+}
+if (durationSeconds !== undefined && (scenario !== 'mixed' || positional.length === 4)) {
+  throw new Error('A duração requer o modo mixed e substitui a quantidade de rodadas.');
 }
 const poolSize = 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
@@ -170,30 +179,37 @@ async function mixedScenario(environment) {
   }));
   const createdIds = new Set(branches.map(branch => branch.seedId));
   const elapsedStart = performance.now();
+  const deadline = durationSeconds === undefined ? null : elapsedStart + durationSeconds * 1000;
   const history = [];
-  for (let round = 1; round <= rounds; round++) {
+  let targetReached = false;
+  for (let round = 1; ; round++) {
     const { result, verified, verificationMs } = await mixedRound(branches, createdIds, round);
     history.push({ round, ...result, verified, verificationMs });
     if (!verified) {
       process.exitCode = 1;
       break;
     }
+    targetReached = deadline === null ? round === rounds : performance.now() >= deadline;
+    if (targetReached) break;
   }
   const seededPurchases = branches.length;
   const { mixed, byOperation, idempotency, branches: branchResults } = history[0];
-  const report = rounds === 1 ? { scenario, environment, mixed, byOperation, seededPurchases, idempotency, branches: branchResults } : {
+  const report = deadline === null && rounds === 1 ? { scenario, environment, mixed, byOperation, seededPurchases, idempotency, branches: branchResults } : {
     scenario, environment, seededPurchases,
-    requestedRounds: rounds,
+    ...(deadline === null ? { requestedRounds: rounds } : {
+      requestedDurationSeconds: durationSeconds,
+      requests: history.reduce((total, round) => total + round.mixed.requests, 0),
+    }),
     completedRounds: history.length,
     elapsedMs: Number((performance.now() - elapsedStart).toFixed(2)),
-    verified: history.length === rounds && history.every(round => round.verified),
+    verified: targetReached,
     rounds: history,
   };
   if (Object.keys(limits).length) {
     const violations = history.flatMap(({ round, mixed }) => Object.entries(limits)
       .filter(([metric, limitMs]) => mixed[metric] > limitMs)
       .map(([metric, limitMs]) => ({ round, metric, observedMs: mixed[metric], limitMs })));
-    const passed = history.length === rounds && history.every(round => round.verified) && violations.length === 0;
+    const passed = targetReached && violations.length === 0;
     report.acceptance = { limits, passed, violations };
     if (!passed) process.exitCode = 1;
   }

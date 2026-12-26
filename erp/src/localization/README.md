@@ -12,6 +12,8 @@ O perfil de controle registra a captura com documento, data de referência e jus
 
 A gerência contábil aprova ou devolve a captura com justificativa. Para aprovar, a captura precisa estar completa e corresponder aos dados que o servidor consulta novamente no momento da revisão. Uma mudança requer nova captura. O registro da evidência e o parecer ficam em tabelas imutáveis.
 
+Em cada conferência, **Comparar com os dados atuais** consulta `GET /api/localization/cross-border/evidence/:id/comparison`. O painel sinaliza correspondência, alterações ou indisponibilidade do documento de origem. O JSON versionado, disponível também por `?download=1`, inclui as áreas alteradas, os códigos das pendências atuais e a elegibilidade para aprovação pelo perfil consultante. A leitura preserva as permissões da filial, e a aprovação repete a validação antes de gravar o parecer.
+
 O painel consulta as evidências da filial por situação da revisão (`status=DRAFT|APPROVED|RETURNED`), tipo (`sourceKind=purchase|sales`) e UUID (`sourceId`) do documento e intervalo inclusivo da data de referência registrada (`businessFrom` e `businessTo`, em `AAAA-MM-DD`). Os filtros de `GET /api/localization/cross-border/evidence` são combináveis e se aplicam antes do limite de 100 evidências. A resposta sinaliza quando o recorte foi truncado.
 
 O painel baixa o mesmo recorte em JSON versionado por `GET /api/localization/cross-border/evidence/export`. O arquivo contém apenas identificador interno, situação e datas de registro e revisão, com indicação de truncamento. A exportação usa as mesmas permissões da consulta.

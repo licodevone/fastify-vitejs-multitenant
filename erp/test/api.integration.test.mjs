@@ -3579,6 +3579,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(converted.statusCode, 200, converted.payload);
   assert.equal(converted.json().conversion.outputMinor, '-513');
   assert.equal(converted.json().conversion.quote.id, quote.id);
+  const updatedFxQuote = await post(fxMaker, '/api/fx/quotes', { ...quoteKey, rate: '5.25' });
+  assert.equal(updatedFxQuote.statusCode, 201, updatedFxQuote.payload);
+  const updatedFxId = updatedFxQuote.json().quote.id;
+  const currentFx = `${fxQuotesQuery}&approvalUse=CURRENT`;
+  assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [quote.id]);
+  const updatedFxReview = await post(fxChecker, `/api/fx/quotes/${updatedFxId}/review`, { decision: 'approve', reason: 'Versão de teste revisada' });
+  assert.equal(updatedFxReview.statusCode, 200, updatedFxReview.payload);
+  assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [updatedFxId]);
+  const historicalFx = `${fxQuotesQuery}&approvalUse=HISTORICAL`;
+  const historicalFxPage = await get(`/api/fx/quotes?${historicalFx}`, fxChecker);
+  assert.deepEqual(historicalFxPage.quotes.map(row => [row.id, row.approvalUse]), [[quote.id, 'HISTORICAL']]);
+  assert.deepEqual(await get(`/api/fx/quotes/export?${historicalFx}`, fxChecker), {
+    schemaVersion: 1, ...historicalFxPage, filters: { ...quoteKey, cursor: null, limit: 100, approvalUse: 'HISTORICAL' },
+  });
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
@@ -5500,9 +5514,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capturedExchange.statusCode, 201, capturedExchange.payload);
   const savedEvidencePath = evidenceBase + '/' + capturedExchange.json().record.id;
   await get(savedEvidencePath + '/export', controller, 409);
+  const exchangeComparisonPath = savedEvidencePath + '/comparison';
+  await get(exchangeComparisonPath, requester, 403);
+  const exchangeComparison = await get(exchangeComparisonPath, localAccountingManager);
+  assert.deepEqual(exchangeComparison, {
+    schemaVersion: 1, evidenceId: capturedExchange.json().record.id, reviewStatus: 'DRAFT', capturedReady: true,
+    comparisonStatus: 'MATCHED', currentReady: true, currentIssues: [], changedSections: [], canApprove: true,
+  });
+  const exchangeComparisonDownload = await app.inject({
+    url: exchangeComparisonPath + '?download=1', headers: { cookie: localAccountingManager },
+  });
+  assert.equal(exchangeComparisonDownload.statusCode, 200, exchangeComparisonDownload.payload);
+  assert.equal(exchangeComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-evidencia-brasil-portugal.json"');
+  assert.equal(exchangeComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(exchangeComparisonDownload.json(), exchangeComparison);
   const reviewedExchange = await post(localAccountingManager, savedEvidencePath + '/review', { decision: 'approve', reason: 'Cadastro e operação conferidos' });
   assert.equal(reviewedExchange.statusCode, 200, reviewedExchange.payload);
   assert.equal(reviewedExchange.json().record.status, 'APPROVED');
+  assert.equal((await get(exchangeComparisonPath, localAccountingManager)).canApprove, false);
   const approvedExchange = await get(`${evidenceBase}?status=APPROVED`, controller);
   assert.ok(approvedExchange.records.some(row => row.id === capturedExchange.json().record.id));
   assert.ok(approvedExchange.records.every(row => row.status === 'APPROVED'));
@@ -6058,6 +6087,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const partialStart = Date.parse(coverage.partialInterval.windowStart);
   assert.equal(partialStart, Math.floor(Date.parse(metricsHistory.asOf) / 300_000) * 300_000);
   assert.equal(coverage.partialInterval.observed, metricsHistory.buckets.some(row => Date.parse(row.windowStart) === partialStart));
+  const metricsHistoryExportPath = '/api/ops/metrics/history/export?hours=1';
+  const historyDownload = await app.inject({ url: metricsHistoryExportPath, headers: { cookie: technicalActor } });
+  assert.equal(historyDownload.statusCode, 200, historyDownload.payload);
+  assert.equal(historyDownload.headers['content-disposition'], 'attachment; filename="historico-respostas-http.json"');
+  assert.equal(historyDownload.headers['cache-control'], 'private, no-store');
+  const exportedHistory = historyDownload.json();
+  assert.equal(exportedHistory.schemaVersion, 1);
+  assert.equal(exportedHistory.hours, 1);
+  const completeBuckets = exportedHistory.buckets.filter(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart));
+  assert.deepEqual(exportedHistory.completeTotals, {
+    requestCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.requestCount), 0n)),
+    clientErrorCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.clientErrorCount), 0n)),
+    serverErrorCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.serverErrorCount), 0n)),
+    intervalsWithServerErrors: completeBuckets.filter(row => BigInt(row.serverErrorCount) > 0n).length,
+  });
+  await get(metricsHistoryExportPath, requester, 403);
+  await get('/api/ops/metrics/history/export?hours=337', technicalActor, 400);
   assert.equal((await get('/api/ops/metrics/history?hours=336', technicalActor)).hours, 336);
   await get('/api/ops/metrics/history?hours=337', technicalActor, 400);
   await get(metricsHistoryPath, requester, 403);

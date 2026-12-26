@@ -84,6 +84,43 @@ export async function getCrossBorderEvidence(db, actor, id) {
   return getScopedRecord(db, [...scope(actor), recordId(id)]);
 }
 
+async function compareSnapshot(db, actor, keys, snapshot) {
+  const { source, businessDate } = snapshot;
+  const current = await buildCrossBorderPreflight(db, actor, { sourceKind: source.kind, sourceId: source.id, businessDate });
+  const { rows: [comparison] } = await db.query(`SELECT snapshot = $4::jsonb AS unchanged,
+    snapshot->'source' IS DISTINCT FROM ($4::jsonb)->'source' AS "sourceChanged",
+    snapshot->'partner' IS DISTINCT FROM ($4::jsonb)->'partner' AS "partnerChanged",
+    snapshot->'endpoints' IS DISTINCT FROM ($4::jsonb)->'endpoints' AS "endpointsChanged",
+    snapshot->'issues' IS DISTINCT FROM ($4::jsonb)->'issues' AS "checksChanged"
+    FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [...keys, current]);
+  return { ...comparison, currentReady: current.ready, currentIssues: current.issues.map(issue => issue.code) };
+}
+
+export async function compareCrossBorderEvidence(db, actor, id) {
+  const keys = [...scope(actor), recordId(id)];
+  const record = await getScopedRecord(db, keys);
+  const report = { schemaVersion: 1, evidenceId: record.id, reviewStatus: record.status,
+    capturedReady: record.snapshot.ready };
+  let comparison;
+  try {
+    comparison = await compareSnapshot(db, actor, keys, record.snapshot);
+  } catch (error) {
+    if (error.code !== 'CROSS_BORDER_SOURCE_NOT_FOUND') throw error;
+    return { ...report, comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [],
+      changedSections: [], canApprove: false };
+  }
+  const { unchanged, sourceChanged, partnerChanged, endpointsChanged, checksChanged, currentReady, currentIssues } = comparison;
+  const changedSections = [];
+  if (sourceChanged) changedSections.push('SOURCE');
+  if (partnerChanged) changedSections.push('PARTNER');
+  if (endpointsChanged) changedSections.push('ENDPOINTS');
+  if (checksChanged) changedSections.push('CHECKS');
+  return { ...report, comparisonStatus: unchanged ? 'MATCHED' : 'CHANGED', currentReady, currentIssues, changedSections,
+    canApprove: unchanged && record.snapshot.ready && record.status === 'DRAFT'
+      && actor.role === 'accounting_manager' && actor.id !== record.createdBy };
+}
+
 export async function createCrossBorderEvidence(client, actor, payload) {
   const keys = [...scope(actor, ['controller']), randomUUID()];
   const { reason, ...input } = payload ?? {};
@@ -109,14 +146,9 @@ export async function reviewCrossBorderEvidence(client, actor, id, payload) {
   if (record.status !== 'DRAFT') fail(409, 'A evidência já foi revisada.', 'CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED');
 
   if (decision === 'approve') {
-    const { source, businessDate, ready } = record.snapshot;
-    if (!ready) fail(409, 'Resolva as pendências e capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_NOT_READY');
-    const current = await buildCrossBorderPreflight(client, actor, { sourceKind: source.kind, sourceId: source.id, businessDate });
-    const { rows: [check] } = await client.query(
-      'SELECT snapshot = $4::jsonb AS unchanged FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3',
-      [...keys, current],
-    );
-    if (!check.unchanged) fail(409, 'Os dados da conferência mudaram. Capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_STALE');
+    if (!record.snapshot.ready) fail(409, 'Resolva as pendências e capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_NOT_READY');
+    const { unchanged } = await compareSnapshot(client, actor, keys, record.snapshot);
+    if (!unchanged) fail(409, 'Os dados da conferência mudaram. Capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_STALE');
   }
   await client.query(
     `INSERT INTO erp_cross_border_evidence_review (evidence_id, status, reviewed_by, reason)

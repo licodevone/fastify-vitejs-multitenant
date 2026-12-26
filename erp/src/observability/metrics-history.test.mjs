@@ -88,18 +88,27 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
     observedIntervals: activeSampleIsPartial ? 0 : 1, missingIntervals: activeSampleIsPartial ? 12 : 11,
     partialInterval: { windowStart: asOfBucket, observed: activeSampleIsPartial },
   });
+  assert.deepEqual(history.completeTotals, activeSampleIsPartial
+    ? { requestCount: '0', clientErrorCount: '0', serverErrorCount: '0', intervalsWithServerErrors: 0 }
+    : { requestCount: '5', clientErrorCount: '1', serverErrorCount: '2', intervalsWithServerErrors: 1 });
   const otherHistory = await listOperationalMetricsHistory(db, other);
   assert.equal(otherHistory.buckets[0].requestCount, '1');
-  await db.query(`INSERT INTO erp_operational_metric_sample VALUES ('co','other',
-    date_bin(interval '5 minutes', now() - interval '15 minutes', '2000-01-01 UTC'::timestamptz), $1, 3, 0, 0)`, [randomUUID()]);
+  await db.query(`INSERT INTO erp_operational_metric_sample
+    SELECT 'co', 'other', date_bin(interval '5 minutes', now() - interval '15 minutes', '2000-01-01 UTC'::timestamptz),
+      source, 90071992547409915, 2, 1 FROM unnest($1::uuid[]) source`, [[randomUUID(), randomUUID()]]);
   const historyWithGaps = await listOperationalMetricsHistory(db, controller, { hours: '1' });
   assert.equal(historyWithGaps.buckets.length, 1);
   const otherHistoryWithGaps = await listOperationalMetricsHistory(db, other, { hours: '1' });
   assert.equal(otherHistoryWithGaps.buckets.length, 2);
   assert.equal(otherHistoryWithGaps.coverage.observedIntervals, otherHistoryWithGaps.coverage.partialInterval.observed ? 1 : 2);
   assert.equal(otherHistoryWithGaps.coverage.missingIntervals, 12 - otherHistoryWithGaps.coverage.observedIntervals);
+  assert.deepEqual(otherHistoryWithGaps.completeTotals, {
+    requestCount: otherHistoryWithGaps.coverage.partialInterval.observed ? '180143985094819830' : '180143985094819831',
+    clientErrorCount: '4', serverErrorCount: '2', intervalsWithServerErrors: 1,
+  });
   const outsideHistory = await listOperationalMetricsHistory(db, outside);
   assert.deepEqual(outsideHistory.buckets, []);
+  assert.deepEqual(outsideHistory.completeTotals, { requestCount: '0', clientErrorCount: '0', serverErrorCount: '0', intervalsWithServerErrors: 0 });
   assert.equal(outsideHistory.coverage.observedIntervals, 0);
   assert.equal(outsideHistory.coverage.missingIntervals, 288);
   assert.equal(outsideHistory.coverage.partialInterval.observed, false);

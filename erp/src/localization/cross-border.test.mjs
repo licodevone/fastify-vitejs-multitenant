@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildCrossBorderPreflight, listCrossBorderSources } from './cross-border.mjs';
-import { createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry, getCrossBorderEvidence,
+import { compareCrossBorderEvidence, createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry, getCrossBorderEvidence,
   listCrossBorderEvidence, reviewCrossBorderEvidence } from './cross-border-evidence.mjs';
 import { transaction } from '../platform/store.mjs';
 
@@ -94,6 +94,16 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const record = await draft(payload);
     assert.equal(record.status, 'DRAFT');
     assert.equal(record.snapshot.source.totalMinor, '9007199254740995');
+    assert.deepEqual(await compareCrossBorderEvidence(db, reviewer, record.id), {
+      schemaVersion: 1, evidenceId: record.id, reviewStatus: 'DRAFT', capturedReady: true, comparisonStatus: 'MATCHED',
+      currentReady: true, currentIssues: [], changedSections: [], canApprove: true,
+    });
+    assert.equal((await compareCrossBorderEvidence(db, creator, record.id)).canApprove, false);
+    assert.equal((await compareCrossBorderEvidence(db, { ...reviewer, id: creator.id }, record.id)).canApprove, false);
+    await assert.rejects(compareCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, record.id),
+      { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
+    await assert.rejects(compareCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, record.id),
+      { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
     await assert.rejects(exportCrossBorderEvidence(db, reviewer, record.id), { code: 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED' });
     await assert.rejects(review({ ...reviewer, id: creator.id }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_SEGREGATION' });
     await assert.rejects(review({ ...reviewer, branchId: 'other' }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
@@ -115,6 +125,12 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.equal((await review(reviewer, incomplete.id, 'return')).status, 'RETURNED');
     const stale = await draft(payload);
     await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [portuguesePartner]);
+    const comparison = await compareCrossBorderEvidence(db, reviewer, stale.id);
+    assert.deepEqual(comparison, {
+      schemaVersion: 1, evidenceId: stale.id, reviewStatus: 'DRAFT', capturedReady: true, comparisonStatus: 'CHANGED',
+      currentReady: false, currentIssues: ['PARTNER_VERSION_CHANGED'], changedSections: ['PARTNER', 'CHECKS'], canApprove: false,
+    });
+    assert.ok(!JSON.stringify(comparison).includes('Parceiro português'));
     await assert.rejects(review(reviewer, stale.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_STALE' });
     assert.deepEqual(await exportCrossBorderEvidence(db, creator, record.id), exported);
     await db.query('UPDATE erp_partner SET version = 1 WHERE id = $1', [portuguesePartner]);
@@ -163,6 +179,12 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });
     await assert.rejects(exportCrossBorderEvidenceRegistry(db, { ...reviewer, role: 'warehouse' }),
       { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
+    const unavailableOrigin = await draft({ ...payload, sourceId: wrongPartner });
+    await db.query('DELETE FROM erp_sales_order WHERE id = $1', [wrongPartner]);
+    assert.deepEqual(await compareCrossBorderEvidence(db, reviewer, unavailableOrigin.id), {
+      schemaVersion: 1, evidenceId: unavailableOrigin.id, reviewStatus: 'DRAFT', capturedReady: false,
+      comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [], changedSections: [], canApprove: false,
+    });
   });
 
   const saved = await db.query('SELECT snapshot, updated_at FROM erp_sales_order WHERE id = $1', [payload.sourceId]);

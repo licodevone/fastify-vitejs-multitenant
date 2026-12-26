@@ -34,7 +34,8 @@ import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportSto
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
-import { createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
+import { compareCrossBorderEvidence, createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry,
+  getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -256,6 +257,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/localization/cross-border/evidence/:id/export', async request => exportCrossBorderEvidence(
     pool, requireActor(request), request.params.id,
   ));
+  app.get('/api/localization/cross-border/evidence/:id/comparison', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareCrossBorderEvidence(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-evidencia-brasil-portugal.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/localization/cross-border/evidence', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

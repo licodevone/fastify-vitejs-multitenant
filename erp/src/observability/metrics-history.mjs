@@ -96,8 +96,8 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
     fail(400, `Informe entre 1 e ${maxHours} horas para consultar o histórico.`, 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
   }
   const { rows: [report] } = await db.query(`WITH samples AS (
-    SELECT window_start, SUM(request_count)::text AS "requestCount", SUM(client_error_count)::text AS "clientErrorCount",
-      SUM(server_error_count)::text AS "serverErrorCount"
+    SELECT window_start, SUM(request_count) AS request_count, SUM(client_error_count) AS client_error_count,
+      SUM(server_error_count) AS server_error_count
     FROM erp_operational_metric_sample WHERE company_id = $1 AND branch_id = $2
       AND window_start >= date_bin(interval '5 minutes', now() - ($3::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
       AND window_start <= now()
@@ -107,14 +107,20 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   ) SELECT now() AS "asOf", current_window.start AS "partialStart",
     COUNT(samples.window_start) FILTER (WHERE samples.window_start < current_window.start)::int AS "observedIntervals",
     COALESCE(bool_or(samples.window_start = current_window.start), false) AS "partialObserved",
-    COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', "requestCount",
-      'clientErrorCount', "clientErrorCount", 'serverErrorCount', "serverErrorCount") ORDER BY window_start)
+    jsonb_build_object(
+      'requestCount', COALESCE(SUM(request_count) FILTER (WHERE window_start < current_window.start), 0)::text,
+      'clientErrorCount', COALESCE(SUM(client_error_count) FILTER (WHERE window_start < current_window.start), 0)::text,
+      'serverErrorCount', COALESCE(SUM(server_error_count) FILTER (WHERE window_start < current_window.start), 0)::text,
+      'intervalsWithServerErrors', COUNT(*) FILTER (WHERE window_start < current_window.start AND server_error_count > 0)::int
+    ) AS "completeTotals",
+    COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', request_count::text,
+      'clientErrorCount', client_error_count::text, 'serverErrorCount', server_error_count::text) ORDER BY window_start)
       FILTER (WHERE samples.window_start IS NOT NULL), '[]'::jsonb) AS buckets
     FROM current_window LEFT JOIN samples ON true GROUP BY current_window.start`,
   [actor.companyId, actor.branchId, hours]);
-  const { asOf, buckets, partialStart, observedIntervals, partialObserved } = report;
+  const { asOf, buckets, completeTotals, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
-  return { hours, maxHours, asOf, buckets, coverage: {
+  return { hours, maxHours, asOf, completeTotals, buckets, coverage: {
     intervalMinutes: bucketMinutes,
     requestedIntervals,
     observedIntervals,

@@ -6,6 +6,8 @@ O histórico aceita filtros por moeda de origem, moeda de destino, data, fonte e
 
 O histórico e o JSON aceitam `rateFrom` e `rateTo` para filtrar por intervalo inclusivo da data da cotação. O dossiê em `GET /api/fx/quotes/:id/export` baixa a versão exata selecionada, com a taxa decimal em texto, a fonte e os dados da decisão, no mesmo escopo da empresa.
 
+No histórico e na exportação, `approvalUse` identifica a última aprovação de cada par, data e fonte como `CURRENT` e as aprovações anteriores como `HISTORICAL`. Versões pendentes ou rejeitadas têm valor nulo. O painel permite filtrar por uso antes da paginação. Uma nova revisão pendente ou rejeitada preserva a última aprovação utilizada na conversão por padrão.
+
 A conversão usa uma taxa aprovada da mesma empresa, no par, na data e na fonte informados. Informe o valor de origem como número inteiro textual em unidades monetárias mínimas e as escalas das moedas de origem e destino. Por exemplo, `amountMinor: "100"` com ambas as escalas iguais a 2 representa uma unidade da moeda de origem. Para o exemplo acima, o resultado é `"501"` unidades mínimas da moeda de destino, com arredondamento ao inteiro mais próximo e empates afastados de zero.
 
 O resultado inclui o identificador, a versão, a taxa e os dados de revisão. Para reproduzir uma simulação histórica após nova revisão, informe também o `quoteId` da versão aprovada anterior. A operação é somente leitura e usa aritmética inteira para preservar precisão. O fluxo não substitui a data, não inverte a direção automaticamente e não gera lançamentos. A origem da taxa é declarada pelo registrador. Fontes oficiais, regras contábeis locais e uso em operações reais exigem verificação e integração próprias.

@@ -2625,6 +2625,7 @@ function renderIntegrationAlertCoverage() {
 }
 
 function renderOperationalMetricsHistory() {
+  const path = "/api/ops/metrics/history";
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar métricas", "secondary");
@@ -2635,19 +2636,28 @@ function renderOperationalMetricsHistory() {
   section.append(element("h3", "Histórico de respostas HTTP da filial"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando métricas…";
     try {
-      const { asOf, buckets, maxHours, coverage } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
+      const query = new URLSearchParams(new FormData(form));
+      const { asOf, buckets, maxHours, completeTotals, coverage } = await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
+      const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
+      download.download = "historico-respostas-http.json";
       form.elements.namedItem("hours").max = maxHours;
       output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de ${intervalMinutes} minutos · até ${maxHours} horas disponíveis para consulta.`),
         element("p", `${observedIntervals} dos ${requestedIntervals} intervalos completos têm amostras. Faltam amostras em ${missingIntervals} intervalos.`),
         element("p", `Intervalo em curso desde ${activityDate(partialInterval.windowStart)} ${partialInterval.observed ? 'com amostras parciais' : 'sem amostras até a consulta'}.`),
+        element("p", "Totais dos intervalos completos com amostras"),
+        makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
+          [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
+        ]),
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
           Date.parse(row.windowStart) === Date.parse(partialInterval.windowStart) ? `${activityDate(row.windowStart)} · Em curso` : activityDate(row.windowStart),
           row.requestCount, row.clientErrorCount, row.serverErrorCount,
-        ])) : element("p", "Nenhuma métrica gravada neste período."));
+        ])) : element("p", "Nenhuma métrica gravada neste período."), download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
