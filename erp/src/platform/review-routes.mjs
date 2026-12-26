@@ -64,7 +64,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const importReceiptDossier = request => getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id,
-    { reconciliationStatus: request.query.reconciliationStatus });
+    { reconciliationStatus: request.query.reconciliationStatus, reference: request.query.reference });
   app.get(`${importReceiptsPath}/:id`, async request => importReceiptDossier(request));
   app.get(`${importReceiptsPath}/:id/export`, async (request, reply) => {
     const dossier = await importReceiptDossier(request);

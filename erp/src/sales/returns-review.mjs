@@ -211,9 +211,15 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   ) prior
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
+), selected_cases AS (
+  SELECT * FROM cases
+  WHERE $12::text IS NULL
+    OR ($12 = 'AVAILABLE' AND "allocatedEligibleRefundMinor"::numeric > 0)
+    OR ($12 = 'DEFERRED' AND "eligibleRefundMinor"::numeric > 0 AND "allocatedEligibleRefundMinor"::numeric = 0)
+    OR ($12 = 'UNKNOWN' AND "allocatedEligibleRefundMinor" IS NULL)
 ), page AS (
   SELECT *, to_char(last_returned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
-  FROM cases
+  FROM selected_cases
   WHERE $9::timestamptz IS NULL OR last_returned_at < $9
     OR (last_returned_at = $9 AND ("orderId", "invoiceId") > ($10::uuid, $11::text))
   ORDER BY last_returned_at DESC, "orderId", "invoiceId" LIMIT $6
@@ -224,7 +230,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
     coalesce(sum("allocatedEligibleRefundMinor"::numeric), 0)::text AS "allocatedEligibleRefundMinor",
     sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
     sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
-  FROM cases GROUP BY currency
+  FROM selected_cases GROUP BY currency
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   coalesce((SELECT jsonb_agg(to_jsonb(page) - 'last_returned_at' ORDER BY last_returned_at DESC, "orderId", "invoiceId") FROM page), '[]') AS invoices,
@@ -282,20 +288,22 @@ export async function exportSalesReturnsReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, cursor, limit = 50 } = {}) {
+export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, allocation, cursor, limit = 50 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
-    || (exception !== undefined && !exceptions.has(exception)) || !Number.isInteger(size) || size < 1 || size > 100) {
+    || (exception !== undefined && !exceptions.has(exception))
+    || (allocation !== undefined && !['AVAILABLE', 'DEFERRED', 'UNKNOWN'].includes(allocation))
+    || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
   const position = readCursor(cursor, invoiceWorklistCursorScope);
   const { rows: [report] } = await db.query(invoiceWorklistQuery, [
     actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1, exception ?? null, normalizedOrderId ?? null,
-    ...position,
+    ...position, allocation ?? null,
   ]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -307,6 +315,7 @@ export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, curr
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(currency === undefined ? {} : { currency }),
     ...(exception === undefined ? {} : { exception }),
+    ...(allocation === undefined ? {} : { allocation }),
     ...(cursor === undefined ? {} : { cursor }),
     invoices: page.map(({ cursorAt, ...row }) => row),
     truncated,

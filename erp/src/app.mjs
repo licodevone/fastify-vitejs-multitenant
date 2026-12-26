@@ -1319,7 +1319,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/purchases/:id/timeline/export', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     return reply.header('Content-Disposition', 'attachment; filename="historico-compra.json"')
-      .header('Cache-Control', 'private, no-store').send(exportPurchaseTimeline(purchase));
+      .header('Cache-Control', 'private, no-store').send(exportPurchaseTimeline(purchase, { action: request.query.action }));
   });
   app.get('/api/purchases/:id/receipt-review', async request => summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request))));
   app.get('/api/purchases/:id/receipt-review/export', async (request, reply) => {

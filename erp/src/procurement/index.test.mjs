@@ -48,6 +48,16 @@ test('exporta o histórico da compra em ordem de registro com autoria e justific
     ['T-3', 'reject', 'approver', 'approver'],
   ]);
   assert.equal(report.timeline.at(-1).reason, reason);
+  assert.deepEqual(exportPurchaseTimeline(rejected, { action: 'reject' }), {
+    schemaVersion: 1, purchaseId: rejected.id, status: 'REJECTED', filters: { action: 'reject' }, timeline: [rejected.timeline.at(-1)],
+  });
+  const partialReceipts = receipt(receipt(approved(), 'REC-1', 10), 'REC-2', 20);
+  const receiptExport = exportPurchaseTimeline(partialReceipts, { action: 'receive' });
+  assert.deepEqual(receiptExport.timeline.map(event => [event.id, event.targetId, event.actorId]), [
+    ['T-4', 'REC-1', 'warehouse'], ['T-5', 'REC-2', 'warehouse'],
+  ]);
+  assert.deepEqual(exportPurchaseTimeline(rejected, { action: 'pay' }).timeline, []);
+  assert.throws(() => exportPurchaseTimeline(rejected, { action: ['reject', 'pay'] }), { code: 'INVALID_PURCHASE_TIMELINE_ACTION' });
   assert.deepEqual(exportPurchaseTimeline({ id: 'PO-LEGADO', status: 'DRAFT' }).timeline, []);
 });
 

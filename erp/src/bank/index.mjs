@@ -275,7 +275,7 @@ export async function importBankStatement(client, actor, payload) {
 }
 
 const receiptLineClassification = `
-  SELECT line.evidence, line.ordinal, CASE
+  SELECT line.evidence, line.ordinal, entry.reference, CASE
     WHEN entry.id IS NULL THEN 'UNAVAILABLE'
     WHEN entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL THEN 'MATCHED'
     ELSE 'UNMATCHED' END AS status
@@ -356,12 +356,16 @@ export async function exportBankStatementImportReceipts(db, actor, filters) {
   return { schemaVersion: 1, filters: applied, ...report };
 }
 
-export async function getBankStatementImportReceiptDossier(db, actor, receiptId, { reconciliationStatus } = {}) {
+export async function getBankStatementImportReceiptDossier(db, actor, receiptId, { reconciliationStatus, reference } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof receiptId !== 'string' || !uuid.test(receiptId)) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
   validateReceiptReconciliationStatus(reconciliationStatus);
+  if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
+    fail(400, 'Informe até 120 caracteres da referência do extrato.', 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
+  }
+  const term = reference?.trim().normalize('NFC') || null;
   const { rows: [record] } = await db.query(
     `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
        receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
@@ -371,20 +375,22 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
      JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id
        AND account.branch_id = receipt.branch_id AND account.id = receipt.account_id
      CROSS JOIN LATERAL (
-       SELECT coalesce(jsonb_agg(classified.evidence || jsonb_build_object('reconciliationStatus', classified.status)
+       SELECT coalesce(jsonb_agg(classified.evidence || jsonb_build_object('reconciliationStatus', classified.status, 'reference', classified.reference)
          ORDER BY classified.ordinal), '[]'::jsonb) AS lines
        FROM (${receiptLineClassification}) classified
-       WHERE $4::text IS NULL OR classified.status = $4
+       WHERE ($4::text IS NULL OR classified.status = $4)
+         AND ($5::text IS NULL OR strpos(lower(classified.reference), lower($5)) > 0)
      ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
-    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null],
+    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term],
   );
   if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   const { lineEvidenceStatus, lines, ...receipt } = record;
   const totals = new Map();
   for (const line of lines) addImportTotal(totals, line, line.reconciliationStatus);
   const reconciliationSummary = importSummary(totals).map(({ status, ...group }) => ({ ...group, reconciliationStatus: status }));
-  return { schemaVersion: 1, receipt, lineEvidenceStatus, filters: { reconciliationStatus: reconciliationStatus ?? null },
+  return { schemaVersion: 1, receipt, lineEvidenceStatus,
+    filters: { reconciliationStatus: reconciliationStatus ?? null, ...(term ? { reference: term } : {}) },
     lines, reconciliationSummary };
 }
 

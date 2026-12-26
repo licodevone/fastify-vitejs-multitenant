@@ -139,7 +139,7 @@ const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
   amend: "Revisar pedido", reject: "Rejeitar",
   receive: "Registrar recebimento", invoice: "Registrar nota", resolve: "Resolver divergência",
-  pay: "Registrar pagamento", reconcile: "Conciliar pagamento",
+  pay: "Registrar pagamento", reconcile: "Conciliar pagamento", unreconcile: "Desconciliar pagamento",
   reverse: "Estornar registro", cancel: "Cancelar pedido",
 };
 
@@ -3616,16 +3616,19 @@ function activityDate(value) {
   return Number.isNaN(+date) ? "" : dateTime.format(date);
 }
 
-function renderTimeline(purchase, labels = actionLabels) {
+function renderTimeline(purchase, labels = actionLabels, purchaseExportPath) {
   const section = element("section");
   section.append(element("h3", "Histórico"));
   const entries = purchase.timeline ?? [];
+  const download = purchaseExportPath && element("a", "Baixar histórico da compra em JSON", "secondary");
+  if (download) download.href = purchaseExportPath;
   if (!entries.length) {
     section.append(element("p", "O pedido ainda não registrou eventos."));
+    if (download) section.append(download);
     return section;
   }
   const timeline = element("ol", undefined, "timeline");
-  [...entries].reverse().forEach((entry) => {
+  const events = [...entries].reverse().map((entry) => {
     const event = element("li");
     const name = entry.actorName ?? entry.actorId ?? entry.actor?.name;
     const label = entry.targetType === "REFUND" ? (entry.action === "reconcile" ? "Conciliar reembolso" : "Desconciliar reembolso")
@@ -3633,9 +3636,32 @@ function renderTimeline(purchase, labels = actionLabels) {
     event.append(element("strong", label),
       element("small", [activityDate(entry.occurredAt), name, entry.targetId].filter(Boolean).join(" · ")));
     if (entry.reason) event.append(element("small", entry.reason));
-    timeline.append(event);
+    return { action: entry.action, node: event };
   });
+  timeline.append(...events.map(({ node }) => node));
+  if (download) {
+    const actions = [...new Set(entries.map(entry => entry.action))].filter(action => Object.hasOwn(labels, action));
+    if (actions.length) {
+      const control = field("timelineAction", "Tipo de evento", { optional: true,
+        choices: [["", "Todos"], ...actions.map(action => [action, labels[action]])] });
+      const select = control.querySelector("select");
+      const feedback = element("p");
+      feedback.setAttribute("role", "status");
+      select.addEventListener("change", () => {
+        const action = select.value;
+        let visible = 0;
+        for (const event of events) {
+          event.node.hidden = Boolean(action && event.action !== action);
+          if (!event.node.hidden) visible++;
+        }
+        feedback.textContent = `${visible} evento(s) no recorte.`;
+        download.href = action ? `${purchaseExportPath}?${new URLSearchParams({ action })}` : purchaseExportPath;
+      });
+      section.append(control, feedback);
+    }
+  }
   section.append(timeline);
+  if (download) section.append(download);
   return section;
 }
 
@@ -3689,10 +3715,7 @@ function renderDetail(focus = false) {
   appendOperationalRecords(records, purchase);
   records.append(renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }));
   if (["accounts", "controller"].includes(state.actor?.role)) records.append(incomingNfeSection(purchase));
-  const timeline = renderTimeline(purchase);
-  const download = element("a", "Baixar histórico da compra em JSON", "secondary");
-  download.href = `/api/purchases/${encodeURIComponent(purchase.id)}/timeline/export`;
-  timeline.append(download);
+  const timeline = renderTimeline(purchase, actionLabels, `/api/purchases/${encodeURIComponent(purchase.id)}/timeline/export`);
   body.append(records, timeline);
 
   const actions = element("div", undefined, "actions");

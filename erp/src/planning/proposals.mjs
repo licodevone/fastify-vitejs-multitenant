@@ -519,7 +519,17 @@ export async function previewReplenishmentSuggestion(client, actor, id, payload)
   try {
     const { input } = await readProductionSuggestion(client, actor, scope);
     const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, input);
-    return { ...report, ready: true, blocker: null, draft: {
+    const { rows: stockComponents } = await client.query(`
+      SELECT component.sku, COALESCE(stock.on_hand, 0)::text AS "onHand",
+        COALESCE(stock.reserved, 0)::text AS reserved,
+        (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0))::text AS unreserved,
+        GREATEST(0, component.required - COALESCE(stock.on_hand, 0) + COALESCE(stock.reserved, 0))::text AS shortfall
+      FROM unnest($3::text[], $4::bigint[]) WITH ORDINALITY AS component(sku, required, position)
+      LEFT JOIN erp_stock_position stock ON stock.company_id = $1 AND stock.branch_id = $2 AND stock.sku = component.sku
+      ORDER BY component.position`, [actor.companyId, actor.branchId, components.map(row => row.sku), components.map(row => row.quantity)]);
+    return { ...report, ready: true, blocker: null, stock: {
+      branchId: actor.branchId, scope: 'BRANCH_AGGREGATE', components: stockComponents,
+    }, draft: {
       ...input, billId, billRevision, components,
       routing: routing ? { id: routing.id, revision: routing.revision, stepCount: routing.steps.length } : null,
     } };

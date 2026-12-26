@@ -34,18 +34,26 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
     if (submit.disabled) return;
     const reason = new FormData(form).get("reason").trim();
     submit.disabled = true;
-    output.textContent = "Conferindo estrutura e roteiro…";
+    output.textContent = "Conferindo estrutura, roteiro e estoque…";
     try {
       const report = await api(`${path}/preview`, { lineNumber, reason });
       if (!report.ready) {
         output.textContent = report.blocker.message;
         return;
       }
-      const { draft } = report;
+      const { draft, stock } = report;
+      const positions = new Map((stock?.components ?? []).map(row => [row.sku, row]));
+      const columns = ["Componente", "Quantidade necessária"];
+      if (stock) columns.push("Saldo físico", "Reservado", "Saldo sem reserva", "Falta estimada");
       output.replaceChildren(element("p", `${draft.quantity} × ${draft.sku} · Revisão da estrutura ${draft.billRevision}`),
         element("p", draft.routing ? `Roteiro revisão ${draft.routing.revision} · ${draft.routing.stepCount} etapa(s)` : "Sem roteiro ativo"),
-        makeTable(["Componente", "Quantidade"], draft.components.map(row => [row.sku, row.quantity])),
-        button("Criar rascunho conferido", () => create(reason)));
+        makeTable(columns, draft.components.map(row => {
+          const position = positions.get(row.sku);
+          return stock ? [row.sku, row.quantity, position.onHand, position.reserved, position.unreserved, position.shortfall]
+            : [row.sku, row.quantity];
+        })));
+      if (stock) output.append(element("p", "Saldo agregado da filial. A disponibilidade por lote é conferida no consumo."));
+      output.append(button("Criar rascunho conferido", () => create(reason)));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

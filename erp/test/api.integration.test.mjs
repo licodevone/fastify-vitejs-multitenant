@@ -121,6 +121,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(purchaseTimelineDownload.json(), {
     schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, timeline: purchaseWithTimeline.timeline,
   });
+  await get(`${purchaseTimelinePath}?action=receive`, otherBranch, 404);
+  await get(`${purchaseTimelinePath}?action=desconhecido`, accounts, 400);
+  assert.deepEqual(await get(`${purchaseTimelinePath}?action=receive`, accounts), {
+    schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, filters: { action: 'receive' },
+    timeline: purchaseWithTimeline.timeline.filter(event => event.action === 'receive'),
+  });
   assert.deepEqual(blockedInvoiceReview.summary, { active: '0', blocked: '1', reversed: '0' });
   const blockedInvoiceItem = blockedInvoiceReview.items.find(row => row.sku === 'CAIXA');
   assert.equal(blockedInvoiceItem.receivedQuantity, '80');
@@ -2699,6 +2705,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(receiptDossier.lines.map(line => [line.statementEntryId, line.status, line.amountMinor]),
     bankEntries.map(entry => [entry.id, 'NEW', String(entry.amountMinor)]));
   assert.deepEqual(await get(`${receiptDossierPath}/export`, controller), receiptDossier);
+  const receiptSearch = '?reference=retorno-p-extrato&reconciliationStatus=UNMATCHED';
+  const matchedReceiptLines = await get(`${receiptDossierPath}${receiptSearch}`, controller);
+  assert.deepEqual(matchedReceiptLines.receipt, originalImportReceipt);
+  assert.deepEqual(matchedReceiptLines.lines.map(line => line.reference), ['RETORNO-P-EXTRATO']);
+  assert.deepEqual(matchedReceiptLines.reconciliationSummary, [
+    { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNMATCHED', count: '1', amountMinor: '2000' },
+  ]);
+  assert.deepEqual(await get(`${receiptDossierPath}/export${receiptSearch}`, controller), matchedReceiptLines);
+  assert.equal((await get(`${receiptDossierPath}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   const receiptHistoryDownload = await app.inject({ url: `${receiptHistoryPath}/export${receiptHistoryQuery}`, headers: { cookie: controller } });
   assert.equal(receiptHistoryDownload.statusCode, 200, receiptHistoryDownload.payload);
   assert.equal(receiptHistoryDownload.headers['content-disposition'], 'attachment; filename="recibos-importacao-extratos.json"');
@@ -2856,6 +2871,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceRefundExportQuery = `${invoiceRefundQuery}&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${invoiceRefundExportQuery}`, treasury),
     { schemaVersion: 1, ...openInvoiceRefunds });
+  const deferredRefundQuery = `${invoiceRefundExportQuery}&allocation=DEFERRED`;
+  const deferredInvoiceRefunds = await get(`${invoiceRefundWorklistPath}${deferredRefundQuery}`, treasury);
+  assert.equal(deferredInvoiceRefunds.allocation, 'DEFERRED');
+  assert.deepEqual(deferredInvoiceRefunds.invoices, []);
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${deferredRefundQuery}`, treasury),
+    { schemaVersion: 1, ...deferredInvoiceRefunds });
   const relinkedRefund = await saleAction(controller, 'reconcile', refundLink);
   assert.equal(relinkedRefund.refunds[0].reconciliation.version, settledRefund.refunds[0].reconciliation.version + 1);
   assert.deepEqual((await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}`, treasury)).invoices, []);
@@ -3909,6 +3930,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(conversionPreview.statusCode, 200, conversionPreview.payload);
   assert.equal(conversionPreview.headers['cache-control'], 'private, no-store');
   assert.equal(conversionPreview.json().ready, true);
+  const previewStock = conversionPreview.json().stock;
+  assert.equal(previewStock.branchId, 'horizonte-sp');
+  assert.equal(previewStock.scope, 'BRANCH_AGGREGATE');
+  assert.deepEqual(previewStock.components, conversionPreview.json().draft.components.map(({ sku, quantity }) => {
+    const { onHand, reserved } = stocksBeforeConversion.positions.find(position => position.sku === sku) ?? { onHand: 0, reserved: 0 };
+    return { sku, onHand: String(onHand), reserved: String(reserved),
+      unreserved: String(onHand - reserved), shortfall: String(Math.max(0, quantity - onHand + reserved)) };
+  }));
   assert.deepEqual((await get(`${proposalsUrl}?status=APPROVED`, planner)).proposals.find(row => row.id === proposal.id).productionConversions, []);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
   const convertedProposal = await post(planner, conversionUrl, conversionInput);

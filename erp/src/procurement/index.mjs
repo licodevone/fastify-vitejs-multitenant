@@ -1,4 +1,5 @@
 import { isBusinessDate, readDueDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
 
 const actionRoles = new Map([
   ['create', 'requester'], ['amend', 'requester'], ['submit', 'requester'],
@@ -429,6 +430,12 @@ export function applyPurchaseAction(purchase, action, payload, actor) {
   return next;
 }
 
-export function exportPurchaseTimeline(purchase) {
-  return { schemaVersion: 1, purchaseId: purchase.id, status: purchase.status, timeline: purchase.timeline ?? [] };
+export function exportPurchaseTimeline(purchase, { action } = {}) {
+  if (action !== undefined && !actionRoles.has(action)) {
+    fail(400, 'Informe um tipo de evento válido para o histórico da compra.', 'INVALID_PURCHASE_TIMELINE_ACTION');
+  }
+  const events = purchase.timeline ?? [];
+  return { schemaVersion: 1, purchaseId: purchase.id, status: purchase.status,
+    ...(action === undefined ? {} : { filters: { action } }),
+    timeline: action === undefined ? events : events.filter(event => event.action === action) };
 }

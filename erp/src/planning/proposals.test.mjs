@@ -122,7 +122,13 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
       sku: 'KIT', components: [{ sku: 'CAIXA', quantity: 2 }],
     }));
     await transaction(pool, client => actOnBillOfMaterials(client, manager, bill.id, 'activate', { reason: 'Estrutura conferida' }));
-    assert.equal((await preview()).draft.routing, null);
+    const beforeStock = await preview();
+    assert.equal(beforeStock.draft.routing, null);
+    assert.deepEqual(beforeStock.stock, {
+      branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
+      components: [{ sku: 'CAIXA', onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' }],
+    });
+    assert.equal((await pool.query('SELECT count(*)::int AS count FROM erp_stock_position')).rows[0].count, 0);
     const routing = await transaction(pool, client => createManufacturingRouting(client, planner, {
       sku: 'KIT', steps: [{ description: 'Montar o kit', durationMinutes: 20 }],
     }));
@@ -130,10 +136,15 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await pool.query("UPDATE erp_product SET active = false WHERE company_id = 'horizonte' AND sku = 'CAIXA'");
     assert.equal((await preview()).blocker.code, 'PRODUCTION_PRODUCT_INACTIVE');
     await pool.query("UPDATE erp_product SET active = true WHERE company_id = 'horizonte' AND sku = 'CAIXA'");
+    await pool.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand, reserved)
+      VALUES ('horizonte', 'horizonte-sp', 'CAIXA', 7, 2), ('horizonte', 'horizonte-mg', 'CAIXA', 900, 0)`);
     const expectedDraft = { sku: 'KIT', quantity: 4, billId: bill.id, billRevision: bill.revision,
       components: [{ sku: 'CAIXA', quantity: 8 }], routing: { id: routing.id, revision: routing.revision, stepCount: 1 } };
     assert.deepEqual(await preview(), { schemaVersion: 1, proposalId: proposal.id, lineNumber: makeIndex,
-      ready: true, blocker: null, draft: expectedDraft });
+      ready: true, blocker: null, draft: expectedDraft, stock: {
+        branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
+        components: [{ sku: 'CAIXA', onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],
+      } });
     const results = await Promise.allSettled([convert(planner), convert(planner)]);
     const { order, conversion } = results.find(result => result.status === 'fulfilled').value;
     assert.equal(results.find(result => result.status === 'rejected').reason.code, 'REPLENISHMENT_ALREADY_CONVERTED');

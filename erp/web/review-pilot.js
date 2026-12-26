@@ -249,7 +249,8 @@ function renderBankImportReceiptDossier(path, { api, element, field, makeTable, 
   const statuses = { MATCHED: "Conciliada", UNMATCHED: "A conciliar", UNAVAILABLE: "Indisponível" };
   const submit = element("button", "Consultar linhas", "secondary");
   submit.type = "submit";
-  form.append(field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
+  form.append(field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }),
+    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const download = element("a", "Baixar dossiê em JSON", "secondary");
@@ -261,16 +262,16 @@ function renderBankImportReceiptDossier(path, { api, element, field, makeTable, 
     submit.disabled = true;
     output.textContent = "Consultando linhas do recibo…";
     try {
-      const reconciliationStatus = new FormData(form).get("reconciliationStatus");
-      const query = reconciliationStatus ? `?${new URLSearchParams({ reconciliationStatus })}` : "";
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const query = params.size ? `?${params}` : "";
       const dossier = await api(path + query);
       output.replaceChildren();
       if (dossier.reconciliationSummary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação atual", "Linhas", "Valor"],
         dossier.reconciliationSummary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
           statuses[row.reconciliationStatus], row.count, accountingMoney(row.amountMinor, row.currency)])));
       if (dossier.lineEvidenceStatus === "RECORDED") output.append(dossier.lines.length
-        ? makeTable(["Posição no arquivo", "ID da linha", "Direção", "Situação na importação", "Conciliação atual", "Valor"], dossier.lines.map(line => [
-          line.lineNumber, line.statementEntryId, line.direction === "DEBIT" ? "Saída" : "Entrada", line.status === "NEW" ? "Inserida" : "Repetida",
+        ? makeTable(["Posição no arquivo", "ID da linha", "Referência", "Direção", "Situação na importação", "Conciliação atual", "Valor"], dossier.lines.map(line => [
+          line.lineNumber, line.statementEntryId, line.reference ?? "—", line.direction === "DEBIT" ? "Saída" : "Entrada", line.status === "NEW" ? "Inserida" : "Repetida",
           statuses[line.reconciliationStatus], accountingMoney(line.amountMinor, line.currency),
         ])) : element("p", "Nenhuma linha neste recorte."));
       else output.append(element("p", "Este recibo foi registrado antes da trilha por linha."));

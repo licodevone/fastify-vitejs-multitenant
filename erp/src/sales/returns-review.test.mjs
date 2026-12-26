@@ -269,6 +269,20 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(narrowedWork.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor, row.allocatedEligibleRefundMinor]),
     [[invoiceA.id, '99', '0'], [invoiceB.id, '12', '12']]);
   assert.equal(narrowedWork.summary[0].allocatedEligibleRefundMinor, '12');
+  const allocationWindow = { ...worklistFilters, from: '2025-01-02', to: '2025-01-02', limit: 1, exception: 'REFUND_DUE' };
+  const deferredFilters = { ...allocationWindow, allocation: 'DEFERRED' };
+  const deferred = await listSalesInvoiceRefundWorklist(db, actor, deferredFilters);
+  assert.deepEqual(deferred.invoices.map(row => row.invoiceId), [invoiceA.id]);
+  assert.equal(deferred.summary[0].invoiceCount, '1');
+  assert.equal(deferred.summary[0].allocatedEligibleRefundMinor, '0');
+  assert.equal(deferred.truncated, false);
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, deferredFilters), { schemaVersion: 1, ...deferred });
+  const available = await listSalesInvoiceRefundWorklist(db, actor, { ...allocationWindow, allocation: 'AVAILABLE' });
+  assert.deepEqual(available.invoices.map(row => row.invoiceId), [invoiceB.id]);
+  assert.equal(available.summary[0].allocatedEligibleRefundMinor, '12');
+  assert.equal(available.truncated, false);
+  await assert.rejects(listSalesInvoiceRefundWorklist(null, actor, { allocation: 'ALL' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 
   const earlier = { ...legacyA, occurredAt: '2025-01-04T02:59:59.999999Z', amountMinor: 70 };
   const firstInDay = { ...legacyB, occurredAt: '2025-01-04T03:00:00Z', amountMinor: 70 };
@@ -284,6 +298,10 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
     [[invoiceA.id, '70', '39'], [invoiceD.id, null, null]]);
   assert.equal(boundaryWork.summary[0].allocatedEligibleRefundMinor, '39');
   assert.equal(boundaryWork.summary[0].returnCount, '2');
+  const unknownAllocation = await listSalesInvoiceRefundWorklist(db, actor,
+    { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder, allocation: 'UNKNOWN' });
+  assert.deepEqual(unknownAllocation.invoices.map(row => row.invoiceId), [invoiceD.id]);
+  assert.equal(unknownAllocation.summary[0].invoiceCount, '1');
   const outOfScope = await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, worklistFilters);
   assert.deepEqual(outOfScope.invoices, []);
   assert.deepEqual(outOfScope.summary, []);

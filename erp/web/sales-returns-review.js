@@ -119,7 +119,11 @@ function renderSalesInvoiceRefundWorklist(context) {
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
-    field('exception', 'Pendência da fatura', { choices: [['', 'Todas as pendências'], ...exceptionChoices.slice(1)], optional: true }), submit);
+    field('exception', 'Pendência da fatura', { choices: [['', 'Todas as pendências'], ...exceptionChoices.slice(1)], optional: true }),
+    field('allocation', 'Parcela de reembolso no período', { optional: true, choices: [
+      ['', 'Todas'], ['AVAILABLE', 'Com valor disponível'], ['DEFERRED', 'Teto destinado a devoluções anteriores'],
+      ['UNKNOWN', 'Sem evidência do teto'],
+    ] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let current;
