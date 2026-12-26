@@ -760,6 +760,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/stock/inventory-adjustments/export?${exactAdjustmentQuery}`, controller),
     { schemaVersion: 1, ...adjustmentByCount });
   assert.deepEqual((await get(`/api/stock/inventory-adjustments?${exactAdjustmentQuery}`, accountingManager)).adjustments, []);
+  const adjustmentDossierPath = `/api/stock/inventory-adjustments/${count.id}/export`;
+  const adjustmentDossier = await app.inject({ url: adjustmentDossierPath, headers: { cookie: controller } });
+  assert.equal(adjustmentDossier.statusCode, 200, adjustmentDossier.payload);
+  assert.equal(adjustmentDossier.headers['content-disposition'], 'attachment; filename="dossie-ajuste-inventario.json"');
+  assert.equal(adjustmentDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(adjustmentDossier.json(), { schemaVersion: 1, adjustment: inventoryTrace });
+  await get(adjustmentDossierPath, accountingManager, 404);
+  await get(adjustmentDossierPath, warehouse, 403);
   const valuationPath = `/api/stock/inventory-adjustments/${count.id}/valuation-preview`;
   const valuationInput = { currency: 'BRL', unitCostMinor: '9007199254740993' };
   assert.equal((await post(warehouse, valuationPath, valuationInput)).statusCode, 403);
@@ -1385,6 +1393,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inspected.specification.id, specificationId);
   const inspectionQuery = `${qualityUrl}?productionOrderId=${production.id}`;
   const failedInspections = await get(`${inspectionQuery}&result=FAIL`, inspector);
+  const qualityPage = await get(`${inspectionQuery}&result=FAIL&limit=1`, inspector);
+  assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
+  const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
+  assert.deepEqual(qualityPageExport, { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL', limit: 1 }, ...qualityPage });
+  assert.equal((await get(`${qualityUrl}?cursor=invalid`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_CURSOR');
   assert.deepEqual(failedInspections.inspections.map(({ id, result }) => [id, result]), [[inspected.id, 'FAIL']]);
   assert.deepEqual((await get(`${inspectionQuery}&result=PASS`, inspector)).inspections, []);
   assert.equal((await get(`${qualityUrl}?result=OTHER`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_RESULT');

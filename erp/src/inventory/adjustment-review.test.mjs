@@ -6,8 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentPosting,
-  previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
+import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
+  previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
@@ -21,6 +21,8 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
   const db = { query: () => assert.fail('consulta inesperada') };
   await assert.rejects(listInventoryAdjustmentReview(db, { ...actor, role: 'warehouse' }), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
   await assert.rejects(exportInventoryAdjustmentReview(db, { ...actor, role: 'warehouse' }), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  await assert.rejects(exportInventoryAdjustmentDossier(db, { ...actor, role: 'warehouse' }, 'invalido'), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  await assert.rejects(exportInventoryAdjustmentDossier(db, actor, 'invalido'), { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
     await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
@@ -203,6 +205,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(exactCount.adjustments, [unregistered]);
   assert.deepEqual([exactCount.countId, exactCount.from, exactCount.to, exactCount.nextCursor], [unregistered.countId, null, null, null]);
   assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, exactCountFilters), { schemaVersion: 1, ...exactCount });
+  assert.deepEqual(await exportInventoryAdjustmentDossier(db, actor, exactCountFilters.countId),
+    { schemaVersion: 1, adjustment: unregistered });
+  await assert.rejects(exportInventoryAdjustmentDossier(db, lisbon, exactCountFilters.countId), { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
   assert.deepEqual((await listInventoryAdjustmentReview(db, actor, { ...exactCountFilters, from: '2026-10-15' })).adjustments, []);
   assert.deepEqual((await listInventoryAdjustmentReview(db, actor, { ...exactCountFilters, to: '2026-10-12' })).adjustments, []);
   assert.deepEqual((await listInventoryAdjustmentReview(db, lisbon, exactCountFilters)).adjustments, []);

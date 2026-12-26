@@ -334,6 +334,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
     const corrected = await observe('2025-11-14', '9007199254740993');
     assert.equal(corrected.revision, 2);
+    const pendingCorrection = await getParallelRun(db, approver, id);
+    const latestRevisions = await getParallelRun(db, approver, id, { revision: 'LATEST' });
+    assert.deepEqual(latestRevisions.observations.map(row => row.id), [second.id, corrected.id]);
+    assert.deepEqual(latestRevisions.readiness, pendingCorrection.readiness);
+    assert.ok(latestRevisions.readiness.blockingCodes.includes('LATEST_REVISIONS_NOT_APPROVED'));
+    const approvedFirstDay = { from: '2025-11-14', to: '2025-11-14', status: 'APPROVED' };
+    const latestApproved = await getParallelRun(db, approver, id, { ...approvedFirstDay, revision: 'LATEST' });
+    assert.deepEqual(latestApproved.observations, []);
+    const supersededFilters = { ...approvedFirstDay, revision: 'SUPERSEDED' };
+    const superseded = await exportParallelRun(db, planner, id, supersededFilters);
+    assert.deepEqual(superseded.filters, supersededFilters);
+    assert.deepEqual(superseded.observations.map(row => row.id), [mismatch.id]);
+    assert.deepEqual(superseded.readiness, pendingCorrection.readiness);
+    await assert.rejects(getParallelRun(null, approver, id, { revision: 'FIRST' }), { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+    await assert.rejects(exportParallelRun(db, other, id, supersededFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     const parallelComparison = (await compare(id, parallelSnapshot.id)).sectionChanges.find(section => section.section === 'PARALLEL_RUN');
     const mismatchedObservation = parallelComparison.changes.find(change => change.id === mismatch.id);
     assert.deepEqual(mismatchedObservation.before, {

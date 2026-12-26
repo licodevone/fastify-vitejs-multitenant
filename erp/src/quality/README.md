@@ -8,6 +8,8 @@ O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma únic
 
 `GET /api/quality/inspections/export` baixa a mesma lista em JSON com `schemaVersion: 1`, os filtros aplicados e `truncated: true` quando o recorte contém mais de 100 inspeções.
 
+Para paginar a consulta ou a exportação, envie `limit` de 1 a 100. Quando houver mais inspeções, reaplique os filtros e envie o `nextCursor` recebido como `cursor`. A última página devolve `nextCursor: null`. O painel baixa em JSON a página que está exibindo.
+
 `sku` seleciona o código exato do produto. `treatmentStatus` aceita `OPEN` (aguardando responsável), `ASSIGNED` (em tratamento) e `RESOLVED` (resolvido). Ambos podem ser combinados com resultado e ordem de produção e são aplicados antes do limite.
 
 `treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.

@@ -7,6 +7,7 @@ const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_oper
 const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
 const inspectionLimit = 100;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const cursorTimePattern = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
 const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
   i.produced_quantity, i.inspected_quantity, i.defective_quantity, i.result, i.observations, i.inspector_id, i.inspected_at,
   i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
@@ -79,7 +80,7 @@ export async function getInspection(db, actor, id) {
 }
 
 async function readInspectionList(db, actor, {
-  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
+  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, limit, cursor,
 } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
@@ -99,6 +100,22 @@ async function readInspectionList(db, actor, {
       || (inspectedFrom && inspectedTo && inspectedFrom > inspectedTo)) {
     fail(400, 'Informe um intervalo válido de datas de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
   }
+  const pageSize = limit === undefined ? inspectionLimit : Number(limit);
+  if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > inspectionLimit)) {
+    fail(400, 'Informe um limite de 1 a 100 inspeções.', 'INVALID_QUALITY_INSPECTION_LIMIT');
+  }
+  let cursorAt = null;
+  let cursorId = null;
+  if (cursor !== undefined) {
+    const parts = typeof cursor === 'string' && cursor.length === 64 ? cursor.split('|') : [];
+    if (parts.length !== 2 || !cursorTimePattern.test(parts[0]) || !isBusinessDate(parts[0].slice(0, 10))
+        || !uuidPattern.test(parts[1])) {
+      fail(400, 'Informe um cursor válido para consultar as inspeções.', 'INVALID_QUALITY_INSPECTION_CURSOR');
+    }
+    cursorAt = parts[0];
+    cursorId = parts[1].toLowerCase();
+  }
+  const paginated = limit !== undefined || cursor !== undefined;
   const filters = {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
@@ -108,9 +125,12 @@ async function readInspectionList(db, actor, {
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
     ...(inspectedTo === undefined ? {} : { inspectedTo }),
+    ...(paginated ? { limit: pageSize } : {}),
+    ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
   const { rows } = await db.query(
-    `SELECT ${inspectionColumns}
+    `SELECT ${inspectionColumns},
+       to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
@@ -119,17 +139,26 @@ async function readInspectionList(db, actor, {
        AND ($9::date IS NULL OR i.inspected_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
        AND ($10::date IS NULL OR i.inspected_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($11::uuid IS NULL OR i.id = $11)
+       AND ($12::timestamptz IS NULL OR (i.inspected_at, i.id) < ($12::timestamptz, $13::uuid))
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
-    [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1,
+    [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
-      filters.inspectionId ?? null],
+      filters.inspectionId ?? null, cursorAt, cursorId],
   );
-  return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
+  const truncated = rows.length > pageSize;
+  const last = rows[pageSize - 1];
+  return { filters, inspections: rows.slice(0, pageSize).map(inspection), truncated,
+    ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) };
 }
 
 export async function listInspections(db, actor, selection) {
   const { inspections } = await readInspectionList(db, actor, selection);
   return inspections;
+}
+
+export async function listInspectionPage(db, actor, selection) {
+  const { inspections, truncated, nextCursor } = await readInspectionList(db, actor, selection);
+  return { inspections, ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
 }
 
 export async function exportQualityInspections(db, actor, selection) {

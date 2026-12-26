@@ -105,8 +105,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         accountingPeriod && `Competência ${accountingPeriod}`].filter(Boolean).join(' · '));
       const rows = adjustments.map(row => {
         const details = element('details');
+        const dossier = element('a', 'Baixar dossiê da contagem em JSON', 'secondary');
+        dossier.href = `${path}/${encodeURIComponent(row.countId)}/export`;
         details.append(element('summary', `Contagem ${row.countId.slice(0, 8).toUpperCase()}`),
-          element('p', `Decisão por ${row.approvedBy} · ${activityDate(row.approvedAt)} · ${row.reason}`));
+          element('p', `Decisão por ${row.approvedBy} · ${activityDate(row.approvedAt)} · ${row.reason}`), dossier);
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));

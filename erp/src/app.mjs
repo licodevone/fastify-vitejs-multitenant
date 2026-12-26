@@ -14,8 +14,8 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentPosting,
-  previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
+import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
+  previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
@@ -28,7 +28,7 @@ import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, genera
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
-import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
+import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
   recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
@@ -746,6 +746,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="ajustes-inventario.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/stock/inventory-adjustments/:id/export', async (request, reply) => {
+    const report = await exportInventoryAdjustmentDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-ajuste-inventario.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/stock/inventory-adjustments/:id/valuation-preview', async (request, reply) => {
     const actor = requireActor(request);
     const report = await previewInventoryAdjustmentValuation(pool, actor, request.params.id, bodyObject(request));
@@ -1135,10 +1140,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
     inspectionId: query.inspectionId,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
-    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo });
-  app.get('/api/quality/inspections', async request => ({
-    inspections: await listInspections(pool, requireActor(request), inspectionFilters(request)),
-  }));
+    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, limit: query.limit, cursor: query.cursor });
+  app.get('/api/quality/inspections', async request => listInspectionPage(pool, requireActor(request), inspectionFilters(request)));
   app.get('/api/quality/inspections/export', async (request, reply) => {
     const report = await exportQualityInspections(pool, requireActor(request), inspectionFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="inspecoes-producao.json"')

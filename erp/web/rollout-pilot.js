@@ -233,7 +233,10 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
   submit.type = 'submit';
   form.append(field('from', 'Data de negócio a partir de', { type: 'date', optional: true }),
     field('to', 'Data de negócio até', { type: 'date', optional: true }),
-    field('status', 'Situação da revisão', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }), submit);
+    field('status', 'Situação da revisão', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
+    field('revision', 'Revisões por data de negócio', { choices: [
+      ['', 'Todas'], ['LATEST', 'Última de cada dia'], ['SUPERSEDED', 'Substituídas'],
+    ], optional: true }), submit);
   details.append(element('summary', 'Operação paralela e autorização de corte'), form, output);
   async function load() {
     if (details.dataset.loading) return;
@@ -277,7 +280,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       output.replaceChildren(element('p', readinessText), notices, rows.length
         ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Comparação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma comparação no recorte consultado.'));
-      if (query.size) output.append(element('p', 'A análise de prontidão considera todas as comparações da onda.'));
+      if (query.size) output.append(element('p', 'A análise de prontidão considera a última revisão de cada dia em toda a onda.'));
       const download = element('a', 'Baixar comparações do recorte em JSON', 'secondary');
       download.href = `${path}/export${suffix}`;
       output.append(download);

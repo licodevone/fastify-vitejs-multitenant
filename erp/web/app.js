@@ -310,12 +310,12 @@ async function loadView() {
     state.manufacturingRoutings = routings;
     state.productionResources = productionResources;
   } else if (view === "qualidade") {
-    const [{ inspections }, { orders }, specifications] = await Promise.all([
-      api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
+    const [inspectionPage, { orders }, specifications] = await Promise.all([
+      api("/api/quality/inspections?limit=100"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
       api("/api/quality/specifications"),
     ]);
     if (version !== state.selectionVersion) return;
-    state.quality = { inspections, orders, specifications };
+    state.quality = { ...inspectionPage, orders, specifications };
   } else if (view === "manutencao") {
     const [assets, orders, plans, assetLinks, eligibleAssets] = await Promise.all([
       api("/api/maintenance/assets"), api("/api/maintenance/orders"), api("/api/maintenance/plans"), api("/api/maintenance/asset-links"),
@@ -1338,7 +1338,6 @@ function renderQuality(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  download.href = `${base}/export`;
   const renderInspections = records => results.replaceChildren(records.length
     ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
       records.map(inspectionRow))
@@ -1346,6 +1345,26 @@ function renderQuality(container) {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar inspeções", "secondary");
   submit.type = "submit";
+  let currentParams = new URLSearchParams({ limit: "100" });
+  let nextCursor = state.quality.nextCursor;
+  const navigation = element("div", undefined, "filter");
+  const first = button("Primeira página de inspeções", () => {
+    const params = new URLSearchParams(currentParams);
+    params.delete("cursor");
+    return loadInspections(params);
+  });
+  const next = button("Próxima página de inspeções", () => {
+    if (!nextCursor) return;
+    const params = new URLSearchParams(currentParams);
+    params.set("cursor", nextCursor);
+    return loadInspections(params);
+  });
+  navigation.append(first, next, download);
+  function updateNavigation() {
+    first.disabled = submit.disabled || !currentParams.has("cursor");
+    next.disabled = submit.disabled || !nextCursor;
+    download.href = `${base}/export?${currentParams}`;
+  }
   form.append(field("result", "Resultado", { optional: true, choices: [
     ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
   ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
@@ -1356,24 +1375,32 @@ function renderQuality(container) {
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadInspections(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     submit.disabled = true;
+    updateNavigation();
     try {
-      const records = (await api(`${base}?${params}`)).inspections;
+      const { inspections: records, nextCursor: followingCursor } = await api(`${base}?${params}`);
+      currentParams = params;
+      nextCursor = followingCursor;
       renderInspections(records);
-      download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
+      updateNavigation();
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "100");
+    return loadInspections(params);
   });
   renderInspections(inspections);
-  container.replaceChildren(heading, form, status, results, download, renderQualitySpecifications(specifications, {
+  updateNavigation();
+  container.replaceChildren(heading, form, status, results, navigation, renderQualitySpecifications(specifications, {
       actor: state.actor, element, button, makeTable, openOperationalForm,
     }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
@@ -3249,7 +3276,7 @@ function forecastMoney(amount, code) {
 }
 
 function renderTreasury(container) {
-  const { asOf, currencies, documents, filters = {}, pagination } = state.treasury;
+  const { asOf, currencies, counterpartySummary = [], documents, filters = {}, pagination } = state.treasury;
   const title = element("h2", "Projeção por vencimento");
   title.id = "alternate-title";
   title.tabIndex = -1;
@@ -3303,6 +3330,18 @@ function renderTreasury(container) {
     section.append(element("h3", group.currency ?? "Moeda não identificada"), makeTable(["Vencimento", ...Object.values(forecastAmounts)], buckets));
     container.append(section);
   }
+  const counterpartyLabel = (name, ordinal) => `${name ?? "Nome não informado"}${ordinal === undefined ? "" : ` (grupo ${ordinal})`}`;
+  if (counterpartySummary.length) {
+    const summary = element("details", undefined, "accounting-section");
+    summary.append(element("summary", "Totais por contraparte"),
+      element("p", "Os totais incluem todo o recorte. Quando há homônimos, a numeração dos grupos vale apenas para esta consulta.", "forecast-note"),
+      makeTable(["Contraparte", "Papel", "Vínculo cadastral", "Moeda", ...Object.values(forecastAmounts)], counterpartySummary.map((row) => [
+        counterpartyLabel(row.counterparty, row.ordinal), row.role === "supplier" ? "Fornecedor" : "Cliente",
+        row.linked ? "Com vínculo" : "Sem vínculo", row.currency ?? "Moeda não identificada",
+        ...fields.map((field) => forecastMoney(row[field], row.currency)),
+      ])));
+    container.append(summary);
+  }
   const details = element("section", undefined, "accounting-section");
   const invoiceReference = ({ documentId, invoiceId }) => {
     if (!invoiceId || (documentId === filters.documentId && invoiceId === filters.invoiceId)) return invoiceId ?? "—";
@@ -3311,7 +3350,7 @@ function renderTreasury(container) {
     return view;
   };
   details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Contraparte", "Tipo", "Vencimento", "Faixa", "Valor"],
-    documents.map((record) => [record.documentId, invoiceReference(record), record.counterparty ?? "—", forecastAmounts[record.field],
+    documents.map((record) => [record.documentId, invoiceReference(record), counterpartyLabel(record.counterparty, record.counterpartyOrdinal), forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {

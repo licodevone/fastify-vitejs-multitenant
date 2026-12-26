@@ -38,10 +38,13 @@ function currencyOf(document) {
 }
 
 function position(document, invoice, field, amount, dueDate, reference) {
-  const counterparty = field === 'payableMinor' || field === 'blockedPayableMinor' ? document.supplier : document.customer;
+  const supplier = field === 'payableMinor' || field === 'blockedPayableMinor';
+  const counterparty = supplier ? document.supplier : document.customer;
+  const partner = supplier ? document.supplierPartner : document.customerPartner;
   return {
     documentId: document.id, invoiceId: invoice.id, currency: currencyOf(document), field, amount,
     counterparty: typeof counterparty === 'string' ? counterparty : null,
+    role: supplier ? 'supplier' : 'customer', counterpartyId: document.counterpartyId ?? partner?.id ?? null,
     ...maturity(dueDate, reference),
   };
 }
@@ -74,6 +77,39 @@ function emptyAmounts() { return Object.fromEntries(amountFields.map(field => [f
 function amountStrings(values) {
   const net = values.collectibleMinor - values.payableMinor - values.refundableMinor;
   return { ...Object.fromEntries(amountFields.map(field => [field, String(values[field])])), netProjectedMinor: String(net) };
+}
+
+function groupCounterparties(positions) {
+  const groupsByName = new Map();
+  for (const position of positions) {
+    const { counterparty, role, counterpartyId, currency, field, amount } = position;
+    const key = JSON.stringify([counterparty, role]);
+    if (!groupsByName.has(key)) groupsByName.set(key, new Map());
+    const registrations = groupsByName.get(key);
+    if (!registrations.has(counterpartyId)) registrations.set(counterpartyId, { counterparty, role, currencies: new Map(), positions: [] });
+    const registration = registrations.get(counterpartyId);
+    if (!registration.currencies.has(currency)) registration.currencies.set(currency, emptyAmounts());
+    registration.currencies.get(currency)[field] += amount;
+    registration.positions.push(position);
+  }
+
+  const summary = [];
+  const ordinals = new Map();
+  for (const registrations of groupsByName.values()) {
+    const ordered = [...registrations].sort(([left], [right]) => (left ?? '').localeCompare(right ?? ''));
+    ordered.forEach(([id, registration], index) => {
+      const { counterparty, role, currencies } = registration;
+      const ordinal = ordered.length > 1 ? index + 1 : undefined;
+      if (ordinal !== undefined) for (const position of registration.positions) ordinals.set(position, ordinal);
+      for (const [currency, totals] of currencies) {
+        summary.push({ counterparty, role, currency, linked: id !== null, ...(ordinal !== undefined ? { ordinal } : {}), ...amountStrings(totals) });
+      }
+    });
+  }
+  summary.sort((left, right) => (left.counterparty ?? '').localeCompare(right.counterparty ?? '', 'pt-BR')
+    || left.role.localeCompare(right.role) || (left.ordinal ?? 0) - (right.ordinal ?? 0)
+    || (left.currency ?? '').localeCompare(right.currency ?? ''));
+  return { summary, ordinals };
 }
 
 function validateDueWindow(dueFrom, dueTo) {
@@ -110,6 +146,7 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
 
   const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty })
     .filter(([, value]) => value !== undefined));
+  const { summary, ordinals } = groupCounterparties(positions);
   return {
     asOf, basis: 'OPEN_DOCUMENTS_CURRENT_BALANCES',
     ...(Object.keys(filters).length ? { filters } : {}),
@@ -117,7 +154,12 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
       currency, ...amountStrings(values.totals),
       buckets: Object.fromEntries(buckets.map(bucket => [bucket, amountStrings(values.buckets[bucket])])),
     })),
-    documents: positions.map(({ amount, ...record }) => ({ ...record, amountMinor: String(amount) })),
+    counterpartySummary: summary,
+    documents: positions.map(position => {
+      const { amount, role, counterpartyId, ...record } = position;
+      const ordinal = ordinals.get(position);
+      return { ...record, amountMinor: String(amount), ...(ordinal !== undefined ? { counterpartyOrdinal: ordinal } : {}) };
+    }),
   };
 }
 
@@ -153,11 +195,11 @@ export async function getCashForecast(pool, actor, {
   const start = pageInteger(offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const result = await pool.query(
     `SELECT id, 'purchase' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices,
-        snapshot->>'supplier' AS supplier, NULL::text AS customer
+        snapshot->>'supplier' AS supplier, NULL::text AS customer, snapshot->'supplierPartner'->>'id' AS "counterpartyId"
        FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id = $3)
      UNION ALL
      SELECT id, 'sales' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices,
-        NULL::text AS supplier, snapshot->>'customer' AS customer
+        NULL::text AS supplier, snapshot->>'customer' AS customer, snapshot->'customerPartner'->>'id' AS "counterpartyId"
        FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id = $3)
      ORDER BY source, id`, [actor.companyId, actor.branchId, normalizedDocumentId ?? null],
   );

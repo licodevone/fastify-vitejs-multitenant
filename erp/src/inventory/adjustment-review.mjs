@@ -227,6 +227,10 @@ export async function readInventoryAdjustment(db, actor, countId) {
   return adjustment;
 }
 
+export async function exportInventoryAdjustmentDossier(db, actor, countId) {
+  return { schemaVersion: 1, adjustment: await readInventoryAdjustment(db, actor, countId) };
+}
+
 export async function readTracedAdjustment(db, actor, countId) {
   const adjustment = await readInventoryAdjustment(db, actor, countId);
   if (adjustment.status !== 'TRACE_CONFIRMED') {

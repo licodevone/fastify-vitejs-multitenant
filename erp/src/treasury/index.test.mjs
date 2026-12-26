@@ -63,6 +63,38 @@ test('preserva centavos em totais agregados maiores que a precisão inteira de N
   assert.throws(() => buildCashForecast({ purchases: [], sales, asOf: '2026-02-29' }), { code: 'INVALID_FORECAST_DATE' });
 });
 
+test('separa homônimos, papel comercial, moeda e saldos de documentos sem vínculo', () => {
+  const firstId = '3c0f3914-2a15-4c5a-991a-eb5ecd783ea7';
+  const secondId = 'bff8dc12-0d07-4fa1-82bb-9897ab13a25d';
+  const supplier = 'Universal';
+  const purchases = [
+    { id: 'A', supplier, supplierPartner: { id: firstId }, currency: 'BRL', invoices: [
+      { id: 'A1', status: 'PARTIALLY_PAID', totalMinor: '9007199254740994', paidMinor: '1' },
+      { id: 'A2', status: 'BLOCKED', totalMinor: '8' },
+    ] },
+    { id: 'B', supplier, supplierPartner: { id: secondId }, currency: 'BRL', invoices: [{ id: 'B1', status: 'OPEN', totalMinor: '21' }] },
+    { id: 'C', supplier, supplierPartner: { id: firstId }, currency: 'USD', invoices: [{ id: 'C1', status: 'OPEN', totalMinor: '7' }] },
+    { id: 'D', supplier, invoices: [{ id: 'D1', status: 'OPEN', totalMinor: '3' }] },
+  ];
+  const sales = [{ id: 'E', customer: supplier, customerPartner: { id: firstId }, currency: 'BRL',
+    invoices: [{ id: 'E1', outstandingMinor: '120', refundableMinor: '12' }] }];
+  const forecast = buildCashForecast({ purchases, sales, asOf });
+  assert.deepEqual(forecast.counterpartySummary, [
+    { counterparty: supplier, role: 'customer', currency: 'BRL', linked: true, payableMinor: '0', blockedPayableMinor: '0',
+      collectibleMinor: '120', refundableMinor: '12', netProjectedMinor: '108' },
+    { counterparty: supplier, role: 'supplier', currency: null, linked: false, ordinal: 1, payableMinor: '3', blockedPayableMinor: '0',
+      collectibleMinor: '0', refundableMinor: '0', netProjectedMinor: '-3' },
+    { counterparty: supplier, role: 'supplier', currency: 'BRL', linked: true, ordinal: 2, payableMinor: '9007199254740993', blockedPayableMinor: '8',
+      collectibleMinor: '0', refundableMinor: '0', netProjectedMinor: '-9007199254740993' },
+    { counterparty: supplier, role: 'supplier', currency: 'USD', linked: true, ordinal: 2, payableMinor: '7', blockedPayableMinor: '0',
+      collectibleMinor: '0', refundableMinor: '0', netProjectedMinor: '-7' },
+    { counterparty: supplier, role: 'supplier', currency: 'BRL', linked: true, ordinal: 3, payableMinor: '21', blockedPayableMinor: '0',
+      collectibleMinor: '0', refundableMinor: '0', netProjectedMinor: '-21' },
+  ]);
+  assert.deepEqual(forecast.documents.map(doc => doc.counterpartyOrdinal), [2, 2, 3, 2, 1, undefined, undefined]);
+  assert.ok([firstId, secondId].every(id => !JSON.stringify(forecast).includes(id)));
+});
+
 const connectionString = process.env.ERP_TEST_DATABASE_URL;
 test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionString }, async () => {
   const schema = `erp_cash_test_${randomUUID().replaceAll('-', '')}`;
@@ -74,7 +106,7 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     await pool.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
     await pool.query(await readFile(new URL('../platform/002-stock-and-sales.sql', import.meta.url), 'utf8'));
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
-    const payable = { supplier: 'Fornecedor Açúcar %_', currency: 'BRL',
+    const payable = { supplier: 'Fornecedor Açúcar %_', supplierPartner: { id: randomUUID() }, currency: 'BRL',
       invoices: [{ id: 'P', status: 'OPEN', paidMinor: 0, totalMinor: 100, dueDate: asOf }] };
     const receivable = { customer: 'Cliente Norte', currency: 'USD',
       invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: '9007199254740993', refundableMinor: 0 }] };
@@ -88,6 +120,9 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(forecast.documents.map(doc => doc.documentId), [purchaseId, saleId]);
     assert.deepEqual(forecast.documents.map(doc => doc.counterparty), [payable.supplier, receivable.customer]);
     assert.deepEqual(forecast.currencies.map(row => row.netProjectedMinor), ['-100', '9007199254740993']);
+    assert.deepEqual(forecast.counterpartySummary.map(row => [row.counterparty, row.linked, row.netProjectedMinor]),
+      [[receivable.customer, false, '9007199254740993'], [payable.supplier, true, '-100']]);
+    assert.equal(JSON.stringify(forecast).includes(payable.supplierPartner.id), false);
     assert.deepEqual(await getCashForecast(pool, { ...treasury, role: 'accounting_manager' }, { asOf }), forecast);
     await assert.rejects(getCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
     const exported = await exportCashForecast(pool, treasury, { asOf });
@@ -96,6 +131,7 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     const supplierForecast = await getCashForecast(pool, treasury, supplierFilters);
     assert.deepEqual(supplierForecast.documents, [forecast.documents[0]]);
     assert.deepEqual(supplierForecast.currencies, [forecast.currencies[0]]);
+    assert.deepEqual(supplierForecast.counterpartySummary, [forecast.counterpartySummary[1]]);
     assert.deepEqual(supplierForecast.filters, { counterparty: 'AÇÚCAR %_', field: 'payableMinor' });
     assert.deepEqual(await exportCashForecast(pool, treasury, supplierFilters), { schemaVersion: 1, ...supplierForecast });
     assert.deepEqual((await getCashForecast(pool, treasury, { asOf, counterparty: 'norte' })).documents, [forecast.documents[1]]);
@@ -110,16 +146,19 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     const firstPage = await getCashForecast(pool, treasury, { asOf, limit: '1' });
     assert.deepEqual(firstPage.documents, [forecast.documents[0]]);
     assert.deepEqual(firstPage.currencies, forecast.currencies);
+    assert.deepEqual(firstPage.counterpartySummary, forecast.counterpartySummary);
     assert.deepEqual(firstPage.pagination, { offset: 0, limit: 1, total: 2, nextOffset: 1 });
     const pageFilters = { asOf, offset: firstPage.pagination.nextOffset, limit: 1 };
     const secondPage = await getCashForecast(pool, treasury, pageFilters);
     assert.deepEqual(secondPage.documents, [forecast.documents[1]]);
     assert.deepEqual(secondPage.currencies, forecast.currencies);
+    assert.deepEqual(secondPage.counterpartySummary, forecast.counterpartySummary);
     assert.deepEqual(secondPage.pagination, { offset: 1, limit: 1, total: 2, nextOffset: null });
     assert.deepEqual(await exportCashForecast(pool, treasury, pageFilters), { schemaVersion: 1, ...secondPage });
     const filteredPage = await getCashForecast(pool, treasury, { ...filters, limit: '1', offset: '1' });
     assert.deepEqual(filteredPage.documents, []);
     assert.deepEqual(filteredPage.currencies, filtered.currencies);
+    assert.deepEqual(filteredPage.counterpartySummary, filtered.counterpartySummary);
     assert.deepEqual(filteredPage.pagination, { offset: 1, limit: 1, total: 1, nextOffset: null });
     const invoiceSelection = { ...filters, documentId: saleId.toUpperCase(), invoiceId: ' S ', limit: 1 };
     const invoicePage = await getCashForecast(pool, treasury, invoiceSelection);

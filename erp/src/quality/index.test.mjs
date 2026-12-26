@@ -7,7 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
-import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
+import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
   recordInspection, resolveCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
@@ -230,7 +230,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       id, company_id, branch_id, production_order_id, sku, produced_quantity, inspected_quantity,
       defective_quantity, inspector_id, inspected_at
     ) SELECT gen_random_uuid(), company_id, branch_id, id, sku, produced_quantity, 1, 0, $2,
-        (SELECT max(inspected_at) FROM erp_quality_inspection) + interval '1 second'
+        (SELECT date_trunc('second', max(inspected_at)) FROM erp_quality_inspection) + interval '1.000001 seconds'
       FROM orders`, [second.id, inspector.id]);
 
     const latest = await listInspections(db, inspector);
@@ -239,6 +239,23 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const approved = await exportQualityInspections(db, inspector, { result: 'PASS' });
     assert.equal(approved.truncated, true);
     assert.deepEqual(approved.inspections, latest);
+    const selection = { result: 'PASS', limit: '50' };
+    const firstPage = await listInspectionPage(db, inspector, selection);
+    assert.equal(firstPage.truncated, true);
+    assert.match(firstPage.nextCursor, /\.000001Z\|/);
+    const nextSelection = { ...selection, cursor: firstPage.nextCursor };
+    const secondPage = await listInspectionPage(db, inspector, nextSelection);
+    assert.deepEqual([...firstPage.inspections, ...secondPage.inspections], latest);
+    assert.deepEqual(await exportQualityInspections(db, inspector, nextSelection), {
+      schemaVersion: 1, filters: { productionOrderId: null, ...nextSelection, limit: 50 }, ...secondPage,
+    });
+    const lastPage = await listInspectionPage(db, inspector, { ...selection, cursor: secondPage.nextCursor });
+    assert.equal(lastPage.inspections.length, 2);
+    assert.ok(lastPage.inspections.every(row => row.result === 'PASS' && !latest.some(prior => prior.id === row.id)));
+    assert.equal(lastPage.nextCursor, null);
+    assert.deepEqual(await listInspectionPage(db, other, nextSelection), { inspections: [], truncated: false, nextCursor: null });
+    await assert.rejects(listInspectionPage(null, inspector, { limit: '50\n' }), { code: 'INVALID_QUALITY_INSPECTION_LIMIT' });
+    await assert.rejects(listInspectionPage(null, inspector, { cursor: 'inválido' }), { code: 'INVALID_QUALITY_INSPECTION_CURSOR' });
     const rejected = await exportQualityInspections(db, inspector, { result: 'FAIL' });
     assert.equal(rejected.truncated, false);
     assert.ok(rejected.inspections.some(row => row.id === tested.id));
