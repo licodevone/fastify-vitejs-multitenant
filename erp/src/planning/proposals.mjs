@@ -520,7 +520,7 @@ export async function previewReplenishmentSuggestion(client, actor, id, payload)
     const { input } = await readProductionSuggestion(client, actor, scope);
     const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, input);
     const { rows: stockComponents } = await client.query(`
-      SELECT component.sku, COALESCE(stock.on_hand, 0)::text AS "onHand",
+      SELECT component.sku, stock.sku IS NOT NULL AS "positionRecorded", COALESCE(stock.on_hand, 0)::text AS "onHand",
         COALESCE(stock.reserved, 0)::text AS reserved,
         (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0))::text AS unreserved,
         GREATEST(0, component.required - COALESCE(stock.on_hand, 0) + COALESCE(stock.reserved, 0))::text AS shortfall
@@ -529,6 +529,11 @@ export async function previewReplenishmentSuggestion(client, actor, id, payload)
       ORDER BY component.position`, [actor.companyId, actor.branchId, components.map(row => row.sku), components.map(row => row.quantity)]);
     return { ...report, ready: true, blocker: null, stock: {
       branchId: actor.branchId, scope: 'BRANCH_AGGREGATE', components: stockComponents,
+      summary: {
+        covered: stockComponents.filter(component => component.shortfall === '0').length,
+        shortWithPosition: stockComponents.filter(component => component.positionRecorded && component.shortfall !== '0').length,
+        withoutPosition: stockComponents.filter(component => !component.positionRecorded).length,
+      },
     }, draft: {
       ...input, billId, billRevision, components,
       routing: routing ? { id: routing.id, revision: routing.revision, stepCount: routing.steps.length } : null,

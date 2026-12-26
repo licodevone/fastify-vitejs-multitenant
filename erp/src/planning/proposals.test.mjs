@@ -126,7 +126,8 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(beforeStock.draft.routing, null);
     assert.deepEqual(beforeStock.stock, {
       branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
-      components: [{ sku: 'CAIXA', onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' }],
+      components: [{ sku: 'CAIXA', positionRecorded: false, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' }],
+      summary: { covered: 0, shortWithPosition: 0, withoutPosition: 1 },
     });
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM erp_stock_position')).rows[0].count, 0);
     const routing = await transaction(pool, client => createManufacturingRouting(client, planner, {
@@ -143,8 +144,18 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.deepEqual(await preview(), { schemaVersion: 1, proposalId: proposal.id, lineNumber: makeIndex,
       ready: true, blocker: null, draft: expectedDraft, stock: {
         branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
-        components: [{ sku: 'CAIXA', onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],
+        components: [{ sku: 'CAIXA', positionRecorded: true, onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],
+        summary: { covered: 0, shortWithPosition: 1, withoutPosition: 0 },
       } });
+    await pool.query("UPDATE erp_stock_position SET on_hand = 0, reserved = 0 WHERE branch_id = 'horizonte-sp'");
+    const zeroStock = (await preview()).stock;
+    assert.deepEqual(zeroStock.components, [
+      { sku: 'CAIXA', positionRecorded: true, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' },
+    ]);
+    assert.deepEqual(zeroStock.summary, { covered: 0, shortWithPosition: 1, withoutPosition: 0 });
+    await pool.query("UPDATE erp_stock_position SET on_hand = 8 WHERE branch_id = 'horizonte-sp'");
+    assert.deepEqual((await preview()).stock.summary, { covered: 1, shortWithPosition: 0, withoutPosition: 0 });
+    await pool.query("UPDATE erp_stock_position SET on_hand = 7, reserved = 2 WHERE branch_id = 'horizonte-sp'");
     const results = await Promise.allSettled([convert(planner), convert(planner)]);
     const { order, conversion } = results.find(result => result.status === 'fulfilled').value;
     assert.equal(results.find(result => result.status === 'rejected').reason.code, 'REPLENISHMENT_ALREADY_CONVERTED');

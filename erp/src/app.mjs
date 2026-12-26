@@ -1321,11 +1321,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="historico-compra.json"')
       .header('Cache-Control', 'private, no-store').send(exportPurchaseTimeline(purchase, request.query));
   });
-  app.get('/api/purchases/:id/receipt-review', async request => summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request))));
+  app.get('/api/purchases/:id/receipt-review', async request =>
+    summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request)), request.query));
   app.get('/api/purchases/:id/receipt-review/export', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     return reply.header('Content-Disposition', 'attachment; filename="conferencia-recebimentos-compra.json"')
-      .header('Cache-Control', 'private, no-store').send(exportPurchaseReceiptReview(purchase));
+      .header('Cache-Control', 'private, no-store').send(exportPurchaseReceiptReview(purchase, request.query));
   });
 
   app.post('/api/purchases', async (request, reply) => {

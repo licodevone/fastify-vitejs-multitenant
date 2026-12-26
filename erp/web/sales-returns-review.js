@@ -121,7 +121,8 @@ function renderSalesInvoiceRefundWorklist(context) {
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência da fatura', { choices: [['', 'Todas as pendências'], ...exceptionChoices.slice(1)], optional: true }),
     field('allocation', 'Parcela de reembolso no período', { optional: true, choices: [
-      ['', 'Todas'], ['AVAILABLE', 'Com valor disponível'], ['DEFERRED', 'Teto destinado a devoluções anteriores'],
+      ['', 'Todas'], ['AVAILABLE', 'Com valor disponível'], ['PARTIAL', 'Com valor disponível reduzido'],
+      ['DEFERRED', 'Teto destinado a devoluções anteriores'],
       ['UNKNOWN', 'Sem evidência do teto'],
     ] }), submit);
   const output = element('div');
@@ -154,9 +155,9 @@ function renderSalesInvoiceRefundWorklist(context) {
         accountingMoney(row.pendingRefundMinor, row.currency), accountingMoney(row.reconciledRefundMinor, row.currency)];
       output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
       if (report.summary.length) output.append(element('p', 'A parcela após priorização desconta do teto o crédito das devoluções anteriores ao período.'),
-        makeTable(['Moeda', 'Faturas', 'Sem evidência do teto', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização',
+        makeTable(['Moeda', 'Faturas', 'Com parcela positiva reduzida', 'Sem evidência do teto', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização',
           'Redução por prioridade', 'A conciliar', 'Conciliado'],
-        report.summary.map(row => [row.currency, row.invoiceCount, row.unknownCeilingInvoiceCount, ...values(row)])));
+        report.summary.map(row => [row.currency, row.invoiceCount, row.partialAllocationInvoiceCount, row.unknownCeilingInvoiceCount, ...values(row)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
         'Parcela após priorização', 'Redução por prioridade', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),

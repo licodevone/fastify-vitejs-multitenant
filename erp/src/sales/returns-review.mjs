@@ -216,6 +216,8 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   FROM cases
   WHERE $12::text IS NULL
     OR ($12 = 'AVAILABLE' AND "allocatedEligibleRefundMinor"::numeric > 0)
+    OR ($12 = 'PARTIAL' AND "allocatedEligibleRefundMinor"::numeric > 0
+      AND "allocatedEligibleRefundMinor"::numeric < "eligibleRefundMinor"::numeric)
     OR ($12 = 'DEFERRED' AND "eligibleRefundMinor"::numeric > 0 AND "allocatedEligibleRefundMinor"::numeric = 0)
     OR ($12 = 'UNKNOWN' AND "allocatedEligibleRefundMinor" IS NULL)
 ), page AS (
@@ -230,6 +232,8 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
     coalesce(sum("eligibleRefundMinor"::numeric), 0)::text AS "eligibleRefundMinor",
     coalesce(sum("allocatedEligibleRefundMinor"::numeric), 0)::text AS "allocatedEligibleRefundMinor",
     coalesce(sum("deferredEligibleRefundMinor"::numeric), 0)::text AS "deferredEligibleRefundMinor",
+    count(*) FILTER (WHERE "allocatedEligibleRefundMinor"::numeric > 0
+      AND "deferredEligibleRefundMinor"::numeric > 0)::text AS "partialAllocationInvoiceCount",
     count(*) FILTER (WHERE "allocatedEligibleRefundMinor" IS NULL)::text AS "unknownCeilingInvoiceCount",
     sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
     sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
@@ -298,7 +302,7 @@ export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, curr
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
     || (exception !== undefined && !exceptions.has(exception))
-    || (allocation !== undefined && !['AVAILABLE', 'DEFERRED', 'UNKNOWN'].includes(allocation))
+    || (allocation !== undefined && !['AVAILABLE', 'PARTIAL', 'DEFERRED', 'UNKNOWN'].includes(allocation))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }

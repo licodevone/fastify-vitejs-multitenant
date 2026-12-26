@@ -223,6 +223,39 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   ]);
 });
 
+test('filtra recibos por data UTC, inclusive na virada do dia', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const { receipt } = await transaction(db, client => importBankStatement(client, treasury, {
+    accountCode: 'B01', accountLabel: 'Conta de teste',
+    entries: [{ reference: 'DATA-LOTE', currency: 'BRL', direction: 'DEBIT', amountMinor: 17, postedOn: '2026-12-18' }],
+  }));
+  const older = randomUUID();
+  const inRange = randomUUID();
+  const newer = randomUUID();
+  await db.query(`INSERT INTO erp_bank_statement_import_receipt
+    (id, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary, line_evidence)
+    SELECT moment.id, receipt.company_id, receipt.branch_id, receipt.account_id, receipt.imported_by,
+      moment.imported_at, receipt.inserted, receipt.repeated, receipt.summary, receipt.line_evidence
+    FROM erp_bank_statement_import_receipt receipt
+    CROSS JOIN (VALUES ($2::uuid, '2026-08-31T23:59:59.999999Z'::timestamptz),
+      ($3::uuid, '2026-09-01T00:00:00Z'::timestamptz), ($4::uuid, '2026-09-02T00:00:00Z'::timestamptz)) moment(id, imported_at)
+    WHERE receipt.id = $1`, [receipt.id, older, inRange, newer]);
+  const filters = { accountCode: 'B01', from: '2026-09-01', to: '2026-09-01', reconciliationStatus: 'UNMATCHED', limit: 1 };
+  const report = await listBankStatementImportReceipts(db, controller, filters);
+  assert.deepEqual(report.receipts.map(row => row.id), [inRange]);
+  assert.equal(report.truncated, false);
+  assert.deepEqual(await exportBankStatementImportReceipts(db, controller, filters), {
+    schemaVersion: 1, filters: { ...filters, cursor: null }, ...report,
+  });
+  assert.deepEqual((await listBankStatementImportReceipts(db, remote, filters)).receipts, []);
+  await assert.rejects(listBankStatementImportReceipts(db, controller, { ...filters, cursor: older }),
+    { code: 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR' });
+  for (const invalid of [{ from: '2026-02-30' }, { from: '2026-09-02', to: '2026-09-01' }]) {
+    await assert.rejects(listBankStatementImportReceipts(null, controller, invalid),
+      { code: 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_DATES' });
+  }
+});
+
 test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);
   const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER };

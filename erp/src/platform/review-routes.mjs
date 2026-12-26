@@ -56,7 +56,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const importReceiptsPath = '/api/bank/statements/import-receipts';
   const importReceiptFilters = ({ query }) => ({ accountCode: query.accountCode, reconciliationStatus: query.reconciliationStatus,
-    cursor: query.cursor, limit: query.limit });
+    cursor: query.cursor, limit: query.limit, from: query.from, to: query.to });
   app.get(importReceiptsPath, async request => listBankStatementImportReceipts(pool, requireActor(request), importReceiptFilters(request)));
   app.get(`${importReceiptsPath}/export`, async (request, reply) => {
     const report = await exportBankStatementImportReceipts(pool, requireActor(request), importReceiptFilters(request));

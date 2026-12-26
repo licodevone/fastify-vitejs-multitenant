@@ -109,6 +109,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(receiptReviewDownload.headers['content-disposition'], 'attachment; filename="conferencia-recebimentos-compra.json"');
   assert.equal(receiptReviewDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(receiptReviewDownload.json(), { schemaVersion: 1, purchaseId: id, ...blockedReceiptReview });
+  const skuReceiptReview = await get(`${receiptReviewPath}?sku=CAIXA`, accounts);
+  assert.deepEqual(skuReceiptReview.filters, { sku: 'CAIXA' });
+  assert.deepEqual(skuReceiptReview.items.map(row => row.sku), ['CAIXA']);
+  assert.deepEqual(await get(`${receiptReviewExportPath}?sku=CAIXA`, accounts), { schemaVersion: 1, purchaseId: id, ...skuReceiptReview });
+  await get(`${receiptReviewPath}?sku=CAIXA`, otherBranch, 404);
+  assert.equal((await get(`${receiptReviewPath}?sku=%00`, accounts, 400)).code, 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
   const purchaseTimelinePath = `${purchaseUrl}/timeline/export`;
   await get(purchaseTimelinePath, otherBranch, 404);
   await get(purchaseTimelinePath, otherCompany, 404);
@@ -2704,6 +2710,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await post(treasury, bankUrl, submittedStatement, statementImportKey)).json().imported.receipt, originalImportReceipt);
   await get(receiptHistoryPath, requester, 403);
   const statementReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}`, controller);
+  const receiptDateUtc = new Date(originalImportReceipt.importedAt).toISOString().slice(0, 10);
+  const receiptsInUtcDay = `${receiptHistoryQuery}&from=${receiptDateUtc}&to=${receiptDateUtc}`;
+  assert.deepEqual(await get(`${receiptHistoryPath}${receiptsInUtcDay}`, controller), statementReceipts);
+  assert.deepEqual(await get(`${receiptHistoryPath}/export${receiptsInUtcDay}`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', cursor: null, limit: 1, from: receiptDateUtc, to: receiptDateUtc },
+    ...statementReceipts,
+  });
   assert.deepEqual(statementReceipts.receipts, [{ ...originalImportReceipt, reconciliationStatus: 'UNMATCHED',
     unmatchedLineCount: String(submittedStatement.entries.length) }]);
   assert.equal(statementReceipts.nextCursor, null);
@@ -2876,6 +2889,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor,
     openInvoiceRefunds.invoices[0].eligibleRefundMinor);
   assert.equal(openInvoiceRefunds.invoices[0].deferredEligibleRefundMinor, '0');
+  assert.equal(openInvoiceRefunds.summary[0].partialAllocationInvoiceCount, '0');
   assert.equal(openInvoiceRefunds.summary[0].unknownCeilingInvoiceCount, '0');
   assert.equal(openInvoiceRefunds.summary[0].allocatedEligibleRefundMinor, openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor);
   assert.equal(openInvoiceRefunds.nextCursor, null);
@@ -2884,6 +2898,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceRefundExportQuery = `${invoiceRefundQuery}&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${invoiceRefundExportQuery}`, treasury),
     { schemaVersion: 1, ...openInvoiceRefunds });
+  const partialRefundQuery = `${invoiceRefundExportQuery}&allocation=PARTIAL`;
+  const partialInvoiceRefunds = await get(`${invoiceRefundWorklistPath}${partialRefundQuery}`, treasury);
+  assert.equal(partialInvoiceRefunds.allocation, 'PARTIAL');
+  assert.deepEqual(partialInvoiceRefunds.invoices, []);
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${partialRefundQuery}`, treasury),
+    { schemaVersion: 1, ...partialInvoiceRefunds });
   const deferredRefundQuery = `${invoiceRefundExportQuery}&allocation=DEFERRED`;
   const deferredInvoiceRefunds = await get(`${invoiceRefundWorklistPath}${deferredRefundQuery}`, treasury);
   assert.equal(deferredInvoiceRefunds.allocation, 'DEFERRED');
@@ -3946,11 +3966,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const previewStock = conversionPreview.json().stock;
   assert.equal(previewStock.branchId, 'horizonte-sp');
   assert.equal(previewStock.scope, 'BRANCH_AGGREGATE');
-  assert.deepEqual(previewStock.components, conversionPreview.json().draft.components.map(({ sku, quantity }) => {
-    const { onHand, reserved } = stocksBeforeConversion.positions.find(position => position.sku === sku) ?? { onHand: 0, reserved: 0 };
-    return { sku, onHand: String(onHand), reserved: String(reserved),
+  const expectedPreviewComponents = conversionPreview.json().draft.components.map(({ sku, quantity }) => {
+    const position = stocksBeforeConversion.positions.find(item => item.sku === sku);
+    const { onHand, reserved } = position ?? { onHand: 0, reserved: 0 };
+    return { sku, positionRecorded: Boolean(position), onHand: String(onHand), reserved: String(reserved),
       unreserved: String(onHand - reserved), shortfall: String(Math.max(0, quantity - onHand + reserved)) };
-  }));
+  });
+  assert.deepEqual(previewStock.components, expectedPreviewComponents);
+  assert.deepEqual(previewStock.summary, {
+    covered: expectedPreviewComponents.filter(row => row.shortfall === '0').length,
+    shortWithPosition: expectedPreviewComponents.filter(row => row.positionRecorded && row.shortfall !== '0').length,
+    withoutPosition: expectedPreviewComponents.filter(row => !row.positionRecorded).length,
+  });
   assert.deepEqual((await get(`${proposalsUrl}?status=APPROVED`, planner)).proposals.find(row => row.id === proposal.id).productionConversions, []);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
   const convertedProposal = await post(planner, conversionUrl, conversionInput);

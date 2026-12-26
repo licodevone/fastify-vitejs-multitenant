@@ -3732,7 +3732,7 @@ function renderDetail(focus = false) {
     item.description ?? item.sku ?? item.id, item.quantity, item.receivedQuantity, money(item.unitPriceMinor),
   ])));
   appendOperationalRecords(records, purchase);
-  records.append(renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }));
+  records.append(renderPurchaseReceiptReview(purchase, { api, element, field, makeTable, activityDate }));
   if (["accounts", "controller"].includes(state.actor?.role)) records.append(incomingNfeSection(purchase));
   const timeline = renderTimeline(purchase, actionLabels, `/api/purchases/${encodeURIComponent(purchase.id)}/timeline/export`);
   body.append(records, timeline);

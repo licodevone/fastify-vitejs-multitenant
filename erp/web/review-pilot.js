@@ -179,7 +179,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   return actions;
 }
 
-function renderBankImportReceipts(base, { api, element, field, button, makeTable, activityDate, accountingMoney, openReceiptWorklist }) {
+function renderBankImportReceipts(base, { api, element, field, button, makeTable, accountingMoney, openReceiptWorklist }) {
   const path = `${base}/import-receipts`;
   const details = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -188,8 +188,11 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   const output = element("div");
   const submit = element("button", "Consultar recibos", "secondary");
   submit.type = "submit";
+  const importDate = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
   const states = { MATCHED: "Conciliado", UNMATCHED: "Com linhas a conciliar", UNAVAILABLE: "Conciliação indisponível" };
   form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
+    field("from", "Importados a partir de (UTC)", { type: "date", optional: true }),
+    field("to", "Importados até (UTC)", { type: "date", optional: true }),
     field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), submit);
   let current = new URLSearchParams();
   let cursor;
@@ -219,12 +222,12 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
         const pending = receipt.unmatchedLineCount > 0
           ? button(`${receipt.unmatchedLineCount} pendência(s) do lote`, () => openReceiptWorklist(receipt.id))
           : receipt.unmatchedLineCount ?? "—";
-        return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated,
+        return [receipt.id, receipt.accountCode, importDate.format(new Date(receipt.importedAt)), receipt.importedBy, receipt.inserted, receipt.repeated,
           states[receipt.reconciliationStatus], pending, totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
       download.href = `${path}/export?${params}`;
-      output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Data", "Responsável", "Inseridas", "Repetidas",
+      output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Importado em (UTC)", "Responsável", "Inseridas", "Repetidas",
         "Conciliação atual", "Linhas a conciliar", "Totais"], rows)
         : element("p", "Nenhum recibo registrado no recorte."), download);
       notice.textContent = `${rows.length} recibo(s) nesta página.`;

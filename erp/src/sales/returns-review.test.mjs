@@ -277,6 +277,7 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(deferred.summary[0].allocatedEligibleRefundMinor, '0');
   assert.equal(deferred.invoices[0].deferredEligibleRefundMinor, '99');
   assert.equal(deferred.summary[0].deferredEligibleRefundMinor, '99');
+  assert.equal(deferred.summary[0].partialAllocationInvoiceCount, '0');
   assert.equal(deferred.summary[0].unknownCeilingInvoiceCount, '0');
   assert.equal(deferred.truncated, false);
   assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, deferredFilters), { schemaVersion: 1, ...deferred });
@@ -284,7 +285,11 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(available.invoices.map(row => row.invoiceId), [invoiceB.id]);
   assert.equal(available.summary[0].allocatedEligibleRefundMinor, '12');
   assert.equal(available.summary[0].deferredEligibleRefundMinor, '0');
+  assert.equal(available.summary[0].partialAllocationInvoiceCount, '0');
   assert.equal(available.truncated, false);
+  const noPartialAllocation = await listSalesInvoiceRefundWorklist(db, actor, { ...allocationWindow, allocation: 'PARTIAL' });
+  assert.deepEqual(noPartialAllocation.invoices, []);
+  assert.deepEqual(noPartialAllocation.summary, []);
   await assert.rejects(listSalesInvoiceRefundWorklist(null, actor, { allocation: 'ALL' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 
@@ -302,13 +307,26 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
     [[invoiceA.id, '70', '39'], [invoiceD.id, null, null]]);
   assert.equal(boundaryWork.summary[0].allocatedEligibleRefundMinor, '39');
   assert.equal(boundaryWork.summary[0].deferredEligibleRefundMinor, '31');
+  assert.equal(boundaryWork.summary[0].partialAllocationInvoiceCount, '1');
   assert.equal(boundaryWork.summary[0].unknownCeilingInvoiceCount, '1');
   assert.equal(boundaryWork.summary[0].returnCount, '2');
+  const partialFilters = { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder, allocation: 'PARTIAL', limit: 1 };
+  const partialAllocation = await listSalesInvoiceRefundWorklist(db, actor, partialFilters);
+  assert.equal(partialAllocation.allocation, 'PARTIAL');
+  assert.deepEqual(partialAllocation.invoices.map(row => [row.invoiceId, row.allocatedEligibleRefundMinor, row.deferredEligibleRefundMinor]),
+    [[invoiceA.id, '39', '31']]);
+  assert.equal(partialAllocation.summary[0].partialAllocationInvoiceCount, '1');
+  assert.equal(partialAllocation.summary[0].unknownCeilingInvoiceCount, '0');
+  assert.equal(partialAllocation.truncated, false);
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, partialFilters), { schemaVersion: 1, ...partialAllocation });
+  const positiveAllocation = await listSalesInvoiceRefundWorklist(db, actor, { ...partialFilters, allocation: 'AVAILABLE' });
+  assert.deepEqual(positiveAllocation.invoices, partialAllocation.invoices);
   const unknownAllocation = await listSalesInvoiceRefundWorklist(db, actor,
     { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder, allocation: 'UNKNOWN' });
   assert.deepEqual(unknownAllocation.invoices.map(row => row.invoiceId), [invoiceD.id]);
   assert.equal(unknownAllocation.invoices[0].deferredEligibleRefundMinor, null);
   assert.equal(unknownAllocation.summary[0].unknownCeilingInvoiceCount, '1');
+  assert.equal(unknownAllocation.summary[0].partialAllocationInvoiceCount, '0');
   assert.equal(unknownAllocation.summary[0].invoiceCount, '1');
   const outOfScope = await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, worklistFilters);
   assert.deepEqual(outOfScope.invoices, []);

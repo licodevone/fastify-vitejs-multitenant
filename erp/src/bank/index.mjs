@@ -290,10 +290,13 @@ function validateReceiptReconciliationStatus(status) {
   }
 }
 
-async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus } = {}) {
+async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus, from, to } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const accountFilter = accountCode === undefined ? null : code(accountCode);
   validateReceiptReconciliationStatus(reconciliationStatus);
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
+    fail(400, 'Informe um intervalo válido de datas de importação em UTC.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_DATES');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para os recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
   }
@@ -303,19 +306,21 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
   }
   const normalizedCursor = cursor?.toLowerCase() ?? null;
   const { rows: [registry] } = await db.query(
-    `WITH cursor_position AS (
-       SELECT receipt.sequence FROM erp_bank_statement_import_receipt receipt
+    `WITH scoped AS NOT MATERIALIZED (
+       SELECT receipt.*, account.code AS account_code FROM erp_bank_statement_import_receipt receipt
        JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id AND account.branch_id = receipt.branch_id
          AND account.id = receipt.account_id
-       WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $4::uuid
+       WHERE receipt.company_id = $1 AND receipt.branch_id = $2
          AND ($3::text IS NULL OR account.code = $3)
+         AND ($7::date IS NULL OR receipt.imported_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($8::date IS NULL OR receipt.imported_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ), cursor_position AS (
+       SELECT sequence FROM scoped WHERE id = $4::uuid
      ), page AS (
-       SELECT receipt.id, receipt.sequence, account.code AS "accountCode",
+       SELECT receipt.id, receipt.sequence, receipt.account_code AS "accountCode",
          receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
          reconciliation.status AS "reconciliationStatus", reconciliation.unmatched AS "unmatchedLineCount"
-       FROM erp_bank_statement_import_receipt receipt
-       JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id AND account.branch_id = receipt.branch_id
-         AND account.id = receipt.account_id
+       FROM scoped receipt
        CROSS JOIN LATERAL (
          SELECT CASE
            WHEN bool_or(classified.status = 'UNMATCHED') THEN 'UNMATCHED'
@@ -325,14 +330,13 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
              THEN (count(*) FILTER (WHERE classified.status = 'UNMATCHED'))::text END AS unmatched
          FROM (${receiptLineClassification}) classified
        ) reconciliation
-       WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
-         AND ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
+       WHERE ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
          AND ($6::text IS NULL OR reconciliation.status = $6)
        ORDER BY receipt.sequence DESC LIMIT $5
      )
      SELECT ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cursor_position)) AS "validCursor",
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS receipts`,
-    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null],
+    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null, from ?? null, to ?? null],
   );
   if (!registry.validCursor) {
     fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
@@ -341,7 +345,8 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
   const receipts = registry.receipts.slice(0, size).map(row => ({ ...row, importedAt: new Date(row.importedAt) }));
   return {
     filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size,
-      ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }) },
+      ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }),
+      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) },
     report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null },
   };
 }

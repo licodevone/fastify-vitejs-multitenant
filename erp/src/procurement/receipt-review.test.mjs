@@ -64,6 +64,21 @@ test('conferência de recebimentos e notas preserva quantidades exatas e evidên
     { summary: { active: '0', blocked: '0', reversed: '0' }, items: [], invoices: [] });
   const exported = JSON.parse(JSON.stringify(exportPurchaseReceiptReview(snapshot)));
   assert.deepEqual(exported, { schemaVersion: 1, purchaseId: id, ...review });
+  const selected = summarizePurchaseReceipts(snapshot, { sku: ' A ' });
+  assert.deepEqual(selected.filters, { sku: 'A' });
+  assert.deepEqual(selected.items, [review.items[0]]);
+  assert.deepEqual(selected.receipts.map(receipt => [receipt.id, receipt.items]), [
+    ['R-1', [line('A', '5000000000000000')]], ['R-2', [line('A', '5000000000000000')]], ['R-3', [line('A', '3')]],
+  ]);
+  assert.deepEqual(selected.invoiceReview, {
+    summary: { active: '1', blocked: '0', reversed: '2' },
+    items: [review.invoiceReview.items[0]],
+    invoices: review.invoiceReview.invoices.filter(invoice => invoice.items.some(item => item.sku === 'A')),
+  });
+  assert.deepEqual(exportPurchaseReceiptReview(snapshot, { sku: ' A ' }), { schemaVersion: 1, purchaseId: id, ...selected });
+  assert.deepEqual(summarizePurchaseReceipts(snapshot, { sku: 'AUSENTE' }), { filters: { sku: 'AUSENTE' },
+    items: [], receipts: [], invoiceReview: { summary: { active: '0', blocked: '0', reversed: '0' }, items: [], invoices: [] } });
+  assert.throws(() => summarizePurchaseReceipts(snapshot, { sku: [] }), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU' });
   assert.deepEqual(snapshot, purchase);
   assert.deepEqual(await purchases.get(actor, id), purchase);
   await assert.rejects(purchases.get({ ...actor, branchId: 'mg' }, id), { code: 'PURCHASE_NOT_FOUND' });

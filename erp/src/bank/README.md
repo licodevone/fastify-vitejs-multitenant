@@ -6,6 +6,8 @@ Cada importação confirmada retorna um `receipt` imutável com conta, autoria, 
 
 Tesouraria e controle consultam os recibos da filial em `GET /api/bank/statements/import-receipts`, com código de conta opcional em `accountCode` e limite de 1 a 100, padrão 50. Use `nextCursor` como `cursor` para avançar no mesmo recorte. `GET /api/bank/statements/import-receipts/export` retorna a mesma página em JSON versionado com os filtros aplicados e sem referências individuais das linhas.
 
+`from` e `to` filtram a data de importação do recibo em UTC, com os dois limites inclusivos e formato AAAA-MM-DD. Use o mesmo intervalo ao paginar ou exportar. O recorte é combinável com conta e situação atual de conciliação.
+
 Use `reconciliationStatus` para filtrar a situação atual antes da paginação. `UNMATCHED` indica que ao menos uma posição do arquivo ainda está a conciliar. `MATCHED` indica que todas as posições estão conciliadas. `UNAVAILABLE` identifica recibos sem trilha ou com linha indisponível e nenhuma pendência identificada. A contagem `unmatchedLineCount` é retornada em texto decimal, conta posições repetidas separadamente e é nula para recibos sem trilha.
 
 O dossiê de cada recibo está disponível em `GET /api/bank/statements/import-receipts/:id` e `GET /api/bank/statements/import-receipts/:id/export`. A trilha registra, na ordem do arquivo, o identificador do lançamento, a moeda, a direção, a situação da importação e o valor exato em unidades monetárias mínimas. As importações a partir da migração da trilha registram `lineEvidenceStatus: RECORDED` na mesma transação. Recibos anteriores têm o estado `UNAVAILABLE` e lista vazia.

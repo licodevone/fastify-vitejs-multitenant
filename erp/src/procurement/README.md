@@ -14,6 +14,8 @@ O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`)
 
 `GET /api/purchases/:id/receipt-review/export` baixa a conferência vigente da compra em JSON. O arquivo inclui `schemaVersion: 1` e `purchaseId` junto dos dados da consulta, com as mesmas permissões e o mesmo recorte por empresa e filial.
 
+Use `sku` com o código exato do item para recortar as quantidades, os recebimentos e as notas. Documentos com várias linhas exibem somente as linhas do SKU consultado e entram uma única vez nas contagens do recorte. O painel e o JSON aplicam o mesmo filtro.
+
 `GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.
 
 A opção **Tipo de evento** filtra o histórico no painel e inclui o mesmo recorte no download. A API recebe o parâmetro opcional `action` com a ação exata, por exemplo `receive` para recebimentos ou `approve` para aprovações. O JSON inclui `filters.action` quando o filtro é aplicado e mantém a ordem de registro.
