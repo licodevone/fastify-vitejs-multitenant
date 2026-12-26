@@ -8,6 +8,8 @@ A base é uma string inteira de unidades monetárias mínimas. A alíquota hipot
 
 `GET /api/tax-rules` e `GET /api/tax-rules/export` aceitam o filtro opcional `status` (`PENDING`, `APPROVED` ou `REJECTED`) junto com a chave da regra e o cursor. A situação é aplicada antes do limite da página. O JSON versionado (`schemaVersion: 1`) inclui `ruleKey`, `cursor` e, quando selecionada, a situação em `filters`, além das versões da consulta e do `nextCursor`. O download usa as mesmas permissões e o mesmo escopo por empresa da listagem.
 
+O painel compara qualquer versão visível com a última versão aprovada de número inferior para a mesma regra e empresa. A comparação mostra alterações de taxa, data e fonte e distingue vigências sobrepostas, consecutivas ou com lacuna, considerando o fim exclusivo. Em `GET /api/tax-rules/:id/comparison`, informe `baseMinor` para calcular os dois resultados hipotéticos com a mesma base e obter a diferença dos valores arredondados. A comparação usa as taxas como cenário, independentemente da vigência. Use `download=1` para baixar o JSON versionado.
+
 ## Evidência de publicação em ambiente de testes
 
 O registrador solicita a publicação de uma versão sintética já aprovada. Informa a referência da publicação, a evidência do ensaio e o motivo. Pode vincular uma mudança regulatória aprovada ou com ativação registrada quando ela pertence à mesma empresa, filial e jurisdição da regra. Um revisor distinto confirma ou rejeita a evidência. Uma filial admite somente um registro pendente ou confirmado por versão. A rejeição conserva o histórico e permite nova tentativa com referência própria.

@@ -326,6 +326,45 @@ export async function exportPeriodBalancesByType(db, actor, filters) {
   return { schemaVersion: 1, ...summary };
 }
 
+export async function readMonthlyIncomeStatement(db, actor, { period, currency } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_INCOME_STATEMENT_CURRENCY');
+  }
+  const { rows: movements } = await db.query(`SELECT entry.currency, line.account, chart.type,
+      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    LEFT JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+      AND entry.module NOT IN ('opening_balance', 'result_closing')
+      AND ($4::text IS NULL OR entry.currency = $4)
+    GROUP BY entry.currency, line.account, chart.type ORDER BY entry.currency, line.account`,
+  [actor.companyId, actor.branchId, date, currency ?? null]);
+  const groups = new Map();
+  for (const movement of movements) {
+    const { currency: code, type } = movement;
+    if (!groups.has(code)) groups.set(code, { currency: code, revenue: 0n, expense: 0n, accounts: [], unclassifiedAccounts: [] });
+    const group = groups.get(code);
+    if (!type) {
+      const { account, debitMinor, creditMinor } = movement;
+      group.unclassifiedAccounts.push({ account, debitMinor, creditMinor });
+    } else if (type === 'REVENUE' || type === 'EXPENSE') {
+      const { account, debitMinor, creditMinor } = movement;
+      const netDebit = BigInt(debitMinor) - BigInt(creditMinor);
+      const amount = type === 'REVENUE' ? -netDebit : netDebit;
+      if (type === 'REVENUE') group.revenue += amount;
+      else group.expense += amount;
+      group.accounts.push({ account, type, debitMinor, creditMinor, amountMinor: String(amount) });
+    }
+  }
+  return { schemaVersion: 1, period, currency: currency ?? null,
+    currencies: [...groups.values()].map(({ revenue, expense, unclassifiedAccounts, ...group }) => ({
+      ...group, status: unclassifiedAccounts.length ? 'INCOMPLETE' : 'CLASSIFIED', unclassifiedAccounts,
+      revenueMinor: String(revenue), expenseMinor: String(expense), resultMinor: String(revenue - expense),
+    })) };
+}
+
 function closingAmounts(netDebit) {
   return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
 }

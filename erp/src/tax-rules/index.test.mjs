@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
+import { compareTaxRuleVersion, createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications,
   listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
 
@@ -24,6 +24,8 @@ test('valida escopo, entradas exatas e ambiente de homologação antes de consul
   await assert.rejects(createTaxRule(null, writer, { ...rule, effectiveFrom: '2026-02-30' }), { code: 'INVALID_TAX_RULE_DATE' });
   await assert.rejects(simulateTaxRule(null, writer, randomUUID(), { ...simulation, baseMinor: 1 }), { code: 'INVALID_TAX_RULE_BASE' });
   await assert.rejects(simulateTaxRule(null, writer, randomUUID(), { ...simulation, environment: 'production' }), { code: 'INVALID_TAX_RULE_INPUT' });
+  await assert.rejects(compareTaxRuleVersion(null, writer, randomUUID(), { baseMinor: '1\n' }), { code: 'INVALID_TAX_RULE_BASE' });
+  await assert.rejects(compareTaxRuleVersion(null, { ...writer, role: 'requester' }, randomUUID()), { code: 'TAX_RULE_ACCESS_DENIED' });
 });
 
 test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gravar efeitos fiscais', { skip: !testUrl }, async t => {
@@ -104,6 +106,26 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
   assert.deepEqual((await exportTaxRules(db, { ...writer, companyId: 'b' }, { ruleKey: rule.ruleKey })).rules, []);
   await assert.rejects(exportTaxRules(db, { ...writer, role: 'requester' }), { code: 'TAX_RULE_ACCESS_DENIED' });
   await assert.rejects(exportTaxRules(db, writer, { cursor: 'invalid' }), { code: 'INVALID_CURSOR' });
+  await t.test('compara versão pendente com a última aprovação anterior, inclusive em vigências consecutivas', async () => {
+    const first = await compareTaxRuleVersion(db, reviewer, v1.id);
+    assert.equal(first.baseline, null);
+    assert.equal(first.validityRelation, null);
+    assert.equal(first.impact, null);
+    const overlap = await compareTaxRuleVersion(db, reviewer, v2.id, { baseMinor: '1' });
+    assert.equal(overlap.baseline.id, v1.id);
+    assert.equal(overlap.validityRelation, 'OVERLAP');
+    assert.equal(overlap.impact.differenceMinor, '0');
+    const pending = await create({ ...rule, sourceReference: 'Variação no cenário', effectiveFrom: '2026-05-01',
+      effectiveUntil: null, rateBasisPoints: 0 });
+    const comparison = await compareTaxRuleVersion(db, reviewer, pending.id.toUpperCase(), { baseMinor });
+    assert.equal(comparison.version.status, 'PENDING');
+    assert.equal(comparison.baseline.id, v2.id);
+    assert.equal(comparison.validityRelation, 'CONTIGUOUS_AFTER');
+    assert.deepEqual(comparison.changes, ['rateBasisPoints', 'effectiveFrom', 'effectiveUntil', 'sourceReference']);
+    assert.deepEqual(comparison.impact, { baseMinor, currentTaxMinor: '0', previousTaxMinor: baseMinor, differenceMinor: `-${baseMinor}` });
+    await assert.rejects(compareTaxRuleVersion(db, { ...reviewer, companyId: 'b' }, pending.id), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
+    await assert.rejects(simulateTaxRule(db, reviewer, pending.id, simulation), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
+  });
   await t.test('preserva evidências de publicação sintética e confirma somente após revisão independente', async () => {
     const publishingWriter = { ...writer, branchId: 'sp' };
     const publishingReviewer = { ...reviewer, branchId: 'sp' };

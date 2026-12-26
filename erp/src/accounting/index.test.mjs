@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
+  listPeriods, postJournalDelta, previewResultClosing, readMonthlyIncomeStatement, summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -356,5 +356,26 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await assert.rejects(previewResultClosing(pool, actor, { period, equityAccount }), { code: 'INVALID_RESULT_CLOSING_ACCOUNT' });
     }
     assert.deepEqual(await listPeriodBalances(pool, actor, { period }), before);
+
+    const income = await readMonthlyIncomeStatement(pool, actor, { period });
+    assert.deepEqual(income.currencies.map(row => [row.currency, row.revenueMinor, row.expenseMinor, row.resultMinor]),
+      [['BRL', '21', '12', '9'], ['USD', '0', '5', '-5']]);
+    assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period, currency: 'USD' }),
+      { schemaVersion: 1, period, currency: 'USD', currencies: [income.currencies[1]] });
+    assert.deepEqual((await readMonthlyIncomeStatement(pool, { ...actor, branchId: 'mg' }, { period })).currencies, []);
+    const may = await readMonthlyIncomeStatement(pool, actor, { period: '2026-05', currency: 'BRL' });
+    assert.equal(may.currencies[0].status, 'INCOMPLETE');
+    assert.deepEqual(may.currencies[0].unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', debitMinor: '0', creditMinor: '6' }]);
+    const closeEntry = { ...post('CLOSE-TEST', 'BRL', 21, '2026-06-30T12:00:00Z'), sourceType: 'result_closing',
+      lines: [{ account: 'TEST_REVENUE', debitMinor: 21, creditMinor: 0 },
+        { account: 'TEST_EQUITY', debitMinor: 0, creditMinor: 21 }] };
+    await withTransaction(pool, async client => {
+      for (const migration of ['./135-result-closing-proposals.sql', './136-result-closing-postings.sql']) {
+        await client.query(await readFile(new URL(migration, import.meta.url), 'utf8'));
+      }
+      await postJournalDelta(client, actor, { module: 'result_closing', documentId: randomUUID(), entries: [closeEntry] });
+    });
+    assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
+    await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, currency: 'brl' }), { code: 'INVALID_INCOME_STATEMENT_CURRENCY' });
   });
 });

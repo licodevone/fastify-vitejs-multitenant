@@ -23,7 +23,7 @@ const fields = `revision.id, rule.rule_key AS "ruleKey", revision.version, rule.
   revision.review_reason AS "reviewReason"`;
 
 function allowRead(actor) {
-  if (!readers.has(actor.role)) fail(403, 'Perfil sem acesso às regras tributárias sintéticas.', 'TAX_RULE_ACCESS_DENIED');
+  if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso às regras tributárias sintéticas.', 'TAX_RULE_ACCESS_DENIED');
 }
 
 function shape(input, required, optional = []) {
@@ -161,14 +161,66 @@ export async function exportTaxRules(db, actor, { ruleKey = null, cursor = null,
   return { schemaVersion: 1, filters, ...page };
 }
 
+function validateBaseMinor(baseMinor) {
+  if (typeof baseMinor !== 'string' || baseMinor.length > 30 || baseMinor.trim() !== baseMinor || !quantityFormat.test(baseMinor)) {
+    fail(400, 'Informe a base em unidades mínimas, como inteiro textual não negativo de até 30 dígitos.', 'INVALID_TAX_RULE_BASE');
+  }
+}
+
+function calculateTaxMinor(baseMinor, rateBasisPoints) {
+  return (BigInt(baseMinor) * BigInt(rateBasisPoints) + 5000n) / 10000n;
+}
+
+function validityRelation(previous, current) {
+  if (previous.effectiveUntil && previous.effectiveUntil <= current.effectiveFrom) {
+    return previous.effectiveUntil === current.effectiveFrom ? 'CONTIGUOUS_AFTER' : 'GAP_AFTER';
+  }
+  if (current.effectiveUntil && current.effectiveUntil <= previous.effectiveFrom) {
+    return current.effectiveUntil === previous.effectiveFrom ? 'CONTIGUOUS_BEFORE' : 'GAP_BEFORE';
+  }
+  return 'OVERLAP';
+}
+
+export async function compareTaxRuleVersion(db, actor, id, { baseMinor } = {}) {
+  allowRead(actor);
+  if (baseMinor !== undefined) validateBaseMinor(baseMinor);
+  const { rows: [version, baseline] } = await db.query(
+    `WITH target AS (
+      SELECT * FROM erp_tax_rule_version WHERE company_id = $1 AND id = $2
+    ), comparison AS (
+      SELECT * FROM target
+      UNION ALL
+      SELECT previous.* FROM target CROSS JOIN LATERAL (
+        SELECT * FROM erp_tax_rule_version
+        WHERE company_id = target.company_id AND rule_key = target.rule_key
+          AND version < target.version AND status = 'APPROVED'
+        ORDER BY version DESC LIMIT 1
+      ) previous
+    )
+    SELECT ${fields} FROM comparison revision JOIN erp_tax_rule rule USING (company_id, rule_key)
+    ORDER BY revision.version DESC`,
+    [actor.companyId, validateId(id)],
+  );
+  if (!version) fail(404, 'Versão de regra não encontrada.', 'TAX_RULE_VERSION_NOT_FOUND');
+  const changedFields = ['rateBasisPoints', 'effectiveFrom', 'effectiveUntil', 'sourceReference'];
+  const changes = baseline ? changedFields.filter(field => version[field] !== baseline[field]) : [];
+  let impact = null;
+  if (baseMinor !== undefined) {
+    const currentTaxMinor = calculateTaxMinor(baseMinor, version.rateBasisPoints);
+    const previousTaxMinor = baseline ? calculateTaxMinor(baseMinor, baseline.rateBasisPoints) : null;
+    impact = { baseMinor, currentTaxMinor: currentTaxMinor.toString(), previousTaxMinor: previousTaxMinor?.toString() ?? null,
+      differenceMinor: previousTaxMinor === null ? null : (currentTaxMinor - previousTaxMinor).toString() };
+  }
+  return { schemaVersion: 1, version, baseline: baseline ?? null, changes,
+    validityRelation: baseline ? validityRelation(baseline, version) : null, impact };
+}
+
 export async function simulateTaxRule(db, actor, id, input) {
   allowRead(actor);
   shape(input, [...scopeFields, 'taxDate', 'baseMinor']);
   const scope = dimensions(input);
   const taxDate = date(input.taxDate);
-  if (typeof input.baseMinor !== 'string' || !quantityFormat.test(input.baseMinor)) {
-    fail(400, 'Informe a base em unidades mínimas, como inteiro textual não negativo de até 30 dígitos.', 'INVALID_TAX_RULE_BASE');
-  }
+  validateBaseMinor(input.baseMinor);
   const { rows: [version] } = await db.query(
     `SELECT ${fields} FROM erp_tax_rule_version revision JOIN erp_tax_rule rule USING (company_id, rule_key)
      WHERE revision.company_id = $1 AND revision.id = $2 AND revision.status = 'APPROVED'`,
@@ -184,7 +236,7 @@ export async function simulateTaxRule(db, actor, id, input) {
     review: { approvedBy: version.reviewedBy, approvedOn: version.reviewedAt.toISOString().slice(0, 10) },
     rateBasisPoints: version.rateBasisPoints,
     apply: ({ baseMinor }) => ({ baseMinor, rateBasisPoints: version.rateBasisPoints, synthetic: true,
-      taxMinor: ((BigInt(baseMinor) * BigInt(version.rateBasisPoints) + 5000n) / 10000n).toString() }),
+      taxMinor: calculateTaxMinor(baseMinor, version.rateBasisPoints).toString() }),
   }] });
   const trace = await registry.execute({
     country: scope.country, jurisdictions: [scope.jurisdiction], capability: scope.capability, operation: scope.operation,

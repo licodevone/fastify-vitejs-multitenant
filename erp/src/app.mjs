@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readMonthlyIncomeStatement, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -26,7 +26,7 @@ import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegist
   listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
-  selectMaterialPolicyCandidate } from './planning/materials.mjs';
+  listMaterialPurchaseReceipts, selectMaterialPolicyCandidate } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry,
   exportProductionReportDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
@@ -68,6 +68,7 @@ import { exportMilestoneAcceptanceDossier, listMilestoneAcceptances, requestMile
 import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesInvoiceRefundWorklist,
   listSalesReturnsReview } from './sales/returns-review.mjs';
 import { exportSalesInvoiceDossier, exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
+import { inspectSalesInvoiceLedger, requireInvoiceLedgerReader } from './sales/invoice-ledger.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
@@ -1010,6 +1011,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="dossie-fatura-comercial.json"')
       .header('Cache-Control', 'private, no-store').send(exportSalesInvoiceDossier(order, request.params.invoiceId));
   });
+  app.get('/api/sales/:id/invoices/:invoiceId/ledger', async (request, reply) => {
+    const actor = requireActor(request);
+    requireInvoiceLedgerReader(actor);
+    const report = await transaction(pool, async client => {
+      const order = await sales.get(actor, purchaseId(request), client);
+      return inspectSalesInvoiceLedger(client, actor, order, request.params.invoiceId);
+    }, { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="conferencia-contabil-fatura.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });
     return reply.code(201).send({ order });
@@ -1131,6 +1144,16 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => exportPeriodBalancesByType(client, actor, { period: request.query.period }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="balancete-por-tipo.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const incomeStatementPath = '/api/accounting/monthly-income-statement';
+  app.get(incomeStatementPath, async (request, reply) => {
+    const report = await readMonthlyIncomeStatement(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${incomeStatementPath}/export`, async (request, reply) => {
+    const report = await readMonthlyIncomeStatement(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="resultado-contabil-mensal.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {
@@ -1351,6 +1374,16 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'maintenance.order', id, action, payload },
       client => applyWorkOrderAction(client, actor, id, action, payload));
     return { order };
+  });
+  const materialReceiptPath = '/api/planning/materials/purchase-receipts';
+  app.get(materialReceiptPath, async (request, reply) => {
+    const report = await listMaterialPurchaseReceipts(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${materialReceiptPath}/export`, async (request, reply) => {
+    const report = await listMaterialPurchaseReceipts(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="recebimentos-de-materiais.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
   });
   app.post('/api/planning/materials', async request => {
     const actor = requireActor(request);

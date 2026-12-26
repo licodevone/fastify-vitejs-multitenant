@@ -1,4 +1,5 @@
 import { listActiveBillsOfMaterials } from '../manufacturing/index.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { planMaterialRequirements } from './index.mjs';
@@ -15,6 +16,52 @@ function authorize(actor) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
     fail(403, 'Perfil sem permissão para calcular necessidades de materiais.', 'PLANNING_ACCESS_DENIED');
   }
+}
+
+export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window } = {}) {
+  authorize(actor);
+  const itemSku = typeof sku === 'string' ? sku.trim() : '';
+  if (!itemSku || itemSku.length > 120 || itemSku.includes('\0') || !isBusinessDate(asOf)
+      || !isBusinessDate(through) || asOf > through
+      || (window !== undefined && !['IN_HORIZON', 'OVERDUE', 'UNDATED'].includes(window))) {
+    fail(400, 'Informe o SKU, as datas do horizonte e uma situação de entrega válida.', 'INVALID_MATERIAL_RECEIPT_FILTER');
+  }
+  const { rows: [report] } = await db.query(`
+    WITH pending AS (
+      SELECT purchase.id AS "purchaseId", (purchase.snapshot->>'revision')::integer AS "purchaseRevision",
+        purchase.snapshot->>'deliveryDueDate' AS "dueDate",
+        (line->>'quantity')::numeric AS ordered,
+        coalesce(received.quantity, 0) AS received
+      FROM erp_purchase purchase
+      CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'items') line
+      CROSS JOIN LATERAL (
+        SELECT sum((entry->>'quantity')::numeric) AS quantity
+        FROM jsonb_array_elements(purchase.snapshot->'receipts') receipt
+        CROSS JOIN LATERAL jsonb_array_elements(receipt->'items') entry
+        WHERE receipt->>'status' = 'RECORDED' AND entry->>'sku' = $3
+      ) received
+      WHERE purchase.company_id = $1 AND purchase.branch_id = $2
+        AND purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
+        AND line->>'sku' = $3
+        AND (purchase.snapshot->>'deliveryDueDate' IS NULL OR purchase.snapshot->>'deliveryDueDate' <= $5)
+    ), classified AS (
+      SELECT *, ordered - received AS remaining,
+        CASE WHEN "dueDate" IS NULL THEN 'UNDATED' WHEN "dueDate" < $4 THEN 'OVERDUE' ELSE 'IN_HORIZON' END AS status
+      FROM pending WHERE ordered > received
+    ), totals AS (
+      SELECT status, count(*)::text AS "orderCount", sum(remaining)::text AS "remainingQuantity"
+      FROM classified GROUP BY status
+    ), page AS (
+      SELECT "purchaseId", "purchaseRevision", "dueDate", status, ordered::text AS "orderedQuantity",
+        received::text AS "receivedQuantity", remaining::text AS "remainingQuantity"
+      FROM classified WHERE ($6::text IS NULL OR status = $6)
+      ORDER BY "dueDate" NULLS LAST, "purchaseId" LIMIT 101
+    )
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
+      coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
+  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null]);
+  return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
+    summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100 };
 }
 
 async function loadMaterialInputs(client, actor, scenario) {

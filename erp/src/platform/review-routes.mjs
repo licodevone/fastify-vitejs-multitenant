@@ -19,7 +19,7 @@ import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAt
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
-import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
+import { compareTaxRuleVersion, createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications, listTaxCatalogPublications,
   reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
@@ -170,6 +170,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportTaxRules(pool, requireActor(request), taxRuleFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="regras-tributarias-sinteticas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/tax-rules/:id/comparison', async (request, reply) => {
+    const report = await compareTaxRuleVersion(pool, requireActor(request), request.params.id, { baseMinor: request.query.baseMinor });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versao-tributaria.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const publicationPath = '/api/tax-rules/publications';
   app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), request.query));

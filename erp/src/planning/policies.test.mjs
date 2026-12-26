@@ -6,7 +6,8 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { idempotentMutation, migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import {
-  calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates, selectMaterialPolicyCandidate,
+  calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates, listMaterialPurchaseReceipts,
+  selectMaterialPolicyCandidate,
 } from './materials.mjs';
 import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
@@ -41,6 +42,9 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(exportMaterialPolicyComparison(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(compareMaterialPlans(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(listMaterialPurchaseReceipts(null, { ...planner, role: 'warehouse' }), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(listMaterialPurchaseReceipts(null, planner, { sku: 'CX-01', asOf: '2026-12-20', through: '2026-12-19' }),
+    { code: 'INVALID_MATERIAL_RECEIPT_FILTER' });
   await assert.rejects(selectMaterialPolicyCandidate(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
   await assert.rejects(generateMaterialPolicyCandidates(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
   for (const grid of [
@@ -679,5 +683,50 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal((await review(manager, proposal.id, 'reject')).status, 'REJECTED');
     assert.equal((await review(manager, legacyId)).status, 'APPROVED');
     assert.equal((await review(manager, manualId)).status, 'APPROVED');
+  });
+
+  await t.test('consolida compras pendentes por horizonte, desconta recebimentos vigentes e preserva escopo', async () => {
+    const asOf = '2026-12-20';
+    const through = '2026-12-26';
+    const sku = 'COMPRA-PLANEJADA';
+    const scope = { sku, asOf, through };
+    const scheduled = { status: 'PARTIALLY_RECEIVED', revision: 2, deliveryDueDate: through,
+      items: [{ sku, quantity: 12 }], receipts: [
+        { status: 'RECORDED', items: [{ sku, quantity: 5 }] },
+        { status: 'REVERSED', items: [{ sku, quantity: 3 }] },
+      ] };
+    async function insert(snapshot, branch = planner.branchId) {
+      const id = randomUUID();
+      await pool.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+        [id, planner.companyId, branch, snapshot]);
+      return id;
+    }
+    const id = await insert(scheduled);
+    await insert({ ...scheduled, deliveryDueDate: '2026-12-19' });
+    await insert({ ...scheduled, deliveryDueDate: null });
+    await insert({ ...scheduled, deliveryDueDate: '2026-12-27' });
+    await insert({ ...scheduled, status: 'SUBMITTED' });
+    await insert(scheduled, 'horizonte-mg');
+    const limit = Number.MAX_SAFE_INTEGER;
+    await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+      SELECT gen_random_uuid(), $1, $2, $3 FROM generate_series(1, 101)`,
+    [planner.companyId, planner.branchId,
+      { ...scheduled, deliveryDueDate: asOf, status: 'APPROVED', items: [{ sku, quantity: limit }], receipts: [] }]);
+    const result = await listMaterialPurchaseReceipts(pool, manager, scope);
+    assert.equal(result.truncated, true);
+    assert.equal(result.orders.length, 100);
+    assert.ok(!result.orders.some(order => order.purchaseId === id));
+    assert.deepEqual(result.summary, [
+      { status: 'IN_HORIZON', orderCount: '102', remainingQuantity: String(101n * BigInt(limit) + 7n) },
+      { status: 'OVERDUE', orderCount: '1', remainingQuantity: '7' },
+      { status: 'UNDATED', orderCount: '1', remainingQuantity: '7' },
+    ]);
+    const single = await listMaterialPurchaseReceipts(pool, planner, { ...scope, window: 'OVERDUE' });
+    assert.equal(single.truncated, false);
+    assert.equal(single.orders[0].receivedQuantity, '5');
+    assert.equal(single.orders[0].remainingQuantity, '7');
+    assert.deepEqual(single.summary, result.summary);
+    const isolated = await listMaterialPurchaseReceipts(pool, { ...planner, branchId: 'horizonte-mg' }, scope);
+    assert.deepEqual(isolated.summary, [{ status: 'IN_HORIZON', orderCount: '1', remainingQuantity: '7' }]);
   });
 });

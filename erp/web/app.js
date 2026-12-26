@@ -727,6 +727,8 @@ function renderMaterialsPlanning() {
         finally { download.disabled = false; }
       });
       result.append(download);
+      const [{ sku, dueDate }] = scenario.demands;
+      if (dueDate >= scenario.asOf) result.append(renderMaterialPurchaseReceipts(sku, scenario.asOf, dueDate));
       result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
       if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
@@ -739,6 +741,43 @@ function renderMaterialsPlanning() {
     }
   });
   return section;
+}
+
+function renderMaterialPurchaseReceipts(sku, asOf, through) {
+  const path = "/api/planning/materials/purchase-receipts";
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const statusNames = { IN_HORIZON: "No horizonte", OVERDUE: "Anterior à data-base", UNDATED: "Sem previsão" };
+  const submit = element("button", "Consultar recebimentos pendentes", "secondary");
+  submit.type = "submit";
+  const outcome = element("div");
+  outcome.setAttribute("aria-live", "polite");
+  form.append(field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selection = new URLSearchParams({ sku, asOf, through });
+    const window = new FormData(form).get("window");
+    if (window) selection.set("window", window);
+    outcome.textContent = "Consultando recebimentos…";
+    submit.disabled = true;
+    try {
+      const report = await api(`${path}?${selection}`);
+      const download = element("a", "Baixar recebimentos em JSON", "secondary");
+      download.href = `${path}/export?${selection}`;
+      outcome.replaceChildren(makeTable(["Previsão", "Pedidos", "Quantidade pendente"],
+        report.summary.map(row => [statusNames[row.status], row.orderCount, row.remainingQuantity])),
+        report.orders.length ? makeTable(["Pedido", "Revisão", "Entrega prevista", "Qtd. pedida", "Recebida", "Pendente"],
+          report.orders.map(row => [row.purchaseId, row.purchaseRevision, row.dueDate ?? "—",
+            row.orderedQuantity, row.receivedQuantity, row.remainingQuantity]))
+          : element("p", "Nenhum recebimento pendente no recorte."), download);
+      if (report.truncated) outcome.append(element("p", "Exibindo os primeiros 100 pedidos. Os totais cobrem todo o horizonte."));
+    } catch (error) { outcome.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", `Conferir compras em aberto de ${sku}`),
+    element("p", "Compare o horizonte da demanda com as entregas previstas."), form, outcome);
+  return details;
 }
 
 const materialObjectives = [
@@ -3043,6 +3082,53 @@ function renderTrialBalanceByType(month) {
   return section;
 }
 
+function renderMonthlyIncomeStatement(month) {
+  const path = "/api/accounting/monthly-income-statement";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar resultado", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência", { type: "month", value: month }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const selection = new URLSearchParams({ period: data.get("period") });
+    const currency = data.get("currency").trim().toUpperCase();
+    if (currency) selection.set("currency", currency);
+    submit.disabled = true;
+    output.textContent = "Consultando o resultado da competência…";
+    try {
+      const { currencies } = await api(`${path}?${selection}`);
+      output.replaceChildren(currencies.length ? makeTable(["Moeda", "Receitas", "Despesas", "Resultado", "Classificação"],
+        currencies.map(row => [row.currency, ...[row.revenueMinor, row.expenseMinor, row.resultMinor].map(amount => accountingMoney(amount, row.currency)),
+          row.status === "INCOMPLETE" ? "Há contas sem classificação" : "Completa"])) : element("p", "Nenhum movimento neste recorte."));
+      for (const group of currencies) {
+        if (group.accounts.length) output.append(makeTable(["Conta", "Moeda", "Tipo", "Movimento líquido"], group.accounts.map(row =>
+          [row.account, group.currency, row.type === "REVENUE" ? "Receita" : "Despesa", accountingMoney(row.amountMinor, group.currency)])));
+        if (group.unclassifiedAccounts.length) {
+          output.append(element("h4", "Movimentos em contas ausentes do plano atual"),
+            makeTable(["Conta", "Moeda", "Débito", "Crédito"], group.unclassifiedAccounts.map(row => [row.account, group.currency,
+              accountingMoney(row.debitMinor, group.currency), accountingMoney(row.creditMinor, group.currency)])));
+        }
+      }
+      const download = element("a", "Baixar resultado contábil em JSON", "secondary");
+      download.href = `${path}/export?${selection}`;
+      output.append(download);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  section.addEventListener("toggle", () => { if (section.open && !loaded) void load(); });
+  section.append(element("summary", "Resultado mensal antes do encerramento"), form,
+    element("p", "O cálculo usa os movimentos da competência e o tipo atual da conta. Abertura e encerramento ficam fora do cálculo."), output);
+  return section;
+}
+
 function renderTrialBalanceComparison(month) {
   const section = element("details", undefined, "accounting-section");
   const path = "/api/accounting/trial-balance/comparison";
@@ -3388,7 +3474,8 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
+  container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
+    renderMonthlyIncomeStatement(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
@@ -3956,6 +4043,50 @@ async function openSale(id) {
   }
 }
 
+function renderInvoiceLedgerReview(path) {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Conferir partidas no razão"), output);
+  let loading = false;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando o razão…";
+    try {
+      const { status, entries, summary, unmappedOrigins } = await api(path);
+      const labels = { MATCHED: "Correspondente", MISSING: "Ausente no razão", EXTRA: "Sem correspondência no diário", MISMATCH: "Divergente" };
+      const download = element("a", "Baixar conferência contábil em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      output.replaceChildren(element("p", status === "MATCHED" ? "As partidas conferem com o razão." : "A fatura tem pendências contábeis."),
+        makeTable(["Correspondentes", "Ausentes", "Excedentes", "Divergentes"], [[summary.matched, summary.missing, summary.extra, summary.mismatched]]));
+      if (entries.length) {
+        output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Partidas"], entries.map(entry => {
+          const lines = element("details");
+          lines.append(element("summary", "Ver partidas"));
+          for (const [label, source] of [["Diário", entry.expected], ["Razão", entry.ledger]]) {
+            if (!source) continue;
+            lines.append(element("p", `${label} · ${source.period} · ${source.currency} · ${activityDate(source.occurredAt)}`),
+              element("p", `${source.sourceType} · ${source.sourceReference}${source.reversalOf ? ` · Estorno de ${source.reversalOf}` : ""}`));
+            if (source.lines.length) lines.append(makeTable(["Linha", "Conta", "Débito", "Crédito"],
+              source.lines.map(line => [line.number, line.account, accountingMoney(line.debitMinor, source.currency),
+                accountingMoney(line.creditMinor, source.currency)])));
+          }
+          return [entry.reference, entry.sourceEntryId, entry.ledgerEntryId ?? "—", entry.ledger?.period ?? entry.expected?.period ?? "—",
+            labels[entry.status], lines];
+        })));
+      }
+      if (unmappedOrigins.length) {
+        output.append(element("p", "Registros da fatura sem vínculo com o diário."),
+          makeTable(["Tipo", "Referência"], unmappedOrigins.map(origin => [origin.kind, origin.reference])));
+      }
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return details;
+}
+
 function renderSale(focus = false) {
   const detail = select("detail");
   const order = state.selectedSale;
@@ -3983,8 +4114,13 @@ function renderSale(focus = false) {
       if (canDownload) {
         const dossier = element("a", `Baixar dossiê de ${record.id} em JSON`, "secondary");
         const documentPath = key === "invoices" ? "invoices" : `settlements/${key}`;
-        dossier.href = `/api/sales/${encodeURIComponent(order.id)}/${documentPath}/${encodeURIComponent(record.id)}/export`;
-        row.push(dossier);
+        const path = `/api/sales/${encodeURIComponent(order.id)}/${documentPath}/${encodeURIComponent(record.id)}`;
+        dossier.href = `${path}/export`;
+        if (key === "invoices" && ["controller", "accounting_manager"].includes(state.actor.role)) {
+          const controls = element("div");
+          controls.append(dossier, renderInvoiceLedgerReview(`${path}/ledger`));
+          row.push(controls);
+        } else row.push(dossier);
       }
       return row;
     });

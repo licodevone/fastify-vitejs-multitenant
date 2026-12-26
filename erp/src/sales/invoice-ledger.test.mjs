@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { postJournalDelta } from '../accounting/index.mjs';
+import { transaction } from '../platform/store.mjs';
+import { inspectSalesInvoiceLedger } from './invoice-ledger.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('conferência contábil distingue partidas e origens no escopo da fatura', { skip: !url }, async t => {
+  const schema = `erp_sale_invoice_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await transaction(db, async client => {
+    for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql']) {
+      await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
+    }
+    await client.query(`INSERT INTO erp_company VALUES ('a','Empresa A'),('b','Empresa B');
+      INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'),('a','mg','Minas Gerais','BR-MG'),('b','sp','Externa','BR-SP')`);
+    await client.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  });
+  const actor = { companyId: 'a', branchId: 'sp', id: 'controller', role: 'controller' };
+  const journalEntry = (id, kind, reference, amount) => ({
+    id, kind, reference, currency: 'BRL', occurredAt: '2026-05-01T01:00:00.000Z',
+    lines: [{ account: 'AR', debitMinor: amount, creditMinor: 0 }, { account: 'SALES', debitMinor: 0, creditMinor: amount }],
+  });
+  const invoice = journalEntry('J-1', 'INVOICE', 'FAT-1', Number.MAX_SAFE_INTEGER);
+  const collection = journalEntry('J-2', 'COLLECTION', 'REC-1', 20);
+  const refund = journalEntry('J-3', 'REFUND', 'REEMB-1', 15);
+  const anotherInvoice = journalEntry('J-4', 'INVOICE', 'FAT-2', 200);
+  const order = { id: randomUUID(), currency: 'BRL', invoices: [{ id: 'FAT-1', items: [] }, { id: 'FAT-2', items: [] }],
+    receipts: [{ id: 'REC-1', invoiceId: 'FAT-1' }], returns: [{ id: 'DEV-1', invoiceId: 'FAT-1' }],
+    refunds: [{ id: 'REEMB-1', invoiceId: 'FAT-1' }], journal: [invoice, collection, refund, anotherInvoice] };
+  const post = (scope, entries) => transaction(db, client => postJournalDelta(client, scope, {
+    module: 'sales', documentId: order.id, entries,
+  }));
+  const extra = journalEntry('J-9', 'INVOICE', 'FAT-1', 12);
+  await post(actor, [invoice, journalEntry('J-2', 'COLLECTION', 'REC-1', 22), anotherInvoice, extra]);
+  await post({ ...actor, branchId: 'mg' }, [refund]);
+  await post({ ...actor, companyId: 'b' }, [refund]);
+
+  const report = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1');
+  assert.equal(report.status, 'DIVERGENT');
+  assert.deepEqual(report.summary, { matched: 1, missing: 1, extra: 1, mismatched: 1 });
+  assert.deepEqual(report.unmappedOrigins, [{ kind: 'RETURN', reference: 'DEV-1' }]);
+  assert.deepEqual(report.entries.map(row => [row.sourceEntryId, row.status]), [
+    ['J-1', 'MATCHED'], ['J-2', 'MISMATCH'], ['J-3', 'MISSING'], ['J-9', 'EXTRA'],
+  ]);
+  assert.equal(report.entries[0].ledger.period, '2026-04');
+  assert.equal(report.entries[0].ledger.lines[0].debitMinor, '9007199254740991');
+  assert.equal(report.entries[1].expected.lines[0].debitMinor, '20');
+  assert.equal(report.entries[1].ledger.lines[0].debitMinor, '22');
+  assert.equal(report.entries[2].ledger, null);
+  assert.equal(report.entries[3].expected, null);
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-2')).summary,
+    { matched: 1, missing: 0, extra: 0, mismatched: 0 });
+  await assert.rejects(inspectSalesInvoiceLedger(db, { ...actor, role: 'treasury' }, order, 'FAT-1'),
+    { code: 'SALES_INVOICE_LEDGER_ACCESS_DENIED' });
+});

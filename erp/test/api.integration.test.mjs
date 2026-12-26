@@ -1084,6 +1084,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(materialDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(materialDownload.json(), { schemaVersion: 1,
     scenario: { ...materialScenario, policies: [], scheduledReceipts: [] }, plan: materialPlan.json().plan });
+  const purchaseReceiptsPath = '/api/planning/materials/purchase-receipts';
+  const purchaseReceiptsQuery = '?sku=SEM-COMPRA&asOf=2026-12-20&through=2026-12-25&window=IN_HORIZON';
+  await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}`, warehouse, 403);
+  const purchaseReceipts = await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}`, planner);
+  assert.deepEqual(purchaseReceipts, { sku: 'SEM-COMPRA', asOf: '2026-12-20', through: '2026-12-25',
+    window: 'IN_HORIZON', summary: [], orders: [], truncated: false });
+  assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}`, planner),
+    { schemaVersion: 1, ...purchaseReceipts });
   const comparisonPath = '/api/planning/materials/compare';
   const comparisonInput = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
     alternativePolicies: [{ sku: 'KIT', safetyStock: 0, leadTimeDays: 10 }] };
@@ -3667,6 +3675,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(commercialInvoiceDossier.journal.some(row => row.kind === 'INVOICE' && row.reference === 'FAT-1'));
   assert.ok(commercialInvoiceDossier.timeline.some(row => row.action === 'unreconcile' && row.targetType === 'REFUND'));
   await get(commercialInvoicePath, remoteController, 404);
+  const commercialInvoiceLedger = commercialInvoicePath.replace(/\/export$/, '/ledger');
+  await get(commercialInvoiceLedger, treasury, 403);
+  await get(commercialInvoiceLedger, remoteController, 404);
+  const commercialInvoiceReview = await get(commercialInvoiceLedger, controller);
+  assert.equal(commercialInvoiceReview.status, 'MATCHED');
+  assert.deepEqual(commercialInvoiceReview.summary, { matched: 4, missing: 0, extra: 0, mismatched: 0 });
+  assert.deepEqual(commercialInvoiceReview.entries.map(row => row.kind), ['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
+  assert.deepEqual(await get(`${commercialInvoiceLedger}?download=1`, controller), commercialInvoiceReview);
   const saleReceiptFile = await app.inject({ url: `${saleSettlementPath}/receipts/RC-1/export`, headers: { cookie: treasury } });
   assert.equal(saleReceiptFile.statusCode, 200, saleReceiptFile.payload);
   assert.equal(saleReceiptFile.headers['content-disposition'], 'attachment; filename="dossie-financeiro-venda.json"');
@@ -3990,6 +4006,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
   assert.equal(taxResult.json().trace.output.taxMinor, '125');
   assert.equal(taxResult.json().trace.output.synthetic, true);
+  const revisedTaxRule = await post(taxMaker, taxUrl, { ...environment, ruleKey: 'COMPRA-PILOTO', effectiveFrom: '2027-02-01',
+    sourceReference: 'Variação para comparação interna', rateBasisPoints: 1500 });
+  assert.equal(revisedTaxRule.statusCode, 201, revisedTaxRule.payload);
+  const taxComparisonPath = `${taxUrl}/${revisedTaxRule.json().rule.id}/comparison?baseMinor=1001`;
+  await get(taxComparisonPath, requester, 403);
+  const taxComparison = await get(taxComparisonPath, taxChecker);
+  assert.equal(taxComparison.baseline.id, newTaxRule.json().rule.id);
+  assert.equal(taxComparison.version.status, 'PENDING');
+  assert.deepEqual(taxComparison.impact, { baseMinor: '1001', currentTaxMinor: '150', previousTaxMinor: '125', differenceMinor: '25' });
+  const taxComparisonDownload = await app.inject({ url: `${taxComparisonPath}&download=1`, headers: { cookie: taxChecker } });
+  assert.equal(taxComparisonDownload.statusCode, 200, taxComparisonDownload.payload);
+  assert.equal(taxComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-versao-tributaria.json"');
+  assert.equal(taxComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(taxComparisonDownload.json(), taxComparison);
 
   const brazilianCustomer = await post(masterData, partnerRevisions, { version: 2, kind: 'both' });
   assert.equal(brazilianCustomer.statusCode, 200, brazilianCustomer.payload);
@@ -4815,6 +4845,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(classifiedDownload.headers['content-disposition'], 'attachment; filename="balancete-por-tipo.json"');
   assert.equal(classifiedDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(classifiedDownload.json(), { schemaVersion: 1, ...classifiedBalances });
+  const incomeStatementPath = '/api/accounting/monthly-income-statement';
+  const incomeStatementQuery = new URLSearchParams({ period: '2027-01', currency: 'BRL' });
+  await get(`${incomeStatementPath}?${incomeStatementQuery}`, warehouse, 403);
+  const incomeStatement = await get(`${incomeStatementPath}?${incomeStatementQuery}`, controller);
+  assert.equal(incomeStatement.period, '2027-01');
+  assert.equal(incomeStatement.currency, 'BRL');
+  assert.ok(incomeStatement.currencies.every(row => row.currency === 'BRL'));
+  assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}`, controller), incomeStatement);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));

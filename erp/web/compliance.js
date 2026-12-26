@@ -116,8 +116,49 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     } catch (error) { if (detailVersion === version) detail.textContent = error.message; }
   }
   const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };
+  function compareVersion(rule) {
+    const view = ++detailVersion;
+    const path = `${base}/${encodeURIComponent(rule.id)}/comparison`;
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Comparar na mesma base", "secondary");
+    submit.type = "submit";
+    form.append(field("baseMinor", "Base hipotética em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
+    const result = element("div");
+    result.setAttribute("aria-live", "polite");
+    detail.replaceChildren(element("h3", `${rule.ruleKey} · Comparação da versão ${rule.version}`), form, result);
+    async function load() {
+      const selection = new URLSearchParams();
+      const baseMinor = new FormData(form).get("baseMinor").trim();
+      if (baseMinor) selection.set("baseMinor", baseMinor);
+      submit.disabled = true;
+      result.textContent = "Consultando versões do catálogo sintético…";
+      try {
+        const { version, baseline, changes, validityRelation, impact } = await api(`${path}?${selection}`);
+        if (detailVersion !== view) return;
+        const relations = { OVERLAP: "Vigências sobrepostas", CONTIGUOUS_AFTER: "Vigências consecutivas",
+          CONTIGUOUS_BEFORE: "A versão consultada termina quando começa a anterior aprovada",
+          GAP_AFTER: "Lacuna entre as vigências", GAP_BEFORE: "A vigência consultada termina antes da anterior aprovada, com lacuna" };
+        const fields = [["rateBasisPoints", "Taxa em pontos-base"], ["effectiveFrom", "Início da vigência"],
+          ["effectiveUntil", "Fim exclusivo da vigência"], ["sourceReference", "Fonte sintética"]];
+        const heading = baseline ? `Versão ${baseline.version} · ${states[baseline.status]}` : "Versão anterior aprovada";
+        result.replaceChildren(element("p", relations[validityRelation] ?? "Versão anterior aprovada indisponível."),
+          makeTable(["Campo", heading, `Versão ${version.version} · ${states[version.status]}`, "Alteração"],
+            fields.map(([key, label]) => [label, baseline?.[key] ?? "—", version[key] ?? "—", changes.includes(key) ? "Alterado" : "—"])));
+        if (impact) result.append(makeTable(["Cenário", "Base", "Resultado anterior", "Resultado consultado", "Diferença"],
+          [["Unidades mínimas", impact.baseMinor, impact.previousTaxMinor ?? "—", impact.currentTaxMinor, impact.differenceMinor ?? "—"]]));
+        const download = element("a", "Baixar comparação em JSON", "secondary");
+        selection.set("download", "1");
+        download.href = `${path}?${selection}`;
+        result.append(download);
+      } catch (error) { if (detailVersion === view) result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+    form.addEventListener("submit", event => { event.preventDefault(); if (!submit.disabled) void load(); });
+    void load();
+  }
   const ruleRow = rule => {
     const actions = element("div", undefined, "filter");
+    actions.append(button("Comparar versões", () => compareVersion(rule)));
     if (rule.status === "APPROVED") actions.append(button("Simular", () => simulate(rule)), button("Publicações de teste", () => showPublications(rule)));
     if (actor.role === "tax_rule_checker" && rule.status === "PENDING") {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
