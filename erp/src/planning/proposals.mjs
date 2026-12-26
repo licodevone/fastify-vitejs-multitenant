@@ -4,7 +4,7 @@ import { findActiveSupplier } from '../master-data/index.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { applyPurchaseAction } from '../procurement/index.mjs';
-import { createProductionOrder } from '../production/index.mjs';
+import { createProductionOrder, prepareProductionOrder } from '../production/index.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import { generateMaterialPolicyCandidates, selectMaterialPolicyCandidate } from './materials.mjs';
 
@@ -480,7 +480,7 @@ export async function reviewReplenishmentProposal(client, actor, id, payload) {
   return { ...proposal, productionConversions: [] };
 }
 
-export async function convertReplenishmentSuggestion(client, actor, id, payload) {
+function parseProductionSuggestion(actor, id, payload) {
   authorize(actor, ['manufacturing_planner']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   const { lineNumber } = payload;
@@ -489,10 +489,13 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
     invalid('Informe somente o número da linha aprovada e a justificativa.');
   }
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
-  const scope = [actor.companyId, actor.branchId, id, lineNumber];
+  return { scope: [actor.companyId, actor.branchId, id, lineNumber], lineNumber, reason };
+}
+
+async function readProductionSuggestion(client, actor, scope, { lock = false } = {}) {
   const { rows: [proposal] } = await client.query(
     `SELECT id, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
-     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   ensureNotReplaced(proposal);
@@ -507,7 +510,29 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
   if (rowCount) fail(409, 'Esta linha já tem uma ordem de produção vinculada.', 'REPLENISHMENT_ALREADY_CONVERTED');
   await requireCurrentSelection(client, actor, proposal);
   const { sku, quantity } = proposal.suggestion;
-  const order = await createProductionOrder(client, actor, { sku, quantity });
+  return { proposal, input: { sku, quantity } };
+}
+
+export async function previewReplenishmentSuggestion(client, actor, id, payload) {
+  const { scope, lineNumber } = parseProductionSuggestion(actor, id, payload);
+  const report = { schemaVersion: 1, proposalId: id.toLowerCase(), lineNumber };
+  try {
+    const { input } = await readProductionSuggestion(client, actor, scope);
+    const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, input);
+    return { ...report, ready: true, blocker: null, draft: {
+      ...input, billId, billRevision, components,
+      routing: routing ? { id: routing.id, revision: routing.revision, stepCount: routing.steps.length } : null,
+    } };
+  } catch (error) {
+    if (error.statusCode !== 409 && error.statusCode !== 422) throw error;
+    return { ...report, ready: false, blocker: { code: error.code, message: error.message }, draft: null };
+  }
+}
+
+export async function convertReplenishmentSuggestion(client, actor, id, payload) {
+  const { scope, reason } = parseProductionSuggestion(actor, id, payload);
+  const { proposal, input } = await readProductionSuggestion(client, actor, scope, { lock: true });
+  const order = await createProductionOrder(client, actor, input);
   const { rows: [conversion] } = await client.query(
     `INSERT INTO erp_replenishment_production_conversion
        (company_id, branch_id, proposal_id, line_number, production_order_id, created_by, reason)

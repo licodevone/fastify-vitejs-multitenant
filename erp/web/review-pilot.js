@@ -106,11 +106,13 @@ export function renderBank(container, context) {
     void loadPage(params);
   });
   show(data.statementRegistry);
-  container.replaceChildren(header, form, notice, output, next, renderBankImportReceipts(base, context), renderBankWorklist(context));
+  const worklist = renderBankWorklist(context);
+  container.replaceChildren(header, form, notice, output, next,
+    renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section);
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
 }
 
-function renderBankImportReceipts(base, { api, element, field, button, makeTable, activityDate, accountingMoney }) {
+function renderBankImportReceipts(base, { api, element, field, button, makeTable, activityDate, accountingMoney, openReceiptWorklist }) {
   const path = `${base}/import-receipts`;
   const details = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -144,8 +146,11 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
             row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
             row.count, accountingMoney(row.amountMinor, row.currency)])));
         totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, field, makeTable, accountingMoney }));
+        const pending = receipt.unmatchedLineCount > 0
+          ? button(`${receipt.unmatchedLineCount} pendência(s) do lote`, () => openReceiptWorklist(receipt.id))
+          : receipt.unmatchedLineCount ?? "—";
         return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated,
-          states[receipt.reconciliationStatus], receipt.unmatchedLineCount ?? "—", totals];
+          states[receipt.reconciliationStatus], pending, totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
       download.href = `${path}/export?${params}`;
@@ -272,18 +277,19 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
+  const receiptField = field("receiptId", "ID do recibo de importação", { optional: true, maxLength: 36 });
   form.append(field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
-    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }),
+    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), receiptField,
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
+  let queryVersion = 0;
+  async function load() {
+    const version = ++queryVersion;
     submit.disabled = true;
     output.textContent = "Consultando pendências…";
     const fields = new FormData(form);
@@ -291,14 +297,17 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const currency = fields.get("currency").trim().toUpperCase();
     const accountCode = fields.get("accountCode").trim().toUpperCase();
     const reference = fields.get("reference").trim();
+    const receiptId = fields.get("receiptId").trim();
     if (currency) params.set("currency", currency);
     if (accountCode) params.set("accountCode", accountCode);
     if (reference) params.set("reference", reference);
+    if (receiptId) params.set("receiptId", receiptId);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
     try {
       const data = await api(`${path}?${params}`);
+      if (version !== queryVersion) return;
       const download = element("a", "Baixar pendências em JSON", "secondary");
       download.href = `${path}/export?${params}`;
       download.download = "fila-conciliacao-bancaria.json";
@@ -319,13 +328,27 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
         data.lines.map(row => [labels[row.source], row.accountCode ?? "—", row.reference, row.recordedOn, row.ageDays, direction(row.direction),
           accountingMoney(row.amountMinor, row.currency)])));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
-    } catch (error) { output.textContent = error.message; }
-    finally { submit.disabled = false; }
-  });
+    } catch (error) {
+      if (version === queryVersion) output.textContent = error.message;
+    } finally {
+      if (version === queryVersion) submit.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   section.append(element("h3", "Pendências de conciliação"),
-    element("p", "A consulta mostra itens pendentes hoje e calcula sua idade na data de referência. Os filtros de conta e referência se aplicam às linhas de extrato."),
+    element("p", "A consulta calcula a idade das pendências na data de referência. Conta, referência e recibo filtram as linhas de extrato."),
     form, output);
-  return section;
+  return {
+    section,
+    openReceipt(id) {
+      form.reset();
+      form.elements.namedItem("asOf").value = today;
+      const input = receiptField.querySelector("input");
+      input.value = id;
+      input.focus();
+      void load();
+    },
+  };
 }
 
 export function renderFx(container, { data, actor, api, element, button, field, makeTable, openOperationalForm }) {

@@ -31,6 +31,10 @@ function readCursor(value, scopeKey, exception) {
   fail(400, 'Informe um cursor válido para esta consulta.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
 }
 
+function residualCredit(document, refunds) {
+  return `greatest((${document}->>'amountMinor')::numeric - (${refunds}), 0)`;
+}
+
 function reviewedQuery(invoiceId) {
   return `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -92,7 +96,7 @@ function reviewedQuery(invoiceId) {
          WHEN reconciled = 0 THEN 'PENDING'
          WHEN pending = 0 THEN 'RECONCILED' ELSE 'PARTIAL' END AS reconciliation_status
   FROM reviewed CROSS JOIN LATERAL (
-    SELECT greatest((document->>'amountMinor')::numeric - pending - reconciled, 0) AS residual
+    SELECT ${residualCredit('document', 'pending + reconciled')} AS residual
   ) balance
   LEFT JOIN LATERAL (
     SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
@@ -176,17 +180,35 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   SELECT order_id, document->>'invoiceId' AS invoice_id, currency, zone, max(occurred_at) AS last_returned_at,
     count(*) AS return_count, sum((document->>'amountMinor')::numeric) AS credit,
     sum(residual) AS residual, least(sum(residual), max(refundable)) AS eligible,
-    sum(pending) AS pending, sum(reconciled) AS reconciled, count(refundable) > 0 AS ceiling_known
+    sum(pending) AS pending, sum(reconciled) AS reconciled, max(refundable) AS refundable,
+    count(refundable) > 0 AS ceiling_known
   FROM classified
   WHERE document->>'invoiceId' IS NOT NULL
   GROUP BY order_id, document->>'invoiceId', currency, zone
 ), cases AS MATERIALIZED (
   SELECT order_id AS "orderId", invoice_id AS "invoiceId", currency,
-    to_char(last_returned_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "lastReturnedOn",
+    to_char(last_returned_at AT TIME ZONE invoice_groups.zone, 'YYYY-MM-DD') AS "lastReturnedOn",
     last_returned_at AS last_returned_at, return_count::text AS "returnCount", credit::text AS "creditMinor",
     residual::text AS "residualCreditMinor", CASE WHEN ceiling_known THEN eligible::text END AS "eligibleRefundMinor",
-    pending::text AS "pendingRefundMinor", reconciled::text AS "reconciledRefundMinor"
+    pending::text AS "pendingRefundMinor", reconciled::text AS "reconciledRefundMinor",
+    CASE WHEN ceiling_known THEN least(residual, greatest(0, refundable - prior.residual_credit))::text END AS "allocatedEligibleRefundMinor"
   FROM invoice_groups
+  CROSS JOIN bounds
+  CROSS JOIN LATERAL (
+    -- Every return before the window precedes all selected returns in the invoice allocation.
+    SELECT coalesce(sum(${residualCredit('document', 'refunded.total')}), 0) AS residual_credit
+    FROM erp_sales_order sale
+    CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
+    CROSS JOIN LATERAL (
+      SELECT coalesce(sum((refund->>'amountMinor')::numeric), 0) AS total
+      FROM jsonb_array_elements(sale.snapshot->'refunds') refund
+      WHERE refund->>'returnId' = document->>'id'
+    ) refunded
+    WHERE invoice_groups.ceiling_known AND invoice_groups.eligible > 0
+      AND sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = invoice_groups.order_id
+      AND document->>'invoiceId' = invoice_groups.invoice_id
+      AND (document->>'occurredAt')::timestamptz < (bounds.since::timestamp AT TIME ZONE bounds.zone)
+  ) prior
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
 ), page AS (
@@ -199,6 +221,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   SELECT currency, count(*)::text AS "invoiceCount", sum("returnCount"::numeric)::text AS "returnCount",
     sum("creditMinor"::numeric)::text AS "creditMinor", sum("residualCreditMinor"::numeric)::text AS "residualCreditMinor",
     coalesce(sum("eligibleRefundMinor"::numeric), 0)::text AS "eligibleRefundMinor",
+    coalesce(sum("allocatedEligibleRefundMinor"::numeric), 0)::text AS "allocatedEligibleRefundMinor",
     sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
     sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
   FROM cases GROUP BY currency

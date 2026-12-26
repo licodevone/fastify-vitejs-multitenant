@@ -40,6 +40,7 @@ async function bankFixture(t) {
 
 test('recibos de importação preservam autoria, precisão, escopo e idempotência', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
   const account = { accountCode: 'B01', accountLabel: 'Conta de teste' };
   const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER };
   const entries = [{ ...base, reference: 'L1' }, { ...base, reference: 'L2' }, { ...base, reference: 'L1' }];
@@ -131,6 +132,32 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   await assert.rejects(listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'INVALID' }),
     { code: 'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS' });
 
+  const outside = await importEntries([{ ...base, reference: 'L-FORA-DO-LOTE', postedOn: '2026-11-01' }]);
+  const scopedWorklist = { asOf: '2026-12-20', receiptId: first.receipt.id.toUpperCase(), limit: 1 };
+  const scopedReport = await listBankReconciliationWorklist(db, treasury, scopedWorklist);
+  const uniqueTotals = [{ currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', count: '2',
+    amountMinor: String(BigInt(base.amountMinor) * 2n) }];
+  assert.deepEqual(scopedReport.summary, uniqueTotals);
+  assert.deepEqual(scopedReport.agingBuckets, uniqueTotals.map(row => ({ ...row, bucket: 'DAYS_0_7' })));
+  assert.deepEqual(scopedReport.lines.map(row => row.statementEntryId), [first.entries[0].id]);
+  assert.equal(scopedReport.truncated, true);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, controller, scopedWorklist), {
+    schemaVersion: 1, ...scopedReport, filters: { asOf: scopedWorklist.asOf, currency: null, direction: null, source: null,
+      accountCode: null, ageBucket: null, limit: 1, receiptId: first.receipt.id },
+  });
+  const emptyWorklist = { asOf: scopedWorklist.asOf, summary: [], agingBuckets: [], lines: [], truncated: false };
+  for (const filters of [{ source: 'SUPPLIER_PAYMENT' }, { accountCode: 'B02' }, { reference: 'L-FORA' }]) {
+    assert.deepEqual(await listBankReconciliationWorklist(db, controller, { ...scopedWorklist, ...filters }), emptyWorklist);
+  }
+  for (const isolated of [remote, external]) {
+    await assert.rejects(listBankReconciliationWorklist(db, isolated, scopedWorklist),
+      { statusCode: 404, code: 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND' });
+  }
+  await assert.rejects(listBankReconciliationWorklist(db, controller, { ...scopedWorklist, receiptId: randomUUID() }),
+    { statusCode: 404, code: 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND' });
+  await assert.rejects(exportBankReconciliationWorklist(db, controller, { ...scopedWorklist, receiptId: legacyId }),
+    { statusCode: 409, code: 'BANK_STATEMENT_IMPORT_RECEIPT_EVIDENCE_UNAVAILABLE' });
+
   const singleEntry = await importEntries([entries[0]]);
   const purchase = {
     id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
@@ -144,8 +171,14 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     receipts: [{ ...singleEntry.receipt, reconciliationStatus: 'MATCHED', unmatchedLineCount: '0' }],
     truncated: false, nextCursor: null,
   });
-  const pendingAfterMatch = await listBankStatementImportReceipts(db, controller, { ...filters, reconciliationStatus: 'UNMATCHED' });
+  const pendingAfterMatch = await listBankStatementImportReceipts(db, controller, {
+    ...filters, reconciliationStatus: 'UNMATCHED', cursor: outside.receipt.id,
+  });
   assert.deepEqual(pendingAfterMatch.receipts, [{ ...repeat.receipt, reconciliationStatus: 'UNMATCHED', unmatchedLineCount: '1' }]);
+  assert.deepEqual(await listBankReconciliationWorklist(db, controller, { ...scopedWorklist, receiptId: singleEntry.receipt.id }),
+    emptyWorklist);
+  assert.deepEqual((await listBankReconciliationWorklist(db, controller, scopedWorklist)).lines.map(row => row.statementEntryId),
+    [first.entries[1].id]);
 
   const matched = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'MATCHED' });
   assert.deepEqual(matched, {
@@ -160,6 +193,7 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   await transaction(db, client => unmatchPurchaseBankStatementEntry(client, controller,
     { statementEntryId, purchaseId: purchase.id, paymentId: 'PAY-1' }));
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
+  assert.deepEqual(await listBankReconciliationWorklist(db, controller, scopedWorklist), scopedReport);
 
   await db.query('DELETE FROM erp_bank_statement_entry WHERE id = $1', [first.entries[1].id]);
   const unavailable = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'UNAVAILABLE' });
@@ -385,7 +419,8 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
     { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
     { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] },
-    { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' }]) {
+    { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' },
+    { receiptId: '' }, { receiptId: 'invalido' }, { receiptId: [randomUUID()] }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }

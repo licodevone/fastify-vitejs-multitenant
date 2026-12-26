@@ -145,12 +145,14 @@ function renderSalesInvoiceRefundWorklist(context) {
       const report = await api(`${path}?${params}`);
       const values = row => [accountingMoney(row.residualCreditMinor, row.currency),
         row.eligibleRefundMinor === null ? 'Sem evidência' : accountingMoney(row.eligibleRefundMinor, row.currency),
+        row.allocatedEligibleRefundMinor === null ? 'Sem evidência' : accountingMoney(row.allocatedEligibleRefundMinor, row.currency),
         accountingMoney(row.pendingRefundMinor, row.currency), accountingMoney(row.reconciledRefundMinor, row.currency)];
       output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
-      if (report.summary.length) output.append(makeTable(['Moeda', 'Faturas', 'Crédito residual', 'Elegível a reembolso', 'A conciliar', 'Conciliado'],
+      if (report.summary.length) output.append(element('p', 'A parcela após priorização desconta do teto o crédito das devoluções anteriores ao período.'),
+        makeTable(['Moeda', 'Faturas', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização', 'A conciliar', 'Conciliado'],
         report.summary.map(row => [row.currency, row.invoiceCount, ...values(row)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
-        'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
+        'Parcela após priorização', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
         renderSalesInvoiceReturnsDossier(row, context),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));

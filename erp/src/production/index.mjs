@@ -61,10 +61,10 @@ function expose(row) {
   };
 }
 
-async function requireActiveProducts(client, companyId, sku, components) {
+async function requireActiveProducts(client, companyId, sku, components, { lock = true } = {}) {
   const skus = [sku, ...components.map(part => part.sku)];
   const products = await client.query(
-    'SELECT sku FROM erp_product WHERE company_id = $1 AND sku = ANY($2::text[]) AND active ORDER BY sku FOR SHARE',
+    `SELECT sku FROM erp_product WHERE company_id = $1 AND sku = ANY($2::text[]) AND active ORDER BY sku${lock ? ' FOR SHARE' : ''}`,
     [companyId, skus],
   );
   if (products.rowCount !== skus.length) fail(409, 'Todos os produtos da ordem precisam estar ativos.', 'PRODUCTION_PRODUCT_INACTIVE');
@@ -159,12 +159,12 @@ export async function exportProductionLotDossier(db, actor, filter) {
   return { schemaVersion: 1, lot, stock };
 }
 
-export async function createProductionOrder(client, actor, { sku, quantity }) {
+export async function prepareProductionOrder(client, actor, { sku, quantity }, { lock = false } = {}) {
   authorize(actor, ['manufacturing_planner']);
   if (typeof sku !== 'string' || !validSku.test(sku) || !Number.isSafeInteger(quantity) || quantity < 1) {
     fail(400, 'Informe o SKU e uma quantidade inteira positiva.', 'INVALID_PRODUCTION_ORDER');
   }
-  await lockManufacturingDefinitions(client, actor.companyId);
+  if (lock) await lockManufacturingDefinitions(client, actor.companyId);
   const { rows: [bill, ...more] } = await client.query(
     `SELECT bill.id, bill.revision, part.sku, part.quantity
      FROM erp_bill_of_materials bill JOIN erp_bill_of_materials_component part
@@ -178,12 +178,17 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
     if (total > BigInt(Number.MAX_SAFE_INTEGER)) fail(400, 'O total de um componente excede o limite do piloto.', 'INVALID_PRODUCTION_ORDER');
     return { sku: part.sku, quantity: Number(total) };
   });
-  await requireActiveProducts(client, actor.companyId, sku, components);
+  await requireActiveProducts(client, actor.companyId, sku, components, { lock });
   const routing = await getActiveManufacturingRouting(client, actor.companyId, sku);
+  return { billId: bill.id, billRevision: bill.revision, components, routing };
+}
+
+export async function createProductionOrder(client, actor, { sku, quantity }) {
+  const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, { sku, quantity }, { lock: true });
   const { rows: [order] } = await client.query(
     `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by, routing_snapshot)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT', $8, $9) RETURNING *`,
-    [randomUUID(), actor.companyId, actor.branchId, sku, bill.id, bill.revision, quantity, actor.id, routing],
+    [randomUUID(), actor.companyId, actor.branchId, sku, billId, billRevision, quantity, actor.id, routing],
   );
   await client.query(
     `INSERT INTO erp_production_order_component (company_id, order_id, sku, quantity)

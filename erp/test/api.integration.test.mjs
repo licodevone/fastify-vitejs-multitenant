@@ -2788,6 +2788,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openInvoiceRefunds.invoices.length, 1);
   assert.equal(openInvoiceRefunds.invoices[0].orderId, refunded.id);
   assert.equal(openInvoiceRefunds.summary[0].invoiceCount, '1');
+  assert.equal(openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor,
+    openInvoiceRefunds.invoices[0].eligibleRefundMinor);
+  assert.equal(openInvoiceRefunds.summary[0].allocatedEligibleRefundMinor, openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor);
   assert.equal(openInvoiceRefunds.nextCursor, null);
   assert.equal((await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}&cursor=invalido`, treasury, 400)).code,
     'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -3774,12 +3777,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const conversionUrl = proposalsUrl + '/' + proposal.id + '/production-orders';
   const conversionInput = { lineNumber: buildLine, reason: 'Preparar ordem da proposta aprovada' };
   const stocksBeforeConversion = await get('/api/stock', warehouse);
+  const conversionPreviewUrl = `${conversionUrl}/preview`;
+  assert.equal((await post(requester, conversionPreviewUrl, conversionInput)).statusCode, 403);
+  const conversionPreview = await post(planner, conversionPreviewUrl, conversionInput);
+  assert.equal(conversionPreview.statusCode, 200, conversionPreview.payload);
+  assert.equal(conversionPreview.headers['cache-control'], 'private, no-store');
+  assert.equal(conversionPreview.json().ready, true);
+  assert.deepEqual((await get(`${proposalsUrl}?status=APPROVED`, planner)).proposals.find(row => row.id === proposal.id).productionConversions, []);
+  assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
   const convertedProposal = await post(planner, conversionUrl, conversionInput);
   assert.equal(convertedProposal.statusCode, 201, convertedProposal.payload);
   const { order: convertedOrder, conversion: orderConversion } = convertedProposal.json();
   assert.equal(convertedOrder.status, 'DRAFT');
   assert.equal(convertedOrder.quantity, proposal.plan.suggestions[buildLine - 1].quantity);
+  assert.equal(conversionPreview.json().draft.quantity, convertedOrder.quantity);
+  assert.equal(conversionPreview.json().draft.sku, convertedOrder.sku);
   assert.equal(orderConversion.productionOrderId, convertedOrder.id);
+  const blockedConversionPreview = await post(planner, conversionPreviewUrl, conversionInput);
+  assert.equal(blockedConversionPreview.statusCode, 200, blockedConversionPreview.payload);
+  assert.equal(blockedConversionPreview.json().blocker.code, 'REPLENISHMENT_ALREADY_CONVERTED');
   assert.equal((await post(planner, conversionUrl, conversionInput)).statusCode, 409);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
   const approvedPurchases = await get(proposalsUrl + '/purchases', requester);
@@ -3917,6 +3933,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...bankReferenceQueue, filters: { ...bankWorklistDownload.json().filters, reference: 'limite-incorreto' },
   });
   assert.equal((await get(`${worklistUrl}&reference=%00`, controller, 400)).code, 'INVALID_BANK_WORKLIST_FILTER');
+  const receiptWorklistQuery = `&receiptId=${originalImportReceipt.id}`;
+  const receiptWorklist = await get(`${worklistUrl}${receiptWorklistQuery}`, controller);
+  assert.deepEqual(receiptWorklist.lines.map(line => line.statementEntryId), [wrongEntry.id]);
+  assert.deepEqual(await get(`${bankExportPath}${receiptWorklistQuery}`, controller), {
+    schemaVersion: 1, ...receiptWorklist, filters: { ...bankWorklistDownload.json().filters, receiptId: originalImportReceipt.id },
+  });
+  assert.equal((await get(`${worklistUrl}&receiptId=invalido`, controller, 400)).code, 'INVALID_BANK_WORKLIST_FILTER');
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),

@@ -59,7 +59,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
 import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
   getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
-  reviewReplenishmentProposal } from '../planning/proposals.mjs';
+  previewReplenishmentSuggestion, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -1025,6 +1025,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       { module: 'replenishment-proposal', action: 'review', id, payload },
       client => reviewReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
     return { proposal };
+  });
+  app.post('/api/planning/proposals/:id/production-orders/preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const preview = await transaction(pool, client => previewReplenishmentSuggestion(client, actor, id, payload),
+      { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(preview);
   });
   app.post('/api/planning/proposals/:id/production-orders', async (request, reply) => {
     const actor = requireActor(request);

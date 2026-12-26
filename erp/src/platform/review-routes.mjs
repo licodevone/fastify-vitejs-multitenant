@@ -66,13 +66,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.header('Content-Disposition', 'attachment; filename="dossie-recibo-importacao-extrato.json"')
       .header('Cache-Control', 'private, no-store').send(dossier);
   });
-  app.get('/api/bank/reconciliation-worklist', async request => {
-    const { asOf, currency, direction, source, accountCode, reference, ageBucket, limit } = request.query;
-    return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, accountCode, reference, ageBucket, limit });
-  });
+  const bankWorklistFilters = ({ query: { asOf, currency, direction, source, accountCode, reference, receiptId, ageBucket, limit } }) =>
+    ({ asOf, currency, direction, source, accountCode, reference, receiptId, ageBucket, limit });
+  app.get('/api/bank/reconciliation-worklist', async request =>
+    listBankReconciliationWorklist(pool, requireActor(request), bankWorklistFilters(request)));
   app.get('/api/bank/reconciliation-worklist/export', async (request, reply) => {
-    const { asOf, currency, direction, source, accountCode, reference, ageBucket, limit } = request.query;
-    const report = await exportBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, accountCode, reference, ageBucket, limit });
+    const report = await exportBankReconciliationWorklist(pool, requireActor(request), bankWorklistFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="fila-conciliacao-bancaria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

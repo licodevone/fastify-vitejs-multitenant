@@ -17,6 +17,43 @@ function renderReplenishmentDiff(diff, { element, makeTable }) {
   return section;
 }
 
+function renderProductionConversion(path, sku, lineNumber, { api, element, field, button, makeTable, openOperationalForm }) {
+  const actions = element("div");
+  const preview = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir rascunho", "secondary");
+  submit.type = "submit";
+  const create = reason => openOperationalForm(`Criar ordem para ${sku}`, path,
+    [{ name: "reason", label: "Justificativa", options: { value: reason } }],
+    "A estrutura ativa será conferida novamente na criação. A liberação da ordem é uma etapa própria.", { lineNumber });
+  form.append(field("reason", "Justificativa da conversão"), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const reason = new FormData(form).get("reason").trim();
+    submit.disabled = true;
+    output.textContent = "Conferindo estrutura e roteiro…";
+    try {
+      const report = await api(`${path}/preview`, { lineNumber, reason });
+      if (!report.ready) {
+        output.textContent = report.blocker.message;
+        return;
+      }
+      const { draft } = report;
+      output.replaceChildren(element("p", `${draft.quantity} × ${draft.sku} · Revisão da estrutura ${draft.billRevision}`),
+        element("p", draft.routing ? `Roteiro revisão ${draft.routing.revision} · ${draft.routing.stepCount} etapa(s)` : "Sem roteiro ativo"),
+        makeTable(["Componente", "Quantidade"], draft.components.map(row => [row.sku, row.quantity])),
+        button("Criar rascunho conferido", () => create(reason)));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  preview.append(element("summary", "Prévia da ordem"), form, output);
+  actions.append(preview, button("Criar rascunho", () => create()));
+  return actions;
+}
+
 export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/planning/proposals";
   const section = element("section", undefined, "accounting-section");
@@ -59,9 +96,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
         let control = conversion ? `Ordem ${conversion.productionOrderId.slice(0, 8).toUpperCase()}` : "—";
         if (!conversion && !proposal.replacementProposalId && actor.role === "manufacturing_planner"
           && proposal.status === "APPROVED" && row.action === "MANUFACTURE") {
-          control = button("Criar rascunho", () => openOperationalForm(`Criar ordem para ${row.sku}`,
-            `${base}/${encodeURIComponent(proposal.id)}/production-orders`, [{ name: "reason", label: "Justificativa" }],
-            "A ordem incorpora a estrutura ativa no momento da criação. A liberação da produção exige uma decisão própria.", { lineNumber }));
+          control = renderProductionConversion(`${base}/${encodeURIComponent(proposal.id)}/production-orders`, row.sku, lineNumber,
+            { api, element, field, button, makeTable, openOperationalForm });
         }
         return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
       })));

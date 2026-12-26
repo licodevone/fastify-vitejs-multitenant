@@ -15,7 +15,7 @@ import {
 import {
   compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal,
   getReplenishmentReplacementChain, listReplenishmentProposals,
-  getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
+  getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, previewReplenishmentSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
   reviewReplenishmentProposal,
 } from './proposals.mjs';
 
@@ -449,6 +449,9 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.ok(manufacture.lineNumber > 0 && purchase.lineNumber > 0);
       const preview = (id, actor = requester, input = purchase) =>
         transaction(pool, client => previewPurchaseSuggestion(client, actor, id, input), { consistentSnapshot: true });
+      const previewProduction = id => transaction(pool,
+        client => previewReplenishmentSuggestion(client, planner, id, manufacture), { consistentSnapshot: true });
+      assert.equal((await previewProduction(ready.id)).ready, true);
       const { quantity, sku } = ready.plan.suggestions[purchase.lineNumber - 1];
       const totalMinor = String(quantity * purchase.unitPriceMinor);
       assert.deepEqual(await preview(ready.id), { schemaVersion: 1, proposalId: ready.id, lineNumber: purchase.lineNumber,
@@ -489,6 +492,8 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.equal(stalePreview.draft, null);
       assert.equal(stalePreview.blocker.code, 'REPLENISHMENT_SELECTION_CHANGED');
       assert.equal((await preview(ready.id)).blocker.code, 'REPLENISHMENT_ALREADY_CONVERTED');
+      assert.equal((await previewProduction(stale.id)).blocker.code, 'REPLENISHMENT_SELECTION_CHANGED');
+      assert.equal((await previewProduction(ready.id)).blocker.code, 'REPLENISHMENT_ALREADY_CONVERTED');
       await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
       await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
       await assert.rejects(buy(ready.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_CONVERTED' });
@@ -501,6 +506,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       ]);
       const replacement = replacements.find(result => result.status === 'fulfilled')?.value;
       assert.equal(replacement?.status, 'PENDING');
+      assert.equal((await previewProduction(stale.id)).blocker.code, 'REPLENISHMENT_ALREADY_REPLACED');
       assert.equal(replacement.plan.selection.replacesProposalId, stale.id);
       assert.equal(replacement.plan.suggestions.find(row => row.sku === 'KIT').quantity, 2);
       assert.equal(replacements.find(result => result.status === 'rejected')?.reason.code, 'REPLENISHMENT_ALREADY_REPLACED');

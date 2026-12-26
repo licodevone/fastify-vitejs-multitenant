@@ -30,6 +30,8 @@ O filtro opcional `accountCode` usa o código cadastrado da conta, em maiúscula
 
 O filtro opcional `reference` localiza linhas pendentes do extrato por trecho literal, sem distinção de maiúsculas e minúsculas. Pode ser combinado com a conta. Os totais e as faixas de idade usam o mesmo recorte antes do limite, e a exportação inclui o trecho consultado quando preenchido.
 
+Use `receiptId` em `GET /api/bank/reconciliation-worklist` ou na exportação para consultar os lançamentos pendentes de um recibo de importação da filial. A fila cruza a trilha do lote com o extrato atual da conta e contabiliza cada lançamento uma vez, inclusive quando aparece em várias posições do arquivo. O filtro é aplicado aos totais, faixas de idade e detalhe antes da paginação e aparece em `filters.receiptId` no arquivo. A consulta retorna 404 para um recibo inexistente no escopo e 409 para um recibo histórico sem trilha.
+
 O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. Ele considera data, moeda, direção e origem e preserva o total de cada faixa com pendências quando a seleção de idade restringe a lista e os totais do recorte.
 
 `GET /api/bank/reconciliation-worklist/export` disponibiliza o mesmo relatório em JSON versionado (`schemaVersion: 1`), com filtros efetivos em `filters`. O download aplica as permissões da consulta e recalcula as pendências vigentes no momento em que é solicitado. O arquivo preserva o limite de linhas, o indicador de truncamento e os totais exatos de todo o recorte.

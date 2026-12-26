@@ -237,6 +237,8 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(worklist.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor]), [[invoiceA.id, '99']]);
   assert.deepEqual(worklist.summary.map(row => [row.invoiceCount, row.returnCount, row.eligibleRefundMinor, row.pendingRefundMinor]),
     [['2', '4', '111', '5']]);
+  assert.equal(worklist.invoices[0].allocatedEligibleRefundMinor, '99');
+  assert.equal(worklist.summary[0].allocatedEligibleRefundMinor, '111');
   assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, worklistFilters), { schemaVersion: 1, ...worklist });
   assert.equal(typeof worklist.nextCursor, 'string');
   assert.equal(Object.hasOwn(worklist.invoices[0], 'cursorAt'), false);
@@ -262,6 +264,26 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   const pendingWork = await listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, exception: 'RECONCILIATION_PENDING' });
   assert.equal(pendingWork.truncated, false);
   assert.deepEqual(pendingWork.invoices.map(row => [row.invoiceId, row.returnCount]), [[invoiceA.id, '2']]);
+  const narrowedWork = await listSalesInvoiceRefundWorklist(db, actor,
+    { ...worklistFilters, from: '2025-01-02', to: '2025-01-02', limit: 10, exception: 'REFUND_DUE' });
+  assert.deepEqual(narrowedWork.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor, row.allocatedEligibleRefundMinor]),
+    [[invoiceA.id, '99', '0'], [invoiceB.id, '12', '12']]);
+  assert.equal(narrowedWork.summary[0].allocatedEligibleRefundMinor, '12');
+
+  const earlier = { ...legacyA, occurredAt: '2025-01-04T02:59:59.999999Z', amountMinor: 70 };
+  const firstInDay = { ...legacyB, occurredAt: '2025-01-04T03:00:00Z', amountMinor: 70 };
+  const nextDay = { ...firstInDay, id: 'DEV-AFTER', occurredAt: '2025-01-05T03:00:00Z' };
+  const unknownCeiling = { ...firstInDay, id: 'DEV-UNKNOWN', invoiceId: invoiceD.id };
+  const boundaryOrder = await addSale(actor, 'BRL', [earlier, firstInDay, nextDay, unknownCeiling], [
+    { ...refund, returnId: earlier.id, amountMinor: 10 },
+    { ...refund, id: 'REEMB-UNKNOWN', returnId: unknownCeiling.id, amountMinor: 1 },
+  ], [invoiceA, invoiceD]);
+  const boundaryWork = await listSalesInvoiceRefundWorklist(db, actor,
+    { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder });
+  assert.deepEqual(boundaryWork.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor, row.allocatedEligibleRefundMinor]),
+    [[invoiceA.id, '70', '39'], [invoiceD.id, null, null]]);
+  assert.equal(boundaryWork.summary[0].allocatedEligibleRefundMinor, '39');
+  assert.equal(boundaryWork.summary[0].returnCount, '2');
   const outOfScope = await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, worklistFilters);
   assert.deepEqual(outOfScope.invoices, []);
   assert.deepEqual(outOfScope.summary, []);

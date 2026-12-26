@@ -4,10 +4,18 @@ import { fail } from '../platform/errors.mjs';
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
 
 const worklist = `
-WITH source_rows AS (
+WITH receipt_scope AS (
+  SELECT account_id, line_evidence FROM erp_bank_statement_import_receipt
+  WHERE company_id = $1 AND branch_id = $2 AND id = $11::uuid
+), receipt_entries AS (
+  SELECT DISTINCT receipt.account_id, (line.evidence->>'statementEntryId')::uuid AS entry_id
+  FROM receipt_scope receipt
+  CROSS JOIN LATERAL jsonb_array_elements(receipt.line_evidence) AS line(evidence)
+), source_rows AS (
   SELECT 'STATEMENT' AS source, line.direction, line.currency, line.amount_minor::numeric AS amount,
          line.posted_on AS recorded_on, line.reference, line.id AS statement_entry_id,
          account.code AS account_code, NULL::uuid AS document_id
@@ -16,6 +24,9 @@ WITH source_rows AS (
     AND account.branch_id = line.branch_id AND account.id = line.account_id
   WHERE line.company_id = $1 AND line.branch_id = $2 AND line.posted_on <= $3::date
     AND line.matched_purchase_id IS NULL AND line.matched_sale_id IS NULL
+    AND ($11::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM receipt_entries WHERE account_id = line.account_id AND entry_id = line.id
+    ))
   UNION ALL
   SELECT 'CUSTOMER_RECEIPT', 'CREDIT', sale.snapshot->>'currency',
          (receipt->>'amountMinor')::numeric, (timezone(policy.time_zone, (receipt->>'occurredAt')::timestamptz))::date,
@@ -23,7 +34,7 @@ WITH source_rows AS (
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'receipts') receipt
-  WHERE sale.company_id = $1 AND sale.branch_id = $2
+  WHERE $11::uuid IS NULL AND sale.company_id = $1 AND sale.branch_id = $2
     AND COALESCE(jsonb_typeof(receipt->'reconciliation'), 'null') = 'null'
   UNION ALL
   SELECT 'CUSTOMER_REFUND', 'DEBIT', sale.snapshot->>'currency',
@@ -32,7 +43,7 @@ WITH source_rows AS (
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'refunds') refund
-  WHERE sale.company_id = $1 AND sale.branch_id = $2
+  WHERE $11::uuid IS NULL AND sale.company_id = $1 AND sale.branch_id = $2
     AND COALESCE(jsonb_typeof(refund->'reconciliation'), 'null') = 'null'
   UNION ALL
   SELECT 'SUPPLIER_PAYMENT', 'DEBIT', purchase.snapshot->>'currency',
@@ -41,7 +52,7 @@ WITH source_rows AS (
   FROM erp_purchase purchase
   JOIN erp_accounting_policy policy ON policy.company_id = purchase.company_id
   CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
-  WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
+  WHERE $11::uuid IS NULL AND purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
 ), dated AS (
   SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
@@ -71,12 +82,16 @@ WITH source_rows AS (
   ORDER BY recorded_on, source, reference, statement_entry_id, document_id
   LIMIT $9::integer
 )
-SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
+SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
+       EXISTS (SELECT 1 FROM receipt_scope WHERE line_evidence IS NOT NULL) AS "receiptEvidenceRecorded",
+       coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
-async function readBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, reference, ageBucket, limit = defaultLimit } = {}) {
+async function readBankReconciliationWorklist(db, actor, {
+  asOf, currency, direction, source, accountCode, reference, ageBucket, receiptId, limit = defaultLimit,
+} = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
@@ -86,18 +101,27 @@ async function readBankReconciliationWorklist(db, actor, { asOf, currency, direc
     || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction)) || (source !== undefined && !sources.has(source))
     || (accountCode !== undefined && (typeof accountCode !== 'string' || !accountCodePattern.test(accountCode)))
     || (reference !== undefined && (typeof reference !== 'string' || referenceTerm.length > 120 || /[\u0000-\u001f\u007f]/.test(reference)))
+    || (receiptId !== undefined && (typeof receiptId !== 'string' || !uuid.test(receiptId)))
     || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe data de referência, filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
-  const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
+  const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
+  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
-      ageBucket ?? null, pageSize + 1, referenceTerm || null]);
+      ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId]);
+  if (normalizedReceiptId && !receiptFound) {
+    fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
+  }
+  if (normalizedReceiptId && !receiptEvidenceRecorded) {
+    fail(409, 'O recibo de importação não tem evidência das linhas do lote.', 'BANK_STATEMENT_IMPORT_RECEIPT_EVIDENCE_UNAVAILABLE');
+  }
   return {
     report: { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
-      ...(referenceTerm ? { reference: referenceTerm } : {}) },
+      ...(referenceTerm ? { reference: referenceTerm } : {}),
+      ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },
   };
 }
 
