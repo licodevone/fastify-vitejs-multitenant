@@ -129,6 +129,55 @@ export async function exportServiceSlaQueue(db, actor, { bucket = 'ALL', soonMin
   return { schemaVersion: 1, bucket, ...await listServiceSlaQueue(db, actor, { bucket, soonMinutes }) };
 }
 
+export async function readServiceSlaCycles(db, actor, id) {
+  authorize(actor);
+  const { rows: [report] } = await db.query(`WITH ticket AS (
+      SELECT id, status, created_at, due_at, resolved_at, policy_version, target_minutes
+      FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), events AS MATERIALIZED (
+      SELECT version, action, occurred_at FROM erp_crm_service_ticket_event
+      WHERE company_id = $1 AND branch_id = $2 AND ticket_id = $3
+    ), starts AS (
+      SELECT 1 AS version, created_at AS opened_at FROM ticket
+      UNION ALL
+      SELECT version, occurred_at FROM events WHERE action = 'reopen'
+    ), boundaries AS (
+      SELECT version, opened_at, lead(version) OVER (ORDER BY version) AS next_version FROM starts
+    ), page AS (
+      SELECT * FROM boundaries ORDER BY version DESC LIMIT $4
+    ), evidence AS (
+      SELECT page.version, page.opened_at, page.next_version IS NULL AS is_current,
+        CASE WHEN page.next_version IS NULL THEN coalesce(ticket.resolved_at, resolution.occurred_at)
+             ELSE resolution.occurred_at END AS resolved_at,
+        CASE WHEN page.next_version IS NULL AND ticket.resolved_at IS NOT NULL THEN 'TICKET_RESOLUTION'
+             WHEN resolution.occurred_at IS NOT NULL THEN 'RESOLUTION_EVENT' END AS resolution_source,
+        closure.occurred_at AS closed_at
+      FROM page CROSS JOIN ticket
+      LEFT JOIN LATERAL (
+        SELECT occurred_at FROM events WHERE action = 'resolve' AND version > page.version
+          AND (page.next_version IS NULL OR version < page.next_version)
+        ORDER BY version DESC LIMIT 1
+      ) resolution ON true
+      LEFT JOIN LATERAL (
+        SELECT occurred_at FROM events WHERE action = 'close' AND version > page.version
+          AND (page.next_version IS NULL OR version < page.next_version)
+        ORDER BY version DESC LIMIT 1
+      ) closure ON true
+    )
+    SELECT ticket.id AS "ticketId", ticket.status, ticket.due_at AS "dueAt", ticket.policy_version AS "policyVersion",
+      ticket.target_minutes AS "targetMinutes", (SELECT count(*)::text FROM boundaries) AS "cycleCount",
+      ARRAY(SELECT jsonb_build_object('version', version, 'openedAt', opened_at, 'closedAt', closed_at, 'current', is_current,
+          'resolvedAt', evidence.resolved_at, 'resolutionSource', resolution_source,
+          'result', CASE WHEN ticket.due_at IS NULL THEN 'NO_SLA'
+             WHEN evidence.resolved_at IS NOT NULL THEN CASE WHEN evidence.resolved_at <= ticket.due_at THEN 'MET' ELSE 'MISSED' END
+             WHEN NOT is_current OR ticket.status IN ('RESOLVED', 'CLOSED') THEN 'UNAVAILABLE'
+             WHEN statement_timestamp() > ticket.due_at THEN 'OVERDUE' ELSE 'ON_TRACK' END)
+        FROM evidence ORDER BY version DESC) AS cycles
+    FROM ticket`, [...scope(actor), identifier(id), pageSize]);
+  if (!report) fail(404, 'Atendimento não encontrado nesta filial.', 'CRM_SERVICE_NOT_FOUND');
+  return { schemaVersion: 1, ...report, truncated: BigInt(report.cycleCount) > BigInt(report.cycles.length) };
+}
+
 export async function getServiceTicket(db, actor, id) {
   authorize(actor);
   const { rows: [ticket] } = await db.query(`SELECT ${fields},

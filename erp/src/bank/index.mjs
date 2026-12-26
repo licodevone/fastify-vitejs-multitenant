@@ -166,6 +166,59 @@ export async function listBankStatementEntries(db, actor, filters) {
   return entries;
 }
 
+export async function listBankReconciliationEvents(db, actor, {
+  eventFrom, eventTo, accountCode, action, currency, cursor, limit = 50,
+} = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  if (accountCode !== undefined) code(accountCode);
+  if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
+    || (eventFrom && eventTo && eventFrom > eventTo)
+    || (action !== undefined && !['MATCHED', 'UNMATCHED'].includes(action))
+    || (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))) {
+    fail(400, 'Informe o intervalo das ações, a moeda ou a situação da ação válida.', 'INVALID_BANK_EVENT_FILTER');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor)
+    || cursor.trim() !== cursor || BigInt(cursor) > 9223372036854775807n)) {
+    fail(400, 'Informe um cursor válido para a trilha de conciliação.', 'INVALID_BANK_EVENT_CURSOR');
+  }
+  const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) && limit === limit.trim() ? Number(limit) : limit;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    fail(400, 'Informe o limite da página entre 1 e 100.', 'INVALID_BANK_EVENT_LIMIT');
+  }
+  const { rows: [report] } = await db.query(`
+    WITH selected AS (
+      SELECT event.id, event.statement_entry_id, event.action, event.document_type, event.order_id, event.document_id,
+        event.actor_id, event.occurred_at, entry.reference, entry.currency, entry.amount_minor, account.code AS account_code
+      FROM erp_bank_statement_entry entry
+      JOIN erp_bank_statement_account account ON account.id = entry.account_id
+        AND account.company_id = entry.company_id AND account.branch_id = entry.branch_id
+      JOIN erp_bank_statement_reconciliation_event event ON event.statement_entry_id = entry.id
+      WHERE entry.company_id = $1 AND entry.branch_id = $2
+        AND ($3::date IS NULL OR event.occurred_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($4::date IS NULL OR event.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($5::text IS NULL OR account.code = $5) AND ($6::text IS NULL OR event.action = $6)
+        AND ($7::text IS NULL OR entry.currency = $7)
+    ), groups AS (
+      SELECT action, document_type AS "documentType", currency, count(*)::text AS "eventCount",
+        count(DISTINCT statement_entry_id)::text AS "statementEntryCount", sum(amount_minor)::text AS "amountMinor"
+      FROM selected GROUP BY action, document_type, currency
+    ), page AS (
+      SELECT * FROM selected WHERE ($8::bigint IS NULL OR id < $8) ORDER BY id DESC LIMIT $9
+    )
+    SELECT ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY action, "documentType", currency) AS summary,
+      ARRAY(SELECT jsonb_build_object('id', id::text, 'action', action, 'documentType', document_type,
+        'orderId', order_id, 'documentId', document_id, 'actorId', actor_id, 'occurredAt', occurred_at,
+        'statementEntryId', statement_entry_id, 'accountCode', account_code, 'reference', reference,
+        'currency', currency, 'amountMinor', amount_minor::text) FROM page ORDER BY id DESC) AS events`,
+  [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
+    currency ?? null, cursor ?? null, pageSize + 1]);
+  const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
+  const truncated = report.events.length > pageSize;
+  return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
+    action: action ?? null, currency: currency ?? null, cursor: cursor ?? null, limit: pageSize },
+  summary: report.summary, events, truncated, nextCursor: truncated ? events.at(-1).id : null };
+}
+
 export async function getBankStatementEntryDossier(db, actor, id) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {

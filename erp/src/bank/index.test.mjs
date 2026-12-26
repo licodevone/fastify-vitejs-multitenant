@@ -8,7 +8,7 @@ import { createPurchaseStore, idempotentMutation, transaction } from '../platfor
 import {
   exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
-  listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
+  listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
@@ -279,6 +279,35 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.deepEqual(unavailable.reconciliationSummary, [
     { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNAVAILABLE', count: '1', amountMinor: String(base.amountMinor) },
   ]);
+
+  await transaction(db, client => matchBankStatementEntry(client, controller, { statementEntryId, purchase, paymentId: 'PAY-1' }));
+  const eventScope = { accountCode: account.accountCode, currency: 'BRL', limit: '1' };
+  const auditPage = await listBankReconciliationEvents(db, treasury, eventScope);
+  assert.equal(auditPage.truncated, true);
+  assert.equal(auditPage.events[0].action, 'MATCHED');
+  assert.equal(auditPage.events[0].statementEntryId, statementEntryId);
+  assert.equal(auditPage.events[0].amountMinor, String(base.amountMinor));
+  assert.deepEqual(auditPage.summary, [
+    { action: 'MATCHED', documentType: 'PURCHASE_PAYMENT', currency: 'BRL', eventCount: '2', statementEntryCount: '1',
+      amountMinor: String(BigInt(base.amountMinor) * 2n) },
+    { action: 'UNMATCHED', documentType: 'PURCHASE_PAYMENT', currency: 'BRL', eventCount: '1', statementEntryCount: '1',
+      amountMinor: String(base.amountMinor) },
+  ]);
+  const nextAuditPage = await listBankReconciliationEvents(db, controller, { ...eventScope, cursor: auditPage.nextCursor });
+  assert.equal(nextAuditPage.events[0].action, 'UNMATCHED');
+  assert.deepEqual(nextAuditPage.summary, auditPage.summary);
+  const latestDay = auditPage.events[0].occurredAt.slice(0, 10);
+  const matchedToday = await listBankReconciliationEvents(db, controller, { action: 'MATCHED', eventFrom: latestDay, eventTo: latestDay });
+  assert.equal(matchedToday.events[0].id, auditPage.events[0].id);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { eventTo: '2000-01-01' })).events, []);
+  for (const isolated of [remote, external]) {
+    const report = await listBankReconciliationEvents(db, isolated, eventScope);
+    assert.deepEqual(report.events, []);
+    assert.deepEqual(report.summary, []);
+  }
+  await assert.rejects(listBankReconciliationEvents(null, controller, { cursor: '9223372036854775808' }), { code: 'INVALID_BANK_EVENT_CURSOR' });
+  await assert.rejects(listBankReconciliationEvents(null, controller, { eventFrom: '2030-02-30' }), { code: 'INVALID_BANK_EVENT_FILTER' });
+  await assert.rejects(listBankReconciliationEvents(null, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
 });
 
 test('filtra recibos por data UTC, inclusive na virada do dia', { skip: !url }, async t => {

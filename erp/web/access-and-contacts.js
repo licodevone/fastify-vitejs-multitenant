@@ -379,7 +379,7 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
         dossier.href = `${path}/dossier/export`;
         const downloads = element("div", undefined, "filter");
         downloads.append(download, dossier);
-        history.append(downloads);
+        history.append(downloads, renderSlaCycles(path));
         detail.dataset.loaded = "true";
       } catch (error) { history.textContent = error.message; }
       finally { delete detail.dataset.loading; }
@@ -433,6 +433,37 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
   show(registry);
   section.append(header, renderSlaQueue(), form, notice, results);
   return section;
+
+  function renderSlaCycles(path) {
+    const panel = element("details");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    panel.append(element("summary", "Ciclos de resolução e prazo"), output);
+    const results = { ...deadlineLabels, NO_SLA: "Sem meta registrada", UNAVAILABLE: "Horário de resolução indisponível" };
+    const sources = { TICKET_RESOLUTION: "Resolução do chamado", RESOLUTION_EVENT: "Evento de resolução" };
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open || panel.dataset.loading || panel.dataset.loaded) return;
+      panel.dataset.loading = "true";
+      output.textContent = "Consultando ciclos de resolução…";
+      try {
+        const { dueAt, targetMinutes, policyVersion, cycleCount, cycles, truncated } = await api(`${path}/sla-cycles`);
+        const format = value => value ? activityDate(value) : "—";
+        output.replaceChildren(element("p", dueAt
+          ? `Prazo original ${format(dueAt)} · Política v${policyVersion} · ${targetMinutes} minutos`
+          : "Chamado sem meta de resolução registrada."),
+        makeTable(["Ciclo (versão)", "Aberto em", "Resolvido em", "Encerrado em", "Resultado", "Fonte do horário de resolução"],
+          cycles.map(row => [row.current ? `${row.version} · Atual` : row.version, format(row.openedAt), format(row.resolvedAt),
+            format(row.closedAt), results[row.result], sources[row.resolutionSource] ?? "—"])));
+        if (truncated) output.append(element("p", `Exibindo os ciclos mais recentes de um total de ${cycleCount}.`));
+        const download = element("a", "Baixar ciclos de resolução em JSON", "secondary");
+        download.href = `${path}/sla-cycles?download=1`;
+        output.append(download);
+        panel.dataset.loaded = "true";
+      } catch (error) { output.textContent = error.message; }
+      finally { delete panel.dataset.loading; }
+    });
+    return panel;
+  }
 
   function renderEscalations(path) {
     const panel = element("details");

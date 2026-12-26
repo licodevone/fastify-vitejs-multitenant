@@ -3154,6 +3154,57 @@ function renderMonthlyIncomeStatement(month) {
   return section;
 }
 
+function renderIncomeStatementComparison(month) {
+  const path = "/api/accounting/monthly-income-statement/comparison";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar resultados", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Competência de referência", { type: "month" }),
+    field("to", "Competência comparada", { type: "month", value: month }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const totals = [["Receitas", "revenueMinor", "revenueChangeMinor"], ["Despesas", "expenseMinor", "expenseChangeMinor"],
+    ["Resultado", "resultMinor", "resultChangeMinor"]];
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ from: data.get("from"), to: data.get("to") });
+    const currency = data.get("currency").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    submit.disabled = true;
+    output.textContent = "Comparando os resultados mensais…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const download = element("a", "Baixar comparação de resultados em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(report.currencies.length ? makeTable(["Moeda", "Indicador", report.from, report.to, "Variação"],
+        report.currencies.flatMap(row => totals.map(([label, key, delta]) => [row.currency, label,
+          ...[row.from[key], row.to[key], row[delta]].map(value => accountingMoney(value, row.currency))])))
+        : element("p", "Nenhum movimento nas competências selecionadas."));
+      const accounts = report.currencies.flatMap(row => row.accounts.map(account => [
+        account.account, row.currency, account.type === "REVENUE" ? "Receita" : "Despesa",
+        ...[account.fromMinor, account.toMinor, account.changeMinor].map(value => accountingMoney(value, row.currency)),
+      ]));
+      if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Tipo", report.from, report.to, "Variação"], accounts));
+      const empty = report.currencies.flatMap(row => [[report.from, row.from], [report.to, row.to]]
+        .filter(([, scope]) => scope.status === "NO_MOVEMENTS").map(([period]) => `${row.currency} · ${period}`));
+      if (empty.length) output.append(element("p", `Sem movimentos para ${empty.join(", ")}.`));
+      const issues = report.currencies.flatMap(row => [[report.from, row.from], [report.to, row.to]].flatMap(([period, scope]) =>
+        scope.unclassifiedAccounts.map(account => [period, account.account, row.currency,
+          accountingMoney(account.debitMinor, row.currency), accountingMoney(account.creditMinor, row.currency)])));
+      if (issues.length) output.append(element("h4", "Movimentos em contas sem classificação"),
+        makeTable(["Competência", "Conta", "Moeda", "Débito", "Crédito"], issues));
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Comparar resultados mensais"), form, output);
+  return section;
+}
+
 function renderFinancialPosition(month) {
   const path = "/api/accounting/financial-position";
   const section = element("details", undefined, "accounting-section");
@@ -3539,7 +3590,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
-    renderMonthlyIncomeStatement(month), renderFinancialPosition(month), renderTrialBalanceComparison(month),
+    renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));

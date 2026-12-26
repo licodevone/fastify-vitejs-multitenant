@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -1153,6 +1153,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await readMonthlyIncomeStatement(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="resultado-contabil-mensal.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${incomeStatementPath}/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareMonthlyIncomeStatements(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-resultados-mensais.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const financialPositionPath = '/api/accounting/financial-position';
   app.get(financialPositionPath, async (request, reply) => {

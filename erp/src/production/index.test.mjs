@@ -523,18 +523,21 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(visible.map(({ lifecycleStatus, canStart }) => [lifecycleStatus, canStart]), [['NOT_STARTED', true], ['NOT_STARTED', false]]);
     const ready = { orderId: order.id, readiness: 'READY_TO_START', limit: 1 };
     const waiting = { ...ready, readiness: 'WAITING_FOR_PREDECESSOR' };
-    const waitingPage = { steps: [visible[1]], truncated: false };
-    assert.deepEqual(await worklist(ready), { steps: [visible[0]], truncated: false });
+    const noTime = plannedMinutes => ({ timingStatus: 'NO_RECORDED_TIME', stepCount: '1', plannedMinutes, actualMinutes: '0', excessMinutes: '0' });
+    const emptyTimingPage = { steps: [], truncated: false, timingSummary: [] };
+    const waitingPage = { steps: [visible[1]], truncated: false, timingSummary: [noTime('10')] };
+    assert.deepEqual(await worklist(ready), { steps: [visible[0]], truncated: false, timingSummary: [noTime('20')] });
     assert.deepEqual(await worklist(waiting), waitingPage);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, waiting), {
       schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...waiting }, ...waitingPage,
     });
-    assert.deepEqual(await listRouteExecutionWorklist(db, other, waiting), { steps: [], truncated: false });
+    assert.deepEqual(await listRouteExecutionWorklist(db, other, waiting), emptyTimingPage);
     await assert.rejects(worklist({ readiness: 'FINISHED' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
+    await assert.rejects(worklist({ timingStatus: 'WON' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     const selectedStep = await worklist({
       orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: 1,
     });
-    assert.deepEqual(selectedStep, { steps: [visible[1]], truncated: false });
+    assert.deepEqual(selectedStep, waitingPage);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, {
       sku: 'AA', orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: '1',
     }), {
@@ -546,8 +549,8 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(otherRegistry.filters, { sku: null, orderId: null, stepSequence: null, status: null, lifecycleStatus: null, limit: 50 });
     await assert.rejects(exportRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(exportRouteExecutionWorklist(db, planner, { limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
-    assert.deepEqual(await worklist({ orderId: randomUUID(), stepSequence: 2 }), { steps: [], truncated: false });
-    assert.deepEqual(await listRouteExecutionWorklist(db, other, { orderId: order.id, stepSequence: 2 }), { steps: [], truncated: false });
+    assert.deepEqual(await worklist({ orderId: randomUUID(), stepSequence: 2 }), emptyTimingPage);
+    assert.deepEqual(await listRouteExecutionWorklist(db, other, { orderId: order.id, stepSequence: 2 }), emptyTimingPage);
     await assert.rejects(stepAction(manager, 1, 'start'), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(stepAction(other, 1, 'start'), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     await assert.rejects(stepAction({ ...operator, id: manager.id }, 1, 'start'), { code: 'PRODUCTION_SEGREGATION' });
@@ -557,13 +560,16 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const limited = await worklist({ status: 'NO_RECORDED_TIME', limit: '1' });
     assert.equal(limited.steps.length, 1);
     assert.equal(limited.truncated, true);
+    const summaryCheck = await worklist({ orderId: order.id, timingStatus: 'NO_RECORDED_TIME', limit: 1 });
+    assert.equal(summaryCheck.steps.length, 1);
+    assert.deepEqual(summaryCheck.timingSummary, [{ ...noTime('30'), stepCount: '2' }]);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, { sku: 'AA', status: 'NO_RECORDED_TIME', limit: '1' }), {
       schemaVersion: 1,
       filters: { sku: 'AA', orderId: null, stepSequence: null, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 1 },
       ...limited,
     });
-    assert.deepEqual(await listRouteExecutionWorklist(db, other), { steps: [], truncated: false });
-    assert.deepEqual(await worklist({ sku: 'SEM-ORDENS' }), { steps: [], truncated: false });
+    assert.deepEqual(await listRouteExecutionWorklist(db, other), emptyTimingPage);
+    assert.deepEqual(await worklist({ sku: 'SEM-ORDENS' }), emptyTimingPage);
     await assert.rejects(record(other, payload), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     await assert.rejects(record(manager, payload), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(record({ ...operator, id: planner.id }, payload), { code: 'PRODUCTION_SEGREGATION' });
@@ -574,6 +580,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const posted = (await worklist({ status: 'WITH_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id);
     assert.deepEqual(posted.map(step => [step.stepSequence, step.actualMinutes, step.entryCount]), [[1, '21', '1']]);
     assert.equal(posted[0].lifecycleStatus, 'NOT_STARTED');
+    assert.equal(posted[0].timingStatus, 'OVER_PLAN');
+    assert.equal(posted[0].varianceMinutes, '1');
+    assert.deepEqual((await worklist({ orderId: order.id, timingStatus: 'OVER_PLAN' })).timingSummary,
+      [{ timingStatus: 'OVER_PLAN', stepCount: '1', plannedMinutes: '20', actualMinutes: '21', excessMinutes: '1' }]);
     const starts = await Promise.allSettled([stepAction(operator, 1, 'start'), stepAction(operator, 1, 'start')]);
     const started = starts.find(result => result.status === 'fulfilled').value;
     assert.equal(starts.find(result => result.status === 'rejected').reason.code, 'ROUTE_STEP_INVALID_TRANSITION');
@@ -582,14 +592,14 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(started.startReason, reason);
     assert.equal((await worklist({ lifecycleStatus: 'IN_PROGRESS' })).steps.find(step => step.orderId === order.id).stepSequence, 1);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, false);
-    assert.deepEqual(await worklist(ready), { steps: [], truncated: false });
+    assert.deepEqual(await worklist(ready), emptyTimingPage);
     const finished = await stepAction(operator, 1, 'finish');
     assert.equal(finished.lifecycleStatus, 'FINISHED');
     assert.equal(finished.startedAt, started.startedAt);
     assert.ok(finished.finishedAt >= finished.startedAt);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
     assert.equal((await worklist({ orderId: order.id, stepSequence: 2 })).steps[0].canStart, true);
-    assert.deepEqual(await worklist(waiting), { steps: [], truncated: false });
+    assert.deepEqual(await worklist(waiting), emptyTimingPage);
     assert.deepEqual((await worklist(ready)).steps.map(step => step.stepSequence), [2]);
     assert.equal((await stepAction(operator, 2, 'start')).lifecycleStatus, 'IN_PROGRESS');
     const audited = await getRouteExecution(db, planner, order.id);
@@ -609,9 +619,13 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(db.query('UPDATE erp_production_route_execution SET actual_minutes = 99 WHERE id = $1', [first.id]));
     await assert.rejects(db.query('DELETE FROM erp_production_route_execution WHERE id = $1', [first.id]));
     assert.equal(await count(), before);
+    await record(operator, { stepSequence: 2, actualMinutes: 1, reference: 'TEMPO-PARCIAL', reason });
+    const unfinished = await worklist({ orderId: order.id, timingStatus: 'UNFINISHED' });
+    assert.deepEqual(unfinished.steps.map(step => [step.stepSequence, step.varianceMinutes]), [[2, null]]);
+    assert.deepEqual(await worklist({ orderId: order.id, timingStatus: 'UNDER_PLAN' }), emptyTimingPage);
     await db.query(
       `INSERT INTO erp_production_route_execution (order_id, step_sequence, actual_minutes, reference, reason, recorded_by)
-       SELECT $1, 2, 1, 'TEMPO-ETAPA-2-' || number, $2, $3 FROM generate_series(1, 50) AS number`, [order.id, reason, operator.id],
+       SELECT $1, 2, 1, 'TEMPO-ETAPA-2-' || number, $2, $3 FROM generate_series(1, 49) AS number`, [order.id, reason, operator.id],
     );
     const recent = await getRouteExecution(db, planner, order.id);
     assert.equal(recent.routingRevision, routing.revision);

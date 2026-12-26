@@ -10,7 +10,7 @@ import { actOnContact, createContact, exportContactRegistry, getContact, listCon
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
-  listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
+  listServiceSlaQueue, listServiceTickets, readServiceSlaCycles } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
@@ -919,6 +919,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/service-tickets/:id', async request => ({
     ticket: await getServiceTicket(pool, requireActor(request), request.params.id),
   }));
+  app.get('/api/crm/service-tickets/:id/sla-cycles', async (request, reply) => {
+    const report = await readServiceSlaCycles(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="ciclos-sla-atendimento.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/crm/service-tickets/:id/history/export', async (request, reply) => {
     const report = await exportServiceTicketHistory(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="historico-atendimento.json"')

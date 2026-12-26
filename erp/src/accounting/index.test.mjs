@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
@@ -367,6 +367,26 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const may = await readMonthlyIncomeStatement(pool, actor, { period: '2026-05', currency: 'BRL' });
     assert.equal(may.currencies[0].status, 'INCOMPLETE');
     assert.deepEqual(may.currencies[0].unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', debitMinor: '0', creditMinor: '6' }]);
+    const comparison = await compareMonthlyIncomeStatements(pool, actor, { from: '2026-05', to: period, currency: 'BRL' });
+    assert.deepEqual(comparison.currencies, [{
+      currency: 'BRL',
+      from: { status: 'INCOMPLETE', revenueMinor: '9007199254740991', expenseMinor: '0', resultMinor: '9007199254740991',
+        unclassifiedAccounts: may.currencies[0].unclassifiedAccounts },
+      to: { status: 'CLASSIFIED', revenueMinor: '21', expenseMinor: '12', resultMinor: '9', unclassifiedAccounts: [] },
+      revenueChangeMinor: '-9007199254740970', expenseChangeMinor: '12', resultChangeMinor: '-9007199254740982',
+      accounts: [
+        { account: 'TEST_EXPENSE', type: 'EXPENSE', fromMinor: '0', toMinor: '12', changeMinor: '12' },
+        { account: 'TEST_REVENUE', type: 'REVENUE', fromMinor: '9007199254740991', toMinor: '21', changeMinor: '-9007199254740970' },
+      ],
+    }]);
+    const gap = await compareMonthlyIncomeStatements(pool, actor, { from: '2026-03', to: period, currency: 'USD' });
+    assert.equal(gap.currencies[0].from.status, 'NO_MOVEMENTS');
+    assert.equal(gap.currencies[0].resultChangeMinor, '-5');
+    const unchanged = await compareMonthlyIncomeStatements(pool, actor, { from: period, to: period, currency: 'BRL' });
+    assert.equal(unchanged.currencies[0].resultChangeMinor, '0');
+    await assert.rejects(compareMonthlyIncomeStatements(null, actor, { from: period, to: '2026-05' }),
+      { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
+    assert.deepEqual((await compareMonthlyIncomeStatements(pool, { ...actor, branchId: 'mg' }, { from: '2026-05', to: period, currency: 'BRL' })).currencies, []);
     const position = await readPeriodFinancialPosition(pool, actor, { period });
     const [realPosition, dollarPosition] = position.currencies;
     assert.equal(realPosition.status, 'INCOMPLETE');
@@ -389,6 +409,7 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await postJournalDelta(client, actor, { module: 'result_closing', documentId: randomUUID(), entries: [closeEntry] });
     });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
+    assert.deepEqual(await compareMonthlyIncomeStatements(pool, actor, { from: '2026-05', to: period, currency: 'BRL' }), comparison);
     const [afterClosing] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
     assert.equal(afterClosing.equityMinor, '21');
     assert.equal(afterClosing.unclosedResultMinor, String(BigInt(realPosition.unclosedResultMinor) - 21n));

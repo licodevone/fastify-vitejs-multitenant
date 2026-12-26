@@ -68,6 +68,10 @@ A consulta prioriza os chamados vencidos pelo prazo mais antigo, seguidos pelos 
 
 `GET /api/crm/service-tickets/sla-queue/export` baixa um JSON versionado para agentes e gerentes da filial. O painel aplica a faixa (`bucket`) e o horizonte (`soonMinutes`) da última consulta exibida. O arquivo inclui os filtros efetivos, o instante da nova consulta, o horizonte, os totais, os chamados ordenados e a indicação de truncamento. Os totais e a lista são calculados juntos no momento do download.
 
+### Ciclos de resolução
+
+`GET /api/crm/service-tickets/:id/sla-cycles` consulta a abertura inicial e os ciclos iniciados por reaberturas. O painel mostra o prazo original e a resolução e encerramento disponíveis por ciclo. A reabertura mantém a política e o prazo originais. O horário da resolução atual vem do estado do chamado quando está disponível. Os ciclos anteriores usam o horário do evento registrado. O resultado distingue ausência de meta, prazo em andamento, atraso, resolução no prazo ou fora dele e horário indisponível. O JSON versionado preserva a fonte do horário e limita o detalhe aos 100 ciclos mais recentes, com total e indicação de truncamento. Use `?download=1` para baixar o JSON. Agentes e gerentes consultam apenas seus chamados da filial.
+
 ### Escalonamento interno
 
 O agente pode registrar um escalonamento com evidência e justificativa quando um chamado em aberto ou em atendimento ultrapassa seu prazo original. O registro guarda o prazo, a versão do chamado e o ciclo de atendimento. Cada ciclo comporta um escalonamento. Uma reabertura permite novo registro quando o prazo original já venceu.

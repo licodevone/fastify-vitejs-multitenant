@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket,
-  listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
+  listEligibleServiceSales, listServiceSlaQueue, listServiceTickets, readServiceSlaCycles } from './service.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from './service-levels.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from './service-escalations.mjs';
@@ -178,6 +178,18 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.equal(reopened.serviceLevel.status, 'ON_TRACK');
     assert.equal(reopened.serviceLevel.dueAt, firstTicket.serviceLevel.dueAt);
     assert.equal(reopened.serviceLevel.resolvedAt, null);
+    const reopenedCycles = await readServiceSlaCycles(db, manager, firstTicket.id);
+    assert.equal(reopenedCycles.dueAt.getTime(), Date.parse(firstTicket.serviceLevel.dueAt));
+    assert.equal(reopenedCycles.policyVersion, 1);
+    assert.equal(reopenedCycles.cycleCount, '2');
+    assert.deepEqual(reopenedCycles.cycles.map(row => [row.version, row.current, row.result, row.resolutionSource]), [
+      [5, true, 'ON_TRACK', null], [1, false, 'MET', 'RESOLUTION_EVENT'],
+    ]);
+    assert.equal(reopenedCycles.cycles[0].resolvedAt, null);
+    assert.ok(reopenedCycles.cycles[1].closedAt);
+    assert.equal((await readServiceSlaCycles(db, manager, ticket.id)).cycles[0].result, 'NO_SLA');
+    await assert.rejects(readServiceSlaCycles(db, { ...manager, branchId: 'other' }, firstTicket.id), { code: 'CRM_SERVICE_NOT_FOUND' });
+    await assert.rejects(readServiceSlaCycles(null, { ...manager, role: 'customer_portal' }, firstTicket.id), { code: 'CRM_SERVICE_ACCESS_DENIED' });
 
     const lateId = randomUUID();
     await db.query(`INSERT INTO erp_crm_service_ticket
@@ -212,6 +224,9 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     await change(lateId, agent, 'start', 1);
     assert.equal((await change(lateId, agent, 'resolve', 2)).serviceLevel.status, 'MISSED');
     await change(lateId, manager, 'close', 3);
+    const lateCycles = await readServiceSlaCycles(db, manager, lateId);
+    assert.equal(lateCycles.cycles[0].result, 'MISSED');
+    assert.equal(lateCycles.cycles[0].resolutionSource, 'TICKET_RESOLUTION');
     const pendingEscalations = await listServiceEscalationQueue(db, manager);
     assert.deepEqual(pendingEscalations.escalations.map(row => [row.id, row.subject, row.ticketStatus, row.dueAt, row.evidenceReference]),
       [[firstEscalation.id, 'Chamado antigo', 'CLOSED', firstEscalation.dueAt, escalationInput.evidenceReference]]);

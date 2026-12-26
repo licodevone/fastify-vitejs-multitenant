@@ -1,5 +1,6 @@
 import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
-  listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
+  listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
+  readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
@@ -86,6 +87,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   const bankWorklistFilters =
     ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, cursor, limit } }) =>
       ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, cursor, limit });
+  app.get('/api/bank/reconciliation-events', async (request, reply) => {
+    const report = await listBankReconciliationEvents(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="trilha-conciliacao-bancaria.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/bank/reconciliation-worklist', async request =>
     listBankReconciliationWorklist(pool, requireActor(request), bankWorklistFilters(request)));
   app.get('/api/bank/reconciliation-worklist/export', async (request, reply) => {

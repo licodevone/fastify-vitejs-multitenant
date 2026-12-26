@@ -1504,6 +1504,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(executionHistory.json().steps[0].actualMinutes, '14');
   const routeRecorded = await get(`${routeWorklist}&status=WITH_RECORDED_TIME`, planner);
   assert.ok(routeRecorded.steps.some(row => row.orderId === production.id && row.stepSequence === 1 && row.actualMinutes === '14'));
+  const overrunQuery = `sku=KIT&orderId=${production.id}&timingStatus=OVER_PLAN&limit=1`;
+  const routeOverrun = await get(`/api/production/route-execution/worklist?${overrunQuery}`, planner);
+  assert.deepEqual(routeOverrun.steps.map(row => [row.stepSequence, row.timingStatus, row.varianceMinutes]), [[1, 'OVER_PLAN', '2']]);
+  assert.deepEqual(routeOverrun.timingSummary, [
+    { timingStatus: 'OVER_PLAN', stepCount: '1', plannedMinutes: '12', actualMinutes: '14', excessMinutes: '2' },
+  ]);
+  assert.deepEqual(await get(`/api/production/route-execution/worklist/export?${overrunQuery}`, planner), {
+    schemaVersion: 1, filters: { sku: 'KIT', orderId: production.id, stepSequence: null, status: null, lifecycleStatus: null, limit: 1,
+      timingStatus: 'OVER_PLAN' }, ...routeOverrun,
+  });
   const stepActions = `${executionUrl}/steps/1/actions`;
   const stepReason = { reason: 'Execução da etapa conferida pelo operador' };
   assert.equal((await post(planner, `${stepActions}/start`, stepReason)).statusCode, 403);
@@ -3709,6 +3719,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.ok(reconciliationHistory.every(event => event.documentType === type && event.documentId === documentId
       && event.orderId === orderId && event.actorId === 'horizonte-sp-controller'));
   }
+  const bankActivityPath = '/api/bank/reconciliation-events?accountCode=TES-01&action=UNMATCHED&currency=BRL&limit=1';
+  await get(bankActivityPath, requester, 403);
+  const bankActivity = await get(bankActivityPath, treasury);
+  assert.equal(bankActivity.events.length, 1);
+  assert.equal(bankActivity.events[0].action, 'UNMATCHED');
+  assert.equal(bankActivity.truncated, true);
+  assert.ok(bankActivity.summary.some(row => row.documentType === 'SALE_REFUND' && row.eventCount === '1'));
+  const bankActivityDownload = await app.inject({ url: `${bankActivityPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(bankActivityDownload.statusCode, 200, bankActivityDownload.payload);
+  assert.equal(bankActivityDownload.headers['content-disposition'], 'attachment; filename="trilha-conciliacao-bancaria.json"');
+  assert.deepEqual(bankActivityDownload.json(), bankActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
   const commercialInvoiceFile = await app.inject({ url: commercialInvoicePath, headers: { cookie: treasury } });
@@ -4932,6 +4953,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeStatement.currency, 'BRL');
   assert.ok(incomeStatement.currencies.every(row => row.currency === 'BRL'));
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}`, controller), incomeStatement);
+  const incomeComparisonPath = `${incomeStatementPath}/comparison?from=2027-01&to=2027-01&currency=BRL`;
+  await get(incomeComparisonPath, warehouse, 403);
+  const incomeComparison = await get(incomeComparisonPath, controller);
+  assert.equal(incomeComparison.from, '2027-01');
+  assert.equal(incomeComparison.to, '2027-01');
+  assert.equal(incomeComparison.currency, 'BRL');
+  assert.ok(incomeComparison.currencies.every(row => row.resultChangeMinor === '0'));
+  const incomeComparisonDownload = await app.inject({ url: `${incomeComparisonPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(incomeComparisonDownload.statusCode, 200, incomeComparisonDownload.payload);
+  assert.equal(incomeComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-resultados-mensais.json"');
+  assert.deepEqual(incomeComparisonDownload.json(), incomeComparison);
   const financialPositionPath = '/api/accounting/financial-position';
   await get(`${financialPositionPath}?${incomeStatementQuery}`, warehouse, 403);
   const financialPosition = await get(`${financialPositionPath}?${incomeStatementQuery}`, controller);
@@ -5948,6 +5980,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ticket.status, 'CLOSED');
   assert.equal(ticket.serviceLevel.dueAt, frozenDueAt);
   assert.equal(ticket.serviceLevel.status, 'MET');
+  const ticketCyclesPath = `${ticketPath}/sla-cycles`;
+  await get(ticketCyclesPath, requester, 403);
+  const ticketCycles = await get(ticketCyclesPath, crmManager);
+  assert.equal(ticketCycles.ticketId, ticket.id);
+  assert.equal(Date.parse(ticketCycles.dueAt), Date.parse(frozenDueAt));
+  assert.deepEqual(ticketCycles.cycles.map(({ version, result, resolutionSource }) => [version, result, resolutionSource]), [
+    [1, 'MET', 'TICKET_RESOLUTION'],
+  ]);
+  const ticketCyclesDownload = await app.inject({ url: `${ticketCyclesPath}?download=1`, headers: { cookie: crmAgent } });
+  assert.equal(ticketCyclesDownload.statusCode, 200, ticketCyclesDownload.payload);
+  assert.equal(ticketCyclesDownload.headers['content-disposition'], 'attachment; filename="ciclos-sla-atendimento.json"');
+  assert.equal(ticketCyclesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(ticketCyclesDownload.json(), ticketCycles);
   assert.ok(!(await get(slaQueuePath, crmAgent)).tickets.some(item => item.id === ticket.id));
   const detailedTicket = await get(ticketPath, crmManager);
   assert.equal(detailedTicket.ticket.salesOrderId, saleForLoad.id);

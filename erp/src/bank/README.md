@@ -75,3 +75,9 @@ A lista de candidatos mostra a referência, a contraparte, o pedido completo e a
 Para uma pendência de pagamento, recebimento ou reembolso, a ação **Localizar no extrato** consulta lançamentos ainda sem conciliação com a mesma moeda, direção e valor. A consulta do extrato e a exportação aceitam `currency`, `direction` e `amountMinor` como filtros combináveis. O valor exato é informado em unidades monetárias mínimas, como centavos, e o filtro vale para a página e seus totais.
 
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.
+
+### Trilha de conciliações e desconciliações
+
+`GET /api/bank/reconciliation-events` consulta a trilha registrada da filial para tesouraria e controladoria. Os filtros opcionais `eventFrom` e `eventTo` delimitam a data UTC da ação, inclusive nas duas datas. Também é possível filtrar por `accountCode`, `currency` ou `action` (`MATCHED` ou `UNMATCHED`). Cada linha mostra a conta, o lançamento do extrato, o documento vinculado, a autoria e o valor exato em unidades monetárias mínimas.
+
+A resposta totaliza todo o recorte por ação, tipo de documento e moeda. A soma agrega o valor da linha a cada ação registrada. A contagem de linhas distintas permite identificar recortes em que a mesma linha teve várias ações. A trilha abrange os eventos persistidos desde sua implantação. Use `nextCursor` para continuar a consulta por identificador de evento decrescente e `limit` de 1 a 100, com padrão 50. O painel abre o dossiê do lançamento e baixa a página e o resumo em JSON versionado via `download=1`.

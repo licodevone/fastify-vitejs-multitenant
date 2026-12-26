@@ -141,8 +141,67 @@ export function renderBank(container, context) {
     void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });
   } });
   container.replaceChildren(header, form, notice, output, next,
-    renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section);
+    renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section,
+    renderBankReconciliationEvents(context));
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
+}
+
+function renderBankReconciliationEvents({ api, element, field, button, makeTable, accountingMoney, activityDate }) {
+  const path = "/api/bank/reconciliation-events";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const actions = { MATCHED: "Conciliação", UNMATCHED: "Desconciliação" };
+  const documents = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
+  const today = new Date().toISOString().slice(0, 10);
+  const submit = element("button", "Consultar trilha", "secondary");
+  submit.type = "submit";
+  form.append(field("eventFrom", "Ações a partir de (UTC)", { type: "date", value: `${today.slice(0, 7)}-01`, optional: true }),
+    field("eventTo", "Ações até (UTC)", { type: "date", value: today, optional: true }),
+    field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }), submit);
+
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando a trilha de conciliação…";
+    try {
+      const query = params.toString();
+      const report = await api(`${path}?${query}`);
+      output.replaceChildren();
+      if (report.summary.length) output.append(makeTable(["Ação", "Tipo de documento", "Moeda", "Ações no recorte", "Linhas distintas",
+        "Soma dos valores por ação"], report.summary.map(row => [actions[row.action], documents[row.documentType], row.currency,
+        row.eventCount, row.statementEntryCount, accountingMoney(row.amountMinor, row.currency)])));
+      if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Valor da linha", "Responsável", "Dossiê"],
+        report.events.map(row => [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
+          `${documents[row.documentType]} · ${row.documentId}`, accountingMoney(row.amountMinor, row.currency), row.actorId,
+          bankEntryDossierLink(element, row.statementEntryId, row.reference)])));
+      else output.append(element("p", "Nenhuma ação registrada nesta página."));
+      const download = element("a", "Baixar trilha em JSON", "secondary");
+      download.href = `${path}?${query}&download=1`;
+      output.append(download);
+      if (report.nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", report.nextCursor);
+        void load(next);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      const term = value.trim();
+      if (term) params.set(key, ["accountCode", "currency"].includes(key) ? term.toUpperCase() : term);
+    }
+    void load(params);
+  });
+  section.append(element("summary", "Trilha de conciliações e desconciliações"), form, output);
+  return section;
 }
 
 function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, activityDate, accountingMoney, openBankMatch }, targetDocument) {

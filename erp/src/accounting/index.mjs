@@ -365,6 +365,43 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency }
     })) };
 }
 
+export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency } = {}) {
+  requireRead(actor);
+  if (periodDate(from) > periodDate(to)) {
+    fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  }
+  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency });
+  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency });
+  const fromGroups = new Map(baseline.currencies.map(group => [group.currency, group]));
+  const toGroups = new Map(current.currencies.map(group => [group.currency, group]));
+  const currencies = [...new Set([...fromGroups.keys(), ...toGroups.keys()])].sort().map(code => {
+    const earlier = fromGroups.get(code);
+    const later = toGroups.get(code);
+    const basis = group => ({
+      status: group?.status ?? 'NO_MOVEMENTS', revenueMinor: group?.revenueMinor ?? '0',
+      expenseMinor: group?.expenseMinor ?? '0', resultMinor: group?.resultMinor ?? '0',
+      unclassifiedAccounts: group?.unclassifiedAccounts ?? [],
+    });
+    const before = basis(earlier);
+    const after = basis(later);
+    const accountChanges = new Map();
+    for (const { account, type, amountMinor } of earlier?.accounts ?? []) {
+      accountChanges.set(account, { account, type, fromMinor: amountMinor, toMinor: '0' });
+    }
+    for (const { account, type, amountMinor } of later?.accounts ?? []) {
+      const row = accountChanges.get(account) ?? { account, type, fromMinor: '0' };
+      accountChanges.set(account, { ...row, toMinor: amountMinor });
+    }
+    return { currency: code, from: before, to: after,
+      revenueChangeMinor: String(BigInt(after.revenueMinor) - BigInt(before.revenueMinor)),
+      expenseChangeMinor: String(BigInt(after.expenseMinor) - BigInt(before.expenseMinor)),
+      resultChangeMinor: String(BigInt(after.resultMinor) - BigInt(before.resultMinor)),
+      accounts: [...accountChanges.values()].sort((left, right) => left.account.localeCompare(right.account))
+        .map(row => ({ ...row, changeMinor: String(BigInt(row.toMinor) - BigInt(row.fromMinor)) })) };
+  });
+  return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
+}
+
 export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {
   requireRead(actor);
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
