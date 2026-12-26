@@ -61,6 +61,8 @@ Um aprovador distinto de quem abriu e resolveu a ocorrência pode encerrá-la ou
 
 `GET /api/rollout/waves/:id/support/export` baixa em JSON versionado as ocorrências pós-corte da onda, com situação, histórico de tratativas, responsáveis, justificativas e referências às evidências. O arquivo respeita os perfis de planejamento e aprovação, o escopo da filial e o limite da consulta do painel. O campo `truncated` indica se há ocorrências adicionais.
 
+A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (`status`), categoria (`category`), gravidade (`severity`) e trecho literal da referência (`reference`). Os filtros se aplicam antes do limite e a situação vem da transição mais recente de cada ocorrência. A proposta de interrupção ou retomada continua sujeita à conferência da onda inteira.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

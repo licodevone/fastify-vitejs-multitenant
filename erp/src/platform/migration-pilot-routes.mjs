@@ -1347,10 +1347,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
   app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(
-    pool, requireActor(request), undefined, { status: request.query.status },
+    pool, requireActor(request), undefined, request.query,
   ));
   app.get('/api/stock/opening-reconciliations/export', async (request, reply) => {
-    const report = await exportOpeningStockReconciliationQueue(pool, requireActor(request), { status: request.query.status });
+    const report = await exportOpeningStockReconciliationQueue(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-conferencias-estoque-inicial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

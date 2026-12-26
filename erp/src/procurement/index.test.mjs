@@ -59,6 +59,9 @@ test('exporta o histórico da compra em ordem de registro com autoria e justific
   assert.deepEqual(exportPurchaseTimeline(rejected, { action: 'pay' }).timeline, []);
   assert.throws(() => exportPurchaseTimeline(rejected, { action: ['reject', 'pay'] }), { code: 'INVALID_PURCHASE_TIMELINE_ACTION' });
   assert.deepEqual(exportPurchaseTimeline({ id: 'PO-LEGADO', status: 'DRAFT' }).timeline, []);
+  const legacy = submitted();
+  delete legacy.revision;
+  assert.equal(apply(legacy, 'approve', 'approver').timeline.at(-1).reviewedPurchase.revision, 1);
 });
 
 test('filtra histórico de compras por intervalo UTC inclusivo e por evento', () => {
@@ -160,14 +163,20 @@ test('separa saldos por SKU e reserva saldo físico apenas para notas contabiliz
 test('preserva as revisões e exige nova aprovação depois de uma alteração', () => {
   let purchase = apply(submitted(), 'reject', 'approver', { reason: 'Rever quantidade' });
   assert.equal(purchase.status, 'REJECTED');
+  const rejection = purchase.timeline.at(-1);
+  assert.deepEqual(rejection.reviewedPurchase, { revision: 1, supplier: createPayload.supplier, currency: 'BRL', totalMinor: 100_000 });
   assert.throws(() => apply(purchase, 'submit', 'requester'), { statusCode: 409 });
-  purchase = apply(purchase, 'amend', 'requester', { items: items(80, 1_000), reason: 'Quantia corrigida' });
+  purchase = apply(purchase, 'amend', 'requester', { supplier: 'Fornecedor alternativo', items: items(80, 1_000), reason: 'Quantia corrigida' });
   assert.equal(purchase.totalMinor, 80_000);
   assert.equal(purchase.revision, 2);
   assert.equal(purchase.timeline.at(-1).previous.totalMinor, 100_000);
   purchase = apply(apply(purchase, 'submit', 'requester'), 'approve', 'approver');
+  const approval = purchase.timeline.at(-1);
+  assert.deepEqual(approval.reviewedPurchase, { revision: 2, supplier: 'Fornecedor alternativo', currency: 'BRL', totalMinor: 80_000 });
   purchase = apply(purchase, 'amend', 'requester', { items: items(81, 1_000), reason: 'Pedido atualizado' });
   assert.equal(purchase.status, 'DRAFT');
   assert.equal(purchase.approverId, undefined);
+  assert.deepEqual(exportPurchaseTimeline(purchase, { action: 'reject' }).timeline, [rejection]);
+  assert.deepEqual(exportPurchaseTimeline(purchase, { action: 'approve' }).timeline, [approval]);
   assert.throws(() => receipt(purchase, 'R1', 80), { statusCode: 409 });
 });

@@ -3799,6 +3799,10 @@ function renderTimeline(purchase, labels = actionLabels, purchaseExportPath) {
     const displayedAt = utcDate ? (recorded ? `${utcDate.format(date)} UTC` : "") : activityDate(entry.occurredAt);
     event.append(element("strong", label),
       element("small", [displayedAt, name, entry.targetId].filter(Boolean).join(" · ")));
+    if (entry.reviewedPurchase) {
+      const { revision, supplier, currency, totalMinor } = entry.reviewedPurchase;
+      event.append(element("small", `Revisão ${revision} · ${supplier} · ${accountingMoney(totalMinor, currency)}`));
+    }
     if (entry.reason) event.append(element("small", entry.reason));
     return { action: entry.action, day: recorded ? date.toISOString().slice(0, 10) : "", node: event };
   });

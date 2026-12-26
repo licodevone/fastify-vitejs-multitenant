@@ -121,14 +121,17 @@ export async function exportProductionLotReversalEvidence(db, actor, filter = {}
   return { schemaVersion: 1, ...evidence };
 }
 
-async function readProductionLotStockQueue(db, actor, { sku, status, reversalStatus, limit = pageSize } = {}) {
+async function readProductionLotStockQueue(db, actor, { sku, lotCode, productionOrderId, status, reversalStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';
+  const lot = typeof lotCode === 'string' ? lotCode.trim().toUpperCase() : '';
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
-  if ((sku !== undefined && !pattern.test(product)) || (status !== undefined && !['UNVERIFIED', 'TRACKED'].includes(status))
+  if ((sku !== undefined && !pattern.test(product)) || (lotCode !== undefined && !pattern.test(lot))
+    || (productionOrderId !== undefined && (typeof productionOrderId !== 'string' || productionOrderId.length !== 36 || !uuid.test(productionOrderId)))
+    || (status !== undefined && !['UNVERIFIED', 'TRACKED'].includes(status))
     || (reversalStatus !== undefined && !['REVERSED', 'NOT_REVERSED'].includes(reversalStatus))
     || !Number.isInteger(size) || size < 1 || size > pageSize) {
-    fail(400, 'Informe SKU, situação e limite entre 1 e 100 válidos.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
+    fail(400, 'Informe filtros válidos de SKU, lote, ordem de produção, situação e limite de 1 a 100.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
   }
   const { rows } = await db.query(`SELECT report.id AS "reportId", report.order_id AS "productionOrderId",
       report.lot_sku AS sku, report.lot_code AS "lotCode", report.quantity::text AS "producedQuantity",
@@ -141,10 +144,13 @@ async function readProductionLotStockQueue(db, actor, { sku, status, reversalSta
       AND ($3::text IS NULL OR report.lot_sku = $3)
       AND ($4::text IS NULL OR (tag.report_id IS NULL AND $4 = 'UNVERIFIED') OR (tag.report_id IS NOT NULL AND $4 = 'TRACKED'))
       AND ($6::text IS NULL OR (output_reversal.id IS NOT NULL) = ($6 = 'REVERSED'))
+      AND ($7::text IS NULL OR report.lot_code = $7) AND ($8::uuid IS NULL OR report.order_id = $8)
     ORDER BY (tag.report_id IS NULL) DESC, report.reported_at, report.id LIMIT $5`,
-  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null]);
+  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null, lot || null, productionOrderId ?? null]);
   return {
-    filters: { sku: product || null, status: status ?? null, reversalStatus: reversalStatus ?? null, limit: size },
+    filters: { sku: product || null, status: status ?? null, reversalStatus: reversalStatus ?? null, limit: size,
+      ...(lotCode === undefined ? {} : { lotCode: lot }),
+      ...(productionOrderId === undefined ? {} : { productionOrderId: productionOrderId.toLowerCase() }) },
     lots: rows.slice(0, size),
     truncated: rows.length > size,
   };

@@ -24,7 +24,7 @@ function scope(actor, roles = readers) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'INVALID_OPENING_STOCK_RECONCILIATION_ID');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'INVALID_OPENING_STOCK_RECONCILIATION_ID');
   return value;
 }
 
@@ -73,26 +73,34 @@ async function getRecord(db, params, batchId, id) {
   return record;
 }
 
-async function readOpeningStockReconciliations(db, actor, batchId, { status } = {}, columns) {
+async function readOpeningStockReconciliations(db, actor, batchId, { status, batchId: selectedBatch, differences } = {}, columns) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
   if (batchId === undefined && status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a conferência de estoque inicial.', 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS');
   }
+  if (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences)) {
+    fail(400, 'Informe um filtro válido de divergências.', 'INVALID_OPENING_STOCK_RECONCILIATION_DIFFERENCES');
+  }
+  const selectedId = selectedBatch === undefined ? undefined : identifier(selectedBatch).toLowerCase();
+  const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
   const { rows } = await db.query(`SELECT ${columns} ${scopedRecords} AND ($3::uuid IS NULL OR record.batch_id = $3)
     AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
+    AND ($5::boolean IS NULL OR (record.difference_count > 0) = $5)
     ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`,
-  [...params, batchId ?? null, batchId === undefined ? status ?? null : null]);
-  return { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 };
+  [...params, batchId ?? selectedId ?? null, batchId === undefined ? status ?? null : null, hasDifferences]);
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ batchId: selectedId, differences })
+    .filter(([, value]) => value !== undefined)) };
+  return { filters, report: { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 } };
 }
 
 export async function listOpeningStockReconciliations(db, actor, batchId, selection) {
-  return readOpeningStockReconciliations(db, actor, batchId, selection, detailFields);
+  return (await readOpeningStockReconciliations(db, actor, batchId, selection, detailFields)).report;
 }
 
-export async function exportOpeningStockReconciliationQueue(db, actor, { status } = {}) {
-  const report = await readOpeningStockReconciliations(db, actor, undefined, { status }, queueFields);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+export async function exportOpeningStockReconciliationQueue(db, actor, selection) {
+  const { filters, report } = await readOpeningStockReconciliations(db, actor, undefined, selection, queueFields);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function exportOpeningStockReconciliations(db, actor, batchId = '') {

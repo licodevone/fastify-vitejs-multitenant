@@ -58,7 +58,7 @@ O objeto `comparison` informa `processedQuantity`, que soma as unidades boas e a
 
 O apontamento identifica a fabricação original. O saldo do lote começa desconhecido, pois o histórico anterior pode conter saídas sem identificação. O controlador pode reconciliar uma contagem física com `initialize`, inclusive zero. A quantidade é limitada à produção do lote e ao saldo livre da posição principal que ainda não foi atribuído a outro lote.
 
-`GET /api/stock/production-lots/queue` lista lotes da filial para estoquistas e controladoria, com filtros opcionais por `sku`, `status` (`UNVERIFIED` ou `TRACKED`) e `limit` de 1 a 100. Lotes sem conferência aparecem primeiro e mantêm quantidade e reserva nulas. Um lote conferido sem saldo apresenta quantidade `"0"`. O resultado indica `truncated` quando há mais registros no recorte.
+`GET /api/stock/production-lots/queue` lista lotes da filial para estoquistas e controladoria, com filtros opcionais e combináveis por `sku`, `lotCode` (código exato do lote), `productionOrderId` (UUID da ordem) e `status` (`UNVERIFIED` ou `TRACKED`). O limite de 1 a 100 (`limit`) aplica-se ao recorte filtrado. Lotes sem conferência aparecem primeiro e mantêm quantidade e reserva nulas. Um lote conferido sem saldo apresenta quantidade `"0"`. O resultado indica `truncated` quando há mais registros no recorte.
 
 `GET /api/stock/production-lots/queue/export` baixa o recorte da consulta em JSON versionado, com os filtros efetivos, os lotes e a indicação de truncamento. Os filtros incluem `reversalStatus` (`REVERSED` ou `NOT_REVERSED`). O painel usa os filtros da última consulta concluída para baixar o arquivo.
 

@@ -663,6 +663,19 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(firstPage.truncated, true);
     assert.equal(firstPage.lots.length, 1);
     assert.ok(firstPage.lots.every(row => row.quantity === null && row.lotReserved === null));
+    const lotSelection = { sku: lot.sku, lotCode: ` ${second.lotCode} `, productionOrderId: unknown.productionOrderId.toUpperCase(),
+      status: 'UNVERIFIED', limit: 1 };
+    const selectedLot = await queue(lotSelection);
+    assert.deepEqual(selectedLot.lots.map(row => row.lotCode), [second.lotCode.toUpperCase()]);
+    assert.equal(selectedLot.truncated, false);
+    assert.deepEqual(await queue({ ...lotSelection, productionOrderId: randomUUID() }), { lots: [], truncated: false });
+    assert.deepEqual(await queue(lotSelection, { ...warehouse, branchId: 'other' }), { lots: [], truncated: false });
+    assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, lotSelection), {
+      schemaVersion: 1,
+      filters: { ...lotSelection, lotCode: second.lotCode.toUpperCase(), productionOrderId: unknown.productionOrderId, reversalStatus: null },
+      ...selectedLot,
+    });
+    await assert.rejects(queue({ productionOrderId: `${unknown.productionOrderId}\n` }), { code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER' });
     assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, {
       sku: ` ${lot.sku} `, status: 'UNVERIFIED', reversalStatus: 'NOT_REVERSED', limit: '1',
     }), {

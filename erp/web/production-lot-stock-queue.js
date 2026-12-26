@@ -7,6 +7,8 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
   const submit = element('button', 'Consultar lotes', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
+    field('lotCode', 'Código exato do lote', { optional: true, maxLength: 80 }),
+    field('productionOrderId', 'UUID da ordem de produção', { optional: true, maxLength: 36 }),
     field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('reversalStatus', 'Estorno da produção', { optional: true, choices: [['', 'Todos'], ['REVERSED', 'Estornados'],
       ['NOT_REVERSED', 'Sem estorno']] }), submit);
@@ -28,8 +30,12 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
       const { lots, truncated } = await api(`${path}${query}`);
       output.replaceChildren(lots.length ? makeTable([
         'SKU', 'Lote', 'Quantidade produzida', 'Conferência', 'Saldo atribuído', 'Reservado', 'Estorno da produção',
-      ], lots.map(row => [row.sku, row.lotCode, row.producedQuantity, labels[row.status], row.quantity ?? '—', row.lotReserved ?? '—',
-        row.outputReversal ? 'Estornado' : '—']))
+      ], lots.map(row => {
+        const lot = element('details');
+        lot.append(element('summary', row.lotCode), element('p', `Ordem de produção ${row.productionOrderId}`));
+        return [row.sku, lot, row.producedQuantity, labels[row.status], row.quantity ?? '—', row.lotReserved ?? '—',
+          row.outputReversal ? 'Estornado' : '—'];
+      }))
         : element('p', 'Nenhum lote no recorte consultado.'));
       if (truncated) output.append(element('p', 'Exibindo os primeiros 100 lotes. Use os filtros para refinar a consulta.'));
       const download = element('a', 'Baixar este recorte em JSON', 'secondary');

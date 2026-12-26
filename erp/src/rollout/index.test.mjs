@@ -534,6 +534,14 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await exportRolloutSupport(db, planner, id.toUpperCase()), {
         schemaVersion: 1, waveId: id, issues: [listed], truncated: false,
       });
+      const selection = { status: 'CLOSED', category: listed.category, severity: listed.severity, reference: listed.reference.toLowerCase() };
+      assert.deepEqual(await listRolloutSupport(db, approver, id, selection), { issues: [listed], truncated: false });
+      assert.deepEqual(await exportRolloutSupport(db, planner, id, selection), {
+        schemaVersion: 1, waveId: id, filters: selection, issues: [listed], truncated: false,
+      });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, status: 'RESOLVED' }), { issues: [], truncated: false });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, reference: '%' }), { issues: [], truncated: false });
+      await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
       await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, { ...planner, role: 'requester' }, id), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });

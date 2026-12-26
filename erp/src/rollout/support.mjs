@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const categories = ['DOCUMENT_REJECTION', 'RECONCILIATION', 'PERFORMANCE', 'OPERATIONAL'];
 const severities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const statuses = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
 const transitions = new Map([
   ['start', { role: 'rollout_planner', from: 'OPEN', to: 'IN_PROGRESS' }],
   ['resolve', { role: 'rollout_planner', from: 'IN_PROGRESS', to: 'RESOLVED' }],
@@ -58,22 +59,37 @@ async function getIssue(db, cutoverId, issueId) {
   return issue;
 }
 
-export async function listRolloutSupport(db, actor, waveId) {
+async function readRolloutSupport(db, actor, waveId, { status, category, severity, reference } = {}) {
+  const keys = scope(actor, waveId);
+  if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
+      || (severity !== undefined && !severities.includes(severity))) {
+    fail(400, 'Informe situação, categoria e gravidade válidas para filtrar as ocorrências.', 'INVALID_ROLLOUT_SUPPORT_FILTERS');
+  }
+  const search = reference === undefined ? undefined : requiredText(reference, 'a referência da ocorrência', 160);
   const { rows } = await db.query(`SELECT ${fields} FROM erp_rollout_wave wave
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
     LEFT JOIN LATERAL (
       SELECT * FROM erp_rollout_support_issue candidate WHERE candidate.cutover_id = cutover.id
+        AND ($5::text IS NULL OR COALESCE((SELECT event.status FROM erp_rollout_support_issue_event event
+          WHERE event.issue_id = candidate.id ORDER BY event.sequence DESC LIMIT 1), 'OPEN') = $5)
+        AND ($6::text IS NULL OR candidate.category = $6) AND ($7::text IS NULL OR candidate.severity = $7)
+        AND ($8::text IS NULL OR strpos(lower(candidate.reference), lower($8)) > 0)
       ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT $4
     ) issue ON true ${joinedHistory}
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
-    ORDER BY issue.created_at DESC, issue.id DESC`, [...scope(actor, waveId), limit + 1]);
+    ORDER BY issue.created_at DESC, issue.id DESC`, [...keys, limit + 1, status ?? null, category ?? null, severity ?? null, search ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  return { issues: rows[0].id ? rows.slice(0, limit) : [], truncated: rows.length > limit };
+  const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search }).filter(([, value]) => value !== undefined));
+  return { filters, report: { issues: rows[0].id ? rows.slice(0, limit) : [], truncated: rows.length > limit } };
 }
 
-export async function exportRolloutSupport(db, actor, waveId) {
-  const support = await listRolloutSupport(db, actor, waveId);
-  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...support };
+export async function listRolloutSupport(db, actor, waveId, selection) {
+  return (await readRolloutSupport(db, actor, waveId, selection)).report;
+}
+
+export async function exportRolloutSupport(db, actor, waveId, selection) {
+  const { filters, report } = await readRolloutSupport(db, actor, waveId, selection);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function createRolloutSupportIssue(client, actor, waveId, payload) {

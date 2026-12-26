@@ -129,6 +129,11 @@ function recordTimeline(purchase, action, actor, occurredAt, details) {
   purchase.timeline.push({ id: `T-${purchase.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, ...details });
 }
 
+function reviewedPurchase(purchase) {
+  const { revision = 1, supplier, currency, totalMinor } = purchase;
+  return { revision, supplier, currency, totalMinor };
+}
+
 function createPurchase(payload, actor) {
   const currency = payload.currency ?? 'BRL';
   requireThat(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'Moeda deve conter três letras maiúsculas.');
@@ -375,13 +380,13 @@ function transition(purchase, action, payload, actor, occurredAt) {
       }
       purchase.status = 'APPROVED';
       purchase.approverId = actor.id;
-      return {};
+      return { reviewedPurchase: reviewedPurchase(purchase) };
     case 'reject': {
       requireThat(purchase.status === 'SUBMITTED', 'Pedido fora da fila de aprovação.', 409);
       requireThat(purchase.requesterId !== actor.id, 'O solicitante não pode revisar o próprio pedido.', 403);
       const reason = label(payload.reason, 'Justificativa', 400);
       purchase.status = 'REJECTED';
-      return { reason };
+      return { reason, reviewedPurchase: reviewedPurchase(purchase) };
     }
     case 'receive':
       return receive(purchase, payload, occurredAt);

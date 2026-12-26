@@ -138,7 +138,8 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
             `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
         }
         const snapshot = element('details');
-        snapshot.append(element('summary', 'Ver confronto por SKU'), makeTable(['Linha', 'SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimento', 'Resultado'],
+        snapshot.append(element('summary', 'Ver confronto por SKU'), element('p', `UUID do lote: ${record.batchId}`),
+          makeTable(['Linha', 'SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimento', 'Resultado'],
           record.rows.map(row => [row.lineNumber ?? '—', row.sku, row.expectedQuantity, row.actualQuantity, row.reservedDelta, row.movementId ?? '—', results[row.result]])));
         if (record.rowsTruncated) snapshot.append(element('p', 'Exibindo um recorte das linhas de evidência.'));
         return [record.reference, record.cutoffDate, labels[record.status], record.differenceCount, record.evidenceReference,
@@ -155,13 +156,17 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar conferências', 'secondary');
     submit.type = 'submit';
-    form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+    form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+      field('batchId', 'UUID do lote', { optional: true, maxLength: 36 }),
+      field('differences', 'Resultado do confronto', { optional: true, choices: [
+        ['', 'Todos'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
+      ] }), submit);
     form.addEventListener('submit', async event => {
       event.preventDefault();
       if (details.dataset.loading) return;
-      const status = new FormData(form).get('status');
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       submit.disabled = true;
-      try { await load(status ? `?${new URLSearchParams({ status })}` : ''); }
+      try { await load(params.size ? `?${params}` : ''); }
       finally { submit.disabled = false; }
     });
     details.append(form);

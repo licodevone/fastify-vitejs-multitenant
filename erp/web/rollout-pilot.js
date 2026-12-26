@@ -322,7 +322,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
   return details;
 }
 
-async function renderRolloutSupport(wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+async function renderRolloutSupport(wavePath, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/support`;
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h4', 'Ocorrências pós-corte'));
@@ -339,8 +339,8 @@ async function renderRolloutSupport(wavePath, { actor, api, element, button, mak
   ])));
   try {
     const exceptionPath = `${wavePath}/exceptions`;
-    const [{ issues, truncated }, decisionData] = await Promise.all([api(path), api(exceptionPath)]);
-    const rows = issues.map(issue => {
+    const [initial, decisionData] = await Promise.all([api(path), api(exceptionPath)]);
+    const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
       const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
         : issue.status === 'RESOLVED' && issue.createdBy !== actor.id ? ['close', 'reopen'] : [];
@@ -356,14 +356,40 @@ async function renderRolloutSupport(wavePath, { actor, api, element, button, mak
       ])];
       history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
       return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], history, controls];
-    });
-    section.append(rows.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], rows)
-      : element('p', 'Nenhuma ocorrência registrada.'));
-    if (truncated) section.append(element('p', 'Exibindo as ocorrências mais recentes.'));
+    };
+    const form = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar ocorrências', 'secondary');
+    submit.type = 'submit';
+    form.append(field('status', 'Situação da ocorrência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+      field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
+      field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }),
+      field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }), submit);
+    const notice = element('p');
+    notice.setAttribute('role', 'status');
+    const output = element('div');
     const download = element('a', 'Baixar ocorrências pós-corte em JSON', 'secondary');
-    download.href = `${path}/export`;
-    section.append(download);
-    section.append(renderRolloutExceptions(exceptionPath, issues, decisionData, { actor, element, button, makeTable, openOperationalForm, activityDate }));
+    function show({ issues, truncated }, query = '') {
+      output.replaceChildren(issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], issues.map(renderIssue))
+        : element('p', 'Nenhuma ocorrência neste recorte.'));
+      if (truncated) output.append(element('p', 'Exibindo as ocorrências mais recentes do recorte.'));
+      download.href = `${path}/export${query}`;
+    }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const query = params.size ? `?${params}` : '';
+      submit.disabled = true;
+      notice.textContent = 'Consultando ocorrências…';
+      try {
+        show(await api(`${path}${query}`), query);
+        notice.textContent = '';
+      } catch (error) { notice.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    show(initial);
+    section.append(form, notice, output, download,
+      renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, element, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
   return section;
 }

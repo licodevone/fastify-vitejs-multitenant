@@ -145,7 +145,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchaseTimelineDownload.statusCode, 200, purchaseTimelineDownload.payload);
   assert.equal(purchaseTimelineDownload.headers['content-disposition'], 'attachment; filename="historico-compra.json"');
   assert.equal(purchaseTimelineDownload.headers['cache-control'], 'private, no-store');
-  assert.ok(purchaseWithTimeline.timeline.some(event => event.action === 'approve' && event.actorId));
+  const approvalEvidence = purchaseWithTimeline.timeline.find(event => event.action === 'approve');
+  assert.ok(approvalEvidence.actorId);
+  assert.deepEqual(approvalEvidence.reviewedPurchase, { revision: purchaseWithTimeline.revision, supplier: purchaseWithTimeline.supplier,
+    currency: purchaseWithTimeline.currency, totalMinor: purchaseWithTimeline.totalMinor });
   assert.deepEqual(purchaseTimelineDownload.json(), {
     schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, timeline: purchaseWithTimeline.timeline,
   });
@@ -3681,6 +3684,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supportDownload.headers['content-disposition'], 'attachment; filename="ocorrencias-pos-corte.json"');
   assert.equal(supportDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(supportDownload.json(), { schemaVersion: 1, waveId: wavePath.split('/').at(-1), ...supportRegistry });
+  const supportFilters = { status: 'CLOSED', category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'apoio-01' };
+  const supportQuery = new URLSearchParams(supportFilters);
+  const filteredSupport = await get(`${supportPath}?${supportQuery}`, rolloutPlanner);
+  assert.deepEqual(filteredSupport.issues.map(row => row.id), [issueIdForDecision]);
+  assert.deepEqual(await get(`${supportExportPath}?${supportQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: supportFilters, ...filteredSupport,
+  });
   const proposedContinuation = await post(rolloutPlanner, exceptionPath, continuation);
   assert.equal(proposedContinuation.statusCode, 201, proposedContinuation.payload);
   const confirmedContinuation = await post(rolloutApprover, `${exceptionPath}/${proposedContinuation.json().exception.id}/review`, {
@@ -3823,6 +3833,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt }));
   assert.deepEqual(openingQueueDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' },
     reconciliations: summarizedOpeningReviews, truncated: approvedOpeningReviews.truncated });
+  const openingQueueFilters = { status: 'APPROVED', batchId: openingBatch.json().batch.id, differences: 'WITHOUT_DIFFERENCES' };
+  const openingQueueQuery = new URLSearchParams(openingQueueFilters);
+  const openingQueueFiltered = await get(`${openingReviewQueue}?${openingQueueQuery}`, localAccountingManager);
+  assert.deepEqual(openingQueueFiltered.reconciliations.map(row => row.id), [openingEvidenceId]);
+  assert.deepEqual(await get(`${openingReviewQueue}/export?${openingQueueQuery}`, localAccountingManager), {
+    schemaVersion: 1, filters: openingQueueFilters, reconciliations: summarizedOpeningReviews.filter(row => row.id === openingEvidenceId), truncated: false,
+  });
   const openingExportPath = `${stockReconciliationPath}/export`;
   await get(openingExportPath, requester, 403);
   const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);
@@ -4956,6 +4973,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(lotQueueFile.headers['content-disposition'], 'attachment; filename="fila-saldos-lotes-producao.json"');
   assert.equal(lotQueueFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(lotQueueFile.json(), { schemaVersion: 1, filters: { sku: 'KIT', status: 'TRACKED', reversalStatus: null, limit: 100 }, ...countedLotQueue });
+  const lotOrderId = countedLots.find(row => row.lotCode === lotSelection.lotCode).productionOrderId;
+  const exactLotQueueFilters = { sku: 'KIT', status: 'TRACKED', lotCode: lotSelection.lotCode.toLowerCase(), productionOrderId: lotOrderId };
+  const exactLotQueueQuery = new URLSearchParams(exactLotQueueFilters);
+  const exactLotQueue = await get(`${lotStockBase}/queue?${exactLotQueueQuery}`, warehouse);
+  assert.deepEqual(exactLotQueue.lots.map(row => row.lotCode), [lotSelection.lotCode]);
+  assert.deepEqual(await get(`${lotStockBase}/queue/export?${exactLotQueueQuery}`, warehouse), {
+    schemaVersion: 1, filters: { ...exactLotQueueFilters, lotCode: lotSelection.lotCode, reversalStatus: null, limit: 100 }, ...exactLotQueue,
+  });
   const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
   assert.equal(lotPosition.lotTracked, 1);
   const lotSale = await post(seller, '/api/sales', { customerId, items: [{ sku: 'KIT', quantity: 1, unitPriceMinor: 2000 }] });

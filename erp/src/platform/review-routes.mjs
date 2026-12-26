@@ -431,9 +431,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { window };
   });
   const supportPath = '/api/rollout/waves/:id/support';
-  app.get(supportPath, async request => listRolloutSupport(pool, requireActor(request), request.params.id));
+  app.get(supportPath, async request => listRolloutSupport(pool, requireActor(request), request.params.id, request.query));
   app.get(`${supportPath}/export`, async (request, reply) => {
-    const report = await exportRolloutSupport(pool, requireActor(request), request.params.id);
+    const report = await exportRolloutSupport(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ocorrencias-pos-corte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

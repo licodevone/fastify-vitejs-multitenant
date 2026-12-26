@@ -216,6 +216,21 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
       { code: 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS' });
     const rejected = await listOpeningStockReconciliations(db, checker, undefined, { status: 'REJECTED' });
     assert.deepEqual(rejected.reconciliations.map(row => row.id).sort(), [beforeTamper.id, difference.id].sort());
+    const divergentFilters = { status: 'REJECTED', batchId: divergent.id.toUpperCase(), differences: 'WITH_DIFFERENCES' };
+    const divergentQueue = await listOpeningStockReconciliations(db, checker, undefined, divergentFilters);
+    assert.deepEqual(divergentQueue.reconciliations.map(row => row.id), [difference.id]);
+    assert.equal(divergentQueue.truncated, false);
+    const cleanQueue = await listOpeningStockReconciliations(db, checker, undefined, { ...divergentFilters, differences: 'WITHOUT_DIFFERENCES' });
+    assert.deepEqual(cleanQueue.reconciliations.map(row => row.id), [beforeTamper.id]);
+    const divergentExport = await exportOpeningStockReconciliationQueue(db, checker, divergentFilters);
+    assert.deepEqual(divergentExport, {
+      schemaVersion: 1, filters: { ...divergentFilters, batchId: divergent.id }, truncated: false,
+      reconciliations: divergentQueue.reconciliations.map(({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt }) =>
+        ({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt })),
+    });
+    assert.deepEqual((await exportOpeningStockReconciliationQueue(db, { ...checker, branchId: 'other' }, divergentFilters)).reconciliations, []);
+    await assert.rejects(exportOpeningStockReconciliationQueue(db, checker, { differences: 'INVALID' }),
+      { code: 'INVALID_OPENING_STOCK_RECONCILIATION_DIFFERENCES' });
     assert.deepEqual(await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' }, undefined, { status: 'APPROVED' }),
       { reconciliations: [], truncated: false });
     await assert.rejects(listOpeningStockReconciliations(db, checker, undefined, { status: '' }),
