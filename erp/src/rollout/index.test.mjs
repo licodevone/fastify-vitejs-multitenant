@@ -87,7 +87,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.deepEqual(pendingProvenance, { capturedBy: planner.id, capturedAt: frozen.createdAt.toISOString(),
       reviewedBy: null, reviewedAt: null });
     assert.deepEqual(pendingComparison, { attestationId: frozen.id, waveId: id, attestationStatus: 'PENDING',
-      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [] });
+      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [], summaryChanges: [] });
     for (const criterion of ROLLOUT_CRITERIA) {
       await transaction(db, client => actOnRolloutWave(client, planner, id, 'record_evidence', {
         criterion, evidenceReference: `EVID-${criterion}`, reason: 'Evidência incluída após o envio',
@@ -102,7 +102,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_ALREADY_REVIEWED');
     assert.equal((await listEvidenceAttestations(db, approver, id)).attestations[0].status, 'CONFIRMED');
-    const { provenance, sectionChanges, ...comparison } = await compare(id, frozen.id, approver);
+    const { provenance, sectionChanges, summaryChanges, ...comparison } = await compare(id, frozen.id, approver);
     const reviewRecord = decisions.find(result => result.status === 'fulfilled').value;
     assert.equal(provenance.capturedBy, planner.id);
     assert.equal(provenance.capturedAt, frozen.createdAt.toISOString());
@@ -115,6 +115,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(sectionChanges[0].section, 'CHECKLIST');
     assert.equal(sectionChanges[0].changeCount, 4);
     assert.equal(sectionChanges[0].truncated, false);
+    assert.deepEqual(summaryChanges, []);
     for (const item of sectionChanges[0].changes) {
       assert.equal(item.kind, 'CHANGED');
       assert.deepEqual(item.before, { reference: null, status: null });
@@ -537,6 +538,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(partial.partialSections, ['SUPPORT']);
       assert.deepEqual(partial.changedSections, []);
       assert.deepEqual(partial.sectionChanges, []);
+      assert.deepEqual(partial.summaryChanges, []);
       await transaction(db, client => reviewEvidenceAttestation(client, approver, id, attestation.id,
         { decision: 'confirm', reason: 'Conferência dos registros disponíveis' }));
       const page = await worklist();
@@ -550,7 +552,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
           $3::timestamptz + make_interval(secs => ordinal)
         FROM generate_series($4::integer, $5::integer) ordinal`, [cutover.id, planner.id, older.createdAt, from, through]);
       await addIssues(102, 102);
-      const [shift] = (await compare(id, attestation.id)).sectionChanges;
+      const shiftReport = await compare(id, attestation.id);
+      const [shift] = shiftReport.sectionChanges;
+      assert.deepEqual(shiftReport.summaryChanges, [
+        { field: 'openIssues', before: bundle.summary.openIssues, after: String(BigInt(bundle.summary.openIssues) + 1n) },
+      ]);
       assert.equal(shift.section, 'SUPPORT');
       assert.equal(shift.changeCount, 2);
       assert.deepEqual(shift.changes.map(item => [item.kind, item.before?.reference ?? null, item.after?.reference ?? null]),
@@ -560,6 +566,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(bounded.changeCount, 42);
       assert.equal(bounded.changes.length, 20);
       assert.equal(bounded.truncated, true);
+      await issueAction(older.id, 'start');
+      await issueAction(older.id, 'resolve', { evidenceReference: 'CORRECAO-ANTIGA' });
+      await issueAction(older.id, 'close', {}, approver);
+      assert.deepEqual((await compare(id, attestation.id)).summaryChanges, [
+        { field: 'openIssues', before: bundle.summary.openIssues, after: String(BigInt(bundle.summary.openIssues) + 20n) },
+        { field: 'openSevereIssues', before: '1', after: '0' },
+      ]);
     });
   });
 });

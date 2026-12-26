@@ -83,6 +83,20 @@ function renderSectionChanges(section, element) {
   return notes;
 }
 
+function renderSummaryChanges(changes, element) {
+  const labels = { openIssues: 'Ocorrências abertas', openSevereIssues: 'Ocorrências graves abertas',
+    confirmedRehearsal: 'Ensaio confirmado' };
+  const value = item => item == null ? 'Sem evidência' : typeof item === 'boolean' ? (item ? 'Sim' : 'Não') : item;
+  const section = element('div');
+  const list = element('dl');
+  for (const change of changes) {
+    list.append(element('dt', labels[change.field] ?? change.field),
+      element('dd', `Antes: ${value(change.before)} · Atual: ${value(change.after)}`));
+  }
+  section.append(element('h4', 'Indicadores alterados'), list);
+  return section;
+}
+
 export function renderEvidenceComparison(path, attestation, open, { api, element, snapshotLabel = 'retrato' }) {
   const details = element('details');
   const title = element('summary', `Comparar ${snapshotLabel} com o dossiê atual`);
@@ -114,6 +128,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
       if (comparison.resolvedGaps.length) output.append(renderGapChanges('Lacunas resolvidas', comparison.resolvedGaps, element));
       if (comparison.partialSections.length) output.append(element('p',
         `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
+      if (comparison.summaryChanges?.length) output.append(renderSummaryChanges(comparison.summaryChanges, element));
       output.append(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));
       const download = element('a', 'Baixar comparação em JSON');
       download.href = `${comparisonPath}/export`;

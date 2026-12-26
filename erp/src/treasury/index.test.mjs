@@ -40,6 +40,11 @@ test('projeta por moeda, por vencimento e separa valor bloqueado sem confundir v
   assert.equal(forecast.currencies.find(row => row.currency === 'USD').buckets.later.netProjectedMinor, '-75');
   assert.equal(forecast.currencies.find(row => row.currency === null).buckets.unknownDueDate.payableMinor, '7');
   assert.equal(forecast.documents.length, 8);
+  const scoped = buildCashForecast({ purchases, sales, asOf, currency: 'BRL', bucket: 'unknownDueDate', field: 'refundableMinor' });
+  assert.deepEqual(scoped.filters, { currency: 'BRL', bucket: 'unknownDueDate', field: 'refundableMinor' });
+  assert.deepEqual(scoped.documents.map(doc => doc.invoiceId), ['Y']);
+  assert.equal(scoped.currencies[0].netProjectedMinor, '-125');
+  assert.deepEqual(buildCashForecast({ purchases, sales, asOf, currency: 'UNKNOWN' }).documents.map(doc => doc.invoiceId), ['G']);
 });
 
 test('preserva centavos em totais agregados maiores que a precisão inteira de Number', () => {
@@ -77,6 +82,15 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     const exported = await exportCashForecast(pool, treasury, { asOf });
     assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...forecast });
     assert.deepEqual((await exportCashForecast(pool, { ...treasury, branchId: 'mg' }, { asOf })).documents.map(doc => doc.field), ['payableMinor']);
+    const filters = { asOf, currency: 'USD', bucket: 'unknownDueDate', field: 'collectibleMinor' };
+    const filtered = await getCashForecast(pool, treasury, filters);
+    assert.deepEqual(filtered.documents.map(doc => doc.documentId), [saleId]);
+    assert.equal(filtered.currencies[0].netProjectedMinor, '9007199254740993');
+    assert.deepEqual(await exportCashForecast(pool, treasury, filters), { schemaVersion: 1, ...filtered });
+    assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, filters)).documents, []);
+    for (const invalid of [{ currency: '' }, { bucket: 'all' }, { field: 'netProjectedMinor' }]) {
+      await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_FILTER' });
+    }
     await assert.rejects(exportCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
     await assert.rejects(exportCashForecast(pool, treasury, { asOf: '2026-02-29' }), { code: 'INVALID_FORECAST_DATE' });
   } finally {

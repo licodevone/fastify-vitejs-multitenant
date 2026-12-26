@@ -291,7 +291,7 @@ async function loadView() {
   if (view === "contabilidade") {
     await loadAccounting(version);
   } else if (view === "tesouraria") {
-    await loadTreasury(version, state.treasury?.asOf);
+    await loadTreasury(version, { ...state.treasury?.filters, ...(state.treasury?.asOf ? { asOf: state.treasury.asOf } : {}) });
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
@@ -1277,7 +1277,11 @@ function renderQuality(container) {
   const inspectionRow = inspection => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
-    const path = `${base}/${encodeURIComponent(inspection.id)}/actions`;
+    const inspectionPath = `${base}/${encodeURIComponent(inspection.id)}`;
+    const path = `${inspectionPath}/actions`;
+    const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
+    dossier.href = `${inspectionPath}/export`;
+    actions.append(dossier);
     if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
         { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
@@ -1307,12 +1311,12 @@ function renderQuality(container) {
   submit.type = "submit";
   form.append(field("result", "Resultado", { optional: true, choices: [
     ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
-  ] }), submit);
+  ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+  field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const params = new URLSearchParams();
-    const result = new FormData(form).get("result");
-    if (result) params.set("result", result);
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     submit.disabled = true;
     try {
       const records = (await api(`${base}?${params}`)).inspections;
@@ -2250,9 +2254,9 @@ function canManageCatalog() {
   return state.actor?.role === "master_data";
 }
 
-async function loadTreasury(version, asOf) {
-  const query = asOf ? `?asOf=${encodeURIComponent(asOf)}` : "";
-  const response = await api(`/api/treasury/forecast${query}`);
+async function loadTreasury(version, filters) {
+  const query = new URLSearchParams(filters);
+  const response = await api(`/api/treasury/forecast${query.size ? `?${query}` : ""}`);
   if (version === state.selectionVersion) state.treasury = response.forecast ?? response;
 }
 
@@ -3202,7 +3206,7 @@ function forecastMoney(amount, code) {
 }
 
 function renderTreasury(container) {
-  const { asOf, currencies, documents } = state.treasury;
+  const { asOf, currencies, documents, filters = {} } = state.treasury;
   const title = element("h2", "Projeção por vencimento");
   title.id = "alternate-title";
   title.tabIndex = -1;
@@ -3211,13 +3215,19 @@ function renderTreasury(container) {
   const input = field("asOf", "Data de referência", { type: "date", value: asOf });
   const search = element("button", "Consultar", "secondary");
   search.type = "submit";
-  filter.append(input, search);
+  const movementKinds = Object.entries(forecastAmounts).filter(([key]) => key !== "netProjectedMinor");
+  filter.append(input, field("currency", "Moeda (código ou UNKNOWN)", { optional: true, maxLength: 7, value: filters.currency ?? "" }),
+    field("bucket", "Faixa de vencimento", { optional: true, value: filters.bucket ?? "",
+      choices: [["", "Todas"], ...Object.entries(forecastBuckets)] }),
+    field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }), search);
   filter.addEventListener("submit", async (event) => {
     event.preventDefault();
     const version = ++state.selectionVersion;
     search.disabled = true;
     try {
-      await loadTreasury(version, new FormData(filter).get("asOf"));
+      const selected = Object.fromEntries([...new FormData(filter)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+      if (selected.currency) selected.currency = selected.currency.toUpperCase();
+      await loadTreasury(version, selected);
       if (version !== state.selectionVersion) return;
       renderTreasury(container);
       select("alternate-title").focus();
@@ -3229,7 +3239,7 @@ function renderTreasury(container) {
     }
   });
   const download = element("a", "Baixar previsão da carteira em JSON", "secondary");
-  download.href = `/api/treasury/forecast/export?${new URLSearchParams({ asOf })}`;
+  download.href = `/api/treasury/forecast/export?${new URLSearchParams({ asOf, ...filters })}`;
   download.download = "previsao-carteira.json";
   header.append(title, filter, download);
   container.replaceChildren(header, element("p", "A projeção usa os saldos atuais de documentos em aberto. A data organiza os vencimentos. Os valores bloqueados ficam fora da projeção líquida.", "forecast-note"));
@@ -3245,7 +3255,7 @@ function renderTreasury(container) {
   details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Tipo", "Vencimento", "Faixa", "Valor"],
     documents.map((record) => [purchaseNumber({ id: record.documentId }), record.invoiceId, forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
-    element("p", "Nenhum documento em aberto nesta filial.", "empty"));
+    element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   container.append(details);
   if (["treasury", "controller", "accounting_manager"].includes(state.actor.role)) container.append(renderLiquidityPlans({
     actor: state.actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm,

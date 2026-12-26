@@ -78,6 +78,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(tested.result, 'FAIL');
   assert.equal(tested.producedQuantity, 10);
   assert.equal(tested.treatment.status, 'OPEN');
+  assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: ' AA ' })).map(row => row.id), [tested.id]);
+  assert.deepEqual(await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: 'A' }), []);
   assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: second.id, sku: 'AA', producedQuantity: 5, specification: null }]);
   await assert.rejects(getInspection(db, other, tested.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
   assert.deepEqual(await listInspections(db, external), []);
@@ -91,6 +93,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(assign(inspector, owner), { code: 'QUALITY_ACCESS_DENIED' });
   await assert.rejects(assign({ ...manager, branchId: other.branchId }, owner), { code: 'QUALITY_TREATMENT_NOT_FOUND' });
   assert.equal((await assign(manager, owner)).treatment.status, 'ASSIGNED');
+  assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'ASSIGNED', result: 'FAIL' })).map(row => row.id), [tested.id]);
+  assert.deepEqual(await listInspections(db, inspector, { treatmentStatus: 'OPEN' }), []);
   await assert.rejects(resolve(manager), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
   await assign(manager, alternate);
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
@@ -127,6 +131,14 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual(await exportQualityInspections(db, owner, selection), {
       schemaVersion: 1, filters: selection, inspections: list, truncated: false,
     });
+    const treatmentFilters = { ...selection, treatmentStatus: 'RESOLVED', sku: 'AA' };
+    assert.deepEqual(await exportQualityInspections(db, owner, treatmentFilters), {
+      schemaVersion: 1, filters: treatmentFilters, inspections: list, truncated: false,
+    });
+    assert.deepEqual(await listInspections(db, other, treatmentFilters), []);
+    assert.deepEqual(await listInspections(db, owner, { ...treatmentFilters, result: 'PASS' }), []);
+    await assert.rejects(listInspections(null, owner, { treatmentStatus: 'PENDING' }), { code: 'INVALID_QUALITY_TREATMENT_STATUS' });
+    await assert.rejects(listInspections(null, owner, { sku: '\0' }), { code: 'INVALID_QUALITY_INSPECTION_SKU' });
     const emptyExport = { schemaVersion: 1, filters: { productionOrderId: null, result: null }, inspections: [], truncated: false };
     assert.deepEqual(await exportQualityInspections(db, other), emptyExport);
     assert.deepEqual(await exportQualityInspections(db, external), emptyExport);

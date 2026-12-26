@@ -618,6 +618,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashForecastDownload.headers['content-disposition'], 'attachment; filename="previsao-carteira.json"');
   assert.equal(cashForecastDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(cashForecastDownload.json(), { schemaVersion: 1, ...report.json().forecast });
+  const cashSelection = '&currency=BRL&bucket=overdue&field=payableMinor';
+  const selectedCash = (await get(`${forecastUrl}${cashSelection}`, treasury)).forecast;
+  assert.ok(selectedCash.documents.some(row => row.invoiceId === bill.invoiceId));
+  assert.ok(selectedCash.documents.every(row => row.currency === 'BRL' && row.bucket === 'overdue' && row.field === 'payableMinor'));
+  assert.deepEqual(await get(`${cashForecastExportPath}${cashSelection}`, treasury), { schemaVersion: 1, ...selectedCash });
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
@@ -1366,6 +1371,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
+  const resolvedInspectionQuery = new URLSearchParams({ productionOrderId: production.id, result: 'FAIL', sku: inspected.sku,
+    treatmentStatus: 'RESOLVED' });
+  const resolvedInspections = await get(`${qualityUrl}?${resolvedInspectionQuery}`, inspector);
+  assert.deepEqual(resolvedInspections.inspections.map(row => row.id), [inspected.id]);
+  const resolvedInspectionListFile = await get(`${qualityUrl}/export?${resolvedInspectionQuery}`, inspector);
+  assert.equal(resolvedInspectionListFile.filters.treatmentStatus, 'RESOLVED');
+  assert.equal(resolvedInspectionListFile.filters.sku, inspected.sku);
+  assert.deepEqual(resolvedInspectionListFile.inspections, resolvedInspections.inspections);
+  const qualityDossierPath = `${qualityUrl}/${inspected.id}/export`;
+  await get(qualityDossierPath, requester, 403);
+  const qualityDossier = await app.inject({ url: qualityDossierPath, headers: { cookie: inspector } });
+  assert.equal(qualityDossier.statusCode, 200, qualityDossier.payload);
+  assert.equal(qualityDossier.headers['content-disposition'], 'attachment; filename="dossie-inspecao-producao.json"');
+  assert.deepEqual(qualityDossier.json(), { schemaVersion: 1, ...await get(`${qualityUrl}/${inspected.id}`, inspector) });
   assert.deepEqual((await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions, positions);
 
   const asset = await post(maintenancePlanner, '/api/maintenance/assets', { code: 'MONT-01', name: 'Montadora de kits' });

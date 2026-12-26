@@ -9,6 +9,7 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
 const worklistPageSize = 10;
 const sectionChangeLimit = 20;
+const summaryFields = ['openIssues', 'openSevereIssues', 'confirmedRehearsal'];
 const evidenceCollections = {
   CHECKLIST: { key: 'criterion', reference: 'evidenceReference' },
   PARALLEL_RUN: { list: 'observations', key: 'id', reference: 'businessDate' },
@@ -106,9 +107,16 @@ function compareBundles(attestation, bundle, includeItemDetails = false) {
   const comparison = { attestationId: attestation.id, waveId: attestation.waveId, attestationStatus: attestation.status,
     status: changed ? 'OUTDATED' : partialSections.length ? 'INDETERMINATE' : 'CURRENT',
     changedSections, partialSections, addedGaps, resolvedGaps };
-  if (includeItemDetails) comparison.sectionChanges = changedSections.filter(key => evidenceCollections[key])
-    .map(key => compareCollection(key, frozenSections[key], currentSections[key], evidenceCollections[key]))
-    .filter(section => section.changeCount > 0);
+  if (includeItemDetails) {
+    comparison.sectionChanges = changedSections.filter(key => evidenceCollections[key])
+      .map(key => compareCollection(key, frozenSections[key], currentSections[key], evidenceCollections[key]))
+      .filter(section => section.changeCount > 0);
+    comparison.summaryChanges = summaryFields.flatMap(field => {
+      const before = frozenSections.SUMMARY?.[field] ?? null;
+      const after = currentSections.SUMMARY?.[field] ?? null;
+      return before === after ? [] : [{ field, before, after }];
+    });
+  }
   return comparison;
 }
 

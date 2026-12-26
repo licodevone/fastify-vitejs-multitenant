@@ -6,6 +6,10 @@ O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma únic
 
 `GET /api/quality/inspections/export` baixa a mesma lista em JSON com `schemaVersion: 1`, os filtros aplicados e `truncated: true` quando o recorte contém mais de 100 inspeções.
 
+`sku` seleciona o código exato do produto. `treatmentStatus` aceita `OPEN` (aguardando responsável), `ASSIGNED` (em tratamento) e `RESOLVED` (resolvido). Ambos podem ser combinados com resultado e ordem de produção e são aplicados antes do limite.
+
+`GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O painel oferece o download por inspeção.
+
 O inspetor cadastra uma revisão de especificação por SKU e filial e a gerência decide a ativação. Cada revisão fixa a amostra mínima e a quantidade máxima de unidades defeituosas tolerada. Ativar uma revisão substitui a anterior sem apagar o histórico. A gerência também pode retirar a revisão vigente.
 
 `GET /api/quality/specifications/export` baixa o cadastro da filial em JSON com `schemaVersion: 1`. A exportação preserva o filtro opcional `sku` em `filters`, aplica as permissões da consulta e indica truncamento quando há mais de 100 revisões. O arquivo inclui situação, critérios, autoria e justificativas das revisões.

@@ -8,6 +8,14 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   submit.type = 'submit';
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
+  let current;
+  let cursor;
+  const next = button('Próxima página de ajustes', () => {
+    const params = new URLSearchParams(current);
+    params.set('cursor', cursor);
+    void load(params);
+  });
+  next.hidden = true;
   const statuses = { TRACE_CONFIRMED: 'Movimento conferido', ZERO_DIFFERENCE: 'Sem diferença',
     MISSING_MOVEMENT: 'Movimento ausente', DIVERGENT: 'Movimento divergente' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
@@ -76,14 +84,18 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     return section;
   }
 
-  async function load() {
+  function loadFirstPage() {
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    return load(params);
+  }
+
+  async function load(params) {
     if (submit.disabled) return;
-    submit.disabled = true;
+    submit.disabled = next.disabled = true;
+    next.hidden = true;
     output.textContent = 'Consultando ajustes…';
-    const params = new URLSearchParams();
-    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
     try {
-      const { from, to, timeZone, summary, adjustments, truncated } = await api(`${path}?${params}`);
+      const { from, to, timeZone, summary, adjustments, nextCursor } = await api(`${path}?${params}`);
       const period = element('p', `${from} a ${to} · ${timeZone}`);
       const rows = adjustments.map(row => {
         const details = element('details');
@@ -111,20 +123,22 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         [[summary.total, summary.traceConfirmed, summary.zeroDifference, summary.missingMovement, summary.divergent]]);
       output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Contabilização', 'Evidências'], rows)
         : element('p', 'Nenhuma contagem aprovada no recorte.'));
-      if (truncated) output.append(element('p', `Exibindo as ${rows.length} contagens mais recentes. Refine o período, o SKU ou o rastreio para consultar as demais.`));
       params.set('from', from);
       params.set('to', to);
       const download = element('a', 'Baixar ajustes em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       download.download = 'ajustes-inventario.json';
       output.append(download);
+      current = params;
+      cursor = nextCursor;
+      next.hidden = !cursor;
     } catch (error) { output.textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = next.disabled = false; }
   }
 
-  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
-  section.append(element('h3', 'Conferência de ajustes de inventário'), form, output);
-  void load();
+  form.addEventListener('submit', event => { event.preventDefault(); void loadFirstPage(); });
+  section.append(element('h3', 'Conferência de ajustes de inventário'), form, output, next);
+  void loadFirstPage();
   return section;
 }
 

@@ -8,6 +8,8 @@ Todos os valores retornam em unidades monetárias mínimas como texto decimal. C
 
 O painel exporta a previsão da carteira em `GET /api/treasury/forecast/export?asOf=AAAA-MM-DD`. O JSON versionado mantém a data de referência da última consulta, as permissões, os totais e os documentos do mesmo cálculo. Os saldos usados são os vigentes no momento do download.
 
+A consulta e a exportação também aceitam os filtros combináveis `currency` (código ou `UNKNOWN` para moeda não identificada), `bucket` (faixa de vencimento) e `field` (tipo de documento). As linhas, os totais por moeda e o líquido projetado refletem o mesmo recorte. Sem esses filtros, a consulta mostra toda a carteira da filial.
+
 ## Orçamento de liquidez
 
 A tesouraria cadastra o saldo inicial de um cenário, sua moeda e o saldo mínimo diário desejado. A data inicial e a final são inclusivas e o horizonte é de até 366 dias. Um controlador distinto aprova ou rejeita as premissas. O registro e o parecer são imutáveis. Valores inteiros exatos são recebidos preferencialmente como strings em unidades monetárias mínimas.

@@ -853,10 +853,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/treasury/forecast', async request => ({
-    forecast: await getCashForecast(pool, requireActor(request), { asOf: request.query.asOf }),
+    forecast: await getCashForecast(pool, requireActor(request), request.query),
   }));
   app.get('/api/treasury/forecast/export', async (request, reply) => {
-    const report = await exportCashForecast(pool, requireActor(request), { asOf: request.query.asOf });
+    const report = await exportCashForecast(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="previsao-carteira.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1132,19 +1132,22 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
+  const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
+    sku: query.sku, treatmentStatus: query.treatmentStatus });
   app.get('/api/quality/inspections', async request => ({
-    inspections: await listInspections(pool, requireActor(request), {
-      productionOrderId: request.query.productionOrderId, result: request.query.result,
-    }),
+    inspections: await listInspections(pool, requireActor(request), inspectionFilters(request)),
   }));
   app.get('/api/quality/inspections/export', async (request, reply) => {
-    const report = await exportQualityInspections(pool, requireActor(request), {
-      productionOrderId: request.query.productionOrderId, result: request.query.result,
-    });
+    const report = await exportQualityInspections(pool, requireActor(request), inspectionFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="inspecoes-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
+  app.get('/api/quality/inspections/:id/export', async (request, reply) => {
+    const inspection = await getInspection(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-inspecao-producao.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, inspection });
+  });
   app.post('/api/quality/inspections', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

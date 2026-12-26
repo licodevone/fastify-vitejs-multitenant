@@ -72,11 +72,14 @@ function amountStrings(values) {
   return { ...Object.fromEntries(amountFields.map(field => [field, String(values[field])])), netProjectedMinor: String(net) };
 }
 
-export function buildCashForecast({ purchases, sales, asOf = today() }) {
+export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field }) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
-    ...sales.flatMap(sale => salesPositions(sale, reference))];
+    ...sales.flatMap(sale => salesPositions(sale, reference))].filter(position =>
+    (currency === undefined || position.currency === (currency === 'UNKNOWN' ? null : currency))
+    && (bucket === undefined || position.bucket === bucket)
+    && (field === undefined || position.field === field));
   const grouped = new Map();
   for (const { currency, field, amount, bucket } of positions) {
     if (!grouped.has(currency)) grouped.set(currency, {
@@ -89,6 +92,11 @@ export function buildCashForecast({ purchases, sales, asOf = today() }) {
 
   return {
     asOf, basis: 'OPEN_DOCUMENTS_CURRENT_BALANCES',
+    ...(currency === undefined && bucket === undefined && field === undefined ? {} : { filters: {
+      ...(currency === undefined ? {} : { currency }),
+      ...(bucket === undefined ? {} : { bucket }),
+      ...(field === undefined ? {} : { field }),
+    } }),
     currencies: [...grouped].sort(([left], [right]) => (left ?? '').localeCompare(right ?? '')).map(([currency, values]) => ({
       currency, ...amountStrings(values.totals),
       buckets: Object.fromEntries(buckets.map(bucket => [bucket, amountStrings(values.buckets[bucket])])),
@@ -97,12 +105,16 @@ export function buildCashForecast({ purchases, sales, asOf = today() }) {
   };
 }
 
-export async function getCashForecast(pool, actor, { asOf } = {}) {
+export async function getCashForecast(pool, actor, { asOf, currency, bucket, field } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
   }
   const reference = asOf === undefined ? today(actor.timeZone) : asOf;
   if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
+  if ((currency !== undefined && (typeof currency !== 'string' || (currency !== 'UNKNOWN' && !/^[A-Z]{3}$/.test(currency))))
+    || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))) {
+    fail(400, 'Informe filtros válidos de moeda, faixa de vencimento e tipo de documento.', 'INVALID_FORECAST_FILTER');
+  }
   const result = await pool.query(
     `SELECT id, 'purchase' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
        FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
@@ -112,7 +124,7 @@ export async function getCashForecast(pool, actor, { asOf } = {}) {
      ORDER BY source, id`, [actor.companyId, actor.branchId],
   );
   return buildCashForecast({
-    asOf: reference,
+    asOf: reference, currency, bucket, field,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });

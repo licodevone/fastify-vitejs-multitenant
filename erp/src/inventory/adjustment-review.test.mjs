@@ -145,6 +145,29 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(page.adjustments.map(row => row.countId), [diverging]);
   assert.deepEqual(page.summary, { total: '4', zeroDifference: '1', missingMovement: '1', traceConfirmed: '1', divergent: '1' });
   assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, { ...filters, sku: 'ABC-01', limit: '1' }), { schemaVersion: 1, ...page });
+  const earlierCount = await count('2026-12-22T10:00:00.123455Z', 10, [], actor, 'XYZ-02');
+  const equalCounts = await Promise.all([
+    count('2026-12-22T10:00:00.123456Z', 10, [], actor, 'XYZ-02'),
+    count('2026-12-22T10:00:00.123456Z', 10, [], actor, 'XYZ-02'),
+  ]);
+  const tieFilters = { from: '2026-12-22', to: '2026-12-22', sku: 'XYZ-02', status: 'ZERO_DIFFERENCE', limit: 1 };
+  const tiedFirst = await listInventoryAdjustmentReview(db, actor, tieFilters);
+  const tiedSecondFilters = { ...tieFilters, cursor: tiedFirst.nextCursor };
+  const tiedSecond = await listInventoryAdjustmentReview(db, actor, tiedSecondFilters);
+  const tiedLast = await listInventoryAdjustmentReview(db, actor, { ...tieFilters, cursor: tiedSecond.nextCursor });
+  assert.deepEqual([tiedFirst, tiedSecond, tiedLast].map(item => item.adjustments[0].countId),
+    [...equalCounts.sort().reverse(), earlierCount]);
+  for (const item of [tiedFirst, tiedSecond, tiedLast]) {
+    assert.equal(item.summary.total, '3');
+    assert.equal(Object.hasOwn(item.adjustments[0], 'cursorAt'), false);
+  }
+  assert.match(tiedFirst.nextCursor, /\.123456Z\|/);
+  assert.equal(tiedLast.nextCursor, null);
+  assert.equal(tiedLast.truncated, false);
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, tiedSecondFilters), { schemaVersion: 1, ...tiedSecond });
+  for (const cursor of ['inválido', `2026-02-30T10:00:00.123456Z|${earlierCount}`, ['inválido']]) {
+    await assert.rejects(listInventoryAdjustmentReview(null, actor, { ...tieFilters, cursor }), { code: 'INVALID_INVENTORY_ADJUSTMENT_CURSOR' });
+  }
   for (const [status, id, key] of [['MISSING_MOVEMENT', missing, 'missingMovement'], ['DIVERGENT', diverging, 'divergent'],
     ['TRACE_CONFIRMED', trace, 'traceConfirmed'], ['ZERO_DIFFERENCE', noDifference, 'zeroDifference']]) {
     const selected = await listInventoryAdjustmentReview(db, actor, { ...filters, status, limit: '1' });

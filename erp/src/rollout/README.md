@@ -87,6 +87,8 @@ O painel e o JSON mostram a origem da comparação em `provenance`. O bloco incl
 
 A comparação individual inclui `sectionChanges` para checklist, observações, ensaios, janelas, ocorrências e exceções. Cada seção mostra seu total de diferenças nas páginas comparadas e até 20 itens, com identificador, referência e situação em cada retrato. `ENTERED_PAGE` e `LEFT_PAGE` indicam mudanças nas páginas quando o histórico do outro retrato está truncado. O indicador `truncated` em cada seção sinaliza quando o total comparado supera os detalhes exibidos.
 
+`summaryChanges` compara as contagens de ocorrências abertas e graves e o indicador de ensaio confirmado. O painel e o JSON mostram os valores anteriores e atuais somente para os indicadores alterados. As contagens exatas consideram o corte inteiro, inclusive quando o histórico de ocorrências é paginado. Campos ausentes no retrato aparecem como `null`.
+
 ## Fila de conferência dos dossiês
 
 `GET /api/rollout/evidence-attestation-worklist` verifica até dez ondas da filial por página, a partir das ondas criadas mais recentemente. O filtro opcional `waveStatus` restringe a situação da onda antes da verificação da página. Use o mesmo filtro com `nextCursor` para continuar a consulta, inclusive quando a página não tiver pendências. A fila compara o dossiê atual com a última conferência confirmada e mostra ondas com evidências alteradas, histórico parcial ou sem conferência confirmada.

@@ -77,22 +77,32 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-async function readInspectionList(db, actor, { productionOrderId, result } = {}) {
+async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
     fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
   }
+  if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
+    fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
+  }
+  if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
+    fail(400, 'Informe o SKU completo da inspeção.', 'INVALID_QUALITY_INSPECTION_SKU');
+  }
   const filters = {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
+    ...(sku === undefined ? {} : { sku: sku.trim() }),
+    ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
   };
   const { rows } = await db.query(
     `SELECT ${inspectionColumns}
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
+       AND ($6::text IS NULL OR i.sku = $6) AND ($7::text IS NULL OR t.status = $7)
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
-    [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1],
+    [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1,
+      filters.sku ?? null, filters.treatmentStatus ?? null],
   );
   return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
 }
