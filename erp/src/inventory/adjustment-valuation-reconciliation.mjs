@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
-import { readTracedAdjustment } from './adjustment-review.mjs';
+import { readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `record.id, record.count_id AS "countId", record.basis_id AS "basisId",
@@ -47,13 +47,17 @@ function requiredText(value, limit, label) {
   return text;
 }
 
-function mismatches(record, basis) {
+function compareDeclaration(record, basis) {
   return [
     ['MOVEMENT', record.movementId, basis.movementId],
     ['CURRENCY', record.currency, basis.currency],
     ['QUANTITY', record.quantityDelta, basis.quantityDelta],
     ['AMOUNT', record.valueDeltaMinor, basis.valueDeltaMinor],
-  ].filter(([, declared, expected]) => declared !== expected).map(([code]) => code);
+  ].map(([field, declared, documented]) => ({ field, declared, documented, matches: declared === documented }));
+}
+
+function mismatches(record, basis) {
+  return compareDeclaration(record, basis).filter(row => !row.matches).map(row => row.field);
 }
 
 function exposeComparison({ basisMovementId, basisCurrency, basisQuantityDelta, basisValueDeltaMinor, ...record }) {
@@ -83,6 +87,39 @@ export async function listInventoryAdjustmentValuationReconciliations(db, actor,
   if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
   return { reconciliations: report.reconciliations.slice(0, pageSize).map(exposeComparison),
     truncated: report.reconciliations.length > pageSize };
+}
+
+export async function getInventoryAdjustmentValuationReconciliationDossier(db, actor, countId, reconciliationId) {
+  const keys = scope(actor, countId, ['accounting_manager', 'controller']);
+  if (typeof reconciliationId !== 'string' || !uuid.test(reconciliationId)) {
+    fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
+  }
+  const { rows: [stored] } = await db.query(`SELECT ${columns},
+    jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
+      'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
+      'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
+      'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
+      'reviewedBy', basis.reviewed_by, 'reviewedAt', basis.reviewed_at, 'reviewReason', basis.review_reason) AS "valuationBasis"
+    FROM erp_inventory_adjustment_valuation_reconciliation record
+    JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
+      AND basis.company_id = record.company_id AND basis.branch_id = record.branch_id AND basis.count_id = record.count_id
+    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3 AND record.id = $4`, [...keys, reconciliationId]);
+  if (!stored) fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
+
+  const { valuationBasis, ...declaration } = stored;
+  const comparison = compareDeclaration(declaration, valuationBasis);
+  const adjustment = await readInventoryAdjustment(db, actor, countId);
+  return {
+    schemaVersion: 1,
+    reconciliation: { ...declaration, mismatches: comparison.filter(row => !row.matches).map(row => row.field) },
+    valuationBasis,
+    comparison,
+    currentTrace: {
+      status: adjustment.status,
+      movementConfirmed: adjustment.status === 'TRACE_CONFIRMED' && adjustment.movements[0].id === declaration.movementId,
+    },
+    postingReadiness: { status: 'BLOCKED', blockers: adjustment.postingReadiness.blockers },
+  };
 }
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, { status, sku, comparison, mismatch, cursor, limit = 50 } = {}) {

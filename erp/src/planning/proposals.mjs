@@ -187,6 +187,15 @@ async function evaluateProposalSelection(client, actor, proposal) {
   }
 }
 
+async function requireCurrentSelection(client, actor, proposal) {
+  if (!proposal.plan.selection?.replay) return;
+  const { status } = await evaluateProposalSelection(client, actor, proposal);
+  if (status === 'UNAVAILABLE') fail(409, 'Não foi possível recalcular a seleção desta proposta.', 'REPLENISHMENT_SELECTION_UNAVAILABLE');
+  if (status !== 'MATCH') {
+    fail(409, 'A seleção ou as sugestões mudaram. Confira os dados atuais antes de preparar outra proposta.', 'REPLENISHMENT_SELECTION_CHANGED');
+  }
+}
+
 export async function reviewReplenishmentProposal(client, actor, id, payload) {
   authorize(actor, ['manufacturing_manager']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
@@ -203,13 +212,7 @@ export async function reviewReplenishmentProposal(client, actor, id, payload) {
   if (!current) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   if (current.created_by === actor.id) fail(403, 'A revisão deve ser feita por outra pessoa.', 'REPLENISHMENT_INDEPENDENT_REVIEW');
   if (current.status !== 'PENDING') fail(409, 'A proposta já recebeu uma decisão.', 'REPLENISHMENT_ALREADY_REVIEWED');
-  if (decision === 'approve' && current.plan.selection?.replay) {
-    const { status } = await evaluateProposalSelection(client, actor, current);
-    if (status === 'UNAVAILABLE') fail(409, 'Não foi possível recalcular a seleção desta proposta.', 'REPLENISHMENT_SELECTION_UNAVAILABLE');
-    if (status !== 'MATCH') {
-      fail(409, 'A seleção ou as sugestões mudaram. Confira os dados atuais antes de preparar outra proposta.', 'REPLENISHMENT_SELECTION_CHANGED');
-    }
-  }
+  if (decision === 'approve') await requireCurrentSelection(client, actor, current);
   const { rows: [proposal] } = await client.query(
     `UPDATE erp_replenishment_proposal SET status = $4, reviewed_by = $5, reviewed_at = clock_timestamp(), review_reason = $6
        WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
@@ -229,7 +232,7 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
   const scope = [actor.companyId, actor.branchId, id, lineNumber];
   const { rows: [proposal] } = await client.query(
-    `SELECT status, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+    `SELECT id, status, scenario, plan, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
@@ -242,6 +245,7 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
      WHERE company_id = $1 AND branch_id = $2 AND proposal_id = $3 AND line_number = $4`, scope,
   );
   if (rowCount) fail(409, 'Esta linha já tem uma ordem de produção vinculada.', 'REPLENISHMENT_ALREADY_CONVERTED');
+  await requireCurrentSelection(client, actor, proposal);
   const { sku, quantity } = proposal.suggestion;
   const order = await createProductionOrder(client, actor, { sku, quantity });
   const { rows: [conversion] } = await client.query(
@@ -291,7 +295,7 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
   const scope = [actor.companyId, actor.branchId, id, lineNumber];
   const { rows: [proposal] } = await client.query(
-    `SELECT status, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+    `SELECT id, status, scenario, plan, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
@@ -309,6 +313,10 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
     'SELECT 1 FROM erp_product WHERE company_id = $1 AND sku = $2 AND active FOR SHARE', [actor.companyId, sku],
   );
   if (!product.rowCount) fail(409, 'O produto da sugestão deve estar ativo no cadastro.', 'REPLENISHMENT_PRODUCT_UNAVAILABLE');
+  // Only this internal read evaluates current planning data. Creation and audit keep the requester.
+  await requireCurrentSelection(client, {
+    id: actor.id, companyId: actor.companyId, branchId: actor.branchId, role: 'manufacturing_planner',
+  }, proposal);
   const purchase = await createDraft(client, actor, { supplierId, currency, items: [{ sku, quantity, unitPriceMinor }] });
   const { rows: [conversion] } = await client.query(
     `INSERT INTO erp_replenishment_purchase_conversion

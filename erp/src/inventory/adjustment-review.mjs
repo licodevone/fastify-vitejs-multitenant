@@ -175,10 +175,15 @@ function validateAdjustmentPreviewRequest(actor, countId) {
   }
 }
 
-export async function readTracedAdjustment(db, actor, countId) {
+export async function readInventoryAdjustment(db, actor, countId) {
   validateAdjustmentPreviewRequest(actor, countId);
   const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
   if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
+  return adjustment;
+}
+
+export async function readTracedAdjustment(db, actor, countId) {
+  const adjustment = await readInventoryAdjustment(db, actor, countId);
   if (adjustment.status !== 'TRACE_CONFIRMED') {
     fail(409, 'A prévia exige uma diferença com movimento físico conferido.', 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED');
   }

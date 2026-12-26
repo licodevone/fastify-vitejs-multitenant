@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
-  getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling,
-  reviewProjectBillingFiscalReference } from './billing.mjs';
+  exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
+  listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -293,6 +293,21 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
       reviewProjectBillingFiscalReference(client, actor, project.id, replacement.id, id, { decision, reason: 'Verificação interna' }));
     const fiscalQueue = fiscalReferenceStatus =>
       listProjectBillingFiscalQueue(db, reviewer, { period: '2027-10', fiscalReferenceStatus, limit: 1 });
+    const history = (filters, actor = reviewer, projectId = project.id, billingId = replacement.id) =>
+      listProjectBillingFiscalReferences(db, actor, projectId, billingId, filters);
+    assert.deepEqual((await history()).references, []);
+    await assert.rejects(history({}, { ...manager, role: 'project_member' }), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+    await assert.rejects(history({}, { ...reviewer, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await assert.rejects(history({}, { ...reviewer, companyId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await assert.rejects(history({}, reviewer, project.id, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
+    await assert.rejects(history({}, reviewer, randomUUID()), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await assert.rejects(history({}, reviewer, project.id, replacement.id.slice(0, -1)), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await assert.rejects(history({ status: 'MISSING' }), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS' });
+    for (const cursor of [0, '0', '09007199254740993', '9223372036854775808']) {
+      await assert.rejects(history({ cursor }), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_CURSOR' });
+    }
+    await assert.rejects(history({ limit: 101 }), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_LIMIT' });
+    await db.query('ALTER TABLE erp_project_billing_fiscal_reference ALTER COLUMN sequence RESTART WITH 9007199254740993');
     await assert.rejects(declare(reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
     await assert.rejects(declare({ ...manager, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
     await assert.rejects(declare(manager, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
@@ -325,6 +340,24 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.equal(documented.readiness.accounting.status, 'BLOCKED');
     assert.deepEqual(documented.readiness.fiscal.blockers.map(blocker => blocker.code), ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
     assert.equal((await preview()).status, 'BLOCKED');
+    const newest = await history({ limit: '1' }, manager, project.id.toUpperCase(), replacement.id.toUpperCase());
+    const { rows: [cursorRow] } = await db.query('SELECT sequence::text FROM erp_project_billing_fiscal_reference WHERE id = $1', [second.id]);
+    assert.deepEqual(newest, {
+      projectId: project.id, billingId: replacement.id, filters: { status: null, cursor: null, limit: 1 },
+      references: [{ ...fiscalReference, createdAt: new Date(fiscalReference.createdAt), reviewedAt: new Date(fiscalReference.reviewedAt) }],
+      truncated: true, nextCursor: cursorRow.sequence,
+    });
+    assert.ok(BigInt(newest.nextCursor) > BigInt(Number.MAX_SAFE_INTEGER));
+    const oldest = await history({ limit: 1, cursor: newest.nextCursor });
+    assert.deepEqual(oldest.references.map(({ id, status, reviewReason }) => [id, status, reviewReason]),
+      [[first.id, 'REJECTED', 'Verificação interna']]);
+    assert.equal(oldest.nextCursor, null);
+    assert.equal(oldest.truncated, false);
+    const rejectedOnly = await history({ status: 'REJECTED', limit: 1 });
+    assert.deepEqual(rejectedOnly.references, oldest.references);
+    assert.deepEqual((await history({ status: 'PENDING' })).references, []);
+    assert.deepEqual(await exportProjectBillingFiscalReferences(db, reviewer, project.id, replacement.id, { status: 'REJECTED', limit: 1 }),
+      { schemaVersion: 1, ...rejectedOnly });
     const approvedFilters = { period: '2027-10', fiscalReferenceStatus: 'APPROVED', limit: 1 };
     const queue = await exportProjectBillingFiscalQueue(db, reviewer, approvedFilters);
     assert.deepEqual(queue, { schemaVersion: 1, ...await fiscalQueue('APPROVED') });

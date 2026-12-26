@@ -941,7 +941,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const key = idempotencyKey(request);
     const result = await idempotentMutation(pool, actor, key, { module: 'replenishment-proposal', action: 'create-purchase', id, payload },
       client => convertPurchaseSuggestion(client, actor, id, payload, (transactionClient, purchaser, draft) =>
-        purchases.mutateWithClient(transactionClient, { actor: purchaser, action: 'create', payload: draft, key })));
+        purchases.mutateWithClient(transactionClient, { actor: purchaser, action: 'create', payload: draft, key })), { consistentSnapshot: true });
     return reply.code(201).send(result);
   });
   app.get('/api/stock/movements', async request => {
@@ -988,8 +988,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const { id } = request.params;
     const payload = bodyObject(request);
-    const result = await mutate(request, actor, { module: 'replenishment-proposal', action: 'create-production-order', id, payload },
-      client => convertReplenishmentSuggestion(client, actor, id, payload));
+    const result = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'replenishment-proposal', action: 'create-production-order', id, payload },
+      client => convertReplenishmentSuggestion(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).send(result);
   });
 

@@ -11,7 +11,7 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, preview
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
-  listInventoryAdjustmentValuationReconciliationQueue, listInventoryAdjustmentValuationReconciliations,
+  getInventoryAdjustmentValuationReconciliationDossier, listInventoryAdjustmentValuationReconciliationQueue, listInventoryAdjustmentValuationReconciliations,
   reviewInventoryAdjustmentValuationReconciliation } from './adjustment-valuation-reconciliation.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
@@ -284,6 +284,33 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION' });
       const reviewed = await decide(matching.id);
       assert.equal(reviewed.status, 'APPROVED');
+      const readDossier = (id, by = reviewer, countId = trace) => transaction(db,
+        client => getInventoryAdjustmentValuationReconciliationDossier(client, by, countId, id), { consistentSnapshot: true });
+      const dossier = await readDossier(matching.id);
+      assert.equal(dossier.schemaVersion, 1);
+      assert.equal(dossier.valuationBasis.id, proposed.id);
+      assert.equal(dossier.valuationBasis.evidenceReference, proposed.evidenceReference);
+      assert.equal(dossier.valuationBasis.reviewedBy, reviewer.id);
+      assert.equal(dossier.reconciliation.reviewedBy, reviewer.id);
+      assert.deepEqual(dossier.comparison, [
+        { field: 'MOVEMENT', declared: '9007199254740996', documented: '9007199254740996', matches: true },
+        { field: 'CURRENCY', declared: 'BRL', documented: 'BRL', matches: true },
+        { field: 'QUANTITY', declared: '-2', documented: '-2', matches: true },
+        { field: 'AMOUNT', declared: '-18014398509481986', documented: '-18014398509481986', matches: true },
+      ]);
+      assert.deepEqual(dossier.currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: true });
+      assert.equal(dossier.postingReadiness.status, 'BLOCKED');
+      assert.ok(dossier.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+      const rejectedDossier = await readDossier(divergent.id, manager);
+      assert.equal(rejectedDossier.reconciliation.status, 'REJECTED');
+      assert.deepEqual(rejectedDossier.comparison.map(({ field, matches }) => [field, matches]),
+        divergent.mismatches.map(field => [field, false]));
+      assert.deepEqual(rejectedDossier.currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: false });
+      await assert.rejects(readDossier(matching.id, { ...reviewer, role: 'warehouse' }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
+      for (const [by, countId] of [[{ ...reviewer, branchId: 'other' }, trace], [{ ...reviewer, companyId: 'foreign' }, trace], [reviewer, missing]]) {
+        await assert.rejects(readDossier(matching.id, by, countId), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND' });
+      }
       await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_reconciliation WHERE id = $1', [matching.id]),
         { code: '55000' });
       await assert.rejects(listInventoryAdjustmentValuationReconciliations(db, { ...reviewer, companyId: 'foreign' }, trace),
@@ -376,6 +403,13 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(row.status, 'DIVERGENT');
     assert.equal(row.postingReadiness.valuationBasis, null);
     assert.equal(row.postingReadiness.valuationReconciliation, null);
+    const historicalDossier = await transaction(db, client => getInventoryAdjustmentValuationReconciliationDossier(client, reviewer, trace,
+      posting.adjustment.postingReadiness.valuationReconciliation.id), { consistentSnapshot: true });
+    assert.deepEqual(historicalDossier.currentTrace, { status: 'DIVERGENT', movementConfirmed: false });
+    assert.equal(historicalDossier.valuationBasis.id, proposed.id);
+    assert.ok(historicalDossier.comparison.every(field => field.matches));
+    assert.ok(historicalDossier.postingReadiness.blockers.includes('PHYSICAL_TRACE_UNCONFIRMED'));
+    assert.ok(historicalDossier.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
     await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
       { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   });

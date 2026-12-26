@@ -146,6 +146,9 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
       const { reconciliations, truncated } = await api(path);
       const rows = reconciliations.map(record => {
         const controls = element('div', undefined, 'filter');
+        const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
+        dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
+        controls.append(dossier);
         if (actor.role === 'controller' && record.status === 'PENDING' && record.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
             if (decision === 'approve' && record.mismatches.length) continue;
@@ -211,12 +214,17 @@ export function renderInventoryValuationReconciliationQueue(context) {
     status.textContent = 'Consultando conferências…';
     try {
       const report = await api(`${path}?${params}`);
-      const rows = report.reconciliations.map(row => [
-        row.sku, row.valuationReference, statuses[row.status], row.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
-        `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—',
-        renderValuationReconciliations(`${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`,
-          { ...context, allowCreate: false }),
-      ]);
+      const rows = report.reconciliations.map(row => {
+        const countPath = `${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`;
+        const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
+        dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export`;
+        const controls = element('div');
+        controls.append(dossier, renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
+        return [
+          row.sku, row.valuationReference, statuses[row.status], row.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
+          `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
+        ];
+      });
       const download = element('a', 'Baixar página em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       const { total, matched, mismatched, byMismatch } = report.summary;

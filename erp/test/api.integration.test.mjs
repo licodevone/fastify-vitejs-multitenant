@@ -817,6 +817,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(selectionReview.status, 'MATCH');
   assert.equal(selectionReview.recalculated.selectedId, 'BASE');
   assert.equal(selectionReview.suggestionsChanged, false);
+  const proposalForConversionResponse = await post(planner, selectedProposalPath, {
+    ...selectedProposalInput, reference: 'REPOSICAO-CENARIO-CONVERSAO',
+  });
+  assert.equal(proposalForConversionResponse.statusCode, 201, proposalForConversionResponse.payload);
+  const proposalForConversion = proposalForConversionResponse.json().proposal;
+  const proposalConversionPath = `/api/planning/proposals/${proposalForConversion.id}`;
+  assert.equal((await post(productionManager, `${proposalConversionPath}/review`,
+    { decision: 'approve', reason: 'Cenário confirmado antes da mudança' })).statusCode, 200);
   const generatedMaterialsPath = '/api/planning/materials/generate';
   const materialGrid = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
     grid: { sku: 'KIT', safetyStocks: [0], leadTimeDays: [10, 0] } };
@@ -857,6 +865,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(refusedApproval.statusCode, 409, refusedApproval.payload);
   assert.equal(refusedApproval.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
   assert.ok((await get('/api/planning/proposals?status=PENDING', planner)).proposals.some(row => row.id === selectionProposal.json().proposal.id));
+  const changedPurchaseLine = proposalForConversion.plan.suggestions.findIndex(row => row.action === 'PURCHASE') + 1;
+  const changedProductionLine = proposalForConversion.plan.suggestions.findIndex(row => row.action === 'MANUFACTURE') + 1;
+  const stalePurchaseConversion = await post(requester, `${proposalConversionPath}/purchases`, {
+    lineNumber: changedPurchaseLine, supplierId: partner.id, unitPriceMinor: 1200, reason: 'Conferir cenário após mudança',
+  });
+  assert.equal(stalePurchaseConversion.statusCode, 409, stalePurchaseConversion.payload);
+  assert.equal(stalePurchaseConversion.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
+  const staleProductionConversion = await post(planner, `${proposalConversionPath}/production-orders`, {
+    lineNumber: changedProductionLine, reason: 'Conferir cenário após mudança',
+  });
+  assert.equal(staleProductionConversion.statusCode, 409, staleProductionConversion.payload);
+  assert.equal(staleProductionConversion.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
@@ -1422,6 +1442,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(valuationQueueDownload.statusCode, 200, valuationQueueDownload.payload);
   assert.equal(valuationQueueDownload.headers['content-disposition'], 'attachment; filename="fila-conferencias-valoracao.json"');
   assert.deepEqual(valuationQueueDownload.json(), { schemaVersion: 1, ...valuationQueue });
+  const valuationDossierPath = `${valuationReconciliationPath}/${valuationReconciliationId}/export`;
+  await get(valuationDossierPath, warehouse, 403);
+  const valuationDossierFile = await app.inject({ url: valuationDossierPath, headers: { cookie: controller } });
+  assert.equal(valuationDossierFile.statusCode, 200, valuationDossierFile.payload);
+  assert.equal(valuationDossierFile.headers['content-disposition'], 'attachment; filename="dossie-conferencia-valoracao.json"');
+  assert.equal(valuationDossierFile.json().reconciliation.id, valuationReconciliationId);
+  assert.equal(valuationDossierFile.json().valuationBasis.id, basisId);
+  assert.equal(valuationDossierFile.json().currentTrace.movementConfirmed, true);
+  assert.equal(valuationDossierFile.json().postingReadiness.status, 'BLOCKED');
+  assert.equal(valuationDossierFile.json().comparison.length, 4);
+  assert.ok(valuationDossierFile.json().comparison.every(row => row.matches));
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1774,6 +1805,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const linkedBillingReadiness = await get(billingReadinessPath, controller);
   assert.equal(linkedBillingReadiness.fiscalReference.id, fiscalReferenceId);
   assert.equal(linkedBillingReadiness.readiness.fiscal.status, 'BLOCKED');
+  const fiscalReferenceQuery = '?status=APPROVED&limit=1';
+  await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectMember, 403);
+  const fiscalReferenceHistory = await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectManager);
+  assert.deepEqual(fiscalReferenceHistory.references.map(row => [row.id, row.status]), [[fiscalReferenceId, 'APPROVED']]);
+  assert.deepEqual((await get(`${fiscalReferencePath}?status=REJECTED`, controller)).references, []);
+  const fiscalReferenceHistoryFile = await app.inject({
+    url: `${fiscalReferencePath}/export${fiscalReferenceQuery}`, headers: { cookie: controller },
+  });
+  assert.equal(fiscalReferenceHistoryFile.statusCode, 200, fiscalReferenceHistoryFile.payload);
+  assert.equal(fiscalReferenceHistoryFile.headers['content-disposition'], 'attachment; filename="historico-referencias-fiscais-projeto.json"');
+  assert.deepEqual(fiscalReferenceHistoryFile.json(), { schemaVersion: 1, ...fiscalReferenceHistory });
   assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller)).rows[0].fiscalBlockerCodes,
     ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
   const approvedReferenceQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=APPROVED`, controller);

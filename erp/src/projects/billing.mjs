@@ -231,6 +231,38 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
   };
 }
 
+export async function listProjectBillingFiscalReferences(db, actor, projectId, billingId, { status, cursor, limit = 50 } = {}) {
+  const keys = scope(actor, projectId);
+  if (status !== undefined && !billingStatuses.includes(status)) {
+    fail(400, 'Informe uma situação válida da referência fiscal.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
+    fail(400, 'Informe um cursor válido para o histórico fiscal.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite inteiro entre 1 e 100.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_LIMIT');
+  }
+  const draft = await findDraft(db, keys, billingId);
+  requireApprovedDraft(draft);
+  const { rows } = await db.query(`SELECT ${fiscalReferenceFields}, sequence::text
+    FROM erp_project_billing_fiscal_reference
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND billing_id = $4
+      AND ($5::text IS NULL OR status = $5) AND ($6::bigint IS NULL OR sequence < $6)
+    ORDER BY erp_project_billing_fiscal_reference.sequence DESC LIMIT $7`,
+  [...keys, draft.id, status ?? null, cursor ?? null, size + 1]);
+  const truncated = rows.length > size;
+  const page = rows.slice(0, size);
+  return {
+    projectId: projectId.toLowerCase(), billingId: draft.id, filters: { status: status ?? null, cursor: cursor ?? null, limit: size },
+    references: page.map(({ sequence, ...reference }) => reference), truncated, nextCursor: truncated ? page.at(-1).sequence : null,
+  };
+}
+
+export async function exportProjectBillingFiscalReferences(db, actor, projectId, billingId, filters) {
+  return { schemaVersion: 1, ...await listProjectBillingFiscalReferences(db, actor, projectId, billingId, filters) };
+}
+
 export async function createProjectBillingFiscalReference(db, actor, projectId, billingId, { reference, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const declaration = requiredText(reference, 'a referência interna da operação fiscal', 160);

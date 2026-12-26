@@ -47,10 +47,12 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
+  getInventoryAdjustmentValuationReconciliationDossier,
   listInventoryAdjustmentValuationReconciliations, listInventoryAdjustmentValuationReconciliationQueue,
   reviewInventoryAdjustmentValuationReconciliation } from './inventory/adjustment-valuation-reconciliation.mjs';
-import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness,
-  listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
+import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
+  exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
+  listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -457,6 +459,17 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const billingFiscalReferencePath = `${billingPath}/:billingId/fiscal-references`;
+  const billingReferenceFilters = ({ query }) => ({ status: query.status, cursor: query.cursor, limit: query.limit });
+  app.get(billingFiscalReferencePath, async request => {
+    const { id, billingId } = request.params;
+    return listProjectBillingFiscalReferences(pool, requireActor(request), id, billingId, billingReferenceFilters(request));
+  });
+  app.get(`${billingFiscalReferencePath}/export`, async (request, reply) => {
+    const { id, billingId } = request.params;
+    const report = await exportProjectBillingFiscalReferences(pool, requireActor(request), id, billingId, billingReferenceFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="historico-referencias-fiscais-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(billingFiscalReferencePath, async (request, reply) => {
     const actor = requireActor(request);
     const { id, billingId } = request.params;
@@ -770,6 +783,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const adjustmentReconciliationPath = '/api/stock/inventory-adjustments/:id/valuation-reconciliations';
   app.get(adjustmentReconciliationPath, async request =>
     listInventoryAdjustmentValuationReconciliations(pool, requireActor(request), request.params.id));
+  app.get(`${adjustmentReconciliationPath}/:reconciliationId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, reconciliationId } = request.params;
+    const report = await transaction(pool, client => getInventoryAdjustmentValuationReconciliationDossier(client, actor, id, reconciliationId),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-conferencia-valoracao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(adjustmentReconciliationPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

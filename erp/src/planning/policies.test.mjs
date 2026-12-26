@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import pg from 'pg';
+import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { idempotentMutation, migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import {
@@ -12,7 +13,8 @@ import {
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
 import {
-  createSelectedReplenishmentProposal, listReplenishmentProposals, recheckSelectedReplenishmentProposal, reviewReplenishmentProposal,
+  convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, listReplenishmentProposals,
+  recheckSelectedReplenishmentProposal, reviewReplenishmentProposal,
 } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -370,7 +372,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     { code: 'PLANNING_PRODUCT_UNAVAILABLE' });
   await assert.rejects(exportMaterialPlan(pool, planner, { ...scenario, demands: [{}] }), { code: 'INVALID_MATERIAL_PLAN' });
 
-  await t.test('conferência recalcula vencedor e sugestões sem alterar a proposta registrada', async () => {
+  await t.test('conferência recalcula vencedor e sugestões sem alterar a proposta registrada', async selectionTest => {
     const recheck = (actor, id) => transaction(pool, async client => {
       await client.query('SET TRANSACTION READ ONLY');
       return recheckSelectedReplenishmentProposal(client, actor, id);
@@ -392,6 +394,50 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     await assert.rejects(recheck(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
     await assert.rejects(review(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
     await assert.rejects(recheck({ ...planner, role: 'warehouse' }, proposal.id), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+
+    await selectionTest.test('conversões revalidam o cenário antes de criar rascunhos', async () => {
+      await pool.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('horizonte', 'KIT', 'Kit', 'UN')");
+      const bill = await transaction(pool, client => createBillOfMaterials(client, planner, { sku: 'KIT', components: [{ sku: 'CX-01', quantity: 1 }] }));
+      await transaction(pool, client => actOnBillOfMaterials(client, manager, bill.id, 'activate', { reason: 'Estrutura da conversão' }));
+      const withProduction = { ...selectionScenario, demands: [...demands, { sku: 'KIT', quantity: 3, dueDate: demands[0].dueDate }] };
+      const ready = await createSelected({ ...proposalInput, reference: 'RP-CONSERVADA', selection: withProduction });
+      const stale = await createSelected({ ...proposalInput, reference: 'RP-ALTERADA', selection: withProduction });
+      await review(manager, ready.id);
+      await review(manager, stale.id);
+      const requester = { ...planner, id: 'requester', role: 'requester' };
+      const manufacture = { lineNumber: ready.plan.suggestions.findIndex(line => line.action === 'MANUFACTURE') + 1, reason: 'Criar rascunho de produção' };
+      const purchase = { lineNumber: ready.plan.suggestions.findIndex(line => line.action === 'PURCHASE') + 1,
+        supplierId: randomUUID(), unitPriceMinor: 100, reason: 'Criar rascunho de requisição' };
+      assert.ok(manufacture.lineNumber > 0 && purchase.lineNumber > 0);
+      let drafts = 0;
+      const createDraft = async (client, actor, input) => {
+        drafts++;
+        assert.deepEqual(actor, requester);
+        const snapshot = { id: randomUUID(), status: 'DRAFT', ...input };
+        await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+          [snapshot.id, actor.companyId, actor.branchId, snapshot]);
+        return snapshot;
+      };
+      const buy = (id, key, actor = requester) => idempotentMutation(pool, actor, key, { id, purchase },
+        client => convertPurchaseSuggestion(client, actor, id, purchase, createDraft), { consistentSnapshot: true });
+      const produce = (id, key) => idempotentMutation(pool, planner, key, { id, manufacture },
+        client => convertReplenishmentSuggestion(client, planner, id, manufacture), { consistentSnapshot: true });
+
+      const productionKey = randomUUID();
+      const order = await produce(ready.id, productionKey);
+      assert.equal(order.order.status, 'DRAFT');
+      const purchaseKey = randomUUID();
+      const bought = await buy(ready.id, purchaseKey);
+      assert.equal(bought.purchase.status, 'DRAFT');
+      await assert.rejects(buy(stale.id, randomUUID(), { ...requester, branchId: 'horizonte-mg' }), { code: 'REPLENISHMENT_NOT_FOUND' });
+      await pool.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('horizonte', 'horizonte-sp', 'KIT', 1)");
+      await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
+      await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
+      await assert.rejects(buy(ready.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_CONVERTED' });
+      assert.deepEqual(await buy(ready.id, purchaseKey), JSON.parse(JSON.stringify(bought)));
+      assert.deepEqual(await produce(ready.id, productionKey), JSON.parse(JSON.stringify(order)));
+      assert.equal(drafts, 1);
+    });
 
     const legacyId = randomUUID();
     const manualId = randomUUID();

@@ -1826,7 +1826,57 @@ function renderBillingFiscalReference(path, actor, reference, reason) {
         `${path}/${encodeURIComponent(reference.id)}/review`, [reason], "", { decision })));
     }
   }
+  section.append(renderBillingFiscalReferenceHistory(path, statuses));
   return section;
+}
+
+function renderBillingFiscalReferenceHistory(path, statuses) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar histórico", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da declaração", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const output = element("div");
+  const next = button("Próxima página", () => {
+    const params = new URLSearchParams(current);
+    params.set("cursor", cursor);
+    void load(params);
+  });
+  next.hidden = true;
+  let current = new URLSearchParams();
+  let cursor;
+  let loaded = false;
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = next.disabled = true;
+    notice.textContent = "Consultando histórico…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const rows = report.references.map(reference => [
+        reference.reference, statuses[reference.status], reference.createdBy, activityDate(reference.createdAt), reference.reason,
+        reference.reviewedBy ?? "—", reference.reviewedAt ? activityDate(reference.reviewedAt) : "—", reference.reviewReason ?? "—",
+      ]);
+      const download = element("a", "Baixar página em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      output.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Autor", "Data da declaração",
+        "Justificativa", "Revisor", "Data da revisão", "Parecer"], rows) : element("p", "Nenhuma declaração neste recorte."), download);
+      notice.textContent = `${rows.length} declaração(ões) nesta página.`;
+      current = params;
+      cursor = report.nextCursor;
+      next.hidden = !cursor;
+      loaded = true;
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = next.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
+  });
+  details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
+  details.append(element("summary", "Histórico de referências fiscais"), form, notice, output, next);
+  return details;
 }
 
 function renderProjectBillingPostingPreview(path) {
