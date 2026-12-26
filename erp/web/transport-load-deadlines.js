@@ -23,24 +23,49 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
     const evidence = element('div');
     evidence.setAttribute('aria-live', 'polite');
     const url = `${path}/${encodeURIComponent(load.id)}`;
-    let loading = false;
-    details.append(element('summary', 'Conferir embarques'), evidence);
-    details.addEventListener('toggle', async () => {
-      if (!details.open || loading) return;
-      loading = true;
+    const form = element('form', undefined, 'filter');
+    const consult = element('button', 'Consultar embarques', 'secondary');
+    consult.type = 'submit';
+    form.append(field('deadlineStatus', 'Cumprimento do prazo', { choices: [['ALL', 'Todos'], ...Object.entries(shipmentDeadlineLabels)] }), consult);
+    let initialized = false;
+    async function fetchEvidence(params) {
+      if (consult.disabled) return;
+      consult.disabled = true;
       evidence.textContent = 'Consultando embarques da carga…';
       try {
-        const { asOf, timeZone, shipments } = await api(url);
+        const { asOf, timeZone, shipments, summary, filteredCount, nextAfterPosition } = await api(`${url}?${params}`);
         const download = element('a', 'Baixar prazos dos embarques em JSON', 'secondary');
-        download.href = `${url}?download=1`;
+        const downloadParams = new URLSearchParams(params);
+        downloadParams.set('download', '1');
+        download.href = `${url}?${downloadParams}`;
         evidence.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`),
+          element('p', `${filteredCount} embarque(s) no recorte.`));
+        if (summary.length) evidence.append(makeTable(['Cumprimento na carga', 'Embarques'],
+          summary.map(row => [shipmentDeadlineLabels[row.deadlineStatus], row.shipmentCount])));
+        evidence.append(
           shipments.length ? makeTable(['Expedição', 'Venda', 'Situação', 'Prazo prometido', 'Despacho local', 'Entrega local', 'Cumprimento'],
             shipments.map(row => [row.shipmentId, row.saleId, shipmentLabels[row.status], row.promisedDeliveryOn ?? '—',
               row.dispatchedOn ?? '—', row.deliveredOn ?? '—', shipmentDeadlineLabels[row.deadlineStatus]]))
-            : element('p', 'Nenhum vínculo de embarque ativo nesta carga.'), download);
+            : element('p', 'Nenhum embarque nesta página.'), download);
+        const visit = position => {
+          const page = new URLSearchParams(params);
+          if (position === null) page.delete('afterPosition');
+          else page.set('afterPosition', position);
+          void fetchEvidence(page);
+        };
+        if (params.has('afterPosition')) evidence.append(button('Primeira página de embarques', () => visit(null)));
+        if (nextAfterPosition !== null) evidence.append(button('Próxima página de embarques', () => visit(nextAfterPosition)));
+        initialized = true;
       } catch (error) { evidence.textContent = error.message; }
-      finally { loading = false; }
+      finally { consult.disabled = false; }
+    }
+    const selected = () => new URLSearchParams([...new FormData(form), ['limit', '10']]);
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      void fetchEvidence(selected());
     });
+    details.addEventListener('toggle', () => { if (details.open && !initialized) void fetchEvidence(selected()); });
+    details.append(element('summary', 'Conferir embarques'), form, evidence);
     return details;
   }
 

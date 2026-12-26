@@ -78,6 +78,8 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.doesNotMatch(JSON.stringify(comparison), new RegExp(`${person.id}|OP-1|Colaboradora Teste|${assistant.id}`));
   await assert.rejects(compareHrStaffing(db, remote, comparisonSelection), { code: 'HR_STAFFING_TEAM_NOT_FOUND' });
   await assert.rejects(compareHrStaffing(null, reader, { from: comparisonDates.to, to: comparisonDates.from }), { code: 'INVALID_HR_STAFFING_COMPARISON_RANGE' });
+  await assert.rejects(compareHrStaffing(null, reader, { ...comparisonDates, compareCollaborators: '0' }),
+    { code: 'INVALID_HR_STAFFING_COLLABORATOR_COMPARISON' });
   await assert.rejects(compareHrStaffing(null, { ...reader, role: 'controller' }, comparisonDates), { code: 'HR_ACCESS_DENIED' });
   assert.deepEqual((await listHrStaffingMovements(db, remote, movementWindow)).teams, []);
   await assert.rejects(listHrStaffingMovements(null, { ...reader, role: 'controller' }, movementWindow), { code: 'HR_ACCESS_DENIED' });
@@ -239,6 +241,17 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     const outgoing = await listHrStaffingMovements(db, reader, { from: '2999-01-01', to: '2999-01-01', teamId: operations.id });
     assert.equal(outgoing.totals.transfersOut, '1');
     assert.equal(outgoing.totals.transfersIn, '0');
+    const dates = { from: '2998-12-31', to: '2999-01-01', compareCollaborators: '1' };
+    const continuity = await compareHrStaffing(db, reader, dates);
+    assert.deepEqual(continuity.filters, { ...dates, teamId: null });
+    assert.deepEqual(continuity.totals.collaborators, { bothDates: '2', onlyBefore: '0', onlyAfter: '1' });
+    assert.deepEqual(continuity.teams.find(row => row.teamId === operations.id).collaborators,
+      { bothDates: '1', onlyBefore: '1', onlyAfter: '1' });
+    const selected = await compareHrStaffing(db, reader, { ...dates, teamId: destination.id });
+    assert.deepEqual(selected.totals.collaborators, { bothDates: '0', onlyBefore: '0', onlyAfter: '1' });
+    assert.deepEqual(selected.teams[0].collaborators, selected.totals.collaborators);
+    assert.doesNotMatch(JSON.stringify(continuity), new RegExp(`${collaborator.id}|OP-3|Colaboradora Teste`));
+    await assert.rejects(compareHrStaffing(db, remote, { ...dates, teamId: destination.id }), { code: 'HR_STAFFING_TEAM_NOT_FOUND' });
   });
   await db.query(`INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
     SELECT gen_random_uuid(), 'co', 'main', 'A-' || rank, 'Cadastro auxiliar', 'manager'

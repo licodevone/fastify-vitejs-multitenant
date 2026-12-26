@@ -130,6 +130,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       { date: '2026-12-22', inflowMinor: '50', outflowMinor: '0', closingMinor: '9007199254740948', shortfallMinor: '0' },
     ]);
     assert.equal(projection.firstShortfallDate, '2026-12-21');
+    assert.deepEqual(projection.shortfallPeriods, [{ from: '2026-12-21', through: '2026-12-21', dayCount: 1,
+      peakDate: '2026-12-21', peakShortfallMinor: '1', recoveryDate: '2026-12-22' }]);
     assert.equal(projection.blockedMinor, '30');
     assert.equal(projection.undatedInflowMinor, '9');
     assert.equal(projection.undatedOutflowMinor, '7');
@@ -194,7 +196,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(comparison.projection, projection);
     assert.equal(comparison.scenario.openingMinor, alternative.openingMinor);
     assert.equal(comparison.scenario.minimumMinor, alternative.minimumMinor);
-    assert.deepEqual(comparison.scenario.projection, { ...projection, firstShortfallDate: null, days: [
+    assert.deepEqual(comparison.scenario.projection, { ...projection, firstShortfallDate: null, shortfallPeriods: [], days: [
       { ...projection.days[0], closingMinor: '9007199254740900' },
       { ...projection.days[1], closingMinor: '9007199254740899', shortfallMinor: '0' },
       { ...projection.days[2], closingMinor: '9007199254740949' },
@@ -208,6 +210,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const stressed = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, openingMinor: '-9007199254741000' });
     assert.equal(stressed.shortfall.alternative.daysBelowMinimum, 3);
     assert.equal(stressed.shortfall.alternative.additionalOpeningMinor, '18014398509482000');
+    assert.deepEqual(stressed.scenario.projection.shortfallPeriods, [{ from: '2026-12-20', through: '2026-12-22', dayCount: 3,
+      peakDate: '2026-12-21', peakShortfallMinor: '18014398509482000', recoveryDate: null }]);
     const delaySelection = { ...alternative, receiptDelayDays: '1' };
     const delayed = await compareLiquidityPlanScenario(pool, controller, plan.id, delaySelection);
     assert.deepEqual(delayed.projection, projection);

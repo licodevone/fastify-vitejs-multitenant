@@ -1113,6 +1113,14 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
   let version = 0;
 
+  function shortfallBreakdown(title, periods, amount) {
+    const section = element("section");
+    section.append(element("h6", title), makeTable(["Início", "Último dia abaixo do mínimo", "Dias", "Pico", "Data do pico", "Recuperação"],
+      periods.map(period => [period.from, period.through, period.dayCount, amount(period.peakShortfallMinor),
+        period.peakDate, period.recoveryDate ?? "Sem recuperação no horizonte"])));
+    return section;
+  }
+
   function scenarioForm(plan, current) {
     const form = element("form", undefined, "filter");
     const submit = element("button", "Comparar cenário", "secondary");
@@ -1141,7 +1149,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
           ["Menor saldo de fechamento", ...[shortfall.baseline, shortfall.alternative].map(row => `${amount(row.lowestClosingMinor)} · ${row.lowestClosingDate}`)],
           ["Saldo inicial necessário", amount(shortfall.baseline.requiredOpeningMinor), amount(shortfall.alternative.requiredOpeningMinor)],
           ["Reforço inicial necessário", amount(shortfall.baseline.additionalOpeningMinor), amount(shortfall.alternative.additionalOpeningMinor)],
-        ]), makeTable(["Data", "Saldo no plano", "Insuficiência no plano", "Saldo no cenário", "Insuficiência no cenário"],
+        ]), ...[
+          ["Períodos abaixo do mínimo no plano", projection.shortfallPeriods],
+          ["Períodos abaixo do mínimo no cenário", scenario.projection.shortfallPeriods],
+        ].filter(([, periods]) => periods.length).map(([title, periods]) => shortfallBreakdown(title, periods, amount)),
+        makeTable(["Data", "Saldo no plano", "Insuficiência no plano", "Saldo no cenário", "Insuficiência no cenário"],
           projection.days.map((day, index) => {
             const alternate = scenario.projection.days[index];
             return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
@@ -1298,6 +1310,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       download.download = "projecao-liquidez.json";
       projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
+      ...(projection.shortfallPeriods.length ? [shortfallBreakdown("Períodos abaixo do mínimo", projection.shortfallPeriods, amount)] : []),
       makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo", "Documentos"], projection.days.map(day => [day.date,
         ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),
         button(`Ver documentos de ${day.date}`, () => loadDocuments({ date: day.date })),

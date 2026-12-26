@@ -164,6 +164,17 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   ]);
   const evidence = await exportHistoricalAnalytics(db, actor, filter);
   assert.deepEqual(JSON.parse(JSON.stringify(evidence)), { schemaVersion: 1, history: historical });
+  const compareFilter = { ...filter, compare: '1' };
+  const compared = await getHistoricalAnalytics(db, actor, compareFilter);
+  assert.deepEqual(compared.comparison, { previousMonth: '2025-12', latestMonth: '2026-01',
+    quality: { inspections: '-1', inspectedQuantity: '-15', defectiveQuantity: '-3' },
+    maintenance: { requestedOrders: '1' }, production: [{ sku: 'SKU', producedQuantity: '18014398509481977' }],
+    cash: [
+      { currency: 'BRL', purchasePaidMinor: '-25', salesCollectedMinor: '0', salesRefundedMinor: '0' },
+      { currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' },
+    ] });
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, compareFilter), { schemaVersion: 1, history: compared });
+  await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, compare: 'other' }), { code: 'INVALID_ANALYTICS_HISTORY_COMPARISON' });
 
   const { rows: [calendar] } = await db.query(`SELECT to_char(statement_timestamp() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM') AS current,
     to_char((statement_timestamp() AT TIME ZONE 'America/Sao_Paulo') + interval '1 month', 'YYYY-MM') AS future`);
@@ -171,5 +182,6 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   assert.equal(current.months[0].complete, false);
   assert.deepEqual(await exportHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current }),
     { schemaVersion: 1, history: current });
+  assert.equal((await getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current, compare: '1' })).comparison, null);
   await assert.rejects(getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.future }), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
 });

@@ -2995,6 +2995,7 @@ function renderAnalyticsHistory() {
     result.textContent = "Consultando histórico…";
     try {
       const query = new URLSearchParams(new FormData(form));
+      query.set("compare", "1");
       const { history } = await api(`/api/analytics/operations/history?${query}`);
       const download = element("a", "Baixar histórico em JSON", "secondary");
       download.href = `/api/analytics/operations/history/export?${query}`;
@@ -3010,6 +3011,19 @@ function renderAnalyticsHistory() {
             row.quality.inspections, row.quality.inspectedQuantity, row.quality.defectiveQuantity, row.maintenance.requestedOrders])));
       if (production.length) result.append(element("h4", "Produção por SKU"), makeTable(["Mês", "SKU", "Quantidade produzida"], production));
       if (cash.length) result.append(element("h4", "Movimentos de caixa por moeda"), makeTable(["Mês", "Moeda", "Compras pagas", "Vendas recebidas", "Vendas reembolsadas"], cash));
+      const comparison = history.comparison;
+      if (comparison) {
+        const { quality, maintenance } = comparison;
+        result.append(element("h4", `Variação de ${comparison.previousMonth} para ${comparison.latestMonth}`),
+          makeTable(["Indicador", "Diferença"], [["Inspeções", quality.inspections],
+            ["Unidades inspecionadas", quality.inspectedQuantity], ["Unidades com defeito", quality.defectiveQuantity],
+            ["Manutenções solicitadas", maintenance.requestedOrders]]));
+        if (comparison.production.length) result.append(makeTable(["SKU", "Variação da produção"],
+          comparison.production.map(row => [row.sku, row.producedQuantity])));
+        if (comparison.cash.length) result.append(makeTable(["Moeda", "Variação das compras pagas", "Variação das vendas recebidas", "Variação dos reembolsos"],
+          comparison.cash.map(row => [row.currency, ...[row.purchasePaidMinor, row.salesCollectedMinor, row.salesRefundedMinor]
+            .map(amount => accountingMoney(amount, row.currency))])));
+      }
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

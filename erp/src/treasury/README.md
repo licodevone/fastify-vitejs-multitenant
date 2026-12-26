@@ -38,6 +38,8 @@ Use `planId` para localizar um plano pelo UUID completo. Quando houver mais resu
 
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.
 
+O painel e o JSON da projeção e dos cenários agrupam em `shortfallPeriods` os dias consecutivos cujo saldo de fechamento fica abaixo do mínimo. Cada período inclui início e fim inclusivos, número de dias, maior insuficiência e sua primeira ocorrência em caso de empate. `recoveryDate` mostra o primeiro dia seguinte cujo fechamento atinge o mínimo. O valor é nulo quando o horizonte termina com o saldo abaixo do mínimo.
+
 O detalhamento `GET /api/treasury/liquidity-plans/:id/days/:date` apresenta os documentos que compõem as entradas e saídas de um dia dentro do horizonte aprovado. Os valores exatos do dia cobrem todos os documentos do recorte e usam o mesmo retrato da carteira que a página de detalhes. `carriedForward` identifica vencimentos anteriores à abertura que entram no primeiro dia. A consulta aceita `limit` de 1 a 100 e `offset` a partir de zero. O painel baixa a página em `GET /api/treasury/liquidity-plans/:id/days/:date/export`, que aplica o mesmo escopo e consulta a carteira vigente.
 
 O detalhamento aceita `direction=INFLOW|OUTFLOW` e `timing=OVERDUE|DUE_ON_DAY`. Os filtros recortam os documentos antes da paginação. `totals` mostra os valores exatos do recorte e `day` preserva a projeção inteira do dia.

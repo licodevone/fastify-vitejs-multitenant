@@ -74,6 +74,8 @@ O limite por página (`limit`) vai de 1 a 100 e o padrão é 100. As cargas são
 
 Em cada carga, **Conferir embarques** usa `GET /api/transport/load-deadlines/:id` para mostrar a expedição, a venda, o prazo prometido, o despacho e a entrega dos embarques vinculados. Os pendentes seguem as mesmas faixas da fila. Os entregues são classificados pela data de entrega no fuso da filial, incluindo a própria data prometida como cumprimento no prazo. O endereço continua disponível após a última entrega. O parâmetro `download=1` baixa a mesma conferência em JSON versionado.
 
+A conferência de embarques aceita `deadlineStatus` para filtrar pelo cumprimento, `limit` de 1 a 30 e `afterPosition` para continuar pela posição do vínculo. `nextAfterPosition` indica a próxima página, ou `null` no fim. `filteredCount` totaliza os embarques no recorte e `summary` agrupa todos os vínculos ativos da carga por faixa de prazo. O painel e o JSON mantêm esses totais em todas as páginas.
+
 ## Cobertura da contratação de frete
 
 O painel de cargas e `GET /api/transport/loads/freight-coverage` conferem a contratação interna das cargas liberadas na filial. A consulta mostra a contratação ativa e a revisão mais recente da estimativa. Na ausência de contratação ativa, indica se a estimativa mais recente está aprovada, segue sem aprovação ou inexiste. Cancelamentos e rejeições de contratos permanecem no histórico de cada carga.

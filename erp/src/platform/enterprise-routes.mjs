@@ -105,7 +105,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/load-deadlines/:id', async (request, reply) => {
-    const report = await getTransportLoadDeadlineEvidence(pool, requireActor(request), request.params.id);
+    const report = await getTransportLoadDeadlineEvidence(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="prazos-embarques-carga.json"');
     }

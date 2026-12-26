@@ -4,6 +4,8 @@ import { fail } from '../platform/errors.mjs';
 const pageSize = 100;
 const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const statuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE']);
+const shipmentDeadlineStatuses = new Set([...statuses, 'ON_TIME_DELIVERED', 'LATE_DELIVERED']);
+const shipmentPageSize = 30;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const validId = value => typeof value === 'string' && value.length === 36 && uuid.test(value);
 const position = '(("dueOn" IS NULL), coalesce("dueOn", \'\'), id)';
@@ -88,28 +90,50 @@ export async function exportTransportLoadDeadlines(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function getTransportLoadDeadlineEvidence(db, actor, loadId) {
+export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
+  { deadlineStatus = 'ALL', afterPosition, limit = shipmentPageSize } = {}) {
   const scope = deadlineScope(actor);
-  if (typeof loadId !== 'string' || loadId.length !== 36 || !uuid.test(loadId)) {
+  if (!validId(loadId)) {
     fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
   }
-  const { rows: [report] } = await db.query(`${localClock}
-    SELECT load.id AS "loadId", load.reference, load.status AS "loadStatus", load.carrier_name AS "carrierName",
-      clock.zone AS "timeZone", to_char(clock.as_of, 'YYYY-MM-DD') AS "asOf",
-      coalesce((SELECT jsonb_agg(to_jsonb(member) ORDER BY member.position)
-        FROM (SELECT shipment.position, record.id AS "transportId", record.shipment_id AS "shipmentId",
+  const size = typeof limit === 'string' && /^[1-9][0-9]?$/.test(limit) ? Number(limit) : limit;
+  const after = typeof afterPosition === 'string' && /^[1-9][0-9]?$/.test(afterPosition) ? Number(afterPosition) : afterPosition;
+  if (!shipmentDeadlineStatuses.has(deadlineStatus) || !Number.isInteger(size) || size < 1 || size > shipmentPageSize
+      || (after !== undefined && (!Number.isInteger(after) || after < 1 || after > shipmentPageSize))) {
+    fail(400, 'Informe uma faixa de prazo e um limite ou posição entre 1 e 30.', 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_FILTER');
+  }
+  const { rows: [report] } = await db.query(`${localClock}, selected_load AS (
+      SELECT load.id AS "loadId", load.reference, load.status AS "loadStatus", load.carrier_name AS "carrierName",
+        clock.zone AS "timeZone", clock.as_of
+      FROM erp_transport_load load CROSS JOIN local_clock clock
+      WHERE load.company_id = $1 AND load.branch_id = $2 AND load.id = $3
+    ), members AS (
+        SELECT shipment.position, record.id AS "transportId", record.shipment_id AS "shipmentId",
           record.sale_id AS "saleId", record.status, record.dispatched_at AS "dispatchedAt", record.delivered_at AS "deliveredAt",
           to_char(record.promised_delivery_on, 'YYYY-MM-DD') AS "promisedDeliveryOn",
-          to_char(record.dispatched_at AT TIME ZONE clock.zone, 'YYYY-MM-DD') AS "dispatchedOn",
-          to_char(record.delivered_at AT TIME ZONE clock.zone, 'YYYY-MM-DD') AS "deliveredOn",
+          to_char(record.dispatched_at AT TIME ZONE load."timeZone", 'YYYY-MM-DD') AS "dispatchedOn",
+          to_char(record.delivered_at AT TIME ZONE load."timeZone", 'YYYY-MM-DD') AS "deliveredOn",
           CASE WHEN record.status = 'DELIVERED' AND record.promised_delivery_on IS NOT NULL
-            THEN CASE WHEN (record.delivered_at AT TIME ZONE clock.zone)::date <= record.promised_delivery_on
+            THEN CASE WHEN (record.delivered_at AT TIME ZONE load."timeZone")::date <= record.promised_delivery_on
               THEN 'ON_TIME_DELIVERED' ELSE 'LATE_DELIVERED' END
-            ELSE ${pendingDeadlineStatus('record.promised_delivery_on', 'clock.as_of')} END AS "deadlineStatus"
-        FROM erp_transport_load_shipment shipment JOIN erp_transport_record record ON record.id = shipment.transport_record_id
-        WHERE shipment.load_id = load.id AND shipment.cancelled_at IS NULL) member), '[]') AS shipments
-    FROM erp_transport_load load CROSS JOIN local_clock clock
-    WHERE load.company_id = $1 AND load.branch_id = $2 AND load.id = $3`, [...scope, loadId]);
+            ELSE ${pendingDeadlineStatus('record.promised_delivery_on', 'load.as_of')} END AS "deadlineStatus"
+        FROM selected_load load JOIN erp_transport_load_shipment shipment ON shipment.load_id = load."loadId"
+        JOIN erp_transport_record record ON record.id = shipment.transport_record_id
+        WHERE shipment.cancelled_at IS NULL
+    ), groups AS (
+      SELECT "deadlineStatus", count(*)::integer AS "shipmentCount" FROM members GROUP BY "deadlineStatus"
+    ), matched AS (
+      SELECT * FROM members WHERE $4 = 'ALL' OR "deadlineStatus" = $4
+    ), page AS (
+      SELECT * FROM matched WHERE ($5::integer IS NULL OR position > $5) ORDER BY position LIMIT $6
+    )
+    SELECT "loadId", reference, "loadStatus", "carrierName", "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
+      ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY "deadlineStatus") AS summary,
+      (SELECT count(*)::integer FROM matched) AS "filteredCount",
+      ARRAY(SELECT to_jsonb(page) FROM page ORDER BY position) AS shipments
+    FROM selected_load`, [...scope, loadId, deadlineStatus, after ?? null, size + 1]);
   if (!report) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
-  return { schemaVersion: 1, ...report };
+  const shipments = report.shipments.slice(0, size);
+  return { schemaVersion: 1, ...report, filters: { deadlineStatus, afterPosition: after ?? null, limit: size }, shipments,
+    nextAfterPosition: report.shipments.length > size ? shipments.at(-1).position : null };
 }

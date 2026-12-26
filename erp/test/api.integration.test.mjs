@@ -945,6 +945,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(liquidityDownload.json(), { schemaVersion: 1, ...liquidityReport });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
+  assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
   const liquidityDayPath = `${liquidityRecordPath}/days/2026-12-20`;
   const liquidityDay = await get(liquidityDayPath, treasury);
   assert.deepEqual(liquidityDay.day, cashProjection.days[0]);
@@ -973,6 +974,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scenarioBaseline, cashProjection);
   assert.deepEqual(liquidityScenario.projection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '3000', shortfallMinor: '0' });
   assert.equal(liquidityScenario.projection.firstShortfallDate, null);
+  assert.deepEqual(liquidityScenario.projection.shortfallPeriods, []);
   assert.ok(scenarioComparison.shortfall.baseline.daysBelowMinimum >= 1);
   assert.equal(scenarioComparison.shortfall.alternative.daysBelowMinimum, 0);
   assert.equal(scenarioComparison.shortfall.alternative.additionalOpeningMinor, '0');
@@ -2917,6 +2919,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const staffingComparisonFile = await app.inject({ url: `${staffingComparisonPath}&download=1`, headers: { cookie: hrReader } });
   assert.equal(staffingComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-lotacao-equipes.json"');
   assert.deepEqual(staffingComparisonFile.json(), staffingComparison);
+  const staffingContinuityPath = `${staffingComparisonPath}&compareCollaborators=1`;
+  const staffingContinuity = await get(staffingContinuityPath, hrReader);
+  assert.deepEqual(staffingContinuity.totals.collaborators, { bothDates: '1', onlyBefore: '0', onlyAfter: '0' });
+  assert.deepEqual(await get(`${staffingContinuityPath}&download=1`, hrReader), staffingContinuity);
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
   const filteredHrRegistry = await get(`${hr}/registry?code=piloto-01&name=Pessoa`, hrReader);
@@ -6369,6 +6375,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(loadDeadlineEvidenceDownload.headers['content-disposition'], 'attachment; filename="prazos-embarques-carga.json"');
   assert.equal(loadDeadlineEvidenceDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(loadDeadlineEvidenceDownload.json(), loadDeadlineEvidence);
+  const firstLoadShipmentPage = await get(`${loadDeadlineEvidencePath}?deadlineStatus=NO_DEADLINE&limit=1`, dispatcher);
+  assert.equal(firstLoadShipmentPage.filteredCount, 2);
+  assert.equal(firstLoadShipmentPage.shipments.length, 1);
+  const nextLoadShipmentPath = `${loadDeadlineEvidencePath}?deadlineStatus=NO_DEADLINE&limit=1&afterPosition=${firstLoadShipmentPage.nextAfterPosition}`;
+  const nextLoadShipmentPage = await get(nextLoadShipmentPath, dispatcher);
+  assert.equal(nextLoadShipmentPage.nextAfterPosition, null);
+  assert.equal(nextLoadShipmentPage.shipments[0].shipmentId, loadDeadlineEvidence.shipments[1].shipmentId);
+  assert.deepEqual(await get(`${nextLoadShipmentPath}&download=1`, dispatcher), nextLoadShipmentPage);
 
   const freightPath = loadUrl + '/freight-estimates';
   const freightDraft = await post(dispatcher, freightPath, {
@@ -7236,6 +7250,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(historicalAnalytics.months.map(row => [row.month, row.complete, row.hasEvents, row.quality.inspections]), [
     ['2025-01', true, false, '0'], ['2025-02', true, false, '0'],
   ]);
+  const { history: comparedAnalytics } = await get(`${historicalPath}&compare=1`, controller);
+  assert.deepEqual(comparedAnalytics.comparison, { previousMonth: '2025-01', latestMonth: '2025-02',
+    quality: { inspections: '0', inspectedQuantity: '0', defectiveQuantity: '0' },
+    maintenance: { requestedOrders: '0' }, production: [], cash: [] });
+  assert.deepEqual(await get(`${analyticsExportPath}&compare=1`, controller), { schemaVersion: 1, history: comparedAnalytics });
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
   const integrationCoveragePath = `${operationalAlertsPath}/integration-coverage`;

@@ -256,18 +256,32 @@ async function projectionFlows(db, actor, plan, selection) {
 
 function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }) {
   const days = [];
+  const shortfallPeriods = [];
   let closing = BigInt(openingMinor);
   const minimum = BigInt(minimumMinor);
-  let firstShortfallDate = null;
+  let period = null;
   for (let cursor = utcMillis(asOf); cursor <= utcMillis(through); cursor += dayLength) {
     const date = new Date(cursor).toISOString().slice(0, 10);
     const { inflow, outflow } = byDay.get(date) ?? flow();
     closing += inflow - outflow;
     const shortfall = closing < minimum ? minimum - closing : 0n;
-    if (shortfall && firstShortfallDate === null) firstShortfallDate = date;
+    if (!shortfall && period) {
+      period.recoveryDate = date;
+      period = null;
+    } else if (shortfall && !period) {
+      period = { from: date, through: date, dayCount: 1, peakDate: date, peakShortfallMinor: String(shortfall), recoveryDate: null };
+      shortfallPeriods.push(period);
+    } else if (shortfall) {
+      period.through = date;
+      period.dayCount++;
+      if (shortfall > BigInt(period.peakShortfallMinor)) {
+        period.peakDate = date;
+        period.peakShortfallMinor = String(shortfall);
+      }
+    }
     days.push({ date, inflowMinor: String(inflow), outflowMinor: String(outflow), closingMinor: String(closing), shortfallMinor: String(shortfall) });
   }
-  return { ...totals, days, firstShortfallDate };
+  return { ...totals, days, firstShortfallDate: shortfallPeriods[0]?.from ?? null, shortfallPeriods };
 }
 
 export async function projectLiquidityPlan(db, actor, id) {

@@ -146,9 +146,11 @@ export function renderHrStaffingComparison({ api, element, field, makeTable }, t
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     submit.disabled = true;
     result.textContent = 'Comparando a lotação nas duas datas…';
+    params.set('compareCollaborators', '1');
     try {
       const { filters, teams: results, totals } = await api(`${path}?${params}`);
-      const rows = [{ name: 'Total do recorte', ...totals }, ...results].map(row => [
+      const comparisons = [{ name: 'Total do recorte', ...totals }, ...results];
+      const rows = comparisons.map(row => [
         row.name, row.positionCount, row.assignedBefore, row.assignedAfter, row.gainedAssignments,
         row.lostAssignments, row.increasedAssignments, row.decreasedAssignments, row.unchangedCount,
       ]);
@@ -156,7 +158,10 @@ export function renderHrStaffingComparison({ api, element, field, makeTable }, t
       download.href = `${path}?${params}&download=1`;
       result.replaceChildren(makeTable(['Equipe', 'Posições cadastradas', `Com atribuição em ${filters.from}`,
         `Com atribuição em ${filters.to}`, 'Passaram a ter atribuição', 'Deixaram de ter atribuição',
-        'Aumentaram a lotação', 'Reduziram a lotação', 'Mesma contagem'], rows), download);
+        'Aumentaram a lotação', 'Reduziram a lotação', 'Mesma contagem'], rows),
+      element('h4', 'Colaboradores com atribuição nas datas comparadas'),
+      makeTable(['Equipe', `Somente em ${filters.from}`, `Somente em ${filters.to}`, 'Nas duas datas'],
+        comparisons.map(({ name, collaborators }) => [name, collaborators.onlyBefore, collaborators.onlyAfter, collaborators.bothDates])), download);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

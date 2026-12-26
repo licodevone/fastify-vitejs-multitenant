@@ -394,6 +394,24 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(initial.timeZone, report.timeZone);
     assert.deepEqual(initial.shipments.map(row => [row.transportId, row.status, row.promisedDeliveryOn, row.deadlineStatus]),
       [[overdue.transports[0].id, 'READY', dates.yesterday, 'OVERDUE'], [overdue.transports[1].id, 'READY', dates.next, 'UPCOMING']]);
+    const firstShipmentPage = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id, { limit: '1' });
+    const secondShipmentPage = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id,
+      { limit: '1', afterPosition: String(firstShipmentPage.nextAfterPosition) });
+    assert.deepEqual([...firstShipmentPage.shipments, ...secondShipmentPage.shipments], initial.shipments);
+    assert.equal(firstShipmentPage.nextAfterPosition, 1);
+    assert.equal(secondShipmentPage.nextAfterPosition, null);
+    assert.equal(secondShipmentPage.filteredCount, 2);
+    const overdueEvidence = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id,
+      { deadlineStatus: 'OVERDUE', afterPosition: '1' });
+    assert.deepEqual(overdueEvidence.shipments, []);
+    assert.equal(overdueEvidence.filteredCount, 1);
+    assert.deepEqual(overdueEvidence.summary, [
+      { deadlineStatus: 'OVERDUE', shipmentCount: 1 }, { deadlineStatus: 'UPCOMING', shipmentCount: 1 },
+    ]);
+    for (const invalid of [{ deadlineStatus: 'MISSING' }, { afterPosition: '31' }, { limit: '0' }]) {
+      await assert.rejects(getTransportLoadDeadlineEvidence(null, receiver, overdue.id, invalid),
+        { code: 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_FILTER' });
+    }
     assert.deepEqual((await evidence(today.id)).shipments.map(row => row.deadlineStatus), ['DUE_TODAY', 'NO_DEADLINE']);
     assert.deepEqual((await evidence(cancelled.id)).shipments, []);
     await assert.rejects(evidence(foreign.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
@@ -411,6 +429,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(partiallyDelivered.dueOn, dates.next);
     const afterFirst = (await evidence(overdue.id)).shipments;
     assert.equal(afterFirst[0].deadlineStatus, 'LATE_DELIVERED');
+    const lateShipment = await getTransportLoadDeadlineEvidence(db, receiver, overdue.id, { deadlineStatus: 'LATE_DELIVERED' });
+    assert.deepEqual(lateShipment.shipments, [afterFirst[0]]);
     assert.equal(afterFirst[0].dispatchedOn, dates.today);
     assert.equal(afterFirst[0].deliveredOn, dates.today);
     assert.ok(afterFirst[0].dispatchedAt);
