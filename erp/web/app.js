@@ -27,7 +27,7 @@ import { renderStockLocationCoverage } from './stock-location-coverage.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderTransferredLotTrace } from './transferred-lot-trace.js';
-import { renderProjectMilestoneDeadlines } from './project-milestone-deadlines.js';
+import { buildProjectLookup, renderProjectMilestoneDeadlines } from './project-milestone-deadlines.js';
 import { renderMilestoneAcceptance } from './milestone-acceptance.js';
 import { renderControlCheckQueue } from './control-check-queue.js';
 import { renderControlTestSchedules } from './control-test-schedules.js';
@@ -1672,7 +1672,8 @@ function renderProjectBillingFiscalQueue() {
     FISCAL_OPERATION_INTEGRATION_REQUIRED: "Integração fiscal pendente" };
   const submit = element("button", "Consultar fila fiscal", "secondary");
   submit.type = "submit";
-  form.append(field("period", "Competência da medição", { type: "month", optional: true }),
+  const { searchForm, searchMessage, projectField } = buildProjectLookup({ api, element, field, projects: state.projects });
+  form.append(projectField, field("period", "Competência da medição", { type: "month", optional: true }),
     field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }),
     field("fiscalReferenceStatus", "Situação da referência fiscal", { choices: [["", "Todas"], ...Object.entries(references)], optional: true }), submit);
   const next = button("Próxima página", () => {
@@ -1718,7 +1719,7 @@ function renderProjectBillingFiscalQueue() {
     void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
   });
   details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
-  details.append(element("summary", "Fila fiscal de cobranças da filial"), form, status, output, next);
+  details.append(element("summary", "Fila fiscal de cobranças da filial"), searchForm, searchMessage, form, status, output, next);
   return details;
 }
 

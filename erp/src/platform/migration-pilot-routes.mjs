@@ -979,8 +979,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const { id } = request.params;
     const payload = bodyObject(request);
-    const proposal = await mutate(request, actor, { module: 'replenishment-proposal', action: 'review', id, payload },
-      client => reviewReplenishmentProposal(client, actor, id, payload));
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'replenishment-proposal', action: 'review', id, payload },
+      client => reviewReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
     return { proposal };
   });
   app.post('/api/planning/proposals/:id/production-orders', async (request, reply) => {

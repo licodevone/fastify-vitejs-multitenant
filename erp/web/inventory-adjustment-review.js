@@ -194,7 +194,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
   form.append(field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true, value: 'PENDING' }),
     field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
-      ['MISMATCHED', 'Com divergências']], optional: true }), submit);
+      ['MISMATCHED', 'Com divergências']], optional: true }),
+    field('mismatch', 'Tipo de divergência', { choices: [['', 'Todos'], ...Object.entries(fields)], optional: true }), submit);
   let current;
   let cursor;
   let loaded = false;
@@ -218,9 +219,12 @@ export function renderInventoryValuationReconciliationQueue(context) {
       ]);
       const download = element('a', 'Baixar página em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
-      const { total, matched, mismatched } = report.summary;
+      const { total, matched, mismatched, byMismatch } = report.summary;
       const summary = makeTable(['Total no recorte', 'Sem divergências', 'Com divergências'], [[total, matched, mismatched]]);
-      output.replaceChildren(summary, rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências', 'Declaração', 'Data de revisão', 'Conferências'], rows)
+      const breakdown = makeTable(['Campo divergente', 'Conferências no recorte'],
+        Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
+      output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'),
+        rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências', 'Declaração', 'Data de revisão', 'Conferências'], rows)
         : element('p', 'Nenhuma conferência no recorte.'), download);
       status.textContent = `${rows.length} conferência(s) nesta página.`;
       current = params;

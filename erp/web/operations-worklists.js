@@ -52,7 +52,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     if (actor.role === "manufacturing_manager" && proposal.status === "PENDING") {
       for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
         () => openOperationalForm(`${label} proposta ${proposal.reference}`, `${base}/${encodeURIComponent(proposal.id)}/review`,
-          [{ name: "reason", label: "Justificativa" }], "", { decision })));
+          [{ name: "reason", label: "Justificativa" }],
+          decision === "approve" && proposal.plan.selection?.replay ? "A aprovação exige que o vencedor e as sugestões permaneçam iguais no recálculo." : "",
+          { decision })));
     }
     return [proposal.reference, proposal.plan.asOf, status[proposal.status], evidence, proposal.reviewReason ?? "—", controls];
   };

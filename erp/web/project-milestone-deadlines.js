@@ -1,22 +1,9 @@
 const deadlinesPath = '/api/projects/milestone-deadlines';
 
-export function renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects }) {
-  const section = element('details', undefined, 'accounting-section');
-  const filters = element('form', undefined, 'filter');
-  const submit = element('button', 'Consultar marcos', 'secondary');
-  submit.type = 'submit';
-  const statuses = { OVERDUE: 'Prazo vencido', DUE_TODAY: 'Prazo de hoje', UPCOMING: 'Prazo futuro' };
-  const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
-  const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+export function buildProjectLookup({ api, element, field, projects }) {
   const projectChoices = projects.map(project => [project.id, project.name]);
   const projectField = field('projectId', 'Projeto', { optional: true, choices: [['', 'Todos'], ...projectChoices] });
   const projectSelect = projectField.querySelector('select');
-  filters.append(projectField,
-    field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
-    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
-    field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
-  const result = element('div');
-  result.setAttribute('aria-live', 'polite');
   const searchForm = element('form', undefined, 'filter');
   const searchButton = element('button', 'Buscar projetos', 'secondary');
   const searchMessage = element('p');
@@ -49,6 +36,24 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     } catch (error) { searchMessage.textContent = error.message; }
     finally { searchButton.disabled = false; }
   });
+  return { searchForm, searchMessage, projectField };
+}
+
+export function renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects }) {
+  const section = element('details', undefined, 'accounting-section');
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar marcos', 'secondary');
+  submit.type = 'submit';
+  const statuses = { OVERDUE: 'Prazo vencido', DUE_TODAY: 'Prazo de hoje', UPCOMING: 'Prazo futuro' };
+  const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
+  const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const { searchForm, searchMessage, projectField } = buildProjectLookup({ api, element, field, projects });
+  filters.append(projectField,
+    field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
+    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
+    field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
   let loaded = false;
 
   function evidenceDetail(title, evidence) {

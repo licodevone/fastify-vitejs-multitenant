@@ -848,6 +848,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(updatedPlan.statusCode, 200, updatedPlan.payload);
   assert.equal(updatedPlan.json().plan.suggestions.find(row => row.sku === 'CAIXA').quantity, 27);
   assert.equal(updatedPlan.json().plan.policyVersions[0].version, 1);
+  const changedSelection = await get(selectionReviewPath, productionManager);
+  assert.equal(changedSelection.status, 'CHANGED');
+  const staleProposalPath = `/api/planning/proposals/${selectionProposal.json().proposal.id}/review`;
+  const refusedApproval = await post(productionManager, staleProposalPath, {
+    decision: 'approve', reason: 'Conferir a proposta depois da alteração de política',
+  });
+  assert.equal(refusedApproval.statusCode, 409, refusedApproval.payload);
+  assert.equal(refusedApproval.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
+  assert.ok((await get('/api/planning/proposals?status=PENDING', planner)).proposals.some(row => row.id === selectionProposal.json().proposal.id));
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
@@ -1402,9 +1411,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
     [[valuationReconciliationId, 'CAIXA', 'APPROVED', []]]);
-  assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0' });
+  const noValuationMismatches = { MOVEMENT: '0', CURRENCY: '0', QUANTITY: '0', AMOUNT: '0' };
+  assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noValuationMismatches });
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&comparison=MISMATCHED`, controller)).summary,
-    { total: '0', matched: '0', mismatched: '0' });
+    { total: '0', matched: '0', mismatched: '0', byMismatch: noValuationMismatches });
+  assert.deepEqual((await get(`${valuationQueuePath}?mismatch=AMOUNT`, controller)).reconciliations, []);
+  assert.equal((await get(`${valuationQueuePath}?mismatch=UNKNOWN`, controller, 400)).code,
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_MISMATCH');
   const valuationQueueDownload = await app.inject({ url: `${valuationQueuePath}/export${valuationQueueQuery}`, headers: { cookie: controller } });
   assert.equal(valuationQueueDownload.statusCode, 200, valuationQueueDownload.payload);
   assert.equal(valuationQueueDownload.headers['content-disposition'], 'attachment; filename="fila-conferencias-valoracao.json"');
@@ -1739,6 +1752,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(fiscalQueue.summary, {
     total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', count: '1' }],
   });
+  const fiscalQueueByProject = await get(`${fiscalQueuePath}${fiscalQueueQuery}&projectId=${projectRes.json().project.id}`, controller);
+  assert.deepEqual(fiscalQueueByProject.rows, fiscalQueue.rows);
+  assert.deepEqual(fiscalQueueByProject.summary, fiscalQueue.summary);
+  assert.equal(fiscalQueueByProject.filters.projectId, projectRes.json().project.id);
+  assert.deepEqual((await get(`${fiscalQueuePath}?projectId=${randomUUID()}`, controller)).summary, { total: '0', groups: [] });
   assert.deepEqual((await get(`${fiscalQueuePath}?period=2026-12&customerStatus=MISSING`, controller)).rows, []);
   const fiscalQueueDownload = await app.inject({ url: `${fiscalQueuePath}/export${fiscalQueueQuery}`, headers: { cookie: controller } });
   assert.equal(fiscalQueueDownload.statusCode, 200, fiscalQueueDownload.payload);

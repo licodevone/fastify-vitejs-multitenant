@@ -153,7 +153,10 @@ export async function recheckSelectedReplenishmentProposal(client, actor, id) {
     [actor.companyId, actor.branchId, id],
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  return evaluateProposalSelection(client, actor, proposal);
+}
 
+async function evaluateProposalSelection(client, actor, proposal) {
   const selection = proposal.plan.selection;
   const result = {
     schemaVersion: 1, proposalId: proposal.id, status: 'UNAVAILABLE', reason: null,
@@ -194,11 +197,19 @@ export async function reviewReplenishmentProposal(client, actor, id, payload) {
   const reviewReason = requiredText(reason, 'a justificativa da revisão', 400);
   const scope = [actor.companyId, actor.branchId, id];
   const { rows: [current] } = await client.query(
-    'SELECT status, created_by FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+    'SELECT id, status, created_by, scenario, plan FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE',
+    scope,
   );
   if (!current) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   if (current.created_by === actor.id) fail(403, 'A revisão deve ser feita por outra pessoa.', 'REPLENISHMENT_INDEPENDENT_REVIEW');
   if (current.status !== 'PENDING') fail(409, 'A proposta já recebeu uma decisão.', 'REPLENISHMENT_ALREADY_REVIEWED');
+  if (decision === 'approve' && current.plan.selection?.replay) {
+    const { status } = await evaluateProposalSelection(client, actor, current);
+    if (status === 'UNAVAILABLE') fail(409, 'Não foi possível recalcular a seleção desta proposta.', 'REPLENISHMENT_SELECTION_UNAVAILABLE');
+    if (status !== 'MATCH') {
+      fail(409, 'A seleção ou as sugestões mudaram. Confira os dados atuais antes de preparar outra proposta.', 'REPLENISHMENT_SELECTION_CHANGED');
+    }
+  }
   const { rows: [proposal] } = await client.query(
     `UPDATE erp_replenishment_proposal SET status = $4, reviewed_by = $5, reviewed_at = clock_timestamp(), review_reason = $6
        WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,

@@ -414,7 +414,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const billingPath = '/api/projects/:id/billing';
   const fiscalQueuePath = '/api/projects/billing/fiscal-queue';
   const fiscalQueueFilters = ({ query }) => ({ period: query.period, customerStatus: query.customerStatus,
-    fiscalReferenceStatus: query.fiscalReferenceStatus, cursor: query.cursor, limit: query.limit });
+    fiscalReferenceStatus: query.fiscalReferenceStatus, projectId: query.projectId, cursor: query.cursor, limit: query.limit });
   app.get(fiscalQueuePath, async request => listProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request)));
   app.get(`${fiscalQueuePath}/export`, async (request, reply) => {
     const report = await exportProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request));
@@ -759,7 +759,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
-    comparison: query.comparison, cursor: query.cursor, limit: query.limit });
+    comparison: query.comparison, mismatch: query.mismatch, cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
   app.get(`${reconciliationQueuePath}/export`, async (request, reply) => {

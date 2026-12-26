@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import pg from 'pg';
-import { migrate, transaction } from '../platform/store.mjs';
+import { idempotentMutation, migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import {
   calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates, selectMaterialPolicyCandidate,
@@ -11,7 +11,9 @@ import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
-import { createSelectedReplenishmentProposal, listReplenishmentProposals, recheckSelectedReplenishmentProposal } from './proposals.mjs';
+import {
+  createSelectedReplenishmentProposal, listReplenishmentProposals, recheckSelectedReplenishmentProposal, reviewReplenishmentProposal,
+} from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_manager' };
@@ -373,13 +375,22 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       await client.query('SET TRANSACTION READ ONLY');
       return recheckSelectedReplenishmentProposal(client, actor, id);
     }, { consistentSnapshot: true });
+    const review = (actor, id, decision = 'approve') => {
+      const payload = { decision, reason: 'Revisão independente do planejamento' };
+      return idempotentMutation(pool, actor, randomUUID(), { id, payload },
+        client => reviewReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
+    };
     const unchanged = await recheck(manager, proposal.id);
     assert.equal(unchanged.status, 'MATCH');
     assert.deepEqual(unchanged.recalculated.suggestions, proposal.plan.suggestions);
     assert.equal(unchanged.winnerChanged, false);
     assert.equal(unchanged.suggestionsChanged, false);
     assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
+    const reviews = await Promise.allSettled([review(manager, generatedProposal.id), review(manager, generatedProposal.id)]);
+    assert.equal(reviews.filter(result => result.status === 'fulfilled' && result.value.status === 'APPROVED').length, 1);
+    assert.equal(reviews.find(result => result.status === 'rejected')?.reason.code, 'REPLENISHMENT_ALREADY_REVIEWED');
     await assert.rejects(recheck(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
+    await assert.rejects(review(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
     await assert.rejects(recheck({ ...planner, role: 'warehouse' }, proposal.id), { code: 'REPLENISHMENT_ACCESS_DENIED' });
 
     const legacyId = randomUUID();
@@ -399,6 +410,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(changed.winnerChanged, false);
     assert.equal(changed.suggestionsChanged, true);
     assert.equal(changed.recalculated.suggestions[0].quantity, 1);
+    await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
 
     await pool.query("UPDATE erp_stock_position SET on_hand = 2 WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp' AND sku = 'CX-01'");
     const tiedNow = await recheck(planner, proposal.id);
@@ -407,12 +419,17 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.deepEqual(tiedNow.recalculated.bestIds, ['SLOW', 'FAST']);
     assert.equal(tiedNow.winnerChanged, true);
     assert.equal(tiedNow.suggestionsChanged, null);
+    await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
 
     await pool.query("UPDATE erp_product SET active = false WHERE company_id = 'horizonte' AND sku = 'CX-01'");
     const rejected = await recheck(planner, proposal.id);
     assert.equal(rejected.reason, 'RECALCULATION_REJECTED');
     assert.equal(rejected.recalculationError.code, 'PLANNING_PRODUCT_UNAVAILABLE');
+    await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_UNAVAILABLE', statusCode: 409 });
     const stored = (await listReplenishmentProposals(pool, planner)).proposals.find(row => row.id === proposal.id);
     assert.deepEqual(stored, proposal);
+    assert.equal((await review(manager, proposal.id, 'reject')).status, 'REJECTED');
+    assert.equal((await review(manager, legacyId)).status, 'APPROVED');
+    assert.equal((await review(manager, manualId)).status, 'APPROVED');
   });
 });

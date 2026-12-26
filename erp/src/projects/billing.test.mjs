@@ -217,6 +217,22 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.equal(secondPage.nextCursor, null);
     assert.deepEqual((await fiscalQueue({ period, customerStatus: 'MISSING', limit: 1 })).rows, [missing]);
     assert.deepEqual((await fiscalQueue({ period, customerStatus: 'INACTIVE' })).rows, [inactive]);
+    const byProject = { period, projectId: legacy.id.toUpperCase(), fiscalReferenceStatus: 'MISSING', limit: 1 };
+    const projectPage = await fiscalQueue(byProject);
+    assert.deepEqual(projectPage.rows, [missing]);
+    assert.equal(projectPage.filters.projectId, legacy.id);
+    assert.equal(projectPage.nextCursor, null);
+    assert.deepEqual(projectPage.summary, {
+      total: '1',
+      groups: [{ customerStatus: 'MISSING', fiscalReferenceStatus: 'MISSING', count: '1' }],
+    });
+    const afterProject = await fiscalQueue({ ...byProject, cursor: legacyDraft.id });
+    assert.deepEqual(afterProject.rows, []);
+    assert.deepEqual(afterProject.summary, projectPage.summary);
+    assert.deepEqual(await exportProjectBillingFiscalQueue(db, reviewer, byProject), { schemaVersion: 1, ...projectPage });
+    const outsideProjectScope = await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' }, byProject);
+    assert.deepEqual(outsideProjectScope.rows, []);
+    assert.deepEqual(outsideProjectScope.summary, { total: '0', groups: [] });
     const empty = await fiscalQueue({ period, customerStatus: 'ACTIVE' });
     assert.deepEqual(empty.rows, []);
     assert.deepEqual(empty.summary, { total: '0', groups: [] });
@@ -230,6 +246,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     await assert.rejects(fiscalQueue({ period: '2027-11-01' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
     await assert.rejects(fiscalQueue({ customerStatus: 'PENDING' }), { code: 'PROJECT_BILLING_INVALID_CUSTOMER_STATUS' });
     await assert.rejects(fiscalQueue({ fiscalReferenceStatus: 'ACTIVE' }), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS' });
+    await assert.rejects(fiscalQueue({ projectId: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_PROJECT' });
     await assert.rejects(fiscalQueue({ cursor: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_CURSOR' });
     await assert.rejects(fiscalQueue({ limit: '101' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_LIMIT' });
 
