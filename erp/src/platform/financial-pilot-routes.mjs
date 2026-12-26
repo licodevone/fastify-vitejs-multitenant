@@ -8,7 +8,7 @@ import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAc
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import {
   approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier, exportBudgetRegistry,
-  exportBudgetUsage, getBudgetAllocationDossier, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
+  exportBudgetUsage, getBudgetAllocationDossier, getBudgetInvoiceLedgerEvidence, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
 } from '../budget/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
@@ -242,6 +242,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
   });
   app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id, request.query));
+  app.get('/api/budget/allocations/:id/invoice-ledger', async (request, reply) => {
+    const report = await getBudgetInvoiceLedgerEvidence(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/budget/allocations/:id/usage/export', async (request, reply) => {
     const report = await exportBudgetUsage(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="execucao-orcamentaria.json"')

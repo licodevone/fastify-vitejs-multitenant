@@ -67,3 +67,9 @@ Os perfis de despacho e recebimento podem filtrar por `status` (`ALL`, `OVERDUE`
 `GET /api/transport/load-deadlines/export` baixa a fila em JSON com `schemaVersion: 1`. O arquivo aplica os mesmos filtros, permissões, ordenação e limite da consulta. O painel mantém no link os filtros da última busca concluída, e o arquivo reflete a situação das entregas no momento do download.
 
 Em cada carga, **Conferir embarques** usa `GET /api/transport/load-deadlines/:id` para mostrar a expedição, a venda, o prazo prometido, o despacho e a entrega dos embarques vinculados. Os pendentes seguem as mesmas faixas da fila. Os entregues são classificados pela data de entrega no fuso da filial, incluindo a própria data prometida como cumprimento no prazo. O endereço continua disponível após a última entrega. O parâmetro `download=1` baixa a mesma conferência em JSON versionado.
+
+## Cobertura da contratação de frete
+
+O painel de cargas e `GET /api/transport/loads/freight-coverage` conferem a contratação interna das cargas liberadas na filial. A consulta mostra a contratação ativa e a revisão mais recente da estimativa. Na ausência de contratação ativa, indica se a estimativa mais recente está aprovada, segue sem aprovação ou inexiste. Cancelamentos e rejeições de contratos permanecem no histórico de cada carga.
+
+Os filtros `from` e `to` recortam a data UTC de liberação, com limites inclusivos. A consulta também filtra por `carrierId` e por `coverage` (`CONFIRMED`, `PENDING`, `APPROVED_ESTIMATE`, `ESTIMATE_NOT_APPROVED`, `NO_ESTIMATE`). A contagem por situação e os totais de contratação por situação e moeda consideram o recorte inteiro antes do cursor. Cada página reúne até 50 cargas, com continuação pelo campo `nextCursor`. O parâmetro `download=1` baixa a mesma conferência em JSON versionado.

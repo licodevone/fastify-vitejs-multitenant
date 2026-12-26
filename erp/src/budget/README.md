@@ -27,3 +27,9 @@ A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `REL
 Em **Conferir uso**, cada revisão permite abrir o histórico de reserva, compromisso e liberação. O histórico mostra os autores e as datas registrados e a ação de compra que motivou a liberação. A API consulta a revisão em `GET /api/budget/allocations/:id/usage/purchases/:purchaseId/revisions/:revision`, inclusive quando ela estiver além das primeiras 100 linhas do painel. Use `/export` ao final do caminho para baixar o dossiê em JSON com `schemaVersion: 1`.
 
 O dossiê exige uma dotação aprovada da mesma empresa e filial e mantém os perfis da conferência de uso. A resposta inclui os mesmos valores financeiros e a mesma conferência do vínculo da linha correspondente. `sourceMatches` é `null` nas revisões liberadas, cuja origem atual deixou de participar da conferência. As etapas ainda não registradas têm autor e data nulos.
+
+## Partidas das notas vinculadas à dotação
+
+A consulta `GET /api/budget/allocations/:id/invoice-ledger` considera as notas vigentes de compras comprometidas cujo vínculo com a dotação confere. O lançamento original precisa pertencer à compra, à nota e à moeda, estar vigente e ter as partidas balanceadas e o crédito líquido de contas a pagar igual ao valor da nota. Uma alocação com vínculo divergente fica na contagem de compras a conferir.
+
+O painel e o JSON resumem notas com totais conferidos, faltantes ou divergentes. As partidas das notas conferidas são somadas por conta e pela competência do lançamento, que pode diferir da competência da dotação. O detalhe inclui até 100 notas com pendência. Os valores em unidades monetárias mínimas são textos decimais exatos. O parâmetro `download=1` baixa o mesmo relatório.

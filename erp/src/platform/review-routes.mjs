@@ -2,7 +2,7 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
-import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
+import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
@@ -107,6 +107,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/fx/quotes', async request => listFxQuotes(pool, requireActor(request), request.query));
+  app.get('/api/fx/coverage', async (request, reply) => {
+    const report = await readFxCoverage(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-cambial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/fx/quotes/export', async (request, reply) => {
     const report = await exportFxQuotes(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="historico-cotacoes-cambiais.json"')

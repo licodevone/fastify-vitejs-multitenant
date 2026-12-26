@@ -9,7 +9,7 @@ import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegis
   listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
-import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
+import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from './freight-contracts.mjs';
 import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from './carrier-performance.mjs';
 import { exportTransportLoadDeadlines, getTransportLoadDeadlineEvidence, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
@@ -199,6 +199,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.equal(contracts.find(result => result.status === 'rejected').reason.code, 'FREIGHT_CONTRACT_CONFLICT');
       const contract = contracts.find(result => result.status === 'fulfilled').value;
       assert.equal(contract.totalMinor, '9007199254750471');
+      const pendingCoverage = await readFreightContractCoverage(db, dispatcher, { carrierId: load.carrierId, coverage: 'PENDING' });
+      assert.equal(pendingCoverage.loads.find(row => row.loadId === load.id).contractId, contract.id);
       assert.equal(contract.estimateSnapshot.totalMinor, contract.totalMinor);
       assert.deepEqual(contract.estimateSnapshot.loadSnapshot.shipments, load.shipments);
       await assert.rejects(transaction(db, client => actOnTransportLoad(client, dispatcher, load.id, 'cancel', { reason: 'Inspecionar dependência' })),
@@ -210,10 +212,34 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       await assert.rejects(decide({ ...receiver, id: contract.createdBy }, 'confirm'), { code: 'FREIGHT_CONTRACT_SEGREGATION' });
       const confirmed = await decide(receiver, 'confirm');
       assert.equal(confirmed.status, 'CONFIRMED');
+      const confirmedCoverage = await readFreightContractCoverage(db, receiver, { carrierId: load.carrierId, coverage: 'CONFIRMED' });
+      assert.deepEqual(confirmedCoverage.summary, [{ coverage: 'CONFIRMED', loadCount: '1' }]);
+      assert.deepEqual(confirmedCoverage.contractTotals, [{ status: 'CONFIRMED', currency: 'BRL', contractCount: '1', totalMinor: contract.totalMinor }]);
+      assert.equal(confirmedCoverage.loads[0].estimateStatus, 'APPROVED');
+      const releaseDate = confirmedCoverage.loads[0].releasedAt.slice(0, 10);
+      assert.equal((await readFreightContractCoverage(db, receiver, { from: releaseDate, to: releaseDate, coverage: 'CONFIRMED' })).loads[0].loadId, load.id);
+      assert.deepEqual((await readFreightContractCoverage(db, other, { coverage: 'CONFIRMED' })).loads, []);
+      await assert.rejects(readFreightContractCoverage(null, receiver, { from: '2027-01-01', to: '2026-01-01' }), { code: 'INVALID_FREIGHT_COVERAGE_FILTER' });
+      await assert.rejects(readFreightContractCoverage(null, receiver, { cursor: '2026-01-01|invalid' }), { code: 'INVALID_FREIGHT_COVERAGE_CURSOR' });
       await assert.rejects(decide(dispatcher, 'cancel'), { code: 'FREIGHT_CONTRACT_STATE_CONFLICT' });
       await assert.rejects(db.query('UPDATE erp_transport_freight_contract SET reference = $1 WHERE id = $2',
         ['alterada', contract.id]), { code: 'P0001' });
       assert.equal((await decide(receiver, 'cancel')).status, 'CANCELLED');
+      const missingContract = await readFreightContractCoverage(db, receiver, { coverage: 'APPROVED_ESTIMATE' });
+      assert.equal(missingContract.loads.find(row => row.loadId === load.id).contractId, null);
+      assert.deepEqual(missingContract.contractTotals, []);
+      await db.query(`INSERT INTO erp_transport_load
+        (id, company_id, branch_id, carrier_id, carrier_name, reference, status, created_by, decided_by, decided_at, decision_reason)
+        SELECT gen_random_uuid(), company_id, branch_id, carrier_id, carrier_name, 'SEM-EST-' || seq, 'RELEASED',
+          created_by, decided_by, decided_at, 'Teste do recorte'
+        FROM erp_transport_load CROSS JOIN generate_series(1, 51) AS seq WHERE id = $1`, [load.id]);
+      const coveragePage = await readFreightContractCoverage(db, receiver, { carrierId: load.carrierId, coverage: 'NO_ESTIMATE' });
+      assert.equal(coveragePage.loads.length, 50);
+      assert.ok(coveragePage.nextCursor);
+      const coverageTail = await readFreightContractCoverage(db, receiver, { carrierId: load.carrierId, coverage: 'NO_ESTIMATE',
+        cursor: coveragePage.nextCursor });
+      assert.deepEqual(coverageTail.summary, coveragePage.summary);
+      assert.ok(coverageTail.loads.length > 0 && coverageTail.loads.every(row => !coveragePage.loads.some(first => first.loadId === row.loadId)));
       const registry = await listFreightContracts(db, receiver, load.id);
       const persisted = registry.contracts[0];
       assert.deepEqual(persisted.history.map(event => event.action), ['create', 'confirm', 'cancel']);

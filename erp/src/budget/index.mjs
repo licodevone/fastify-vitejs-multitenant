@@ -202,6 +202,55 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
+export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
+  authorize(actor, usageRoles);
+  const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  const { rows: [report] } = await db.query(`${budgetUsageCtes()}, invoices AS (
+    SELECT link.purchase_id, link.revision, invoice->>'id' AS invoice_id, invoice->>'journalId' AS journal_id,
+      (invoice->>'totalMinor')::numeric AS expected_minor
+    FROM links link CROSS JOIN LATERAL jsonb_array_elements(link.snapshot->'invoices') invoice
+    WHERE link.status = 'COMMITTED' AND link.source_matches
+      AND invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID')
+  ), evidence AS (
+    SELECT invoices.*, entry.id AS ledger_id, entry.period,
+      CASE WHEN entry.id IS NULL THEN 'MISSING'
+        WHEN entry.currency <> budget.currency OR entry.source_type <> 'invoice' OR entry.source_reference IS DISTINCT FROM invoice_id
+          OR lines.payable IS DISTINCT FROM expected_minor OR lines.debit IS DISTINCT FROM lines.credit OR lines.line_count < 2
+        THEN 'MISMATCH' ELSE 'MATCHED' END AS status
+    FROM invoices CROSS JOIN budget LEFT JOIN erp_ledger_entry entry
+      ON (entry.company_id, entry.branch_id, entry.document_id, entry.source_entry_id) =
+        (budget.company_id, budget.branch_id, invoices.purchase_id, invoices.journal_id)
+      AND entry.module = 'purchase' AND entry.reversal_of IS NULL
+      AND NOT EXISTS (SELECT 1 FROM erp_ledger_entry reversal
+        WHERE (reversal.company_id, reversal.branch_id, reversal.document_id, reversal.module, reversal.reversal_of) =
+          (entry.company_id, entry.branch_id, entry.document_id, entry.module, entry.source_entry_id))
+    LEFT JOIN LATERAL (
+      SELECT sum(line.credit_minor - line.debit_minor) FILTER (WHERE line.account = 'ACCOUNTS_PAYABLE') AS payable,
+        sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit, count(*) AS line_count
+      FROM erp_ledger_line line WHERE line.entry_id = entry.id
+    ) lines ON true
+  ), groups AS (
+    SELECT status, count(*)::text AS count, sum(expected_minor)::text AS "invoiceMinor" FROM evidence GROUP BY status
+  ), balances AS (
+    SELECT to_char(evidence.period, 'YYYY-MM') AS period, line.account, sum(line.debit_minor)::text AS "debitMinor",
+      sum(line.credit_minor)::text AS "creditMinor", sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
+    FROM evidence JOIN erp_ledger_line line ON line.entry_id = evidence.ledger_id
+    WHERE evidence.status = 'MATCHED' GROUP BY evidence.period, line.account
+  )
+  SELECT budget.status, ${usageBudget} AS budget,
+    (SELECT count(*)::text FROM links WHERE status = 'COMMITTED' AND NOT source_matches) AS "unverifiedPurchaseCount",
+    ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY status) AS summary,
+    ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY period, account) AS balances,
+    ARRAY(SELECT jsonb_build_object('purchaseId', purchase_id, 'revision', revision, 'invoiceId', invoice_id,
+      'invoiceMinor', expected_minor::text, 'ledgerEntryId', ledger_id::text, 'status', status)
+      FROM evidence WHERE status <> 'MATCHED' ORDER BY purchase_id, invoice_id LIMIT 100) AS exceptions,
+    (SELECT count(*) > 100 FROM evidence WHERE status <> 'MATCHED') AS truncated
+  FROM budget`, [actor.companyId, actor.branchId, id]);
+  assertApprovedBudget(report);
+  const { status, ...evidence } = report;
+  return { schemaVersion: 1, ...evidence };
+}
+
 async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');

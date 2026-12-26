@@ -21,7 +21,7 @@ function readPermission(actor) {
 }
 
 function validateCurrency(currency) {
-  if (typeof currency !== 'string' || !currencyPattern.test(currency)) {
+  if (typeof currency !== 'string' || currency.length !== 3 || !currencyPattern.test(currency)) {
     fail(400, 'Informe o código da moeda com três letras maiúsculas.', 'INVALID_FX_CURRENCY');
   }
   return currency;
@@ -43,11 +43,15 @@ function label(value, field, max) {
   return normalized;
 }
 
-function series(actor, input) {
+function pair(input) {
   const baseCurrency = validateCurrency(input.baseCurrency);
   const quoteCurrency = validateCurrency(input.quoteCurrency);
   if (baseCurrency === quoteCurrency) fail(400, 'As moedas de origem e destino devem ser distintas.', 'INVALID_FX_PAIR');
-  return [actor.companyId, baseCurrency, quoteCurrency, validateDate(input.rateDate), label(input.source, 'a fonte', 120)];
+  return [baseCurrency, quoteCurrency];
+}
+
+function series(actor, input) {
+  return [actor.companyId, ...pair(input), validateDate(input.rateDate), label(input.source, 'a fonte', 120)];
 }
 
 function rateDecimal(value) {
@@ -183,6 +187,47 @@ export async function exportFxQuoteDossier(db, actor, id) {
   const { rows: [quote] } = await db.query(`SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND id = $2`, [actor.companyId, id]);
   if (!quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
   return { schemaVersion: 1, quote };
+}
+
+export async function readFxCoverage(db, actor, input = {}) {
+  readPermission(actor);
+  const [baseCurrency, quoteCurrency] = pair(input);
+  const source = label(input.source, 'a fonte', 120);
+  const rateFrom = validateDate(input.rateFrom);
+  const rateTo = validateDate(input.rateTo);
+  if (rateFrom > rateTo || Date.parse(rateTo) - Date.parse(rateFrom) > 365 * 86_400_000) {
+    fail(400, 'Informe um intervalo de até 366 datas de cotação em ordem cronológica.', 'INVALID_FX_DATE_RANGE');
+  }
+  const { rows: days } = await db.query(`SELECT to_char(day.rate_date, 'YYYY-MM-DD') AS "rateDate",
+      CASE WHEN approved.id IS NOT NULL THEN 'AVAILABLE'
+        WHEN latest.status = 'PENDING' THEN 'PENDING'
+        WHEN latest.status = 'REJECTED' THEN 'REJECTED'
+        ELSE 'MISSING' END AS status,
+      CASE WHEN approved.id IS NOT NULL THEN jsonb_build_object('id', approved.id, 'version', approved.version,
+        'rate', trim_scale(approved.rate)::text, 'reviewedAt', approved.reviewed_at) END AS "approvedQuote",
+      CASE WHEN latest.id IS NOT NULL THEN jsonb_build_object('id', latest.id, 'version', latest.version,
+        'status', latest.status) END AS "latestVersion"
+    FROM (SELECT $5::date + day_offset AS rate_date
+      FROM generate_series(0, $6::date - $5::date) AS offsets(day_offset)) day
+    LEFT JOIN LATERAL (
+      SELECT id, version, status FROM erp_fx_quote
+      WHERE company_id = $1 AND base_currency = $2 AND quote_currency = $3 AND source = $4 AND rate_date = day.rate_date
+      ORDER BY version DESC LIMIT 1
+    ) latest ON true
+    LEFT JOIN LATERAL (
+      SELECT id, version, rate, reviewed_at FROM erp_fx_quote
+      WHERE company_id = $1 AND base_currency = $2 AND quote_currency = $3 AND source = $4 AND rate_date = day.rate_date
+        AND status = 'APPROVED' ORDER BY version DESC LIMIT 1
+    ) approved ON true
+    ORDER BY day.rate_date`, [actor.companyId, baseCurrency, quoteCurrency, source, rateFrom, rateTo]);
+  const counts = { AVAILABLE: 0, PENDING: 0, REJECTED: 0, MISSING: 0 };
+  let pendingReplacements = 0;
+  for (const { status, latestVersion } of days) {
+    counts[status] += 1;
+    if (status === 'AVAILABLE' && latestVersion.status === 'PENDING') pendingReplacements += 1;
+  }
+  return { schemaVersion: 1, filters: { baseCurrency, quoteCurrency, source, rateFrom, rateTo },
+    summary: { days: days.length, counts, pendingReplacements }, days };
 }
 
 export async function convertFx(db, actor, input) {

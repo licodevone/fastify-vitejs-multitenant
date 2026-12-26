@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const readers = ['transport_dispatcher', 'transport_receiver'];
@@ -6,6 +7,9 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const statusByAction = new Map([['confirm', 'CONFIRMED'], ['reject', 'REJECTED'], ['cancel', 'CANCELLED']]);
 const statuses = new Set(['PENDING', ...statusByAction.values()]);
 const rowsLimit = 100;
+const coverageStatuses = new Set(['CONFIRMED', 'PENDING', 'APPROVED_ESTIMATE', 'ESTIMATE_NOT_APPROVED', 'NO_ESTIMATE']);
+const coveragePageSize = 50;
+const utcCursor = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
 const selectContracts = `SELECT contract.id, contract.load_id AS "loadId", contract.estimate_id AS "estimateId",
   contract.reference, contract.currency, contract.total_minor::text AS "totalMinor", contract.estimate_snapshot AS "estimateSnapshot",
   contract.status, contract.created_by AS "createdBy", contract.created_at AS "createdAt", contract.reason,
@@ -97,6 +101,67 @@ export async function listFreightContracts(db, actor, loadId, { status } = {}) {
 export async function exportFreightContracts(db, actor, loadId, { status } = {}) {
   const registry = await listFreightContracts(db, actor, loadId, { status });
   return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...registry };
+}
+
+export async function readFreightContractCoverage(db, actor, { from, to, carrierId, coverage, cursor } = {}) {
+  const scoped = scope(actor);
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
+      || (carrierId !== undefined && (!validId(carrierId) || carrierId.length !== 36))
+      || (coverage !== undefined && !coverageStatuses.has(coverage))) {
+    fail(400, 'Informe datas, transportadora e situação válidas para a cobertura do frete.', 'INVALID_FREIGHT_COVERAGE_FILTER');
+  }
+  const position = typeof cursor === 'string' ? cursor.split('|') : [];
+  if (cursor !== undefined && (position.length !== 2 || position[0].length !== 27 || !utcCursor.test(position[0])
+      || !isBusinessDate(position[0].slice(0, 10)) || position[1].length !== 36 || !validId(position[1]))) {
+    fail(400, 'Informe um cursor válido para a cobertura do frete.', 'INVALID_FREIGHT_COVERAGE_CURSOR');
+  }
+  const carrier = carrierId?.toLowerCase() ?? null;
+  const { rows: [report] } = await db.query(`WITH classified AS (
+    SELECT load.id AS "loadId", load.reference, load.carrier_id AS "carrierId", load.carrier_name AS "carrierName",
+      load.decided_at, contract.id AS "contractId", contract.reference AS "contractReference",
+      contract.currency AS "contractCurrency", contract.total_minor AS contract_minor,
+      estimate.id AS "estimateId", estimate.revision AS "estimateRevision", estimate.currency AS "estimateCurrency",
+      estimate.total_minor::text AS "estimateMinor",
+      CASE WHEN estimate.id IS NOT NULL THEN coalesce(estimate.status, 'DRAFT') END AS "estimateStatus",
+      CASE WHEN contract.id IS NOT NULL THEN contract.status
+        WHEN estimate.status = 'APPROVED' THEN 'APPROVED_ESTIMATE'
+        WHEN estimate.id IS NOT NULL THEN 'ESTIMATE_NOT_APPROVED' ELSE 'NO_ESTIMATE' END AS coverage
+    FROM erp_transport_load load LEFT JOIN erp_transport_freight_contract contract
+      ON (contract.company_id, contract.branch_id, contract.load_id) = (load.company_id, load.branch_id, load.id)
+        AND contract.status IN ('PENDING', 'CONFIRMED')
+    LEFT JOIN LATERAL (
+      SELECT current.id, current.revision, current.currency, current.total_minor, review.status
+      FROM erp_transport_freight_estimate current LEFT JOIN erp_transport_freight_review review ON review.estimate_id = current.id
+      WHERE current.load_id = load.id ORDER BY current.revision DESC LIMIT 1
+    ) estimate ON true
+    WHERE load.company_id = $1 AND load.branch_id = $2 AND load.status = 'RELEASED'
+      AND ($3::date IS NULL OR load.decided_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($4::date IS NULL OR load.decided_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND ($5::uuid IS NULL OR load.carrier_id = $5)
+  ), selected AS (
+    SELECT * FROM classified WHERE ($6::text IS NULL OR coverage = $6)
+  ), status_totals AS (
+    SELECT coverage, count(*)::text AS "loadCount" FROM selected GROUP BY coverage
+  ), contract_totals AS (
+    SELECT coverage AS status, "contractCurrency" AS currency, count(*)::text AS "contractCount",
+      sum(contract_minor)::text AS "totalMinor"
+    FROM selected WHERE "contractId" IS NOT NULL GROUP BY coverage, "contractCurrency"
+  ), page AS (
+    SELECT *, to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "releasedAt",
+      contract_minor::text AS "contractMinor"
+    FROM selected WHERE ($7::timestamptz IS NULL OR (decided_at, "loadId") < ($7, $8::uuid))
+    ORDER BY decided_at DESC, "loadId" DESC LIMIT $9
+  )
+  SELECT ARRAY(SELECT to_jsonb(status_totals) FROM status_totals ORDER BY coverage) AS summary,
+    ARRAY(SELECT to_jsonb(contract_totals) FROM contract_totals ORDER BY status, currency) AS "contractTotals",
+    ARRAY(SELECT to_jsonb(page) - 'decided_at' - 'contract_minor' FROM page ORDER BY decided_at DESC, "loadId" DESC) AS loads`,
+  [...scoped, from ?? null, to ?? null, carrier, coverage ?? null, position[0] ?? null, position[1] ?? null, coveragePageSize + 1]);
+  const loads = report.loads.slice(0, coveragePageSize);
+  const truncated = report.loads.length > coveragePageSize;
+  const last = loads.at(-1);
+  return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, carrierId: carrier, coverage: coverage ?? null,
+    cursor: cursor ?? null }, summary: report.summary, contractTotals: report.contractTotals, loads, truncated,
+  nextCursor: truncated ? `${last.releasedAt}|${last.loadId}` : null };
 }
 
 export async function createFreightContract(client, actor, loadId, payload = {}) {

@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import {
   applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier,
-  exportBudgetRegistry, exportBudgetUsage, getBudgetAllocationDossier, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
+  exportBudgetRegistry, exportBudgetUsage, getBudgetAllocationDossier, getBudgetInvoiceLedgerEvidence, getBudgetPeriodUsage, getBudgetUsage, listBudgetRegistry,
 } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -20,11 +20,12 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './020-purchase-budgets.sql', './081-budget-usage-index.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './020-purchase-budgets.sql', './081-budget-usage-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'), ('other','main','Matriz','BR-SP');`);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
   const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'budget_manager' };
   const approver = { ...manager, id: 'approver', role: 'budget_approver' };
   const requester = { ...manager, id: 'requester', role: 'requester' };
@@ -121,6 +122,27 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     paidMinor: '15', blockedInvoiceMinor: '30', openPayableMinor: '25',
     varianceMinor: String(40 - winner.totalMinor), allocationCount: 1, mismatchCount: 0 });
   assert.equal(usage.allocations[0].sourceMatches, true);
+  const missingLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
+  assert.deepEqual(missingLedger.summary, [{ status: 'MISSING', count: '1', invoiceMinor: '40' }]);
+  assert.deepEqual(missingLedger.balances, []);
+  await db.query("INSERT INTO erp_accounting_period (company_id, period) VALUES ('co','2027-01-01')");
+  const { rows: [header] } = await db.query(`INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id,
+    source_entry_id, source_type, source_reference, currency, occurred_at)
+    VALUES ('co','main','2027-01-01','purchase',$1,'posted-journal','invoice','approved','BRL','2027-01-02T12:00:00Z') RETURNING id`,
+  [winner.id]);
+  await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+    VALUES ($1,1,'RECEIPT_CLEARING',45,0), ($1,2,'PURCHASE_PRICE_VARIANCE',0,5), ($1,3,'ACCOUNTS_PAYABLE',0,40)`, [header.id]);
+  const tracedLedger = await getBudgetInvoiceLedgerEvidence(db, approver, draft.id);
+  assert.deepEqual(tracedLedger.summary, [{ status: 'MATCHED', count: '1', invoiceMinor: '40' }]);
+  assert.deepEqual(tracedLedger.balances.map(row => [row.period, row.account, row.debitMinor, row.creditMinor]),
+    [['2027-01', 'ACCOUNTS_PAYABLE', '0', '40'], ['2027-01', 'PURCHASE_PRICE_VARIANCE', '0', '5'], ['2027-01', 'RECEIPT_CLEARING', '45', '0']]);
+  assert.deepEqual(tracedLedger.exceptions, []);
+  await assert.rejects(getBudgetInvoiceLedgerEvidence(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
+  await assert.rejects(getBudgetInvoiceLedgerEvidence(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });
+  await db.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,4,'RECEIPT_CLEARING',1,0)", [header.id]);
+  const inconsistentLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
+  assert.deepEqual(inconsistentLedger.summary, [{ status: 'MISMATCH', count: '1', invoiceMinor: '40' }]);
+  assert.deepEqual(inconsistentLedger.balances, []);
   const december = await getBudgetPeriodUsage(db, manager, { period: budgetRef.period });
   assert.deepEqual(december.currencies, [{ currency: 'BRL', budgetCount: '1', approvedMinor: '100',
     reservedMinor: '0', committedMinor: String(winner.totalMinor), releasedMinor: '0',

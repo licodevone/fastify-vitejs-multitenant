@@ -10,6 +10,7 @@ const technician = 'maintenance_technician';
 const pageSize = 100;
 const workOrderStatuses = ['REQUESTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
 const workOrderPriorities = ['ACTIVE_DOWNTIME', 'IN_PROGRESS', 'REQUESTED'];
+const workOrderDeadlineStatuses = new Set(['OVERDUE', 'SCHEDULED', 'NO_DEADLINE']);
 const assets = 'code, name, description, created_by AS "createdBy", created_at AS "createdAt"';
 const orders = `id, asset_code AS "assetCode", type, summary, status, downtime, requested_at AS "requestedAt",
   due_at AS "dueAt", started_at AS "startedAt", finished_at AS "finishedAt", requested_by AS "requestedBy",
@@ -142,29 +143,46 @@ function worklistCursor(cursor) {
   return [Number(priority), requestedAt, id];
 }
 
-export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize, assetCode } = {}) {
+export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize, assetCode, deadlineStatus } = {}) {
   requireRole(actor, planner, technician);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((type !== undefined && !['corrective', 'preventive'].includes(type))
-    || (priority !== undefined && !workOrderPriorities.includes(priority)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
-    fail(400, 'Informe tipo, situação da fila e limite até 100 válidos.', 'INVALID_MAINTENANCE_WORKLIST_FILTER');
+    || (priority !== undefined && !workOrderPriorities.includes(priority))
+    || (deadlineStatus !== undefined && !workOrderDeadlineStatuses.has(deadlineStatus))
+    || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe filtros válidos e um limite de até 100 ordens.', 'INVALID_MAINTENANCE_WORKLIST_FILTER');
   }
   const position = worklistCursor(cursor);
   const asset = assetCode === undefined ? null : code(assetCode);
   const { rows } = await db.query(`WITH queue AS (
-    SELECT work.*, CASE WHEN status = 'REQUESTED' THEN 2 WHEN downtime THEN 0 ELSE 1 END AS rank
+    SELECT work.*, CASE WHEN status = 'REQUESTED' THEN 2 WHEN downtime THEN 0 ELSE 1 END AS rank,
+      CASE WHEN due_at IS NULL THEN 'NO_DEADLINE' WHEN due_at < statement_timestamp() THEN 'OVERDUE'
+        ELSE 'SCHEDULED' END AS "deadlineStatus"
     FROM erp_maintenance_order work
     WHERE company_id = $1 AND branch_id = $2 AND status IN ('REQUESTED', 'IN_PROGRESS')
       AND ($3::text IS NULL OR type = $3) AND ($9::text IS NULL OR asset_code = $9)
-  ) SELECT ${orders}, rank, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
-    FROM queue WHERE ($4::int IS NULL OR rank = $4)
-      AND ($5::int IS NULL OR (rank, requested_at, id) > ($5, $6::timestamptz, $7::uuid))
-    ORDER BY rank, requested_at, id LIMIT $8`, [actor.companyId, actor.branchId, type ?? null,
-    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset]);
+  ), selected AS (
+    SELECT * FROM queue WHERE ($4::int IS NULL OR rank = $4) AND ($10::text IS NULL OR "deadlineStatus" = $10)
+  ), backlog AS (
+    SELECT rank, count(*)::text AS "orderCount",
+      count(*) FILTER (WHERE "deadlineStatus" = 'OVERDUE')::text AS "overdueCount",
+      count(*) FILTER (WHERE "deadlineStatus" = 'NO_DEADLINE')::text AS "noDeadlineCount",
+      to_char(min(requested_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestRequestedAt"
+    FROM selected GROUP BY rank
+  ), page AS (
+    SELECT * FROM selected WHERE ($5::int IS NULL OR (rank, requested_at, id) > ($5, $6::timestamptz, $7::uuid))
+    ORDER BY rank, requested_at, id LIMIT $8
+  )
+  SELECT ${orders}, page.rank, "deadlineStatus",
+    to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt", totals."worklistSummary"
+  FROM (SELECT coalesce(jsonb_agg(to_jsonb(backlog) ORDER BY rank), '[]') AS "worklistSummary" FROM backlog) totals
+  LEFT JOIN page ON true ORDER BY page.rank, requested_at, id`, [actor.companyId, actor.branchId, type ?? null,
+    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset, deadlineStatus ?? null]);
   const page = rows.slice(0, size);
   const last = page.at(-1);
   return {
-    workOrders: page.map(({ rank, cursorAt: _cursorAt, ...order }) => ({ ...order, priority: workOrderPriorities[rank] })),
+    workOrders: rows[0].id ? page.map(({ rank, cursorAt: _cursorAt, worklistSummary, ...order }) => ({ ...order, priority: workOrderPriorities[rank] })) : [],
+    summary: rows[0].worklistSummary.map(({ rank, ...group }) => ({ priority: workOrderPriorities[rank], ...group })),
     nextCursor: rows.length > size ? `${last.rank}~${last.cursorAt}~${last.id}` : null,
   };
 }

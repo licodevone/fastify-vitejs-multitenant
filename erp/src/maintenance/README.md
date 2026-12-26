@@ -20,6 +20,8 @@ A consulta e a exportação aceitam `q` para buscar um trecho literal do nome ou
 
 O painel permite baixar a página consultada em `GET /api/maintenance/orders/worklist/export`. O JSON com `schemaVersion: 1` aplica as mesmas permissões, filtros, ordenação e limite de página. O arquivo reflete os dados da fila no momento do download e inclui `nextCursor` quando há mais ordens.
 
+O filtro `deadlineStatus` aceita `OVERDUE`, `SCHEDULED` ou `NO_DEADLINE`. A consulta compara o instante do prazo cadastrado com o instante da leitura e classifica somente ordens abertas. O resumo agrupa por prioridade e inclui a quantidade exata de ordens, vencidas e sem prazo, e o horário da solicitação mais antiga. Os totais cobrem todo o recorte filtrado antes do cursor, inclusive no download.
+
 ## Planos preventivos
 
 O planejador cadastra um plano para um ativo da filial com resumo do serviço, primeira data e intervalo em dias corridos. Planejadores e técnicos da filial consultam planos e o histórico. A consulta de detalhe mostra até 100 eventos e indica quando há registros mais antigos.

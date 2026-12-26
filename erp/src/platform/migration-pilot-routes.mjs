@@ -74,7 +74,7 @@ import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertRepl
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
-import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
+import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { compareTransportFiscalPreview, createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
   listTransportFiscalSources, readTransportFiscalPreviews, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
@@ -789,6 +789,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/loads/eligible-records', async request => listEligibleTransportLoadRecords(pool, requireActor(request)));
+  app.get('/api/transport/loads/freight-coverage', async (request, reply) => {
+    const report = await readFreightContractCoverage(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-contratacao-frete.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/loads/:id', async request => ({ load: await getTransportLoad(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/loads', async (request, reply) => {
     const actor = requireActor(request);

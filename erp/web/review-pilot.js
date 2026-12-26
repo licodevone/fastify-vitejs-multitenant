@@ -655,7 +655,51 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     } catch (error) { result.textContent = error.message; }
     finally { calculate.disabled = false; }
   });
-  container.replaceChildren(header, filters, history, element("h3", "Conversão sem lançamento"), form, result);
+  const coverage = element("details");
+  const coverageForm = element("form", undefined, "filter");
+  const coverageSubmit = element("button", "Consultar cobertura", "secondary");
+  coverageSubmit.type = "submit";
+  const coverageResult = element("div");
+  coverageResult.setAttribute("aria-live", "polite");
+  const coverageStates = { AVAILABLE: "Aprovação utilizável", PENDING: "Em revisão", REJECTED: "Rejeitada sem aprovação anterior",
+    MISSING: "Sem cotação" };
+  coverageForm.append(field("baseCurrency", "Moeda de origem", { maxLength: 3 }),
+    field("quoteCurrency", "Moeda de destino", { maxLength: 3 }), field("source", "Fonte", { maxLength: 120 }),
+    field("rateFrom", "Data inicial da cobertura", { type: "date" }), field("rateTo", "Data final da cobertura", { type: "date" }),
+    coverageSubmit);
+  function coverageQuote(quote, caption) {
+    if (!quote) return "—";
+    const dossier = element("a", caption, "secondary");
+    dossier.href = `${base}/${encodeURIComponent(quote.id)}/export`;
+    dossier.setAttribute("aria-label", `Baixar dossiê em JSON · ${caption}`);
+    return dossier;
+  }
+  coverageForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (coverageSubmit.disabled) return;
+    const query = new URLSearchParams();
+    for (const [key, raw] of new FormData(coverageForm)) {
+      const value = raw.trim();
+      query.set(key, ["baseCurrency", "quoteCurrency"].includes(key) ? value.toUpperCase() : value);
+    }
+    coverageSubmit.disabled = true;
+    coverageResult.textContent = "Consultando cobertura de cotações…";
+    try {
+      const { days, summary } = await api(`/api/fx/coverage?${query}`);
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      download.href = `/api/fx/coverage?${query}&download=1`;
+      const counts = Object.entries(coverageStates).map(([status, label]) => [label, summary.counts[status]]);
+      counts.push(["Com aprovação e nova versão em revisão", summary.pendingReplacements]);
+      coverageResult.replaceChildren(makeTable(["Situação", "Dias"], counts),
+        makeTable(["Data", "Cobertura", "Aprovação utilizável", "Última versão"], days.map(({ rateDate, status, approvedQuote, latestVersion }) => [
+          rateDate, coverageStates[status], coverageQuote(approvedQuote, approvedQuote ? `v${approvedQuote.version} · ${approvedQuote.rate}` : ""),
+          coverageQuote(latestVersion, latestVersion ? `v${latestVersion.version} · ${states[latestVersion.status]}` : ""),
+        ])), download);
+    } catch (error) { coverageResult.textContent = error.message; }
+    finally { coverageSubmit.disabled = false; }
+  });
+  coverage.append(element("summary", "Cobertura diária por par e fonte"), coverageForm, coverageResult);
+  container.replaceChildren(header, filters, history, coverage, element("h3", "Conversão sem lançamento"), form, result);
 }
 
 export function renderRegulatory(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

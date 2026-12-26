@@ -1800,6 +1800,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenanceWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-ordens-manutencao.json"');
   assert.equal(maintenanceWorklistDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(maintenanceWorklistDownload.json(), { schemaVersion: 1, ...activeMaintenanceWorklist });
+  const maintenanceNoDeadlineQuery = 'limit=1&deadlineStatus=NO_DEADLINE&assetCode=MONT-01&priority=ACTIVE_DOWNTIME';
+  const maintenanceNoDeadline = await get(`${maintenanceUrl}/worklist?${maintenanceNoDeadlineQuery}`, technician);
+  assert.deepEqual(maintenanceNoDeadline.workOrders.map(row => [row.id, row.deadlineStatus, row.dueAt]),
+    [[requested.json().order.id, 'NO_DEADLINE', null]]);
+  assert.ok(maintenanceNoDeadline.summary.every(row => row.noDeadlineCount === row.orderCount));
+  assert.deepEqual(await get(`${maintenanceUrl}/worklist/export?${maintenanceNoDeadlineQuery}`, technician),
+    { schemaVersion: 1, ...maintenanceNoDeadline });
   await get(`${workOrder}/export`, requester, 403);
   const maintenanceDossier = await app.inject({ url: `${workOrder}/export`, headers: { cookie: technician } });
   assert.equal(maintenanceDossier.statusCode, 200, maintenanceDossier.payload);
@@ -3089,6 +3096,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetUsage.totals.invoicedMinor, '0');
   assert.equal(budgetUsage.totals.paidMinor, '0');
   assert.equal(budgetUsage.allocations.find(row => row.status === 'COMMITTED').sourceMatches, true);
+  const budgetInvoiceLedgerPath = `/api/budget/allocations/${limit.json().budget.id}/invoice-ledger`;
+  await get(budgetInvoiceLedgerPath, requester, 403);
+  const budgetInvoiceLedger = await get(budgetInvoiceLedgerPath, budgetApprover);
+  assert.equal(budgetInvoiceLedger.budget.id, limit.json().budget.id);
+  assert.deepEqual(budgetInvoiceLedger.summary, []);
+  const budgetInvoiceLedgerDownload = await app.inject({ url: `${budgetInvoiceLedgerPath}?download=1`, headers: { cookie: budgetApprover } });
+  assert.equal(budgetInvoiceLedgerDownload.statusCode, 200, budgetInvoiceLedgerDownload.payload);
+  assert.equal(budgetInvoiceLedgerDownload.headers['content-disposition'], 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
+  assert.deepEqual(budgetInvoiceLedgerDownload.json(), budgetInvoiceLedger);
   const budgetPeriodUsagePath = '/api/budget/period-usage';
   const budgetPeriodUsageQuery = new URLSearchParams({ period: date, currency: 'BRL' });
   await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}`, requester, 403);
@@ -3951,6 +3967,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/fx/quotes/export?${historicalFx}`, fxChecker), {
     schemaVersion: 1, ...historicalFxPage, filters: { ...quoteKey, cursor: null, limit: 100, approvalUse: 'HISTORICAL' },
   });
+  const fxCoverageQuery = new URLSearchParams({ baseCurrency: quoteKey.baseCurrency, quoteCurrency: quoteKey.quoteCurrency,
+    source: quoteKey.source, rateFrom: quoteKey.rateDate, rateTo: quoteKey.rateDate });
+  const fxCoveragePath = `/api/fx/coverage?${fxCoverageQuery}`;
+  await get(fxCoveragePath, requester, 403);
+  const fxCoverage = await get(fxCoveragePath, fxChecker);
+  assert.equal(fxCoverage.summary.counts.AVAILABLE, 1);
+  assert.equal(fxCoverage.days[0].approvedQuote.id, updatedFxId);
+  const fxCoverageDownload = await app.inject({ url: `${fxCoveragePath}&download=1`, headers: { cookie: fxChecker } });
+  assert.equal(fxCoverageDownload.statusCode, 200, fxCoverageDownload.payload);
+  assert.equal(fxCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-cambial.json"');
+  assert.deepEqual(fxCoverageDownload.json(), fxCoverage);
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
@@ -5884,6 +5911,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedContract.statusCode, 200, confirmedContract.payload);
   assert.equal(confirmedContract.json().contract.status, 'CONFIRMED');
+  const freightCoveragePath = `/api/transport/loads/freight-coverage?coverage=CONFIRMED`;
+  await get(freightCoveragePath, requester, 403);
+  const freightCoverage = await get(freightCoveragePath, dispatcher);
+  assert.ok(freightCoverage.loads.some(row => row.loadId === stagedLoad.json().load.id && row.contractId === contractId));
+  assert.deepEqual(freightCoverage.contractTotals, [{ status: 'CONFIRMED', currency: 'BRL', contractCount: '1', totalMinor: '2300' }]);
+  const freightCoverageDownload = await app.inject({ url: freightCoveragePath + '&download=1', headers: { cookie: deliveryReceiver } });
+  assert.equal(freightCoverageDownload.statusCode, 200, freightCoverageDownload.payload);
+  assert.equal(freightCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-contratacao-frete.json"');
+  assert.deepEqual(freightCoverageDownload.json(), freightCoverage);
   const freightContractRegistry = await get(contractsPath, deliveryReceiver);
   const freightContractExportPath = `${contractsPath}/export`;
   await get(freightContractExportPath, requester, 403);

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from './index.mjs';
+import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
@@ -144,4 +144,27 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.deepEqual(quoteDossier, { schemaVersion: 1, quote: half.quote });
   await assert.rejects(exportFxQuoteDossier(db, { ...checker, companyId: 'b' }, quote.id), { code: 'FX_QUOTE_NOT_FOUND' });
   await assert.rejects(exportFxQuoteDossier(db, { ...checker, role: 'requester' }, quote.id), { code: 'FX_ACCESS_DENIED' });
+  const replacement = await create(maker, { ...quoteInput, rate: '2.1' });
+  const rejectedOnly = await create(maker, { ...quoteInput, rateDate: '2026-04-03' });
+  await review(checker, rejectedOnly.id, 'reject');
+  const selection = { baseCurrency: 'USD', quoteCurrency: 'BRL', source: ` ${quoteInput.source} `,
+    rateFrom: '2026-04-01', rateTo: '2026-04-04' };
+  const coverage = await readFxCoverage(db, checker, selection);
+  assert.deepEqual(coverage.filters, { ...selection, source: quoteInput.source });
+  assert.deepEqual(coverage.summary, { days: 4, counts: { AVAILABLE: 1, PENDING: 1, REJECTED: 1, MISSING: 1 }, pendingReplacements: 1 });
+  assert.deepEqual(coverage.days.map(day => [day.rateDate, day.status, day.approvedQuote?.id, day.latestVersion?.id]), [
+    ['2026-04-01', 'AVAILABLE', third.id, replacement.id],
+    ['2026-04-02', 'PENDING', undefined, following.id],
+    ['2026-04-03', 'REJECTED', undefined, rejectedOnly.id],
+    ['2026-04-04', 'MISSING', undefined, undefined],
+  ]);
+  assert.equal(coverage.days[0].approvedQuote.rate, '0.000000000001');
+  await review(checker, replacement.id, 'reject');
+  const afterRejection = await readFxCoverage(db, maker, selection);
+  assert.equal(afterRejection.days[0].approvedQuote.id, third.id);
+  assert.equal(afterRejection.days[0].latestVersion.status, 'REJECTED');
+  assert.equal(afterRejection.summary.pendingReplacements, 0);
+  assert.equal((await readFxCoverage(db, { ...maker, companyId: 'b' }, selection)).summary.counts.MISSING, 4);
+  await assert.rejects(readFxCoverage(null, { ...maker, role: 'requester' }, selection), { code: 'FX_ACCESS_DENIED' });
+  await assert.rejects(readFxCoverage(null, maker, { ...selection, rateTo: '2027-04-02' }), { code: 'INVALID_FX_DATE_RANGE' });
 });

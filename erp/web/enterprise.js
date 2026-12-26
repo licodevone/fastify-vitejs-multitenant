@@ -265,8 +265,66 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
     }
   });
   show(registry);
-  section.append(header, form, status, results);
+  section.append(header, form, status, results, renderFreightContractCoverage({ api, element, field, button, makeTable, accountingMoney, activityDate }));
   if (eligibility.truncated) section.append(element("p", "Exibindo as expedições elegíveis mais recentes."));
+  return section;
+}
+
+function renderFreightContractCoverage({ api, element, field, button, makeTable, accountingMoney, activityDate }) {
+  const path = "/api/transport/loads/freight-coverage";
+  const section = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cobertura", "secondary");
+  submit.type = "submit";
+  const labels = { CONFIRMED: "Contratação confirmada", PENDING: "Contratação em revisão",
+    APPROVED_ESTIMATE: "Estimativa aprovada, sem contratação", ESTIMATE_NOT_APPROVED: "Estimativa sem aprovação",
+    NO_ESTIMATE: "Sem estimativa" };
+  const estimates = { DRAFT: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("from", "Liberação a partir de (UTC)", { type: "date", optional: true }),
+    field("to", "Liberação até (UTC)", { type: "date", optional: true }),
+    field("carrierId", "UUID da transportadora", { optional: true, maxLength: 36 }),
+    field("coverage", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando a cobertura de frete…";
+    try {
+      const report = await api(params.size ? `${path}?${params}` : path);
+      output.replaceChildren(report.summary.length ? makeTable(["Situação", "Cargas no recorte"],
+        report.summary.map(row => [labels[row.coverage], row.loadCount])) : element("p", "Nenhuma carga liberada neste recorte."));
+      if (report.contractTotals.length) output.append(makeTable(["Situação", "Moeda", "Contratações", "Valor contratado"],
+        report.contractTotals.map(row => [labels[row.status], row.currency, row.contractCount, accountingMoney(row.totalMinor, row.currency)])));
+      if (report.loads.length) output.append(makeTable(["Carga", "Transportadora", "Liberação", "Situação", "Última estimativa", "Contratação ativa"],
+        report.loads.map(row => [row.reference, row.carrierName, activityDate(row.releasedAt), labels[row.coverage],
+          row.estimateId ? `v${row.estimateRevision} · ${estimates[row.estimateStatus]} · ${accountingMoney(row.estimateMinor, row.estimateCurrency)}` : "—",
+          row.contractId ? `${row.contractReference} · ${accountingMoney(row.contractMinor, row.contractCurrency)}` : "—"])));
+      const actions = element("div", undefined, "filter");
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      const query = new URLSearchParams(params);
+      query.set("download", "1");
+      download.href = `${path}?${query}`;
+      actions.append(download);
+      if (params.has("cursor")) actions.append(button("Voltar à primeira página", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (report.nextCursor) actions.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", report.nextCursor);
+        void load(next);
+      }));
+      output.append(actions);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)));
+  });
+  section.append(element("summary", "Cobertura da contratação de frete"), form, output);
   return section;
 }
 
