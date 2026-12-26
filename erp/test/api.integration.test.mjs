@@ -2489,6 +2489,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(staffingDownload.headers['content-disposition'], 'attachment; filename="atribuicoes-por-equipe.json"');
   assert.equal(staffingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(staffingDownload.json(), { schemaVersion: 1, ...teamStaffing, filters: { teamId } });
+  const pastStaffingQuery = `teamId=${teamId}&asOf=2026-11-30`;
+  const pastTeamStaffing = await get(`${hrStaffingPath}?${pastStaffingQuery}`, hrReader);
+  assert.equal(pastTeamStaffing.asOf, '2026-11-30');
+  assert.equal(pastTeamStaffing.totals.assignedCollaborators, 0);
+  assert.deepEqual(await get(`${hrStaffingPath}/export?${pastStaffingQuery}`, hrReader),
+    { schemaVersion: 1, ...pastTeamStaffing, filters: { teamId } });
+  assert.equal((await get(`${hrStaffingPath}?asOf=2026-02-30`, hrReader, 400)).code, 'INVALID_HR_DATE');
   const missingTeamStaffing = await get(`${hrStaffingPath}?teamId=${randomUUID()}`, hrReader);
   assert.deepEqual(missingTeamStaffing.teams, []);
   assert.equal(missingTeamStaffing.totals.positionCount, 0);
@@ -2556,6 +2563,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(carrierDownload.headers['content-disposition'], 'attachment; filename="desempenho-transportadoras.json"');
   assert.equal(carrierDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(carrierDownload.json(), { schemaVersion: 1, ...carrierReport });
+  const carrierDispatchPath = `${carrierPerformancePath}/${partner.id}/dispatches`;
+  const carrierDispatchParams = new URLSearchParams({ from: carrierReport.from, to: carrierReport.to, status: 'ON_TIME_DELIVERED' });
+  const carrierDispatchPage = await get(`${carrierDispatchPath}?${carrierDispatchParams}`, deliveryReceiver);
+  assert.deepEqual(carrierDispatchPage.dispatches.map(row => [row.transportId, row.promisedDeliveryOn, row.status]),
+    [[createdTransport.json().record.id, promisedDeliveryOn, 'ON_TIME_DELIVERED']]);
+  const carrierDispatchExportPath = `${carrierDispatchPath}/export?${carrierDispatchParams}`;
+  await get(carrierDispatchExportPath, warehouse, 403);
+  const carrierDispatchDownload = await app.inject({ url: carrierDispatchExportPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(carrierDispatchDownload.statusCode, 200, carrierDispatchDownload.payload);
+  assert.equal(carrierDispatchDownload.headers['content-disposition'], 'attachment; filename="despachos-transportadora.json"');
+  assert.equal(carrierDispatchDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(carrierDispatchDownload.json(), { schemaVersion: 1, ...carrierDispatchPage });
 
   const risks = '/api/governance/risks';
   const registeredRisk = await post(riskOwner, risks, { title: 'Atraso de entrega', description: 'Risco operacional de teste',
@@ -3065,6 +3084,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bilateralDownload.headers['content-disposition'], 'attachment; filename="dossie-conciliacao-intercompanhia.json"');
   assert.equal(bilateralDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(bilateralDownload.json(), { schemaVersion: 1, record: bilateralRecord });
+  const bilateralComparisonPath = `${bilateralPath}/${bilateralRecordId}/comparison`;
+  await get(bilateralComparisonPath, controller, 403);
+  const bilateralComparison = await get(bilateralComparisonPath, groupReviewer);
+  assert.deepEqual(bilateralComparison, { schemaVersion: 1, recordId: bilateralRecordId, recordStatus: 'DRAFT',
+    comparisonStatus: 'UNAVAILABLE', recorded: bilateralRecord.snapshot, current: null });
+  const bilateralComparisonDownload = await app.inject({
+    url: `${bilateralComparisonPath}?download=1`, headers: { cookie: groupReviewer },
+  });
+  assert.equal(bilateralComparisonDownload.statusCode, 200, bilateralComparisonDownload.payload);
+  assert.equal(bilateralComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-conciliacao-intercompanhia.json"');
+  assert.equal(bilateralComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(bilateralComparisonDownload.json(), bilateralComparison);
   const bilateralFilters = { period: date, status: 'DRAFT', evidenceReference: 'evid-02', recordId: bilateralRecordId };
   const bilateralQuery = new URLSearchParams(bilateralFilters);
   const bilateralScope = { records: [bilateralRecord], truncated: false };
@@ -5834,6 +5865,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(detailCoverage.detail, { filters: { source: 'NFE_PREVIEW', status: 'PENDING' }, entries: [], truncated: false });
   assert.deepEqual(detailCoverage.sources, historicalCoverage.sources);
   assert.deepEqual(await get(`${integrationCoveragePath}/export${detailCoverageQuery}`, technicalActor), { schemaVersion: 1, ...detailCoverage });
+  const integrationReference = 'NFE-PREVIEW:00000000-0000-0000-0000-000000000000';
+  const referenceQuery = `${coverageDates}&detailReference=${encodeURIComponent(integrationReference)}`;
+  const referenceCoverage = await get(`${integrationCoveragePath}${referenceQuery}`, technicalActor);
+  assert.deepEqual(referenceCoverage.detail, {
+    filters: { source: null, status: null, reference: integrationReference }, entries: [], truncated: false,
+  });
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${referenceQuery}`, technicalActor), { schemaVersion: 1, ...referenceCoverage });
   assert.equal((await get(`${integrationCoveragePath}?from=2020-03-29`, technicalActor, 400)).code,
     'INVALID_INTEGRATION_COVERAGE_DATES');
   const scanPath = `${integrationCoveragePath}/scan`;

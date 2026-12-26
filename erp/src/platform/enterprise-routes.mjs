@@ -9,7 +9,7 @@ import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTea
   getHrStaffingSummary, listHrPositions, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
   listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
-import { exportCarrierPerformance, getCarrierPerformance } from '../transport/carrier-performance.mjs';
+import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from '../transport/carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -30,9 +30,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     return reply.header('Content-Disposition', 'attachment; filename="posicoes-rh.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId }));
+  app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request), request.query));
   app.get('/api/hr/staffing-summary/export', async (request, reply) => {
-    const report = await exportHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId });
+    const report = await exportHrStaffingSummary(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="atribuicoes-por-equipe.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -72,6 +72,16 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     const report = await exportCarrierPerformance(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="desempenho-transportadoras.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const carrierDispatchPath = '/api/transport/carrier-performance/:carrierId/dispatches';
+  app.get(carrierDispatchPath, async (request, reply) => {
+    const report = await getCarrierPerformanceDispatches(pool, requireActor(request), request.params.carrierId, request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${carrierDispatchPath}/export`, async (request, reply) => {
+    const report = await getCarrierPerformanceDispatches(pool, requireActor(request), request.params.carrierId, request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="despachos-transportadora.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
   });
   app.get('/api/transport/load-deadlines', async request => listTransportLoadDeadlines(pool, requireActor(request), request.query));
   app.get('/api/transport/load-deadlines/export', async (request, reply) => {

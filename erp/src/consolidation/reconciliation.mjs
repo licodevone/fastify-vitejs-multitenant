@@ -114,7 +114,7 @@ export async function exportIntercompanyReconciliationRegistry(db, actor, select
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function exportIntercompanyReconciliation(db, actor, { groupId, id } = {}) {
+async function readGrantedReconciliation(db, actor, { groupId, id } = {}) {
   validateGroup(actor, groupId);
   requireRecordId(id);
   const { rows: [record] } = await db.query(`
@@ -129,7 +129,16 @@ export async function exportIntercompanyReconciliation(db, actor, { groupId, id 
   `, [...groupScope(actor, groupId), id]);
   if (!record) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   if (!record.id) fail(404, 'Conciliação intercompanhia não encontrada.', 'RECONCILIATION_NOT_FOUND');
-  return { schemaVersion: 1, record };
+  return record;
+}
+
+export async function exportIntercompanyReconciliation(db, actor, selection) {
+  return { schemaVersion: 1, record: await readGrantedReconciliation(db, actor, selection) };
+}
+
+export async function compareIntercompanyReconciliation(db, actor, selection) {
+  const record = await readGrantedReconciliation(db, actor, selection);
+  return { schemaVersion: 1, recordId: record.id, recordStatus: record.status, ...await compareSnapshot(db, actor, record) };
 }
 
 export async function createIntercompanyReconciliation(client, actor, { groupId, period, lines, evidence, reason } = {}) {
@@ -160,15 +169,22 @@ export async function createIntercompanyReconciliation(client, actor, { groupId,
   return getRecord(client, groupId, id);
 }
 
-async function verifyCurrentSnapshot(client, actor, record) {
+async function compareSnapshot(client, actor, record) {
   const { groupId, period, snapshot } = record;
+  const lines = Array.isArray(snapshot.lines) ? snapshot.lines.map(line => lineKey(line ?? {})) : [];
   let current;
   try {
-    current = await previewElimination(client, actor, { groupId, period, lines: snapshot.lines.map(lineKey) });
+    current = await previewElimination(client, actor, { groupId, period, lines });
   } catch (error) {
-    if (error.code !== 'ELIMINATION_LINES_INCOMPATIBLE') throw error;
+    if (!['ELIMINATION_LINES_INCOMPATIBLE', 'INVALID_ELIMINATION_SELECTION'].includes(error.code)) throw error;
+    return { comparisonStatus: 'UNAVAILABLE', recorded: snapshot, current: null };
   }
-  if (!isDeepStrictEqual(current, snapshot)) {
+  return { comparisonStatus: isDeepStrictEqual(current, snapshot) ? 'MATCHED' : 'CHANGED', recorded: snapshot, current };
+}
+
+async function verifyCurrentSnapshot(client, actor, record) {
+  const { comparisonStatus } = await compareSnapshot(client, actor, record);
+  if (comparisonStatus !== 'MATCHED') {
     fail(409, 'As linhas ou equivalências contábeis mudaram. Revise as evidências antes de registrar outra conciliação.',
       'RECONCILIATION_SNAPSHOT_STALE');
   }

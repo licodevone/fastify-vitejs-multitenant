@@ -7,6 +7,7 @@ const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 const rollingBounds = "SELECT now() - interval '7 days' AS start_at, now() AS end_at";
 const calendarBounds = `
@@ -58,7 +59,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
   )`;
 }
 
-export async function getIntegrationAlertCoverage(db, actor, { from, to, detailSource, detailStatus } = {}) {
+export async function getIntegrationAlertCoverage(db, actor, { from, to, detailSource, detailStatus, detailReference } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   }
@@ -71,14 +72,20 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to, detailS
       || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))) {
     fail(400, 'Informe uma fonte ou situação válida para consultar os detalhes da cobertura.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER');
   }
+  const referenceMatch = typeof detailReference === 'string' ? evidenceReferencePattern.exec(detailReference.trim()) : null;
+  if (detailReference !== undefined && !referenceMatch) {
+    fail(400, 'Informe a referência interna completa da evidência.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_REFERENCE');
+  }
+  const reference = referenceMatch ? `${referenceMatch[1].toUpperCase()}:${referenceMatch[2].toLowerCase()}` : null;
   const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
-  const detailed = detailSource !== undefined || detailStatus !== undefined;
+  const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null;
   const sourceParameter = params.length + 1;
   const detailQuery = detailed ? `,
   detail_page AS (
     SELECT * FROM coverage WHERE ($${sourceParameter}::text IS NULL OR source = $${sourceParameter})
       AND ($${sourceParameter + 1}::boolean IS NULL OR materialized = $${sourceParameter + 1})
-    ORDER BY observed_at DESC, reference LIMIT $${sourceParameter + 2}
+      AND ($${sourceParameter + 2}::text IS NULL OR evidence_reference = $${sourceParameter + 2})
+    ORDER BY observed_at DESC, reference LIMIT $${sourceParameter + 3}
   )` : '';
   const detailColumns = detailed ? `, ARRAY(SELECT jsonb_build_object(
     'source', page.source, 'evidenceReference', page.evidence_reference, 'observedAt', page.observed_at,
@@ -86,7 +93,7 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to, detailS
     'alertId', (SELECT alert.id FROM erp_operational_alert alert WHERE alert.company_id = page.company_id
       AND alert.branch_id = page.branch_id AND lower(alert.reference) = lower(page.reference))
   ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details` : '';
-  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', detailLimit + 1);
+  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, detailLimit + 1);
   const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
@@ -101,7 +108,7 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to, detailS
     from: report.from.toISOString(), to: report.to.toISOString(),
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
-    ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null },
+    ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}) },
       entries: report.details.slice(0, detailLimit).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString() })),
       truncated: report.details.length > detailLimit } } : {}),
   };

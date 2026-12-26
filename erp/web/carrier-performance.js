@@ -8,8 +8,67 @@ function meanTransit(total, delivered) {
 }
 
 const path = '/api/transport/carrier-performance';
+const dispatchStatuses = {
+  NO_PROMISE: 'Sem prazo registrado',
+  ON_TIME_DELIVERED: 'Entregue no prazo',
+  LATE_DELIVERED: 'Entregue em atraso',
+  PENDING_WITHIN_PROMISE: 'Em trânsito no prazo',
+  PENDING_LATE: 'Em trânsito em atraso',
+};
 
-export function renderCarrierPerformance({ api, element, field, makeTable }) {
+function renderCarrierDispatches(carrier, dates, { api, element, field, makeTable, activityDate }) {
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar despachos', 'secondary');
+  submit.type = 'submit';
+  form.append(field('status', 'Situação no corte', { choices: [['', 'Todas'], ...Object.entries(dispatchStatuses)], optional: true }), submit);
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  const dispatchPath = `${path}/${encodeURIComponent(carrier.carrierId)}/dispatches`;
+  let loaded = false;
+
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    result.textContent = 'Consultando despachos…';
+    try {
+      const { dispatches, nextCursor } = await api(`${dispatchPath}?${params}`);
+      result.replaceChildren(dispatches.length
+        ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte', 'Situação'],
+          dispatches.map(row => [row.transportId, row.saleId, row.shipmentId, activityDate(row.dispatchedAt),
+            row.promisedDeliveryOn ?? '—', row.deliveredAt ? activityDate(row.deliveredAt) : '—', dispatchStatuses[row.status]]))
+        : element('p', 'Nenhum despacho para esta situação no período.'));
+      const download = element('a', 'Baixar despachos em JSON', 'secondary');
+      download.href = `${dispatchPath}/export?${params}`;
+      result.append(download);
+      if (nextCursor) {
+        const next = element('button', 'Próximos despachos', 'secondary');
+        next.type = 'button';
+        const nextParams = new URLSearchParams(params);
+        nextParams.set('cursor', nextCursor);
+        next.addEventListener('click', () => void load(nextParams));
+        result.append(next);
+      }
+      loaded = true;
+    } catch (error) {
+      result.textContent = error.message;
+      loaded = false;
+    } finally { submit.disabled = false; }
+  }
+
+  function loadSelection() {
+    const params = new URLSearchParams(dates);
+    const status = new FormData(form).get('status');
+    if (status) params.set('status', status);
+    void load(params);
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); loadSelection(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) loadSelection(); });
+  details.append(element('summary', 'Despachos'), form, result);
+  return details;
+}
+
+export function renderCarrierPerformance({ api, element, field, makeTable, activityDate }) {
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar desempenho', 'secondary');
@@ -29,10 +88,11 @@ export function renderCarrierPerformance({ api, element, field, makeTable }) {
       const { from, to, timeZone, carriers, truncated } = await api(`${path}?${params}`);
       output.replaceChildren(element('p', `Despachos de ${from} a ${to} · ${timeZone}`), carriers.length
         ? makeTable(['Transportadora', 'Despachos', 'Entregas até o corte', 'Em trânsito', 'Sem prazo', 'Entregues no prazo',
-          'Entregues em atraso', 'Em trânsito no prazo', 'Em trânsito em atraso', 'Tempo médio de entrega'],
+          'Entregues em atraso', 'Em trânsito no prazo', 'Em trânsito em atraso', 'Tempo médio de entrega', 'Detalhe'],
           carriers.map(row => [row.carrierName, row.dispatched, row.delivered, row.inProgress, row.withoutPromise,
             row.onTimeDelivered, row.lateDelivered, row.pendingWithinPromise, row.pendingLate,
-            meanTransit(row.totalTransitMicroseconds, row.delivered)]))
+            meanTransit(row.totalTransitMicroseconds, row.delivered),
+            renderCarrierDispatches(row, { from, to }, { api, element, field, makeTable, activityDate })]))
         : element('p', 'Nenhum despacho registrado no período.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 100 transportadoras por nome.'));
       const download = element('a', 'Baixar desempenho em JSON', 'secondary');

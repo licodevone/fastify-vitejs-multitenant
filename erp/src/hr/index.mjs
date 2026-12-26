@@ -124,12 +124,12 @@ export async function exportHrPositions(db, actor, { teamId } = {}) {
   return { schemaVersion: 1, filters: { teamId: teamId?.toLowerCase() ?? null }, ...registry };
 }
 
-export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId } = {}) {
+export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, asOf: selectedDate } = {}) {
   authorize(actor);
   if (selectedTeamId !== undefined && (typeof selectedTeamId !== 'string' || !uuid.test(selectedTeamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
   }
-  const asOf = today();
+  const asOf = selectedDate === undefined ? today() : requiredDate(selectedDate);
   const { rows } = await db.query(`SELECT team.id AS "teamId", team.name,
     count(DISTINCT position.id)::integer AS "positionCount",
     count(DISTINCT position.id) FILTER (WHERE assignment.id IS NOT NULL)::integer AS "positionsWithAssignment",
@@ -147,8 +147,8 @@ export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId }
   return { asOf, teams: rows, totals };
 }
 
-export async function exportHrStaffingSummary(db, actor, { teamId } = {}) {
-  const report = await getHrStaffingSummary(db, actor, { teamId });
+export async function exportHrStaffingSummary(db, actor, { teamId, asOf } = {}) {
+  const report = await getHrStaffingSummary(db, actor, { teamId, asOf });
   return { schemaVersion: 1, ...report, filters: { teamId: teamId?.toLowerCase() ?? null } };
 }
 

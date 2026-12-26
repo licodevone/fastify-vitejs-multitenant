@@ -3,15 +3,20 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['transport_dispatcher', 'transport_receiver']);
 const pageSize = 100;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const statuses = new Set(['NO_PROMISE', 'ON_TIME_DELIVERED', 'LATE_DELIVERED', 'PENDING_WITHIN_PROMISE', 'PENDING_LATE']);
 
-export async function getCarrierPerformance(db, actor, { from, to } = {}) {
+function performanceScope(actor, from, to) {
   if (!readers.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'O perfil não tem acesso ao desempenho de transportadoras.', 'TRANSPORT_ACCESS_DENIED');
   }
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))) {
     fail(400, 'Informe datas válidas no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_PERFORMANCE_PERIOD');
   }
-  const { rows: [report] } = await db.query(`WITH scope AS (
+  return [actor.companyId, actor.branchId, from ?? null, to ?? null];
+}
+
+const performanceCohort = `WITH scope AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
                ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
                                                   THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
@@ -23,7 +28,8 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
     ), bounds AS (
       SELECT *, coalesce($3::date, greatest(date '0001-01-01', last_day - 29)) AS first_day FROM latest
     ), cohort AS (
-      SELECT transport.carrier_id, transport.carrier_name, transport.dispatched_at, transport.promised_delivery_on,
+      SELECT transport.id, transport.sale_id, transport.shipment_id, transport.carrier_id, transport.carrier_name,
+        transport.dispatched_at, transport.promised_delivery_on,
         CASE WHEN transport.delivered_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
              THEN transport.delivered_at END AS delivered_at,
         (transport.delivered_at AT TIME ZONE bounds.zone)::date AS delivered_on, bounds.last_day
@@ -32,30 +38,47 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
         AND bounds.last_day <= bounds.today AND bounds.last_day - bounds.first_day BETWEEN 0 AND 365
         AND transport.dispatched_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
         AND transport.dispatched_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
-    ), names AS (
-      SELECT DISTINCT ON (carrier_id) carrier_id, carrier_name FROM cohort
-      ORDER BY carrier_id, dispatched_at DESC, carrier_name
-    ), carriers AS (
-      SELECT cohort.carrier_id AS "carrierId", names.carrier_name AS "carrierName", count(*)::text AS dispatched,
-        count(delivered_at)::text AS delivered, count(*) FILTER (WHERE delivered_at IS NULL)::text AS "inProgress",
-        count(promised_delivery_on)::text AS "withPromise",
-        count(*) FILTER (WHERE promised_delivery_on IS NULL)::text AS "withoutPromise",
-        count(*) FILTER (WHERE delivered_at IS NOT NULL AND delivered_on <= promised_delivery_on)::text AS "onTimeDelivered",
-        count(*) FILTER (WHERE delivered_at IS NOT NULL AND delivered_on > promised_delivery_on)::text AS "lateDelivered",
-        count(*) FILTER (WHERE delivered_at IS NULL AND last_day > promised_delivery_on)::text AS "pendingLate",
-        count(*) FILTER (WHERE delivered_at IS NULL AND last_day <= promised_delivery_on)::text AS "pendingWithinPromise",
-        coalesce(sum((extract(epoch FROM delivered_at - dispatched_at) * 1000000)::numeric(30,0)), 0)::text AS "totalTransitMicroseconds"
-      FROM cohort JOIN names USING (carrier_id)
-      GROUP BY cohort.carrier_id, names.carrier_name ORDER BY names.carrier_name, cohort.carrier_id LIMIT $5
-    )
-    SELECT to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
-      last_day <= today AND last_day - first_day BETWEEN 0 AND 365 AS valid,
-      coalesce((SELECT jsonb_agg(to_jsonb(carriers) ORDER BY "carrierName", "carrierId") FROM carriers), '[]') AS carriers
-    FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, pageSize + 1]);
+    ), classified AS (
+      SELECT *, CASE WHEN promised_delivery_on IS NULL THEN 'NO_PROMISE'
+        WHEN delivered_at IS NOT NULL AND delivered_on <= promised_delivery_on THEN 'ON_TIME_DELIVERED'
+        WHEN delivered_at IS NOT NULL THEN 'LATE_DELIVERED'
+        WHEN last_day <= promised_delivery_on THEN 'PENDING_WITHIN_PROMISE'
+        ELSE 'PENDING_LATE' END AS status
+      FROM cohort
+    )`;
+
+const reportBounds = `SELECT to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
+  last_day <= today AND last_day - first_day BETWEEN 0 AND 365 AS valid`;
+
+function validatePerformanceReport(report) {
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'TRANSPORT_BRANCH_NOT_FOUND');
   if (!report.valid) {
     fail(400, 'Informe um período de até 366 dias, em ordem e encerrado até a data local atual.', 'INVALID_TRANSPORT_PERFORMANCE_PERIOD');
   }
+}
+
+export async function getCarrierPerformance(db, actor, { from, to } = {}) {
+  const scope = performanceScope(actor, from, to);
+  const { rows: [report] } = await db.query(`${performanceCohort}, names AS (
+      SELECT DISTINCT ON (carrier_id) carrier_id, carrier_name FROM cohort
+      ORDER BY carrier_id, dispatched_at DESC, carrier_name
+    ), carriers AS (
+      SELECT classified.carrier_id AS "carrierId", names.carrier_name AS "carrierName", count(*)::text AS dispatched,
+        count(delivered_at)::text AS delivered, count(*) FILTER (WHERE delivered_at IS NULL)::text AS "inProgress",
+        count(promised_delivery_on)::text AS "withPromise",
+        count(*) FILTER (WHERE status = 'NO_PROMISE')::text AS "withoutPromise",
+        count(*) FILTER (WHERE status = 'ON_TIME_DELIVERED')::text AS "onTimeDelivered",
+        count(*) FILTER (WHERE status = 'LATE_DELIVERED')::text AS "lateDelivered",
+        count(*) FILTER (WHERE status = 'PENDING_LATE')::text AS "pendingLate",
+        count(*) FILTER (WHERE status = 'PENDING_WITHIN_PROMISE')::text AS "pendingWithinPromise",
+        coalesce(sum((extract(epoch FROM delivered_at - dispatched_at) * 1000000)::numeric(30,0)), 0)::text AS "totalTransitMicroseconds"
+      FROM classified JOIN names USING (carrier_id)
+      GROUP BY classified.carrier_id, names.carrier_name ORDER BY names.carrier_name, classified.carrier_id LIMIT $5
+    )
+    ${reportBounds},
+      coalesce((SELECT jsonb_agg(to_jsonb(carriers) ORDER BY "carrierName", "carrierId") FROM carriers), '[]') AS carriers
+    FROM bounds`, [...scope, pageSize + 1]);
+  validatePerformanceReport(report);
   const { from: firstDay, to: lastDay, timeZone, carriers } = report;
   return { from: firstDay, to: lastDay, timeZone, carriers: carriers.slice(0, pageSize), truncated: carriers.length > pageSize };
 }
@@ -63,4 +86,27 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
 export async function exportCarrierPerformance(db, actor, filters) {
   const report = await getCarrierPerformance(db, actor, filters);
   return { schemaVersion: 1, ...report };
+}
+
+export async function getCarrierPerformanceDispatches(db, actor, carrierId, { from, to, status, cursor } = {}) {
+  const scope = performanceScope(actor, from, to);
+  if (typeof carrierId !== 'string' || !uuid.test(carrierId) || (status !== undefined && !statuses.has(status))
+    || (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor)))) {
+    fail(400, 'Informe transportadora, situação e cursor válidos.', 'INVALID_CARRIER_PERFORMANCE_DISPATCH_FILTER');
+  }
+  const { rows: [report] } = await db.query(`${performanceCohort}, selected AS (
+      SELECT id AS "transportId", sale_id AS "saleId", shipment_id AS "shipmentId",
+        dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt", status
+      FROM classified WHERE carrier_id = $5 AND ($6::text IS NULL OR status = $6)
+        AND ($7::uuid IS NULL OR id > $7)
+      ORDER BY id LIMIT $8
+    )
+    ${reportBounds},
+      coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "transportId") FROM selected), '[]') AS dispatches
+    FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1]);
+  validatePerformanceReport(report);
+  const dispatches = report.dispatches.slice(0, pageSize);
+  return { from: report.from, to: report.to, timeZone: report.timeZone, carrierId: carrierId.toLowerCase(),
+    status: status ?? null, cursor: cursor ?? null, dispatches,
+    nextCursor: report.dispatches.length > pageSize ? dispatches.at(-1).transportId : null };
 }

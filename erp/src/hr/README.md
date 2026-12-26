@@ -18,4 +18,6 @@ O resumo `/api/hr/staffing-summary` informa, por equipe e para toda a filial, qu
 
 O filtro opcional `teamId` seleciona uma equipe da filial por UUID. O total usa o recorte escolhido e continua contando colaboradores distintos. Uma equipe inexistente ou fora do escopo retorna um recorte vazio.
 
-`GET /api/hr/staffing-summary/export` retorna o resumo em JSON versionado e registra o filtro efetivo em `filters.teamId`. O painel baixa o último recorte consultado com as contagens vigentes no momento do download. O arquivo mantém as mesmas permissões da consulta e inclui identificadores e nomes de equipes, contagens agregadas, data de referência e filtro.
+O filtro opcional `asOf` aceita uma data histórica ou futura no formato `AAAA-MM-DD` e pode ser combinado com `teamId`. O resumo usa a estrutura atual de equipes e posições e avalia a vigência das atribuições na data escolhida. Por padrão, usa a data civil de São Paulo. Uma data inválida retorna 400.
+
+`GET /api/hr/staffing-summary/export` retorna o resumo em JSON versionado, com a equipe em `filters.teamId` e a data efetiva em `asOf`. O painel baixa a equipe e a data exibidas na última consulta bem-sucedida e recalcula as contagens com as atribuições registradas no momento do download. O arquivo mantém as mesmas permissões da consulta e inclui identificadores e nomes de equipes, além das contagens agregadas.

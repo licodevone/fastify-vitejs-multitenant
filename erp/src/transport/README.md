@@ -56,6 +56,8 @@ O relatório retorna contagens e duração total em microssegundos como strings 
 
 `GET /api/transport/carrier-performance/export` baixa o desempenho em JSON com `schemaVersion: 1`. O arquivo mantém as datas efetivas, os valores exatos, a ordenação das transportadoras por nome, as permissões da filial e o indicador de truncamento. O painel envia as datas da última consulta concluída, e os dados são consultados novamente no momento do download.
 
+O detalhe de despachos por transportadora usa o mesmo período, corte histórico e escopo da filial. `GET /api/transport/carrier-performance/:carrierId/dispatches` identifica o registro de transporte, a venda, a expedição, o despacho, o prazo e a entrega registrada até o corte. O parâmetro `status` aceita `NO_PROMISE`, `ON_TIME_DELIVERED`, `LATE_DELIVERED`, `PENDING_WITHIN_PROMISE` e `PENDING_LATE`. A consulta retorna até 100 registros ordenados pelo UUID do transporte. Quando houver registros adicionais, use `nextCursor` como `cursor`. O sufixo `/export` baixa a mesma página em JSON versionado.
+
 ## Prazos das cargas
 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.

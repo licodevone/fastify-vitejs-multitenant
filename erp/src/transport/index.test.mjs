@@ -10,7 +10,7 @@ import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegis
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
-import { exportCarrierPerformance, getCarrierPerformance } from './carrier-performance.mjs';
+import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from './carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -359,6 +359,22 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     });
     const exported = await exportCarrierPerformance(db, receiver, range);
     assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...report });
+    const detail = await getCarrierPerformanceDispatches(db, receiver, carrier, range);
+    assert.equal(detail.carrierId, carrier);
+    assert.equal(detail.timeZone, report.timeZone);
+    assert.equal(detail.nextCursor, null);
+    assert.deepEqual(detail.dispatches.map(row => row.status).sort(),
+      ['LATE_DELIVERED', 'NO_PROMISE', 'ON_TIME_DELIVERED', 'PENDING_LATE', 'PENDING_WITHIN_PROMISE']);
+    assert.deepEqual(detail.dispatches.filter(row => row.deliveredAt === null).map(row => row.status).sort(),
+      ['PENDING_LATE', 'PENDING_WITHIN_PROMISE']);
+    const late = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, status: 'LATE_DELIVERED' });
+    assert.deepEqual(late.dispatches, detail.dispatches.filter(row => row.status === 'LATE_DELIVERED'));
+    const afterFirst = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, cursor: detail.dispatches[0].transportId });
+    assert.deepEqual(afterFirst.dispatches, detail.dispatches.slice(1));
+    assert.deepEqual((await getCarrierPerformanceDispatches(db, external, carrier, range)).dispatches, []);
+    await assert.rejects(getCarrierPerformanceDispatches(db, actor('warehouse'), carrier, range), { code: 'TRANSPORT_ACCESS_DENIED' });
+    await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, cursor: 'x' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_DISPATCH_FILTER' });
     const withoutDates = await exportCarrierPerformance(db, receiver, {});
     assert.deepEqual(withoutDates, await exportCarrierPerformance(db, receiver, { from: withoutDates.from, to: withoutDates.to }));
     assert.deepEqual((await exportCarrierPerformance(db, external, range)).carriers, []);

@@ -10,28 +10,31 @@ export function renderHrStaffingSummary({ api, element, field, makeTable }) {
   status.setAttribute('role', 'status');
   section.append(element('summary', 'Atribuições vigentes por equipe'), filters, status, content);
 
-  async function load(teamId) {
+  async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
     status.textContent = 'Consultando atribuições da filial…';
     try {
-      const query = teamId ? `?${new URLSearchParams({ teamId })}` : '';
-      const { asOf, teams, totals } = await api(path + query);
+      const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+      const teamId = params.get('teamId');
+      const { asOf, teams, totals } = await api(params.size ? `${path}?${params}` : path);
       if (!teamId) {
         filters.replaceChildren(field('teamId', 'Equipe', { optional: true,
-          choices: [['', 'Todas as equipes'], ...teams.map(team => [team.teamId, team.name])] }), submit);
-        filters.hidden = teams.length === 0;
+          choices: [['', 'Todas as equipes'], ...teams.map(team => [team.teamId, team.name])] }),
+        field('asOf', 'Data de referência (em branco, hoje)', { type: 'date', optional: true, value: params.get('asOf') ?? '' }), submit);
+        filters.hidden = false;
       }
       const metrics = row => [row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment, row.assignedCollaborators];
       const rows = teams.map(team => [team.name, ...metrics(team)]);
       if (!teamId && teams.length) rows.unshift(['Total da filial', ...metrics(totals)]);
-      status.textContent = `Atribuições vigentes em ${asOf}.`;
+      status.textContent = `Atribuições vigentes em ${asOf}, na estrutura atual de equipes e posições.`;
       content.replaceChildren(teams.length ? makeTable([
         'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente', 'Colaboradores atribuídos',
       ], rows)
         : element('p', teamId ? 'Nenhuma equipe encontrada neste recorte.' : 'Nenhuma equipe cadastrada nesta filial.'));
       const download = element('a', 'Baixar atribuições em JSON', 'secondary');
-      download.href = `${path}/export${query}`;
+      params.set('asOf', asOf);
+      download.href = `${path}/export?${params}`;
       download.download = 'atribuicoes-por-equipe.json';
       content.append(download);
     } catch (error) {
@@ -44,10 +47,10 @@ export function renderHrStaffingSummary({ api, element, field, makeTable }) {
 
   filters.addEventListener('submit', event => {
     event.preventDefault();
-    void load(new FormData(filters).get('teamId'));
+    void load();
   });
   section.addEventListener('toggle', () => {
-    if (section.open) void load(new FormData(filters).get('teamId'));
+    if (section.open) void load();
   });
 
   return section;

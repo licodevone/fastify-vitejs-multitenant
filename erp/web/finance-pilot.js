@@ -459,7 +459,40 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
   return details;
 }
 
-function renderReconciliations(base, period, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+function renderReconciliationComparison(path, { api, element, makeTable, accountingMoney }) {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Comparar com o razão atual"), output);
+  const labels = { MATCHED: "A evidência registrada corresponde ao razão atual.",
+    CHANGED: "A prévia atual difere da evidência registrada.",
+    UNAVAILABLE: "O registro não tem um par de linhas elegível no razão atual." };
+  const sourceRows = snapshot => snapshot.lines.map(line => [
+    line.companyName, line.branchId, `${line.entryId} / ${line.lineNumber}`, line.account, line.groupAccount,
+    accountingMoney(line.debitMinor, line.currency), accountingMoney(line.creditMinor, line.currency),
+  ]);
+  const columns = ["Empresa", "Filial", "Lançamento / linha", "Conta local", "Conta do grupo", "Débito", "Crédito"];
+  let loading = false;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    output.textContent = "Comparando as linhas registradas com o razão…";
+    try {
+      const { comparisonStatus, recorded, current } = await api(path);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      output.replaceChildren(element("p", labels[comparisonStatus]));
+      if (recorded.lines?.length) output.append(element("h4", recorded.group?.name ?
+        `Linhas registradas · ${recorded.group.name}` : "Linhas registradas"), makeTable(columns, sourceRows(recorded)));
+      if (comparisonStatus === "CHANGED") output.append(element("h4", `Linhas atuais · ${current.group.name}`), makeTable(columns, sourceRows(current)));
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return details;
+}
+
+function renderReconciliations(base, period, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const path = `${base}/reconciliations`;
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -483,18 +516,19 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
       const { records, truncated } = await api(`${path}?${query}`);
       const rows = records.map(record => {
         const controls = element("div", undefined, "filter");
+        const recordPath = `${path}/${encodeURIComponent(record.id)}`;
         const download = element("a", "Baixar conciliação em JSON", "secondary");
-        download.href = `${path}/${encodeURIComponent(record.id)}/export`;
+        download.href = `${recordPath}/export`;
         download.download = "dossie-conciliacao-intercompanhia.json";
-        controls.append(download);
+        controls.append(renderReconciliationComparison(`${recordPath}/comparison`, { api, element, makeTable, accountingMoney }), download);
         const documents = element("ul");
         for (const proof of record.evidence) {
-          const line = record.snapshot.lines.find(item => item.entryId === proof.entryId && item.lineNumber === proof.lineNumber);
+          const line = record.snapshot.lines?.find(item => item.entryId === proof.entryId && item.lineNumber === proof.lineNumber);
           documents.append(element("li", `${line?.companyName ?? proof.companyId} · ${proof.reference}`));
         }
         if (record.status === "DRAFT" && actor.role === "group_reviewer" && record.createdBy !== actor.id) {
           for (const [decision, action] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(action,
-            () => openOperationalForm(`${action} conciliação`, `${path}/${encodeURIComponent(record.id)}/review`,
+            () => openOperationalForm(`${action} conciliação`, `${recordPath}/review`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
         }
         return [record.id, activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];

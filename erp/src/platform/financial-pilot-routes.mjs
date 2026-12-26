@@ -11,7 +11,7 @@ import {
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
 } from '../consolidation/index.mjs';
-import { createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
+import { compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanDossier, exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
@@ -152,6 +152,16 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportIntercompanyReconciliation(pool, actor, { groupId: request.params.id, id: request.params.recordId });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-conciliacao-intercompanhia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${reconciliationPath}/:recordId/comparison`, async (request, reply) => {
+    const actor = requireActor(request, { group: true });
+    const selection = { groupId: request.params.id, id: request.params.recordId };
+    const comparison = await transaction(pool, client => compareIntercompanyReconciliation(client, actor, selection),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="comparacao-conciliacao-intercompanhia.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(comparison);
   });
   app.post(reconciliationPath, async (request, reply) => {
     const actor = requireActor(request, { group: true });

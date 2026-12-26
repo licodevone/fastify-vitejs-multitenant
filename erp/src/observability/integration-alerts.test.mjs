@@ -197,6 +197,21 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.deepEqual((await edgeAlerts()).rows, [{ reference: `MASTER-IMPORT:${oldestPending}` }]);
   const remaining = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' });
   assert.deepEqual(remaining.sources.find(row => row.source === 'MASTER_IMPORT'), evidenceCounts('MASTER_IMPORT', '252', '251', '1'));
+  const otherBranch = { ...actor, branchId: 'other' };
+  const firstPage = await getIntegrationAlertCoverage(db, otherBranch, { detailSource: 'MASTER_IMPORT' });
+  const reference = `MASTER-IMPORT:${oldestPending}`;
+  assert.equal(firstPage.detail.truncated, true);
+  assert.ok(firstPage.detail.entries.every(entry => entry.evidenceReference !== reference));
+  const exact = await getIntegrationAlertCoverage(db, otherBranch, { detailReference: reference.toLowerCase() });
+  assert.deepEqual(exact.sources, remaining.sources);
+  assert.equal(exact.detail.filters.reference, reference);
+  assert.deepEqual(exact.detail.entries.map(entry => [entry.evidenceReference, entry.status]), [[reference, 'MATERIALIZED']]);
+  assert.equal(exact.detail.truncated, false);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, { detailReference: reference, detailStatus: 'PENDING' })).detail.entries, []);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, { detailReference: reference })).detail.entries, []);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailReference: 'MASTER-IMPORT:' }), {
+    code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_REFERENCE',
+  });
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal((await edgeAlerts()).rowCount, 2);
   assert.equal(await detectIntegrationAlerts(db), 0);

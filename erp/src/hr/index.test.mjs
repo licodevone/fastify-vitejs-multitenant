@@ -126,6 +126,21 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     });
     await assert.rejects(exportHrStaffingSummary(null, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
     await assert.rejects(exportHrStaffingSummary(null, reader, { teamId: 'equipe-invalida' }), { code: 'INVALID_HR_STAFFING_TEAM' });
+    await assert.rejects(getHrStaffingSummary(null, reader, { asOf: '2000-02-30' }), { code: 'INVALID_HR_DATE' });
+    const scope = { teamId: operations.id };
+    for (const [asOf, totals] of [
+      ['2000-02-29', counts(3, 2, 1, 3)],
+      ['2000-03-01', counts(3, 3, 0, 3)],
+      ['2000-07-01', counts(3, 2, 1, 2)],
+      ['2999-01-01', counts(3, 1, 2, 3)],
+    ]) {
+      const result = { asOf, teams: [{ teamId: operations.id, name: operations.name, ...totals }], totals };
+      assert.deepEqual(await getHrStaffingSummary(db, reader, { ...scope, asOf }), result);
+      assert.deepEqual(await exportHrStaffingSummary(db, reader, { ...scope, asOf }),
+        { schemaVersion: 1, ...result, filters: scope });
+    }
+    assert.deepEqual(await getHrStaffingSummary(db, reader, { teamId: remoteTeam.id, asOf: '2000-03-01' }),
+      { ...emptySummary, asOf: '2000-03-01' });
   });
 
   await t.test('consulta posições por equipe com somente os campos da estrutura', async () => {

@@ -10,7 +10,7 @@ import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
 } from './index.mjs';
 import {
-  createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
+  compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
   listIntercompanyReconciliations, reviewIntercompanyReconciliation,
 } from './reconciliation.mjs';
 
@@ -178,10 +178,21 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       await assert.rejects(review(draft.id, 'approve', { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
 
       const mapping = [april.groupId, lhs.companyId, lhs.account];
+      const compare = (id = draft.id, actor = reviewer) => transaction(db, client =>
+        compareIntercompanyReconciliation(client, actor, { groupId: april.groupId, id }), { consistentSnapshot: true });
+      assert.deepEqual(await compare(), { schemaVersion: 1, recordId: draft.id, recordStatus: 'DRAFT',
+        comparisonStatus: 'MATCHED', recorded: preview, current: preview });
+      await assert.rejects(compare(draft.id, { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+      await assert.rejects(compare(randomUUID()), { code: 'RECONCILIATION_NOT_FOUND' });
       await db.query(`
         UPDATE erp_consolidation_account_map SET group_account = 'BANK'
         WHERE group_id = $1 AND company_id = $2 AND local_account = $3
       `, mapping);
+      const changed = await compare();
+      assert.equal(changed.comparisonStatus, 'CHANGED');
+      assert.equal(changed.current.amountMinor, String(max));
+      assert.equal(changed.current.lines.find(line => line.companyId === lhs.companyId).groupAccount, 'BANK');
+      assert.deepEqual(changed.recorded, preview);
       await assert.rejects(review(draft.id, 'approve'), { code: 'RECONCILIATION_SNAPSHOT_STALE' });
       const rejected = await review(draft.id, 'reject');
       assert.equal(rejected.status, 'REJECTED');
@@ -228,6 +239,13 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       assert.deepEqual(document, JSON.parse(JSON.stringify({ schemaVersion: 1, record: approved })));
       assert.equal(document.record.snapshot.amountMinor, String(max));
       assert.equal(document.record.decision.actorId, reviewer.id);
+      await db.query("UPDATE erp_consolidation_member SET after_last_period = '2026-04-01' WHERE company_id = 'vertice'");
+      try {
+        assert.deepEqual(await compare(approved.id), { schemaVersion: 1, recordId: approved.id, recordStatus: 'APPROVED',
+          comparisonStatus: 'UNAVAILABLE', recorded: approved.snapshot, current: null });
+      } finally {
+        await db.query("UPDATE erp_consolidation_member SET after_last_period = '2026-05-01' WHERE company_id = 'vertice'");
+      }
       assert.deepEqual(await dossier(rejected.id, controller), { schemaVersion: 1, record: rejected });
       await assert.rejects(dossier('invalido'), { code: 'INVALID_RECONCILIATION_ID' });
       await assert.rejects(dossier(randomUUID()), { code: 'RECONCILIATION_NOT_FOUND' });

@@ -2592,7 +2592,8 @@ function renderIntegrationAlertCoverage() {
     field("to", "Data final", { type: "date", optional: true }),
     field("detailSource", "Detalhar fonte", { optional: true, choices: [["", "Sem filtro de fonte"], ...Object.entries(labels)] }),
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
-      ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }), consult, download);
+      ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
+    field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");
   if (state.actor.role === "operations") {
