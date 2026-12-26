@@ -3,7 +3,8 @@ import { fail } from '../platform/errors.mjs';
 
 const readRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
-const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition', 'asset_disposal', 'result_closing']);
+const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition',
+  'asset_disposal', 'result_closing', 'project_indirect_cost']);
 const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
 
 function periodDate(period) {

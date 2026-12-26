@@ -8,7 +8,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
-  recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+  previewInspection, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -59,6 +59,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   const second = await open(5);
   const record = (actor, id, values = {}) => transaction(db, client =>
     recordInspection(client, actor, { productionOrderId: id, inspectedQuantity: 5, defectiveQuantity: 1, ...values }));
+  const simulate = (actor, id, values = {}) => transaction(db, client =>
+    previewInspection(client, actor, { productionOrderId: id, inspectedQuantity: 5, defectiveQuantity: 1, ...values }));
   await assert.rejects(record(inspector, first.id), { code: 'QUALITY_ORDER_NOT_COMPLETED' });
   await complete(first);
   await complete(second);
@@ -72,12 +74,20 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(record({ ...inspector, id: producer.id }, first.id), { code: 'QUALITY_INDEPENDENCE_REQUIRED' });
 
   const stockBefore = await listStock(db, planner);
+  await assert.rejects(simulate(other, first.id), { code: 'QUALITY_ORDER_NOT_FOUND' });
+  await assert.rejects(simulate(manager, first.id), { code: 'QUALITY_ACCESS_DENIED' });
+  const simulatedFailure = await simulate(inspector, first.id);
+  assert.deepEqual(simulatedFailure, { schemaVersion: 1, productionOrderId: first.id, sku: 'AA', producedQuantity: 10,
+    inspectedQuantity: 5, defectiveQuantity: 1, specification: null, minSampleQuantity: 1, maxDefectiveQuantity: 0,
+    result: 'FAIL', opensCorrectiveTreatment: true });
+  assert.deepEqual(await listInspections(db, inspector), []);
   const raced = await Promise.allSettled([record(inspector, first.id), record(inspector, first.id)]);
   const tested = raced.find(result => result.status === 'fulfilled').value;
   assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'QUALITY_DUPLICATE_INSPECTION');
   assert.equal(tested.result, 'FAIL');
   assert.equal(tested.producedQuantity, 10);
   assert.equal(tested.treatment.status, 'OPEN');
+  await assert.rejects(simulate(inspector, first.id), { code: 'QUALITY_DUPLICATE_INSPECTION' });
   assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: ' AA ' })).map(row => row.id), [tested.id]);
   assert.deepEqual(await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: 'A' }), []);
   assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: second.id, sku: 'AA', producedQuantity: 5, specification: null }]);
@@ -171,8 +181,13 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const { specification: preview } = (await listInspectableOrders(db, inspector)).find(order => order.id === third.id);
     assert.equal(preview.revision, 1);
     await assert.rejects(record(inspector, third.id, { inspectedQuantity: 2 }), { code: 'QUALITY_SAMPLE_BELOW_MINIMUM' });
+    await assert.rejects(simulate(inspector, third.id, { inspectedQuantity: 2 }), { code: 'QUALITY_SAMPLE_BELOW_MINIMUM' });
+    const simulatedPass = await simulate(inspector, third.id, { specificationId: specification.id });
     const observed = await record(inspector, third.id);
     assert.deepEqual(observed.specification, preview);
+    assert.deepEqual(simulatedPass.specification, observed.specification);
+    assert.equal(simulatedPass.result, observed.result);
+    assert.equal(simulatedPass.opensCorrectiveTreatment, false);
     assert.equal(observed.result, 'PASS');
     assert.equal(observed.treatment, null);
 
@@ -192,6 +207,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const fourth = await open(5);
     await complete(fourth);
     await assert.rejects(record(inspector, fourth.id, { specificationId: specification.id }), { code: 'QUALITY_SPECIFICATION_NOT_ACTIVE' });
+    await assert.rejects(simulate(inspector, fourth.id, { specificationId: specification.id }), { code: 'QUALITY_SPECIFICATION_NOT_ACTIVE' });
     const failed = await record(inspector, fourth.id, { specificationId: strict.id });
     assert.equal(failed.result, 'FAIL');
     assert.equal(failed.treatment.status, 'OPEN');

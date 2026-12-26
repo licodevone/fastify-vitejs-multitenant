@@ -32,7 +32,7 @@ import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
-  recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
+  previewInspection, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
@@ -57,8 +57,9 @@ import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjust
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
   exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
   listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
-import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, previewProjectIndirectCostPosting,
-  reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
+import { createProjectIndirectCost, createProjectIndirectCostPosting, exportProjectIndirectCosts, listProjectIndirectCosts,
+  listProjectIndirectCostPostings, previewProjectIndirectCostPosting, reviewProjectIndirectCost,
+  reviewProjectIndirectCostPosting } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
@@ -534,7 +535,31 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { draft };
   });
   const indirectCostPath = '/api/projects/:id/indirect-costs';
+  const indirectPostingPath = `${indirectCostPath}/:costId/postings`;
   app.get(indirectCostPath, async request => listProjectIndirectCosts(pool, requireActor(request), request.params.id, request.query));
+  app.get(indirectPostingPath, async (request, reply) => {
+    const { id, costId } = request.params;
+    const report = await listProjectIndirectCostPostings(pool, requireActor(request), id, costId);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(indirectPostingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, costId } = request.params;
+    const payload = bodyObject(request);
+    const posting = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'project-indirect-cost-posting', action: 'create', id, costId, payload },
+      client => createProjectIndirectCostPosting(client, actor, id, costId, payload));
+    return reply.code(201).send({ posting });
+  });
+  app.post(`${indirectPostingPath}/:postingId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, costId, postingId } = request.params;
+    const payload = bodyObject(request);
+    const posting = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'project-indirect-cost-posting', action: 'review', id, costId, postingId, payload },
+      client => reviewProjectIndirectCostPosting(client, actor, id, costId, postingId, payload));
+    return { posting };
+  });
   app.post(`${indirectCostPath}/:costId/posting-preview`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, costId } = request.params;
@@ -1243,6 +1268,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const inspection = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'quality', action: 'inspect', payload },
       client => recordInspection(client, actor, payload));
     return reply.code(201).send({ inspection });
+  });
+  app.post('/api/quality/inspections/preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const preview = await transaction(pool, client => previewInspection(client, actor, payload));
+    return reply.header('Cache-Control', 'private, no-store').send(preview);
   });
   app.post('/api/quality/inspections/:id/actions/:action', async request => {
     const actor = requireActor(request);

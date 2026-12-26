@@ -182,7 +182,7 @@ export async function listInspectableOrders(db, actor) {
   return rows.map(row => ({ id: row.id, sku: row.sku, producedQuantity: Number(row.produced_quantity), specification: specificationSnapshot(row) }));
 }
 
-export async function recordInspection(client, actor, payload) {
+async function evaluateInspection(client, actor, payload) {
   authorize(actor, new Set(['quality_inspector']));
   const productionOrderId = identifier(payload.productionOrderId);
   const inspected = quantity(payload.inspectedQuantity, 1);
@@ -191,7 +191,9 @@ export async function recordInspection(client, actor, payload) {
   const observations = payload.observations === undefined || payload.observations === null
     ? null : text(payload.observations, 'as observações', 400);
   const { rows: [order] } = await client.query(
-    `SELECT id, sku, status, produced_quantity, completed_by FROM erp_production_order
+    `SELECT id, sku, status, produced_quantity, completed_by,
+       EXISTS (SELECT 1 FROM erp_quality_inspection WHERE production_order_id = $1) AS already_inspected
+     FROM erp_production_order
      WHERE id = $1 AND company_id = $2 AND branch_id = $3 FOR SHARE`, [productionOrderId, actor.companyId, actor.branchId],
   );
   if (!order) fail(404, 'Ordem de produção não encontrada nesta filial.', 'QUALITY_ORDER_NOT_FOUND');
@@ -202,13 +204,31 @@ export async function recordInspection(client, actor, payload) {
   if (specification && inspected < specification.minSampleQuantity) {
     fail(400, 'A quantidade inspecionada está abaixo da amostra mínima da especificação vigente.', 'QUALITY_SAMPLE_BELOW_MINIMUM');
   }
+  if (order.already_inspected) fail(409, 'A ordem já tem uma inspeção de qualidade.', 'QUALITY_DUPLICATE_INSPECTION');
+  return { order, specification, inspected, defective, observations };
+}
+
+export async function previewInspection(client, actor, payload) {
+  const { order, specification, inspected, defective } = await evaluateInspection(client, actor, payload);
+  const minSampleQuantity = specification?.minSampleQuantity ?? 1;
+  const maxDefectiveQuantity = specification?.maxDefectiveQuantity ?? 0;
+  const opensCorrectiveTreatment = defective > maxDefectiveQuantity;
+  return { schemaVersion: 1, productionOrderId: order.id, sku: order.sku, producedQuantity: Number(order.produced_quantity),
+    inspectedQuantity: inspected, defectiveQuantity: defective,
+    specification: specification ? { id: specification.id, revision: specification.revision, minSampleQuantity, maxDefectiveQuantity } : null,
+    minSampleQuantity, maxDefectiveQuantity,
+    result: opensCorrectiveTreatment ? 'FAIL' : 'PASS', opensCorrectiveTreatment };
+}
+
+export async function recordInspection(client, actor, payload) {
+  const { order, specification, inspected, defective, observations } = await evaluateInspection(client, actor, payload);
   const id = randomUUID();
   const { rowCount } = await client.query(
     `INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
                                          inspected_quantity, defective_quantity, inspector_id, observations,
                                          specification_id, specification_revision, min_sample_quantity, max_defective_quantity)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (production_order_id) DO NOTHING`,
-    [id, actor.companyId, actor.branchId, productionOrderId, order.sku, order.produced_quantity, inspected, defective, actor.id, observations,
+    [id, actor.companyId, actor.branchId, order.id, order.sku, order.produced_quantity, inspected, defective, actor.id, observations,
       specification?.id ?? null, specification?.revision ?? null, specification?.minSampleQuantity ?? null, specification?.maxDefectiveQuantity ?? null],
   );
   if (rowCount === 0) fail(409, 'A ordem já tem uma inspeção de qualidade.', 'QUALITY_DUPLICATE_INSPECTION');

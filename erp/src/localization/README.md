@@ -16,6 +16,8 @@ Em cada conferência, **Comparar com os dados atuais** consulta `GET /api/locali
 
 O painel consulta as evidências da filial por situação da revisão (`status=DRAFT|APPROVED|RETURNED`), tipo (`sourceKind=purchase|sales`) e UUID (`sourceId`) do documento e intervalo inclusivo da data de referência registrada (`businessFrom` e `businessTo`, em `AAAA-MM-DD`). Os filtros de `GET /api/localization/cross-border/evidence` são combináveis e se aplicam antes do limite de 100 evidências. A resposta sinaliza quando o recorte foi truncado.
 
-O painel baixa o mesmo recorte em JSON versionado por `GET /api/localization/cross-border/evidence/export`. O arquivo contém apenas identificador interno, situação e datas de registro e revisão, com indicação de truncamento. A exportação usa as mesmas permissões da consulta.
+Os filtros `evidenceId` (UUID da evidência) e `readiness` (`READY` ou `INCOMPLETE`) também agem antes do limite. O resultado da conferência corresponde à captura registrada. O campo `summary` conta o recorte inteiro por situação e resultado da captura e representa as contagens em textos decimais.
+
+O painel baixa o mesmo recorte em JSON versionado por `GET /api/localization/cross-border/evidence/export`. O arquivo contém identificador interno, situação e datas de registro e revisão para cada evidência, além do resumo agregado e da indicação de truncamento. A exportação usa as mesmas permissões da consulta.
 
 O JSON de revisão usa `formatVersion: 1` e os dados congelados, inclusive quando o pedido ou o parceiro são alterados depois. O pacote documenta a conferência interna e pode ser consultado pelo controle ou pela gerência da mesma filial após aprovação ou devolução.

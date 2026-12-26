@@ -589,6 +589,8 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   form.append(field('status', 'Situação da evidência', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }),
     field('sourceKind', 'Tipo de documento', { optional: true, choices: [['', 'Todos'], ['purchase', 'Compra'], ['sales', 'Venda']] }),
     field('sourceId', 'UUID do documento', { optional: true, maxLength: 36 }),
+    field('evidenceId', 'UUID da evidência', { optional: true, maxLength: 36 }),
+    field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
     field('businessTo', 'Data de referência final', { optional: true, type: 'date' }), submit);
   const output = element('div');
@@ -641,13 +643,17 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     }
     const snapshot = record.snapshot;
     const document = element('details');
-    document.append(element('summary', purchaseNumber(snapshot.source)), element('p', `UUID do documento: ${snapshot.source.id}`));
+    document.append(element('summary', purchaseNumber(snapshot.source)), element('p', `UUID do documento: ${snapshot.source.id}`),
+      element('p', `UUID da evidência: ${record.id}`));
     return [document, snapshot.businessDate, activityDate(record.createdAt),
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
-  function show({ records, truncated }, query = '') {
-    output.replaceChildren(records.length ? makeTable(
+  function show({ records, truncated, summary }, query = '') {
+    output.replaceChildren();
+    if (summary.length) output.append(makeTable(['Situação', 'Conferência', 'Evidências no recorte'],
+      summary.map(row => [status[row.status], row.ready ? 'Consistente' : 'Com pendências', row.count])));
+    output.append(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
     if (truncated) output.append(element('p', 'Exibindo o primeiro conjunto de conferências deste recorte.'));

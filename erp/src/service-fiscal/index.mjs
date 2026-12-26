@@ -52,10 +52,10 @@ const draftSource = `FROM erp_service_fiscal_draft draft JOIN erp_service_fiscal
   ON profile.company_id = draft.company_id AND profile.branch_id = draft.branch_id AND profile.id = draft.profile_id`;
 const drafts = `SELECT draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile
   ${draftSource}`;
-const draftMetadata = `SELECT draft.id, draft.status, to_char(draft.performed_on, 'YYYY-MM-DD') AS "performedOn",
+const draftMetadataColumns = `draft.id, draft.status, to_char(draft.performed_on, 'YYYY-MM-DD') AS "performedOn",
   profile.municipality_code AS "municipalityCode", profile.version AS "profileVersion", profile.integration_model AS "integrationModel",
-  draft.environment, draft.verification, draft.created_at AS "createdAt", draft.reviewed_at AS "reviewedAt", draft.cancelled_at AS "cancelledAt"
-  ${draftSource}`;
+  draft.environment, draft.verification, draft.created_at AS "createdAt", draft.reviewed_at AS "reviewedAt", draft.cancelled_at AS "cancelledAt"`;
+const draftMetadata = `SELECT ${draftMetadataColumns} ${draftSource}`;
 
 async function lockMunicipality(client, actor, municipalityCode) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))',
@@ -146,6 +146,20 @@ export async function exportServiceFiscalDrafts(db, actor, selection) {
   const query = draftRegistrySelection(actor, selection);
   const rows = await readDraftRegistry(db, draftMetadata, query, draftLimit + 1);
   return { schemaVersion: 1, filters: query.filters, drafts: rows.slice(0, draftLimit), truncated: rows.length > draftLimit };
+}
+
+export async function getServiceFiscalDraftDossier(db, actor, draftId) {
+  authorize(actor, ['billing', 'fiscal_reviewer']);
+  const { rows: [row] } = await db.query(`SELECT ${draftMetadataColumns}, profile.id AS "profileId",
+    draft.created_by AS "createdBy", draft.reviewed_by AS "reviewedBy", draft.cancelled_by AS "cancelledBy"
+    ${draftSource} WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.id = $3`,
+  [actor.companyId, actor.branchId, id(draftId, 'SERVICE_FISCAL_DRAFT_NOT_FOUND')]);
+  if (!row) fail(404, 'Preparação fiscal de serviços não encontrada na filial.', 'SERVICE_FISCAL_DRAFT_NOT_FOUND');
+  const { createdBy, reviewedBy, cancelledBy, createdAt, reviewedAt, cancelledAt, ...draft } = row;
+  const events = [{ action: 'PREPARED', actorId: createdBy, occurredAt: createdAt.toISOString() }];
+  if (reviewedAt) events.push({ action: 'REVIEWED', actorId: reviewedBy, occurredAt: reviewedAt.toISOString() });
+  if (cancelledAt) events.push({ action: 'CANCELLED', actorId: cancelledBy, occurredAt: cancelledAt.toISOString() });
+  return { schemaVersion: 1, draft, events };
 }
 
 export async function inspectServiceFiscalDraft(db, actor, draftId) {

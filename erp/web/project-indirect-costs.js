@@ -1,5 +1,5 @@
 export function renderProjectIndirectCosts(project, {
-  actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth, renderPostingPreview,
+  actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth, renderPostingPreview, activityDate,
 }) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/indirect-costs`;
   const details = element('details', undefined, 'accounting-section');
@@ -14,6 +14,50 @@ export function renderProjectIndirectCosts(project, {
   output.setAttribute('aria-live', 'polite');
   const quantity = value => new Intl.NumberFormat('pt-BR').format(BigInt(value));
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+
+  function renderPostings(cost) {
+    const postingPath = `${path}/${encodeURIComponent(cost.id)}/postings`;
+    const panel = element('details');
+    const history = element('div');
+    history.setAttribute('aria-live', 'polite');
+    const postingStatuses = { PENDING: 'Em revisão', APPROVED: 'Efetivada', REJECTED: 'Rejeitada' };
+    panel.append(element('summary', 'Propostas contábeis'), history);
+    panel.addEventListener('toggle', async () => {
+      if (!panel.open || panel.dataset.loading || panel.dataset.loaded) return;
+      panel.dataset.loading = 'true';
+      history.textContent = 'Consultando propostas…';
+      try {
+        const { postings, truncated } = await api(postingPath);
+        const rows = postings.map(posting => {
+          const actions = element('div', undefined, 'filter');
+          if (actor.role === 'controller' && posting.status === 'PENDING' && posting.createdBy !== actor.id) {
+            for (const [decision, label] of [['approve', 'Efetivar no razão'], ['reject', 'Rejeitar proposta']]) {
+              actions.append(button(label, () => openOperationalForm(label,
+                `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason],
+                'A aprovação registra as partidas na competência original do custo.', { decision })));
+            }
+          }
+          return [postingStatuses[posting.status], posting.debitAccount, posting.creditAccount,
+            `${posting.createdBy} · ${activityDate(posting.createdAt)}`, posting.reason,
+            posting.reviewedBy ? `${posting.reviewedBy} · ${activityDate(posting.reviewedAt)}` : '—',
+            posting.reviewReason ?? '—', posting.postedEntryId ?? '—', actions];
+        });
+        history.replaceChildren(rows.length ? makeTable(['Situação', 'Débito', 'Crédito', 'Proponente', 'Justificativa',
+          'Revisor', 'Parecer', 'ID no razão', 'Ações'], rows) : element('p', 'Nenhuma proposta registrada.'));
+        if (truncated) history.append(element('p', 'Exibindo as 100 propostas mais recentes.'));
+        if (actor.role === 'controller' && BigInt(cost.amountMinor) <= BigInt(Number.MAX_SAFE_INTEGER)
+            && postings.every(posting => posting.status === 'REJECTED')) {
+          history.append(button('Propor contabilização', () => openOperationalForm('Propor contabilização do custo', postingPath, [
+            { name: 'debitAccount', label: 'Conta de despesa', options: { maxLength: 40 } },
+            { name: 'creditAccount', label: 'Conta de passivo', options: { maxLength: 40 } }, reason,
+          ], 'A proposta exige revisão por outra pessoa da controladoria.')));
+        }
+        panel.dataset.loaded = 'true';
+      } catch (error) { history.textContent = error.message; }
+      finally { delete panel.dataset.loading; }
+    });
+    return panel;
+  }
 
   async function load() {
     if (submit.disabled) return;
@@ -38,6 +82,7 @@ export function renderProjectIndirectCosts(project, {
             filename: 'previa-contabil-custo-indireto-projeto.json',
           }));
         }
+        if (cost.status === 'APPROVED') actions.append(renderPostings(cost));
         return [cost.period, cost.evidenceReference, cost.currency, quantity(cost.amountMinor), statuses[cost.status],
           cost.reviewReason ?? cost.reason, actions];
       });

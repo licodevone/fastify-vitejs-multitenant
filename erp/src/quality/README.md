@@ -28,6 +28,8 @@ A consulta e o JSON combinam `sku` com `status` (`DRAFT`, `ACTIVE` ou `RETIRED`)
 
 O registro da inspeção aplica a especificação vigente do SKU e grava uma cópia dos critérios usados. Se o cliente envia o identificador mostrado na consulta e a revisão já mudou, o registro pede uma atualização da consulta. A amostra deve atingir o mínimo vigente e respeitar a quantidade produzida. Um resultado acima da tolerância abre tratamento corretivo. Sem especificação vigente, o limite padrão é zero defeitos. Nenhuma dessas operações altera o estoque.
 
+O inspetor pode simular o resultado no painel ou em `POST /api/quality/inspections/preview` com o UUID da ordem, quantidades inspecionada e defeituosa e o UUID opcional da especificação. A prévia usa as regras da inspeção e retorna a revisão vigente, a amostra mínima, o limite de defeitos, o resultado e se haveria abertura de tratamento corretivo. Simular não registra inspeção nem tratamento. O registro posterior volta a validar a ordem e a revisão.
+
 ## Bloqueio físico de lote contado
 
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.

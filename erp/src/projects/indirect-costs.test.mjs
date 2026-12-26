@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { transaction } from '../platform/store.mjs';
+import { listLedger } from '../accounting/index.mjs';
+import { reconcileLedger } from '../accounting/reconcile.mjs';
+import { migrate, transaction } from '../platform/store.mjs';
 import { createProject } from './index.mjs';
-import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, previewProjectIndirectCostPosting,
-  reviewProjectIndirectCost } from './indirect-costs.mjs';
+import { createProjectIndirectCost, createProjectIndirectCostPosting, exportProjectIndirectCosts, listProjectIndirectCosts,
+  listProjectIndirectCostPostings, previewProjectIndirectCostPosting, reviewProjectIndirectCost,
+  reviewProjectIndirectCostPosting } from './indirect-costs.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -20,16 +22,8 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
-    './113-project-indirect-costs.sql']) {
-    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
-  }
-  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
-    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
-  for (const file of ['../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql']) {
-    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
-  }
-  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+  await migrate(db);
+  const manager = { companyId: 'horizonte', branchId: 'horizonte-sp', id: 'manager', role: 'project_manager' };
   const reviewer = { ...manager, id: 'reviewer', role: 'controller' };
   const project = await transaction(db, client => createProject(client, manager,
     { name: 'Projeto', budgetMinor: 100, currency: 'BRL', dueDate: '2027-12-31' }));
@@ -42,7 +36,7 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   await assert.rejects(submit({}, reviewer), { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
   await assert.rejects(submit({ amountMinor: 9007199254740992 }), { code: 'PROJECT_INDIRECT_COST_INVALID_AMOUNT' });
   await assert.rejects(submit({ period: '2027-13' }), { code: 'PROJECT_INDIRECT_COST_INVALID_PERIOD' });
-  await assert.rejects(listProjectIndirectCosts(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(listProjectIndirectCosts(db, { ...reviewer, branchId: 'horizonte-mg' }, project.id), { code: 'PROJECT_NOT_FOUND' });
 
   const attempts = await Promise.allSettled([submit(), submit({ evidenceReference: 'doc-001:1', period: '2027-05' })]);
   const initial = attempts.find(attempt => attempt.status === 'fulfilled').value;
@@ -61,13 +55,13 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     const preview = (cost, actor = reviewer, input = accounts) => transaction(db, client =>
       previewProjectIndirectCostPosting(client, actor, project.id, cost.id, input), { consistentSnapshot: true });
     await assert.rejects(preview(replacement, manager), { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
-    await assert.rejects(preview(replacement, { ...reviewer, branchId: 'other' }), { code: 'PROJECT_INDIRECT_COST_NOT_FOUND' });
+    await assert.rejects(preview(replacement, { ...reviewer, branchId: 'horizonte-mg' }), { code: 'PROJECT_INDIRECT_COST_NOT_FOUND' });
     await assert.rejects(preview(pending), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
     await assert.rejects(preview(initial), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
     await assert.rejects(preview(replacement), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
-    await db.query("INSERT INTO erp_accounting_period (company_id, period, status) VALUES ('co', $1, 'CLOSED')", [`${period}-01`]);
+    await db.query("INSERT INTO erp_accounting_period (company_id, period, status) VALUES ('horizonte', $1, 'CLOSED')", [`${period}-01`]);
     await assert.rejects(preview(replacement), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
-    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'co'");
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'horizonte'");
     await assert.rejects(preview(replacement, reviewer, { ...accounts, debitAccount: '5' }),
       { code: 'PROJECT_INDIRECT_COST_POSTING_ACCOUNTS_UNAVAILABLE' });
     await assert.rejects(preview(replacement, reviewer, { ...accounts, creditAccount: 'SALES' }),
@@ -81,7 +75,7 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     assert.equal(report.currency, 'BRL');
     assert.equal(report.cost.evidenceReference, input.evidenceReference);
     assert.equal(report.cost.reviewedBy, reviewer.id);
-    assert.deepEqual(report.blockers, ['ACCOUNTING_SOURCE_NOT_INTEGRATED', 'LEDGER_AMOUNT_OUT_OF_RANGE']);
+    assert.deepEqual(report.blockers, ['LEDGER_AMOUNT_OUT_OF_RANGE']);
     assert.deepEqual(report.lines, [
       { account: accounts.debitAccount, debitMinor: largeAmount, creditMinor: '0' },
       { account: accounts.creditAccount, debitMinor: '0', creditMinor: largeAmount },
@@ -89,7 +83,7 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     assert.equal((await db.query('SELECT id FROM erp_ledger_entry')).rowCount, 0);
   });
   await review(await submit({ evidenceReference: 'DOC-001:3', amountMinor: largeAmount }), 'approve');
-  await review(await submit({ evidenceReference: 'DOC-002', currency: 'EUR', amountMinor: 35 }), 'approve');
+  const bookable = await review(await submit({ evidenceReference: 'DOC-002', currency: 'EUR', amountMinor: 35 }), 'approve');
   await review(await submit({ evidenceReference: 'DOC-003', period: '2027-06', amountMinor: 1 }), 'approve');
   const filtered = await listProjectIndirectCosts(db, reviewer, project.id, { period });
   const total = BigInt(largeAmount) * 2n;
@@ -108,7 +102,7 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
 
   await db.query(`INSERT INTO erp_project_indirect_cost
     (id, company_id, branch_id, project_id, period, currency, amount_minor, evidence_reference, reason, created_by)
-    SELECT gen_random_uuid(), 'co', 'main', $1, $2, 'BRL', 1, 'PEND-' || item, 'Conferência do limite', 'manager'
+    SELECT gen_random_uuid(), 'horizonte', 'horizonte-sp', $1, $2, 'BRL', 1, 'PEND-' || item, 'Conferência do limite', 'manager'
     FROM generate_series(1, 100) AS item`, [project.id, `${period}-01`]);
   const pendingPage = await listProjectIndirectCosts(db, reviewer, project.id, { period, status: 'PENDING' });
   assert.equal(pendingPage.truncated, true);
@@ -145,4 +139,41 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
 
   await assert.rejects(db.query('UPDATE erp_project_indirect_cost SET amount_minor = 1 WHERE id = $1', [pending.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost WHERE id = $1', [initial.id]), { code: '55000' });
+
+  await t.test('contabiliza uma única proposta válida com aprovação independente e reconciliação do razão', async () => {
+    const accounts = { debitAccount: 'PURCHASE_PRICE_VARIANCE', creditAccount: 'ACCOUNTS_PAYABLE' };
+    const approver = { ...reviewer, id: 'posting-reviewer' };
+    const propose = (cost, actor = reviewer) => transaction(db, client => createProjectIndirectCostPosting(
+      client, actor, project.id, cost.id, { ...accounts, reason: 'Apropriação do serviço' }));
+    const decide = (posting, decision = 'approve', actor = approver) => transaction(db, client => reviewProjectIndirectCostPosting(
+      client, actor, project.id, bookable.id, posting.id, { decision, reason: 'Conferência da apropriação' }));
+    const postings = (actor = reviewer) => listProjectIndirectCostPostings(db, actor, project.id, bookable.id);
+    assert.equal((await previewProjectIndirectCostPosting(db, reviewer, project.id, bookable.id, accounts)).status, 'READY');
+    await assert.rejects(propose(replacement), { code: 'PROJECT_INDIRECT_COST_LEDGER_AMOUNT_OUT_OF_RANGE' });
+    await assert.rejects(propose(pending), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
+    await assert.rejects(propose(bookable, manager), { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
+    await assert.rejects(postings({ ...reviewer, branchId: 'horizonte-mg' }), { code: 'PROJECT_INDIRECT_COST_NOT_FOUND' });
+    const rejected = await propose(bookable);
+    await assert.rejects(decide(rejected, 'approve', reviewer), { code: 'PROJECT_INDIRECT_COST_POSTING_SEGREGATION' });
+    assert.equal((await decide(rejected, 'reject')).status, 'REJECTED');
+    const attempts = await Promise.allSettled([propose(bookable), propose(bookable)]);
+    const proposal = attempts.find(attempt => attempt.status === 'fulfilled').value;
+    assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_POSTING_CONFLICT');
+    await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'horizonte' AND period = $1", [`${period}-01`]);
+    await assert.rejects(decide(proposal), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
+    assert.equal((await db.query('SELECT id FROM erp_ledger_entry')).rowCount, 0);
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'horizonte' AND period = $1", [`${period}-01`]);
+    const decisions = await Promise.allSettled([decide(proposal), decide(proposal)]);
+    const booked = decisions.find(attempt => attempt.status === 'fulfilled').value;
+    assert.equal(decisions.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_POSTING_ALREADY_REVIEWED');
+    assert.equal(booked.status, 'APPROVED');
+    assert.ok(booked.postedEntryId);
+    assert.deepEqual((await postings(manager)).postings.map(row => row.status), ['APPROVED', 'REJECTED']);
+    await assert.rejects(propose(bookable), { code: 'PROJECT_INDIRECT_COST_POSTING_CONFLICT' });
+    const ledger = await listLedger(db, approver, { period, module: 'project_indirect_cost' });
+    assert.equal(ledger.entries.length, 1);
+    assert.equal(String(ledger.entries[0].id), booked.postedEntryId);
+    assert.equal((await reconcileLedger(db, approver, { period })).balanced, true);
+    await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost_posting WHERE id = $1', [proposal.id]), { code: '55000' });
+  });
 });

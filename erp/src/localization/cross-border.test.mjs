@@ -107,7 +107,8 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     await assert.rejects(exportCrossBorderEvidence(db, reviewer, record.id), { code: 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED' });
     await assert.rejects(review({ ...reviewer, id: creator.id }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_SEGREGATION' });
     await assert.rejects(review({ ...reviewer, branchId: 'other' }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
-    assert.deepEqual(await listCrossBorderEvidence(db, { ...creator, branchId: 'other' }), { records: [], truncated: false });
+    const emptyRegistry = { records: [], truncated: false, summary: [] };
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...creator, branchId: 'other' }), emptyRegistry);
     assert.equal((await getCrossBorderEvidence(db, reviewer, record.id)).status, 'DRAFT');
     await assert.rejects(db.query("UPDATE erp_cross_border_evidence SET reason = 'alteração direta' WHERE id = $1", [record.id]), { code: 'P0001' });
 
@@ -141,7 +142,18 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const unfiltered = await listCrossBorderEvidence(db, reviewer);
     assert.equal(unfiltered.truncated, true);
     assert.ok(!unfiltered.records.some(row => row.id === record.id));
-    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { status: 'APPROVED' }), { records: [exported.record], truncated: false });
+    const approvedSummary = [{ status: 'APPROVED', ready: true, count: '1' }];
+    const returnedSummary = [{ status: 'RETURNED', ready: false, count: '1' }];
+    assert.deepEqual(unfiltered.summary, [...approvedSummary, { status: 'DRAFT', ready: true, count: '102' }, ...returnedSummary]);
+    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { status: 'APPROVED' }),
+      { records: [exported.record], truncated: false, summary: approvedSummary });
+    const exactEvidence = { evidenceId: record.id.toUpperCase(), readiness: 'READY' };
+    const exactRegistry = await listCrossBorderEvidence(db, reviewer, exactEvidence);
+    assert.deepEqual(exactRegistry, { records: [exported.record], truncated: false, summary: approvedSummary });
+    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { ...exactEvidence, readiness: 'INCOMPLETE' }), emptyRegistry);
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, exactEvidence), emptyRegistry);
+    await assert.rejects(listCrossBorderEvidence(db, reviewer, { readiness: 'UNKNOWN' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_READINESS' });
+    await assert.rejects(listCrossBorderEvidence(db, reviewer, { evidenceId: 'unknown' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_ID' });
     const returned = await listCrossBorderEvidence(db, reviewer, { status: 'RETURNED' });
     assert.deepEqual(returned.records.map(row => row.id), [incomplete.id]);
     assert.equal(returned.truncated, false);
@@ -150,7 +162,7 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.equal(drafts.truncated, true);
     assert.ok(drafts.records.every(row => row.status === 'DRAFT'));
     assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, { status: 'APPROVED' }),
-      { records: [], truncated: false });
+      emptyRegistry);
     await assert.rejects(listCrossBorderEvidence(db, reviewer, { status: 'PENDING' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });
     await assert.rejects(listCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
       { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
@@ -158,22 +170,24 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const sourceSelection = { sourceKind: payload.sourceKind, sourceId: payload.sourceId.toUpperCase(),
       businessFrom: incomplete.snapshot.businessDate, businessTo: incomplete.snapshot.businessDate };
     const matchingSource = await listCrossBorderEvidence(db, reviewer, sourceSelection);
-    assert.deepEqual(matchingSource, { records: [await getCrossBorderEvidence(db, reviewer, incomplete.id)], truncated: false });
+    assert.deepEqual(matchingSource, { records: [await getCrossBorderEvidence(db, reviewer, incomplete.id)], truncated: false,
+      summary: returnedSummary });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, sourceSelection), {
-      schemaVersion: 1, filters: { status: null, ...sourceSelection, sourceId: payload.sourceId }, records: matchingSource.records.map(metadata), truncated: false,
+      schemaVersion: 1, filters: { status: null, ...sourceSelection, sourceId: payload.sourceId }, records: matchingSource.records.map(metadata),
+      truncated: false, summary: returnedSummary,
     });
-    assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, sourceSelection), { records: [], truncated: false });
-    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { ...sourceSelection, sourceKind: 'purchase' }), { records: [], truncated: false });
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, sourceSelection), emptyRegistry);
+    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { ...sourceSelection, sourceKind: 'purchase' }), emptyRegistry);
     await assert.rejects(listCrossBorderEvidence(db, reviewer, { businessFrom: '2027-01-01', businessTo: '2026-12-31' }),
       { code: 'INVALID_CROSS_BORDER_EVIDENCE_DATE_RANGE' });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, { status: 'APPROVED' }), {
-      schemaVersion: 1, filters: { status: 'APPROVED' }, records: [metadata(exported.record)], truncated: false,
+      schemaVersion: 1, filters: { status: 'APPROVED' }, records: [metadata(exported.record)], truncated: false, summary: approvedSummary,
     });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer), {
-      schemaVersion: 1, filters: { status: null }, records: unfiltered.records.map(metadata), truncated: true,
+      schemaVersion: 1, filters: { status: null }, records: unfiltered.records.map(metadata), truncated: true, summary: unfiltered.summary,
     });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, { ...reviewer, branchId: 'other' }, { status: 'APPROVED' }), {
-      schemaVersion: 1, filters: { status: 'APPROVED' }, records: [], truncated: false,
+      schemaVersion: 1, filters: { status: 'APPROVED' }, ...emptyRegistry,
     });
     await assert.rejects(exportCrossBorderEvidenceRegistry(db, reviewer, { status: 'PENDING' }),
       { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });

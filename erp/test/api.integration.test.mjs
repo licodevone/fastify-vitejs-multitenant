@@ -1660,11 +1660,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
   assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
   const qualityUrl = '/api/quality/inspections';
+  const qualitySamplePreview = await post(inspector, `${qualityUrl}/preview`,
+    { productionOrderId: production.id, inspectedQuantity: 3, defectiveQuantity: 1, specificationId });
+  assert.equal(qualitySamplePreview.statusCode, 200, qualitySamplePreview.payload);
+  assert.equal(qualitySamplePreview.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(await get(`${qualityUrl}?productionOrderId=${production.id}&limit=1`, inspector),
+    { inspections: [], truncated: false, nextCursor: null });
   const inspection = await post(inspector, qualityUrl, { productionOrderId: production.id, inspectedQuantity: 3, defectiveQuantity: 1 });
   assert.equal(inspection.statusCode, 201, inspection.payload);
   const inspected = inspection.json().inspection;
   assert.equal(inspected.result, 'FAIL');
   assert.equal(inspected.specification.id, specificationId);
+  assert.deepEqual(qualitySamplePreview.json().specification, inspected.specification);
+  assert.equal(qualitySamplePreview.json().result, inspected.result);
+  assert.equal(qualitySamplePreview.json().opensCorrectiveTreatment, true);
   const inspectionQuery = `${qualityUrl}?productionOrderId=${production.id}`;
   const failedInspections = await get(`${inspectionQuery}&result=FAIL`, inspector);
   const qualityPage = await get(`${inspectionQuery}&result=FAIL&limit=1`, inspector);
@@ -4113,6 +4122,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(serviceApproved.statusCode, 200, serviceApproved.payload);
   assert.equal(serviceApproved.json().draft.verification, 'unverified');
   assert.deepEqual(await get(servicePreflightPath, fiscalReviewer), { ...servicePreflight, status: 'READY', canReview: false });
+  const serviceDossierPath = `${serviceUrl}/drafts/${serviceDraft.id}/dossier`;
+  await get(serviceDossierPath, requester, 403);
+  const serviceDossier = await get(serviceDossierPath, billing);
+  assert.deepEqual(serviceDossier, { schemaVersion: 1, draft: {
+    id: serviceDraft.id, status: 'READY', performedOn: serviceDraft.performedOn, municipalityCode: '3550308', profileVersion: 1,
+    integrationModel: 'NATIONAL_SANDBOX', environment: 'sandbox', verification: 'unverified', profileId: serviceDraft.profile.id,
+  }, events: [
+    { action: 'PREPARED', actorId: serviceDraft.createdBy, occurredAt: serviceDraft.createdAt },
+    { action: 'REVIEWED', actorId: serviceApproved.json().draft.reviewedBy, occurredAt: serviceApproved.json().draft.reviewedAt },
+  ] });
+  const serviceDossierFile = await app.inject({ url: `${serviceDossierPath}?download=1`, headers: { cookie: fiscalReviewer } });
+  assert.equal(serviceDossierFile.statusCode, 200, serviceDossierFile.payload);
+  assert.equal(serviceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-preparacao-fiscal-servicos.json"');
+  assert.equal(serviceDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(serviceDossierFile.json(), serviceDossier);
   const readyMunicipalDrafts = await get(`${serviceUrl}?status=READY`, billing);
   assert.ok(readyMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
   assert.ok(readyMunicipalDrafts.drafts.every(row => row.status === 'READY'));
@@ -5828,13 +5852,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(exchangeRegistry.headers['cache-control'], 'private, no-store');
   const exchangeMetadata = approvedExchange.records.map(({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt }));
   assert.deepEqual(exchangeRegistry.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, records: exchangeMetadata,
-    truncated: approvedExchange.truncated });
-  const exchangeFilters = { status: 'APPROVED', sourceKind: 'sales', sourceId: saleForLoad.id, businessFrom: corridorDate, businessTo: corridorDate };
+    truncated: approvedExchange.truncated, summary: approvedExchange.summary });
+  const exchangeFilters = { status: 'APPROVED', sourceKind: 'sales', sourceId: saleForLoad.id, businessFrom: corridorDate, businessTo: corridorDate,
+    evidenceId: capturedExchange.json().record.id, readiness: 'READY' };
   const exchangeQuery = new URLSearchParams(exchangeFilters);
   const scopedExchange = await get(`${evidenceBase}?${exchangeQuery}`, controller);
   assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
+  assert.deepEqual(scopedExchange.summary, [{ status: 'APPROVED', ready: true, count: '1' }]);
   assert.deepEqual(await get(`${evidenceBase}/export?${exchangeQuery}`, controller), {
     schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
+    summary: scopedExchange.summary,
   });
   assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));
   assert.equal((await get(`${evidenceBase}?status=INVALID`, controller, 400)).code, 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');

@@ -7,8 +7,8 @@ const roles = ['controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const registryFields = `evidence.id, COALESCE(review.status, 'DRAFT') AS status,
   evidence.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
-const evidenceFields = `${registryFields}, evidence.snapshot, evidence.created_by AS "createdBy",
-  evidence.reason, review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason"`;
+const evidenceDetails = `evidence.snapshot, evidence.created_by AS "createdBy", evidence.reason,
+  review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason"`;
 const scopedRecords = `FROM erp_cross_border_evidence evidence
   LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
   WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
@@ -36,13 +36,15 @@ function readReason(value) {
 
 async function getScopedRecord(db, keys) {
   const { rows: [record] } = await db.query(
-    `SELECT ${evidenceFields} ${scopedRecords} AND evidence.id = $3`, keys,
+    `SELECT ${registryFields}, ${evidenceDetails} ${scopedRecords} AND evidence.id = $3`, keys,
   );
   if (!record) fail(404, 'Evidência não encontrada nesta filial.', 'CROSS_BORDER_EVIDENCE_NOT_FOUND');
   return record;
 }
 
-async function readCrossBorderEvidenceRegistry(db, actor, { status, sourceKind, sourceId, businessFrom, businessTo } = {}, fields) {
+async function readCrossBorderEvidenceRegistry(db, actor, {
+  status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness,
+} = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
@@ -55,28 +57,51 @@ async function readCrossBorderEvidenceRegistry(db, actor, { status, sourceKind, 
       || (businessFrom && businessTo && businessFrom > businessTo)) {
     fail(400, 'Informe um intervalo válido de datas de referência da conferência.', 'INVALID_CROSS_BORDER_EVIDENCE_DATE_RANGE');
   }
+  if (evidenceId !== undefined && (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId))) {
+    fail(400, 'Informe o UUID completo da evidência.', 'INVALID_CROSS_BORDER_EVIDENCE_ID');
+  }
+  if (readiness !== undefined && !['READY', 'INCOMPLETE'].includes(readiness)) {
+    fail(400, 'Informe um resultado de conferência válido.', 'INVALID_CROSS_BORDER_EVIDENCE_READINESS');
+  }
   const id = sourceId?.toLowerCase();
+  const selectedEvidence = evidenceId?.toLowerCase();
+  const ready = readiness === undefined ? null : readiness === 'READY';
   const { rows } = await db.query(
-    `SELECT ${fields} ${scopedRecords}
+    `WITH filtered AS (
+     SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready ${scopedRecords}
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
      AND ($4::text IS NULL OR evidence.snapshot #>> '{source,kind}' = $4)
      AND ($5::text IS NULL OR evidence.snapshot #>> '{source,id}' = $5)
      AND ($6::text IS NULL OR (evidence.snapshot->>'businessDate') COLLATE "C" >= $6)
      AND ($7::text IS NULL OR (evidence.snapshot->>'businessDate') COLLATE "C" <= $7)
-     ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`,
-    [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null],
+     AND ($8::uuid IS NULL OR evidence.id = $8)
+     AND ($9::boolean IS NULL OR (evidence.snapshot @> '{"ready": true}') = $9)
+    ), page AS (
+      SELECT * FROM filtered ORDER BY (status = 'DRAFT') DESC, "createdAt" DESC, id DESC LIMIT 101
+    ), counts AS (
+      SELECT status, ready, count(*)::text AS count FROM filtered GROUP BY status, ready
+    )
+    SELECT page.*, summary.values AS summary ${includeDetails ? `, ${evidenceDetails}` : ''} FROM (
+      SELECT coalesce(jsonb_agg(to_jsonb(counts) ORDER BY status, ready DESC), '[]') AS values FROM counts
+    ) summary LEFT JOIN page ON true
+    ${includeDetails ? `LEFT JOIN erp_cross_border_evidence evidence ON evidence.id = page.id
+    LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = page.id` : ''}
+    ORDER BY (page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
+    [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null, selectedEvidence ?? null, ready],
   );
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { records: rows.slice(0, 100), truncated: rows.length > 100 } };
+    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, evidenceId: selectedEvidence, readiness })
+      .filter(([, value]) => value !== undefined)) };
+  const records = rows[0].id ? rows.slice(0, 100).map(({ summary, ready, ...record }) => record) : [];
+  return { filters, report: { records, truncated: rows.length > 100, summary: rows[0].summary } };
 }
 
 export async function listCrossBorderEvidence(db, actor, selection) {
-  return (await readCrossBorderEvidenceRegistry(db, actor, selection, evidenceFields)).report;
+  return (await readCrossBorderEvidenceRegistry(db, actor, selection, true)).report;
 }
 
 export async function exportCrossBorderEvidenceRegistry(db, actor, selection) {
-  const { filters, report } = await readCrossBorderEvidenceRegistry(db, actor, selection, registryFields);
+  const { filters, report } = await readCrossBorderEvidenceRegistry(db, actor, selection, false);
   return { schemaVersion: 1, filters, ...report };
 }
 

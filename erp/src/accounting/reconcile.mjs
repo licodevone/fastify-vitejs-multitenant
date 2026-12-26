@@ -46,6 +46,15 @@ WITH bounds AS (
       'sourceType', 'asset_disposal', 'sourceId', asset_tag, 'lines', lines)))
   FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
   UNION ALL
+  SELECT posting.id, 'project_indirect_cost' AS module, jsonb_build_object('journal', jsonb_build_array(
+    jsonb_build_object('id', posting.id, 'occurredAt', posting.effective_at, 'currency', cost.currency,
+      'sourceType', 'project_indirect_cost', 'sourceId', cost.evidence_reference, 'lines', jsonb_build_array(
+        jsonb_build_object('account', posting.debit_account, 'debitMinor', cost.amount_minor, 'creditMinor', 0),
+        jsonb_build_object('account', posting.credit_account, 'debitMinor', 0, 'creditMinor', cost.amount_minor)))))
+  FROM erp_project_indirect_cost_posting posting
+  JOIN erp_project_indirect_cost cost ON cost.id = posting.cost_id
+  WHERE posting.company_id = $1 AND posting.branch_id = $2 AND posting.status = 'APPROVED'
+  UNION ALL
   SELECT posting.id, 'result_closing' AS module, jsonb_build_object('journal', posting.journal || coalesce(reversal.journal, '[]'::jsonb))
   FROM erp_result_closing_posting posting LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
   WHERE posting.company_id = $1 AND posting.branch_id = $2

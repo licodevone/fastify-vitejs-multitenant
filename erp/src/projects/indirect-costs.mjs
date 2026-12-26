@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { lockBranchLedger, postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -11,6 +12,10 @@ const columns = `id, project_id AS "projectId", to_char(period, 'YYYY-MM') AS pe
   created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const projectScope = 'company_id = $1 AND branch_id = $2 AND project_id = $3';
+const postingScope = `${projectScope} AND cost_id = $4`;
+const postingColumns = `id, cost_id AS "costId", debit_account AS "debitAccount", credit_account AS "creditAccount", status,
+  reason, created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
+  review_reason AS "reviewReason", effective_at AS "effectiveAt", posted_entry_id::text AS "postedEntryId"`;
 
 function scope(actor, projectId, roles = ['project_manager', 'controller']) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -75,41 +80,116 @@ export async function exportProjectIndirectCosts(db, actor, projectId, { period,
     filters };
 }
 
-export async function previewProjectIndirectCostPosting(db, actor, projectId, costId, { debitAccount, creditAccount } = {}) {
-  const keys = scope(actor, projectId, ['controller']);
+async function readCost(db, keys, costId) {
   if (typeof costId !== 'string' || !uuid.test(costId)) {
     fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
   }
+  const { rows: [cost] } = await db.query(`SELECT ${columns} FROM erp_project_indirect_cost
+    WHERE ${projectScope} AND id = $4`, [...keys, costId]);
+  if (!cost) fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
+  return cost;
+}
+
+async function preparePosting(db, keys, cost, { debitAccount, creditAccount }, lock = false) {
   if (typeof debitAccount !== 'string' || typeof creditAccount !== 'string' || debitAccount === creditAccount
     || debitAccount !== debitAccount.trim() || creditAccount !== creditAccount.trim()
     || !accountCode.test(debitAccount) || !accountCode.test(creditAccount)) {
     fail(400, 'Informe códigos distintos para as contas de débito e crédito.', 'PROJECT_INDIRECT_COST_INVALID_POSTING_ACCOUNTS');
   }
-  const { rows: [cost] } = await db.query(`SELECT ${columns} FROM erp_project_indirect_cost
-    WHERE ${projectScope} AND id = $4`, [...keys, costId]);
-  if (!cost) fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
   if (cost.status !== 'APPROVED') {
-    fail(409, 'A prévia contábil exige um custo indireto aprovado.', 'PROJECT_INDIRECT_COST_NOT_APPROVED');
+    fail(409, 'A contabilização exige um custo indireto aprovado.', 'PROJECT_INDIRECT_COST_NOT_APPROVED');
   }
-  const { rows: [accountingPeriod] } = await db.query(`SELECT status FROM erp_accounting_period
-    WHERE company_id = $1 AND period = $2`, [keys[0], `${cost.period}-01`]);
+  const { rows: [accountingPeriod] } = await db.query(`SELECT period.status, period.period::timestamp AT TIME ZONE policy.time_zone AS effective
+    FROM erp_accounting_period period JOIN erp_accounting_policy policy USING (company_id)
+    WHERE period.company_id = $1 AND period.period = $2 ${lock ? 'FOR SHARE OF period, policy' : ''}`, [keys[0], `${cost.period}-01`]);
   if (accountingPeriod?.status !== 'OPEN') {
     fail(409, 'A competência do custo deve existir e estar aberta.', 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN');
   }
   const { rows: accounts } = await db.query(`SELECT code, type FROM erp_chart_account
-    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable`, [keys[0], [debitAccount, creditAccount]]);
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable
+    ORDER BY code ${lock ? 'FOR SHARE' : ''}`, [keys[0], [debitAccount, creditAccount]]);
   const types = new Map(accounts.map(({ code, type }) => [code, type]));
   if (types.get(debitAccount) !== 'EXPENSE' || types.get(creditAccount) !== 'LIABILITY') {
     fail(409, 'Use uma conta de despesa para o débito e uma conta de passivo para o crédito, ambas ativas e postáveis.',
       'PROJECT_INDIRECT_COST_POSTING_ACCOUNTS_UNAVAILABLE');
   }
-  const blockers = ['ACCOUNTING_SOURCE_NOT_INTEGRATED'];
-  if (BigInt(cost.amountMinor) > BigInt(Number.MAX_SAFE_INTEGER)) blockers.push('LEDGER_AMOUNT_OUT_OF_RANGE');
-  return { schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', cost, period: cost.period, currency: cost.currency,
-    amountMinor: cost.amountMinor, blockers, lines: [
+  return { effectiveAt: accountingPeriod.effective.toISOString(), lines: [
       { account: debitAccount, debitMinor: cost.amountMinor, creditMinor: '0' },
       { account: creditAccount, debitMinor: '0', creditMinor: cost.amountMinor },
     ] };
+}
+
+export async function previewProjectIndirectCostPosting(db, actor, projectId, costId, input = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  const cost = await readCost(db, keys, costId);
+  const { lines } = await preparePosting(db, keys, cost, input);
+  const blockers = BigInt(cost.amountMinor) > BigInt(Number.MAX_SAFE_INTEGER) ? ['LEDGER_AMOUNT_OUT_OF_RANGE'] : [];
+  return { schemaVersion: 1, mode: 'SCENARIO', status: blockers.length ? 'BLOCKED' : 'READY',
+    cost, period: cost.period, currency: cost.currency, amountMinor: cost.amountMinor, blockers, lines };
+}
+
+function requireLedgerAmount(cost) {
+  if (BigInt(cost.amountMinor) > BigInt(Number.MAX_SAFE_INTEGER)) {
+    fail(409, 'O valor excede o limite por partida do razão.', 'PROJECT_INDIRECT_COST_LEDGER_AMOUNT_OUT_OF_RANGE');
+  }
+}
+
+export async function listProjectIndirectCostPostings(db, actor, projectId, costId) {
+  const keys = scope(actor, projectId);
+  await readCost(db, keys, costId);
+  const { rows } = await db.query(`SELECT ${postingColumns} FROM erp_project_indirect_cost_posting
+    WHERE ${postingScope} ORDER BY created_at DESC, id DESC LIMIT $5`, [...keys, costId, pageSize + 1]);
+  return { postings: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createProjectIndirectCostPosting(client, actor, projectId, costId, { debitAccount, creditAccount, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  const justification = requiredText(reason, 'a justificativa da proposta', 400);
+  const cost = await readCost(client, keys, costId);
+  await preparePosting(client, keys, cost, { debitAccount, creditAccount });
+  requireLedgerAmount(cost);
+  const { rows: [posting] } = await client.query(`INSERT INTO erp_project_indirect_cost_posting
+    (company_id, branch_id, project_id, cost_id, id, debit_account, credit_account, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${postingColumns}`,
+  [...keys, costId, randomUUID(), debitAccount, creditAccount, justification, actor.id]);
+  if (!posting) fail(409, 'Já existe proposta pendente ou efetivada para este custo.', 'PROJECT_INDIRECT_COST_POSTING_CONFLICT');
+  return posting;
+}
+
+export async function reviewProjectIndirectCostPosting(client, actor, projectId, costId, postingId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof postingId !== 'string' || !uuid.test(postingId) || !['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe a proposta e a decisão de revisão.', 'PROJECT_INDIRECT_COST_INVALID_POSTING_REVIEW');
+  }
+  const justification = requiredText(reason, 'a justificativa da revisão contábil', 400);
+  const cost = await readCost(client, keys, costId);
+  const postingKeys = [...keys, costId, postingId];
+  const { rows: [posting] } = await client.query(`SELECT ${postingColumns} FROM erp_project_indirect_cost_posting
+    WHERE ${postingScope} AND id = $5 FOR UPDATE`, postingKeys);
+  if (!posting) fail(404, 'Proposta contábil não encontrada para este custo.', 'PROJECT_INDIRECT_COST_POSTING_NOT_FOUND');
+  if (posting.createdBy === actor.id) fail(403, 'A proposta contábil exige revisão independente.', 'PROJECT_INDIRECT_COST_POSTING_SEGREGATION');
+  if (posting.status !== 'PENDING') fail(409, 'A proposta já recebeu decisão.', 'PROJECT_INDIRECT_COST_POSTING_ALREADY_REVIEWED');
+  let effectiveAt = null;
+  let entryId = null;
+  if (decision === 'approve') {
+    requireLedgerAmount(cost);
+    await lockBranchLedger(client, actor);
+    const prepared = await preparePosting(client, keys, cost, posting, true);
+    effectiveAt = prepared.effectiveAt;
+    const lines = prepared.lines.map(line => ({ ...line, debitMinor: Number(line.debitMinor), creditMinor: Number(line.creditMinor) }));
+    await postJournalDelta(client, actor, { module: 'project_indirect_cost', documentId: posting.id, entries: [{
+      id: posting.id, sourceType: 'project_indirect_cost', sourceId: cost.evidenceReference,
+      currency: cost.currency, occurredAt: effectiveAt, lines,
+    }] });
+    const { rows: [entry] } = await client.query(`SELECT id FROM erp_ledger_entry WHERE company_id = $1 AND branch_id = $2
+      AND module = 'project_indirect_cost' AND document_id = $3 AND source_entry_id = $3::text`, [...keys.slice(0, 2), posting.id]);
+    entryId = entry.id;
+  }
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_project_indirect_cost_posting SET
+    status = $6, reviewed_by = $7, reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $8,
+    effective_at = $9, posted_entry_id = $10 WHERE ${postingScope} AND id = $5 RETURNING ${postingColumns}`,
+  [...postingKeys, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification, effectiveAt, entryId]);
+  return reviewed;
 }
 
 export async function createProjectIndirectCost(client, actor, projectId, { period, currency, amountMinor, evidenceReference, reason } = {}) {

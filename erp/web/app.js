@@ -1281,19 +1281,58 @@ function renderQuality(container) {
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Inspeções de produção"));
   const { orders, inspections, specifications } = state.quality;
+  const tools = [];
   if (state.actor.role === "quality_inspector" && orders.length) {
-    heading.append(button("Registrar inspeção", () => openOperationalForm("Registrar inspeção", base, [
-      { name: "order", label: "Ordem concluída", unpack: true, options: { choices: orders.map(order => {
-        const { specification } = order;
-        const selection = { productionOrderId: order.id };
-        if (specification) selection.specificationId = specification.id;
-        const criteria = specification ? ` · amostra mín. ${specification.minSampleQuantity}, defeituosas máx. ${specification.maxDefectiveQuantity}` : "";
-        return [JSON.stringify(selection), `${order.sku} · ${order.producedQuantity} unidades · ${order.id.slice(0, 8)}${criteria}`];
-      }) } },
+    const orderChoices = orders.map(order => {
+      const { specification } = order;
+      const selection = { productionOrderId: order.id };
+      if (specification) selection.specificationId = specification.id;
+      const criteria = specification ? ` · amostra mín. ${specification.minSampleQuantity}, defeituosas máx. ${specification.maxDefectiveQuantity}` : "";
+      return [JSON.stringify(selection), `${order.sku} · ${order.producedQuantity} unidades · ${order.id.slice(0, 8)}${criteria}`];
+    });
+    const sampleFields = [
       { name: "inspectedQuantity", label: "Unidades inspecionadas", options: { type: "number", min: 1 } },
       { name: "defectiveQuantity", label: "Unidades com defeito", options: { type: "number", min: 0 } },
+    ];
+    heading.append(button("Registrar inspeção", () => openOperationalForm("Registrar inspeção", base, [
+      { name: "order", label: "Ordem concluída", unpack: true, options: { choices: orderChoices } },
+      ...sampleFields,
       { name: "observations", label: "Observações", options: { maxLength: 400, optional: true } },
     ])));
+    const details = element("details", undefined, "accounting-section");
+    const previewForm = element("form", undefined, "filter");
+    const calculate = element("button", "Conferir amostra", "secondary");
+    calculate.type = "submit";
+    const previewResult = element("p");
+    previewResult.setAttribute("role", "status");
+    previewForm.append(field("order", "Ordem concluída", { choices: orderChoices }),
+      ...sampleFields.map(({ name, label, options }) => field(name, label, options)), calculate);
+    let version = 0;
+    previewForm.addEventListener("input", () => {
+      version += 1;
+      previewResult.textContent = "";
+    });
+    previewForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (calculate.disabled) return;
+      const current = ++version;
+      const values = new FormData(previewForm);
+      calculate.disabled = true;
+      previewResult.textContent = "Conferindo os critérios da inspeção…";
+      try {
+        const preview = await api(`${base}/preview`, { ...JSON.parse(values.get("order")),
+          inspectedQuantity: Number(values.get("inspectedQuantity")), defectiveQuantity: Number(values.get("defectiveQuantity")) });
+        if (current !== version) return;
+        const result = preview.opensCorrectiveTreatment ? "A amostra seria reprovada e abriria um tratamento corretivo." : "A amostra seria aprovada.";
+        previewResult.textContent = `${result} Amostra mínima de ${preview.minSampleQuantity} e limite de ${preview.maxDefectiveQuantity} unidades com defeito.`;
+      } catch (error) {
+        if (current === version) previewResult.textContent = error.message;
+      } finally {
+        calculate.disabled = false;
+      }
+    });
+    details.append(element("summary", "Simular o resultado da inspeção"), previewForm, previewResult);
+    tools.push(details);
   }
   const eligible = state.personas.filter(person => person.branchId === state.actor.branchId && person.companyId === state.actor.companyId &&
     ["quality_manager", "quality_operator"].includes(person.role));
@@ -1424,7 +1463,7 @@ function renderQuality(container) {
   });
   renderInspections(inspections);
   updateNavigation();
-  container.replaceChildren(heading, form, status, results, navigation, renderQualitySpecifications(specifications, {
+  container.replaceChildren(heading, ...tools, form, status, results, navigation, renderQualitySpecifications(specifications, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
     }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
@@ -1686,7 +1725,7 @@ function renderProjects(container) {
       renderProjectBudgetRevisions(project, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney, activityDate }),
       renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectIndirectCosts(project, {
         actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
-        renderPostingPreview: renderProjectPostingPreview,
+        renderPostingPreview: renderProjectPostingPreview, activityDate,
       }), renderProjectContract(project),
     );
     return section;
@@ -2012,7 +2051,8 @@ function renderProjectPostingPreview(path, {
     const data = new FormData(form);
     try {
       const report = await api(path, Object.fromEntries(data));
-      output.replaceChildren(element("p", "Partidas simuladas. A efetivação segue bloqueada."),
+      output.replaceChildren(element("p", report.status === "READY" ? "Partidas simuladas para conferência antes da proposta."
+        : "Partidas simuladas. A efetivação segue bloqueada."),
         makeTable(["Conta", "Débito", "Crédito"], report.lines.map(line => [
           line.account, accountingMoney(line.debitMinor, report.currency), accountingMoney(line.creditMinor, report.currency),
         ])),
@@ -3139,7 +3179,7 @@ function renderLedgerEntries(month, entries) {
   const path = "/api/accounting/ledger";
   const modules = { purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação",
     depreciation: "Depreciação", result_closing: "Encerramento do resultado", asset_acquisition: "Capitalização por aporte",
-    asset_disposal: "Baixa contábil de ativo" };
+    asset_disposal: "Baixa contábil de ativo", project_indirect_cost: "Custo indireto de projeto" };
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar lançamentos", "secondary");

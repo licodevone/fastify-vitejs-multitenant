@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts,
-  exportServiceFiscalProfiles, inspectServiceFiscalDraft, listServiceFiscalRegistry } from './index.mjs';
+  exportServiceFiscalProfiles, getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('simulação de serviços fixa versão municipal, cliente de cadastro e trilha de revisão', { skip: !url }, async t => {
@@ -61,6 +61,12 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.equal(draft.verification, 'unverified');
   assert.equal(draft.profile.version, 2);
   const preflight = await inspectServiceFiscalDraft(db, reviewer, draft.id);
+  const preparedEvent = { action: 'PREPARED', actorId: biller.id, occurredAt: draft.createdAt.toISOString() };
+  const dossier = await getServiceFiscalDraftDossier(db, biller, draft.id.toUpperCase());
+  assert.deepEqual(dossier, { schemaVersion: 1, draft: {
+    id: draft.id, status: 'DRAFT', performedOn: draft.performedOn, municipalityCode: '3550308', profileVersion: 2,
+    integrationModel: draft.profile.integrationModel, environment: 'sandbox', verification: 'unverified', profileId: draft.profile.id,
+  }, events: [preparedEvent] });
   assert.deepEqual(preflight, {
     schemaVersion: 1, draftId: draft.id, status: 'DRAFT', environment: 'sandbox', verification: 'unverified',
     municipalProfile: { municipalityCode: '3550308', recordedVersion: 2, currentVersion: 2, status: 'CURRENT' },
@@ -70,8 +76,11 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.deepEqual(await inspectServiceFiscalDraft(db, { ...reviewer, id: biller.id }, draft.id), { ...preflight, canReview: false });
   for (const actor of [remote, external]) {
     await assert.rejects(inspectServiceFiscalDraft(db, actor, draft.id), { code: 'SERVICE_FISCAL_DRAFT_NOT_FOUND' });
+    await assert.rejects(getServiceFiscalDraftDossier(db, actor, draft.id), { code: 'SERVICE_FISCAL_DRAFT_NOT_FOUND' });
   }
   await assert.rejects(inspectServiceFiscalDraft(db, { ...biller, role: 'requester' }, draft.id), { code: 'SERVICE_FISCAL_ACCESS_DENIED' });
+  await assert.rejects(getServiceFiscalDraftDossier(db, { ...biller, role: 'requester' }, draft.id), { code: 'SERVICE_FISCAL_ACCESS_DENIED' });
+  await assert.rejects(getServiceFiscalDraftDossier(db, reviewer, 'invalido'), { code: 'SERVICE_FISCAL_DRAFT_NOT_FOUND' });
   assert.deepEqual(await listServiceFiscalRegistry(db, external), { profiles: [], drafts: [] });
   assert.deepEqual(await listServiceFiscalRegistry(db, remote), { profiles: [], drafts: [] });
   await assert.rejects(act({ ...reviewer, id: biller.id }, draft.id, 'ready'), { code: 'SERVICE_FISCAL_SEGREGATION' });
@@ -80,7 +89,13 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.equal(ready.verification, 'unverified');
   assert.deepEqual(ready.profile, draft.profile);
   assert.deepEqual(await inspectServiceFiscalDraft(db, reviewer, draft.id), { ...preflight, status: 'READY', canReview: false });
-  assert.equal((await act(reviewer, draft.id, 'cancel')).reviewedBy, reviewer.id);
+  const archived = await act(reviewer, draft.id, 'cancel');
+  assert.equal(archived.reviewedBy, reviewer.id);
+  assert.deepEqual(await getServiceFiscalDraftDossier(db, reviewer, draft.id), {
+    ...dossier, draft: { ...dossier.draft, status: 'CANCELLED' },
+    events: [preparedEvent, { action: 'REVIEWED', actorId: reviewer.id, occurredAt: ready.reviewedAt.toISOString() },
+      { action: 'CANCELLED', actorId: reviewer.id, occurredAt: archived.cancelledAt.toISOString() }],
+  });
 
   const staleProfile = await create(biller, { ...input, reference: 'SERV-02', performedOn: '2026-12-19' });
   const third = await register(reviewer, { ...profileInput, integrationModel: 'MUNICIPAL_SANDBOX' });
@@ -89,6 +104,10 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.equal(staleProfileReport.canReview, false);
   await assert.rejects(act(reviewer, staleProfile.id, 'ready'), { code: 'SERVICE_FISCAL_PROFILE_STALE' });
   assert.equal((await act(reviewer, staleProfile.id, 'cancel')).status, 'CANCELLED');
+  const obsoleteDossier = await getServiceFiscalDraftDossier(db, biller, staleProfile.id);
+  assert.equal(obsoleteDossier.draft.profileId, staleProfile.profile.id);
+  assert.equal(obsoleteDossier.draft.profileVersion, 2);
+  assert.deepEqual(obsoleteDossier.events.map(event => event.action), ['PREPARED', 'CANCELLED']);
   const staleCustomer = await create(biller, { ...input, profileId: third.id, reference: 'SERV-03' });
   await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [customerId]);
   const changedCustomerReport = await inspectServiceFiscalDraft(db, reviewer, staleCustomer.id);

@@ -68,6 +68,9 @@ test('conferência determinística do razão por filial inclui saldos acumulados
     await client.query(await readFile(new URL('../accounting/135-result-closing-proposals.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../accounting/136-result-closing-postings.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../accounting/137-result-closing-reversals.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../projects/014-projects.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../projects/113-project-indirect-costs.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../projects/189-project-indirect-cost-postings.sql', import.meta.url), 'utf8'));
   });
 
   async function record(scope, currency, amount, occurredAt = '2026-05-01T01:00:00.000Z') {
