@@ -11,7 +11,7 @@ import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCu
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
-import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, getEvidenceAttestation,
+import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
   listEvidenceAttestations, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -127,6 +127,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(db.query('UPDATE erp_rollout_evidence_attestation SET bundle = $2 WHERE id = $1', [frozen.id, {}]), { code: '55000' });
     const pending = await attest();
     assert.equal(pending.status, 'PENDING');
+    const history = await listEvidenceAttestations(db, approver, id, { limit: 1 });
+    assert.equal(history.hasPending, true);
+    assert.equal(history.latestConfirmedId, frozen.id);
+    assert.equal(history.nextCursor, pending.id);
+    assert.deepEqual(history.attestations.map(row => row.id), [pending.id]);
+    const remainder = await listEvidenceAttestations(db, approver, id, { limit: 1, cursor: history.nextCursor });
+    assert.deepEqual(remainder.attestations.map(row => row.id), [frozen.id]);
+    assert.equal(remainder.nextCursor, null);
+    const selected = { status: 'CONFIRMED', cursor: pending.id.toUpperCase(), limit: '1' };
+    assert.deepEqual(await exportEvidenceAttestations(db, approver, id, selected), {
+      schemaVersion: 1, waveId: id, filters: { status: 'CONFIRMED', cursor: pending.id, limit: 1 }, ...remainder,
+    });
+    await assert.rejects(listEvidenceAttestations(db, approver, draft.id, { cursor: pending.id }),
+      { code: 'INVALID_EVIDENCE_ATTESTATION_CURSOR' });
+    await assert.rejects(listEvidenceAttestations(null, approver, id, { status: 'OPEN' }),
+      { code: 'INVALID_EVIDENCE_ATTESTATION_STATUS' });
     const entries = (await worklist()).entries;
     assert.deepEqual(entries.find(row => row.waveId === id), {
       waveId: id, waveName: evidenceWave.name, waveStatus: 'DRAFT', status: 'OUTDATED', attestationId: frozen.id,

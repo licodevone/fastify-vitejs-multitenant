@@ -2445,18 +2445,17 @@ function renderSupplierDelivery(container) {
   const output = element("section", undefined, "accounting-section");
   output.setAttribute("aria-live", "polite");
   form.append(field("from", "Aprovação a partir de", { type: "date", value: `${today.slice(0, 7)}-01` }),
-    field("to", "Aprovação até", { type: "date", value: today }), submit);
+    field("to", "Aprovação até", { type: "date", value: today }),
+    field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), submit);
   container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output,
     renderSupplierDeliveryWorklist({ api, element, field, makeTable }));
   const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
   const elapsed = minutes => minutes == null ? "—" : `${minutes} min`;
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(query) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando entregas…";
     try {
-      const query = new URLSearchParams(new FormData(form));
       const { report } = await api(`${path}?${query}`);
       const rows = report.orders.map(order => {
         const items = element("details");
@@ -2468,13 +2467,28 @@ function renderSupplierDelivery(container) {
       output.replaceChildren(element("p", `Datas de aprovação no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
         rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
           "Até completar o recebimento", "Itens"], rows) : element("p", "Nenhum pedido aprovado neste recorte."));
-      if (report.truncated) output.append(element("p", "Exibindo um recorte dos pedidos. Reduza o período para consultar outros registros."));
-      const download = element("a", "Baixar desempenho em JSON", "secondary");
+      const navigation = element("div", undefined, "filter");
+      if (query.has("cursor")) {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        navigation.append(button("Primeira página", () => load(first)));
+      }
+      if (report.nextCursor) {
+        const next = new URLSearchParams(query);
+        next.set("cursor", report.nextCursor);
+        navigation.append(button("Próximos pedidos", () => load(next)));
+      }
+      const download = element("a", "Baixar página de desempenho em JSON", "secondary");
       download.href = `${path}/export?${query}`;
       download.download = "desempenho-entregas-fornecedores.json";
-      output.append(download);
+      navigation.append(download);
+      output.append(navigation);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)));
   });
 }
 
@@ -3859,7 +3873,7 @@ function renderSale(focus = false) {
     ["receipts", "Recebimentos"], ["returns", "Devoluções"], ["refunds", "Reembolsos"]]) {
     if (!order[key].length) continue;
     const columns = ["Registro", "Data", "Valor", "Situação"];
-    const canDownload = ["receipts", "refunds"].includes(key);
+    const canDownload = ["invoices", "receipts", "refunds"].includes(key);
     if (canDownload) columns.push("Evidência");
     const rows = order[key].map(record => {
       const row = [record.id, activityDate(record.occurredAt), record.totalMinor !== undefined || record.amountMinor !== undefined ?
@@ -3867,7 +3881,8 @@ function renderSale(focus = false) {
       record.reconciliation ? "Conciliado" : statusText(record.status)];
       if (canDownload) {
         const dossier = element("a", `Baixar dossiê de ${record.id} em JSON`, "secondary");
-        dossier.href = `/api/sales/${encodeURIComponent(order.id)}/settlements/${key}/${encodeURIComponent(record.id)}/export`;
+        const documentPath = key === "invoices" ? "invoices" : `settlements/${key}`;
+        dossier.href = `/api/sales/${encodeURIComponent(order.id)}/${documentPath}/${encodeURIComponent(record.id)}/export`;
         row.push(dossier);
       }
       return row;

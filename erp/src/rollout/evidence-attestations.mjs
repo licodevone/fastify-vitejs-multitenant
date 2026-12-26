@@ -55,13 +55,50 @@ async function findAttestation(db, keys, id, lock = false) {
   return record;
 }
 
-export async function listEvidenceAttestations(db, actor, waveId) {
+async function readEvidenceAttestations(db, actor, waveId, { status, cursor, limit = pageSize } = {}) {
   const keys = scope(actor, waveId);
-  const { rowCount } = await db.query('SELECT 1 FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
-  if (!rowCount) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_rollout_evidence_attestation WHERE ${scoped}
-    ORDER BY created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);
-  return { attestations: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status)) {
+    fail(400, 'Informe uma situação válida de conferência.', 'INVALID_EVIDENCE_ATTESTATION_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o histórico da onda.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 50 conferências.', 'INVALID_EVIDENCE_ATTESTATION_LIMIT');
+  }
+  const { rows: [report] } = await db.query(`WITH anchor AS (
+      SELECT id, created_at FROM erp_rollout_evidence_attestation WHERE ${scoped} AND id = $5
+    ), page AS (
+      SELECT ${columns} FROM erp_rollout_evidence_attestation WHERE ${scoped}
+        AND ($4::text IS NULL OR status = $4)
+        AND ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+      ORDER BY created_at DESC, id DESC LIMIT $6
+    )
+    SELECT ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      (SELECT id FROM erp_rollout_evidence_attestation WHERE ${scoped} AND status = 'CONFIRMED'
+        ORDER BY created_at DESC, id DESC LIMIT 1) AS "latestConfirmedId",
+      EXISTS (SELECT 1 FROM erp_rollout_evidence_attestation WHERE ${scoped} AND status = 'PENDING') AS "hasPending",
+      ARRAY(SELECT row_to_json(page) FROM page ORDER BY "createdAt" DESC, id DESC) AS attestations
+    FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [...keys, status ?? null, cursor ?? null, size + 1]);
+  if (!report) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  if (!report.cursorFound) fail(400, 'Informe um cursor de conferência desta onda.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
+  const attestations = report.attestations.slice(0, size).map(row => ({ ...row, createdAt: new Date(row.createdAt),
+    reviewedAt: row.reviewedAt === null ? null : new Date(row.reviewedAt) }));
+  const truncated = report.attestations.length > size;
+  return { filters: { status: status ?? null, cursor: cursor?.toLowerCase() ?? null, limit: size },
+    history: { attestations, truncated, nextCursor: truncated ? attestations.at(-1).id : null,
+      hasPending: report.hasPending, latestConfirmedId: report.latestConfirmedId } };
+}
+
+export async function listEvidenceAttestations(db, actor, waveId, selection) {
+  return (await readEvidenceAttestations(db, actor, waveId, selection)).history;
+}
+
+export async function exportEvidenceAttestations(db, actor, waveId, selection) {
+  const { filters, history } = await readEvidenceAttestations(db, actor, waveId, selection);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), filters, ...history };
 }
 
 export async function getEvidenceAttestation(db, actor, waveId, id) {

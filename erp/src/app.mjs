@@ -61,10 +61,11 @@ import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndir
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
-import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
+import { exportMilestoneAcceptanceDossier, listMilestoneAcceptances, requestMilestoneAcceptance,
+  reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesInvoiceRefundWorklist,
   listSalesReturnsReview } from './sales/returns-review.mjs';
-import { exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
+import { exportSalesInvoiceDossier, exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
@@ -632,6 +633,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const { id, milestoneId } = request.params;
     return transaction(pool, client => listMilestoneAcceptances(client, actor, id, milestoneId), { consistentSnapshot: true });
   });
+  app.get(`${acceptancePath}/:acceptanceId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, milestoneId, acceptanceId } = request.params;
+    const report = await transaction(pool, client => exportMilestoneAcceptanceDossier(client, actor, id, milestoneId, acceptanceId),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-aceite-marco.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(acceptancePath, async (request, reply) => {
     const actor = requireActor(request);
     const { id, milestoneId } = request.params;
@@ -950,6 +959,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = exportSalesSettlement(order, request.params.kind, request.params.settlementId);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-financeiro-venda.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/sales/:id/invoices/:invoiceId/export', async (request, reply) => {
+    const order = await sales.get(requireActor(request), purchaseId(request));
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-fatura-comercial.json"')
+      .header('Cache-Control', 'private, no-store').send(exportSalesInvoiceDossier(order, request.params.invoiceId));
   });
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });

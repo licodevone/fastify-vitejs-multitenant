@@ -35,9 +35,13 @@ export function renderMilestoneAcceptance(project, milestone, { actor, api, elem
         if (request.reviewedAt) review.append(element('summary', `${request.reviewedBy} · ${activityDate(request.reviewedAt)}`),
           element('p', request.reviewReason));
         const actions = element('div', undefined, 'filter');
+        const dossier = element('a', 'Baixar dossiê do aceite em JSON', 'secondary');
+        const requestPath = `${path}/${encodeURIComponent(request.id)}`;
+        dossier.href = `${requestPath}/export`;
+        actions.append(dossier);
         if (actor.role === 'controller' && request.status === 'PENDING' && request.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) actions.append(button(label,
-            () => openOperationalForm(`${label} aceite`, `${path}/${encodeURIComponent(request.id)}/review`, [reason], '', { decision })));
+            () => openOperationalForm(`${label} aceite`, `${requestPath}/review`, [reason], '', { decision })));
         }
         return [labels[request.status], request.measurementReference ?? '—', evidence, review, actions];
       });

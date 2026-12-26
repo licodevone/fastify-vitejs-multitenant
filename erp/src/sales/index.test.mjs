@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applySalesAction, exportSalesSettlement, exportSalesTimeline } from './index.mjs';
+import { applySalesAction, exportSalesInvoiceDossier, exportSalesSettlement, exportSalesTimeline } from './index.mjs';
 
 const scope = { companyId: 'c1', branchId: 'b1' };
 const apply = (order, action, role, payload = {}) =>
@@ -98,6 +98,20 @@ test('calcula crédito e reembolso depois de recebimento parcial', () => {
   assert.equal(exportSalesSettlement({ ...order, timeline: undefined }, 'refunds', 'C1').registered, null);
   assert.throws(() => exportSalesSettlement(order, 'invoices', 'I1'), { statusCode: 404 });
   assert.throws(() => exportSalesSettlement(order, 'receipts', 'E2'), { statusCode: 404 });
+  const invoiceDossier = exportSalesInvoiceDossier({
+    ...order,
+    timeline: [...order.timeline, { action: 'reconcile', targetType: 'REFUND', targetId: 'C1' },
+      { action: 'collect', targetId: 'E2' }, { action: 'invoice', targetId: 'D1' }],
+    journal: [...order.journal, { kind: 'COLLECTION', reference: 'E2' }, { kind: 'INVOICE', reference: 'D1' }],
+  }, 'I1');
+  assert.deepEqual(invoiceDossier.invoice, order.invoices[0]);
+  assert.deepEqual(invoiceDossier.shipments.map(row => row.id), ['S1']);
+  assert.deepEqual(invoiceDossier.receipts, order.receipts);
+  assert.deepEqual(invoiceDossier.returns, order.returns);
+  assert.deepEqual(invoiceDossier.refunds, order.refunds);
+  assert.deepEqual(invoiceDossier.journal.map(row => row.kind), ['INVOICE', 'COLLECTION', 'RETURN', 'REFUND', 'REFUND']);
+  assert.deepEqual(invoiceDossier.timeline.map(row => row.action), ['invoice', 'collect', 'reconcile', 'return', 'refund', 'refund', 'reconcile']);
+  assert.throws(() => exportSalesInvoiceDossier(order, 'OUTRA'), { statusCode: 404 });
   assert.throws(() => apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E3' }), { statusCode: 409 });
   const accounts = {};
   for (const { lines } of order.journal) {

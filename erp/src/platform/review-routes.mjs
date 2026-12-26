@@ -14,7 +14,7 @@ import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCu
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
-import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
+import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestations, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
@@ -347,7 +347,14 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { bundle };
   });
   const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
-  app.get(attestationPath, async request => listEvidenceAttestations(pool, requireActor(request), request.params.id));
+  app.get(attestationPath, async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(
+      await listEvidenceAttestations(pool, requireActor(request), request.params.id, request.query)));
+  app.get(`${attestationPath}/export`, async (request, reply) => {
+    const history = await exportEvidenceAttestations(pool, requireActor(request), request.params.id, request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-conferencias-corte.json"')
+      .header('Cache-Control', 'private, no-store').send(history);
+  });
   const comparisonPath = `${attestationPath}/:attestationId/comparison`;
   const loadAttestationComparison = request => {
     const actor = requireActor(request);

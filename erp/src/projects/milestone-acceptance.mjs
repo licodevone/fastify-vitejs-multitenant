@@ -39,6 +39,27 @@ async function findRequest(db, keys, id, lock = false) {
   return request;
 }
 
+export async function exportMilestoneAcceptanceDossier(db, actor, projectId, milestoneId, acceptanceId) {
+  const keys = scope(actor, projectId, milestoneId);
+  const acceptance = await findRequest(db, keys, acceptanceId);
+  const { rows: [report] } = await db.query(`SELECT
+      jsonb_build_object('id', mark.id, 'name', mark.name, 'dueDate', to_char(mark.due_date, 'YYYY-MM-DD')) AS milestone,
+      CASE WHEN measurement.id IS NOT NULL THEN jsonb_build_object('id', measurement.id, 'reference', measurement.reference,
+        'measuredOn', to_char(measurement.measured_on, 'YYYY-MM-DD'), 'amountMinor', measurement.amount_minor::text,
+        'evidenceReference', measurement.evidence_reference, 'reason', measurement.reason, 'status', measurement.status,
+        'createdBy', measurement.created_by, 'createdAt', measurement.created_at, 'reviewedBy', measurement.reviewed_by,
+        'reviewedAt', measurement.reviewed_at, 'reviewReason', measurement.review_reason) END AS measurement,
+      CASE WHEN contract.id IS NOT NULL THEN jsonb_build_object('id', contract.id, 'reference', contract.reference,
+        'currency', contract.currency, 'agreedMinor', contract.agreed_minor::text) END AS contract
+    FROM erp_project_milestone mark
+    LEFT JOIN erp_project_measurement measurement ON measurement.company_id = mark.company_id AND measurement.branch_id = mark.branch_id
+      AND measurement.project_id = mark.project_id AND measurement.milestone_id = mark.id AND measurement.id = $5
+    LEFT JOIN erp_project_contract contract ON contract.company_id = measurement.company_id AND contract.branch_id = measurement.branch_id
+      AND contract.project_id = measurement.project_id AND contract.id = measurement.contract_id
+    WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.project_id = $3 AND mark.id = $4`, [...keys, acceptance.measurementId]);
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), acceptance, ...report };
+}
+
 export async function listMilestoneAcceptances(db, actor, projectId, milestoneId) {
   const keys = scope(actor, projectId, milestoneId);
   const { rows: [result] } = await db.query(`WITH requests AS (

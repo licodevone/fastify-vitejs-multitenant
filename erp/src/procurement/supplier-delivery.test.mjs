@@ -167,4 +167,19 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.equal(capacityExport.truncated, true);
   assert.equal(capacityExport.orders.length, 100);
   assert.ok(capacityExport.orders.every(order => order.items[0].receivedQuantity === '9007199254740993'));
+  const latterScope = { ...window, supplierId: capacitySupplier, cursor: capacityExport.nextCursor };
+  assert.equal(latterScope.cursor, capacityExport.orders.at(-1).id);
+  const latter = await getSupplierDeliveryPerformance(db, actor, latterScope);
+  assert.equal(latter.orders.length, 1);
+  assert.equal(latter.truncated, false);
+  assert.ok(capacityExport.orders.every(order => order.id !== latter.orders[0].id));
+  assert.deepEqual(await exportSupplierDeliveryPerformance(db, actor, latterScope), {
+    schemaVersion: 1, ...latter, filters: { ...latterScope, limit: 100 },
+  });
+  await assert.rejects(getSupplierDeliveryPerformance(db, { ...actor, branchId: 'horizonte-mg' }, latterScope), {
+    code: 'INVALID_SUPPLIER_DELIVERY_CURSOR',
+  });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, limit: 101 }), {
+    code: 'INVALID_SUPPLIER_DELIVERY_LIMIT',
+  });
 });

@@ -399,3 +399,26 @@ export function exportSalesSettlement(order, kind, id) {
     journal: (order.journal ?? []).filter(row => row.kind === entryKind && row.reference === settlement.id),
   };
 }
+
+export function exportSalesInvoiceDossier(order, id) {
+  const invoice = recordById(order.invoices ?? [], id, 'Fatura');
+  const receipts = (order.receipts ?? []).filter(record => record.invoiceId === invoice.id);
+  const returns = (order.returns ?? []).filter(record => record.invoiceId === invoice.id);
+  const refunds = (order.refunds ?? []).filter(record => record.invoiceId === invoice.id);
+  const receiptIds = new Set(receipts.map(record => record.id));
+  const returnIds = new Set(returns.map(record => record.id));
+  const refundIds = new Set(refunds.map(record => record.id));
+  const shipmentIds = new Set(invoice.items.map(item => item.shipmentId));
+  const shipments = (order.shipments ?? []).filter(record => shipmentIds.has(record.id))
+    .map(({ id, occurredAt }) => ({ id, occurredAt }));
+  const journalIds = new Map([['INVOICE', new Set([invoice.id])], ['COLLECTION', receiptIds], ['RETURN', returnIds], ['REFUND', refundIds]]);
+  const timelineIds = new Map([['invoice', new Set([invoice.id])], ['collect', receiptIds], ['return', returnIds], ['refund', refundIds]]);
+  const timeline = (order.timeline ?? []).filter(event => {
+    if (event.action === 'reconcile' || event.action === 'unreconcile') {
+      return (event.targetType === 'REFUND' ? refundIds : receiptIds).has(event.targetId);
+    }
+    return timelineIds.get(event.action)?.has(event.targetId);
+  });
+  const journal = (order.journal ?? []).filter(row => journalIds.get(row.kind)?.has(row.reference));
+  return { schemaVersion: 1, orderId: order.id, currency: order.currency, invoice, shipments, receipts, returns, refunds, timeline, journal };
+}

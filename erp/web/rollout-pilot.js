@@ -229,7 +229,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
       ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
-      renderEvidenceAttestations(path, { api, actor, element, button, makeTable, openOperationalForm, activityDate }));
+      renderEvidenceAttestations(path, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }));
     return section;
   };
   const filters = element('form', undefined, 'filter');

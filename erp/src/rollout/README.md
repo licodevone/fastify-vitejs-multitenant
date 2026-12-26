@@ -87,6 +87,8 @@ As lacunas incluem referências ausentes no checklist, autorização ainda ausen
 
 `GET /api/rollout/waves/:id/evidence-attestations` lista as conferências da onda. O planejador envia o dossiê com justificativa por `POST` na mesma rota. Cada envio conserva o retrato JSON das evidências, as lacunas e os indicadores de paginação em uma leitura consistente. Uma onda pode ter apenas uma conferência pendente. O detalhe em `/:attestationId` mostra a cópia original.
 
+O histórico aceita `status` (`PENDING`, `CONFIRMED` ou `RETURNED`), `limit` (1 a 50) e `cursor` (UUID da última conferência da página anterior). A fila ordena por data da captura e UUID, mantém o cursor na mesma onda e informa a pendência e a última confirmação sobre todo o histórico. A rota `/export` baixa a página de metadados com os mesmos filtros. O retrato completo continua no dossiê individual.
+
 O revisor independente registra confirmação ou devolução em `POST .../:attestationId/review`, mesmo quando o retrato inclui lacunas. A decisão registra a conferência da cópia e conserva o retrato e seu histórico. A situação da onda, a autorização e a execução do corte seguem seus fluxos próprios.
 
 `GET .../:attestationId/comparison` compara o retrato preservado com a versão atual em uma leitura consistente. A consulta apresenta as seções alteradas e as lacunas novas e resolvidas. `OUTDATED` indica diferença observada. `CURRENT` indica igualdade entre históricos completos. `INDETERMINATE` indica igualdade nas páginas consultadas com histórico parcial em pelo menos uma seção. A interface abre a comparação da conferência confirmada mais recente ao consultar a lista.

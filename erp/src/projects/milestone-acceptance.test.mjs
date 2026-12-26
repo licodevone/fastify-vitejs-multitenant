@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
-import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './milestone-acceptance.mjs';
+import { exportMilestoneAcceptanceDossier, listMilestoneAcceptances, requestMilestoneAcceptance,
+  reviewMilestoneAcceptance } from './milestone-acceptance.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -49,7 +50,11 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
   await change(client => reviewProjectMeasurement(client, reviewer, project.id, measurement.id, { decision: 'approve', reason: 'Medição verificada' }));
   assert.deepEqual((await list()).eligibleMeasurements, [{ id: measurement.id, reference: 'MED-01', evidenceReference: 'DOC-01' }]);
   await assert.rejects(submit({ measurementId: measurement.id }, otherMark), { code: 'PROJECT_MILESTONE_ACCEPTANCE_MEASUREMENT' });
-  assert.equal((await submit({}, otherMark)).measurementId, null);
+  const standalone = await submit({}, otherMark);
+  assert.equal(standalone.measurementId, null);
+  const standaloneDossier = await exportMilestoneAcceptanceDossier(db, manager, project.id, otherMark.id, standalone.id);
+  assert.deepEqual(standaloneDossier, { schemaVersion: 1, projectId: project.id, acceptance: standalone,
+    milestone: { id: otherMark.id, name: otherMark.name, dueDate: '2027-10-31' }, measurement: null, contract: null });
 
   const submissions = await Promise.allSettled([submit(), submit({ measurementId: measurement.id })]);
   const first = submissions.find(result => result.status === 'fulfilled').value;
@@ -59,6 +64,14 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
   assert.equal((await list()).status, 'OPEN');
   const second = await submit({ measurementId: measurement.id });
   assert.equal(second.measurementReference, 'MED-01');
+  const dossier = (actor = reviewer, target = mark, record = second) =>
+    exportMilestoneAcceptanceDossier(db, actor, project.id, target.id, record.id);
+  const pendingDossier = await dossier();
+  assert.deepEqual(pendingDossier.acceptance, second);
+  assert.equal(pendingDossier.measurement.id, measurement.id);
+  assert.equal(pendingDossier.measurement.amountMinor, '100');
+  assert.equal(pendingDossier.measurement.reviewReason, 'Medição verificada');
+  assert.deepEqual(pendingDossier.contract, { id: measurement.contractId, reference: 'ACORDO', currency: 'BRL', agreedMinor: '1000' });
   const reviews = await Promise.allSettled([decide(second, 'approve'), decide(second, 'approve')]);
   assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PROJECT_MILESTONE_ACCEPTANCE_ALREADY_REVIEWED');
@@ -66,6 +79,11 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
   const history = await list();
   assert.equal(history.status, 'APPROVED');
   assert.deepEqual(history.requests.map(row => row.status), ['APPROVED', 'REJECTED']);
+  assert.equal((await dossier()).acceptance.status, 'APPROVED');
+  assert.equal((await dossier(reviewer, mark, first)).acceptance.status, 'REJECTED');
+  await assert.rejects(dossier(reviewer, otherMark), { code: 'PROJECT_MILESTONE_ACCEPTANCE_NOT_FOUND' });
+  await assert.rejects(dossier({ ...reviewer, branchId: 'other' }), { code: 'PROJECT_MILESTONE_ACCEPTANCE_NOT_FOUND' });
+  await assert.rejects(dossier({ ...reviewer, role: 'project_member' }), { code: 'PROJECT_MILESTONE_ACCEPTANCE_DENIED' });
   await assert.rejects(db.query('UPDATE erp_project_milestone_acceptance SET reason = $1 WHERE id = $2', ['Alteração', second.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_milestone_acceptance WHERE id = $1', [first.id]), { code: '55000' });
 });

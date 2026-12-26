@@ -18,7 +18,7 @@ const cohortQuery = `
 WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
   SELECT zone, $3::date::timestamp AT TIME ZONE zone AS start_at, ($4::date + 1)::timestamp AT TIME ZONE zone AS end_at
   FROM scope
-), cohort AS (
+), cohort AS NOT MATERIALIZED (
   SELECT purchase.snapshot, approval.at AS approved_at, to_char(approval.at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS approved_on,
     purchase.id
   FROM bounds JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
@@ -31,11 +31,17 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
   WHERE purchase.updated_at >= bounds.start_at AND approval.at >= bounds.start_at AND approval.at < bounds.end_at
     AND purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED')
     AND ($5::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $5)
-  ORDER BY approval.at DESC, purchase.id DESC LIMIT $6
+), anchor AS (
+  SELECT approved_at, id FROM cohort WHERE id = $7
+), page AS (
+  SELECT * FROM cohort
+  WHERE $7::uuid IS NULL OR (approved_at, id) < (SELECT approved_at, id FROM anchor)
+  ORDER BY approved_at DESC, id DESC LIMIT $6
 )
 SELECT bounds.zone AS "timeZone", to_char(statement_timestamp() AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "asOf",
-    coalesce((SELECT jsonb_agg(jsonb_build_object('snapshot', snapshot, 'approvedAt', approved_at, 'approvedOn', approved_on)
-      ORDER BY approved_at DESC, id DESC) FROM cohort), '[]'::jsonb) AS orders
+    ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    coalesce((SELECT jsonb_agg(jsonb_build_object('id', id, 'snapshot', snapshot, 'approvedAt', approved_at, 'approvedOn', approved_on)
+      ORDER BY approved_at DESC, id DESC) FROM page), '[]'::jsonb) AS orders
 FROM bounds`;
 
 const worklistQuery = `
@@ -125,26 +131,40 @@ function validateSupplier(supplierId) {
   }
 }
 
-export async function getSupplierDeliveryPerformance(db, actor, { from, to, supplierId } = {}) {
+async function readSupplierDeliveryPerformance(db, actor, { from, to, supplierId, cursor, limit = pageSize } = {}) {
   authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMillis) {
     fail(400, 'Informe um intervalo inclusivo de até 366 datas de aprovação.', 'INVALID_SUPPLIER_DELIVERY_RANGE');
   }
   validateSupplier(supplierId);
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o desempenho de entregas.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 pedidos.', 'INVALID_SUPPLIER_DELIVERY_LIMIT');
+  }
   const { rows: [report] } = await db.query(cohortQuery, [actor.companyId, actor.branchId, from, to,
-    supplierId?.toLowerCase() ?? null, pageSize + 1]);
+    supplierId?.toLowerCase() ?? null, size + 1, cursor ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
+  if (!report.cursorFound) fail(400, 'Informe um cursor de pedido que pertença ao recorte.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
   const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: report.timeZone });
-  return { from, to, timeZone: report.timeZone,
-    orders: report.orders.slice(0, pageSize).map(order => deliveryView(order, report.asOf, formatter)),
-    truncated: report.orders.length > pageSize };
+  const page = report.orders.slice(0, size);
+  const truncated = report.orders.length > size;
+  const filters = { from, to, supplierId: supplierId?.toLowerCase() ?? null, limit: size,
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  return { filters, report: { from, to, timeZone: report.timeZone,
+    orders: page.map(order => deliveryView(order, report.asOf, formatter)), truncated,
+    ...(truncated ? { nextCursor: page.at(-1).id } : {}) } };
 }
 
-export async function exportSupplierDeliveryPerformance(db, actor, { from, to, supplierId } = {}) {
-  const report = await getSupplierDeliveryPerformance(db, actor, { from, to, supplierId });
-  return { schemaVersion: 1, ...report, filters: {
-    from: report.from, to: report.to, supplierId: supplierId?.toLowerCase() ?? null, limit: pageSize,
-  } };
+export async function getSupplierDeliveryPerformance(db, actor, selection) {
+  return (await readSupplierDeliveryPerformance(db, actor, selection)).report;
+}
+
+export async function exportSupplierDeliveryPerformance(db, actor, selection) {
+  const { filters, report } = await readSupplierDeliveryPerformance(db, actor, selection);
+  return { schemaVersion: 1, ...report, filters };
 }
 
 async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, limit = pageSize, cursor } = {}) {

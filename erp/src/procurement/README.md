@@ -1,6 +1,6 @@
 # Acompanhamento de entregas de fornecedores
 
-`GET /api/procurement/supplier-delivery/export` baixa o desempenho das entregas no intervalo inclusivo de aprovações `from` a `to`, com o filtro opcional `supplierId`. O JSON inclui `schemaVersion: 1` e os filtros efetivos. A exportação preserva as permissões da consulta, a ordenação por aprovação, as quantidades exatas por SKU e o indicador de truncamento após 100 pedidos. O relatório considera a situação dos recebimentos no momento do download.
+`GET /api/procurement/supplier-delivery/export` baixa uma página do desempenho das entregas no intervalo inclusivo de aprovações `from` a `to`, com o filtro opcional `supplierId`. A consulta e o download ordenam por instante de aprovação e UUID do pedido. Envie `nextCursor` como `cursor` com os mesmos filtros para avançar, com `limit` de 1 a 100 e padrão 100. O painel usa o recorte da página exibida. O JSON inclui `schemaVersion: 1`, os filtros aplicados e as quantidades exatas por SKU. O relatório considera a situação dos recebimentos no momento do download.
 
 `GET /api/procurement/supplier-delivery/worklist` acompanha pedidos aprovados ou recebidos parcialmente da filial. O prazo do pedido é comparado à data local da filial. A fila distingue prazo vencido, vencimento no dia, prazo futuro e ausência de prazo informado. Os pedidos aparecem por data de entrega, com os pedidos sem prazo ao final.
 

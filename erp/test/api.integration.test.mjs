@@ -204,6 +204,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(completedDelivery.items[0], { sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '100' });
   assert.ok(BigInt(completedDelivery.completeReceiptMinutes) >= BigInt(completedDelivery.firstReceiptMinutes));
   const supplierPerformanceExportPath = `/api/procurement/supplier-delivery/export?${deliveryScope}`;
+  const supplierPerformancePageQuery = `&cursor=${deliveryReport.orders[0].id}&limit=1`;
+  const { report: supplierPerformanceNextPage } = await get(`${supplierDeliveryPath}${supplierPerformancePageQuery}`, controller);
+  assert.deepEqual(supplierPerformanceNextPage.orders, deliveryReport.orders.slice(1, 2));
+  assert.deepEqual(await get(`${supplierPerformanceExportPath}${supplierPerformancePageQuery}`, controller), {
+    schemaVersion: 1, ...supplierPerformanceNextPage, filters: { from: deliveryScope.get('from'), to: deliveryScope.get('to'),
+      supplierId: null, limit: 1, cursor: deliveryReport.orders[0].id },
+  });
   await get(supplierPerformanceExportPath, requester, 403);
   const supplierPerformanceDownload = await app.inject({ url: supplierPerformanceExportPath, headers: { cookie: controller } });
   assert.equal(supplierPerformanceDownload.statusCode, 200, supplierPerformanceDownload.payload);
@@ -2248,6 +2255,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await post(projectManager, approvalPath, approveMilestone)).statusCode, 403);
   const approvedAcceptance = await post(controller, approvalPath, approveMilestone);
   assert.equal(approvedAcceptance.statusCode, 200, approvedAcceptance.payload);
+  const milestoneAcceptanceDossierPath = `${milestoneAcceptancePath}/${acceptanceId}/export`;
+  const milestoneAcceptanceDossierFile = await app.inject({ url: milestoneAcceptanceDossierPath, headers: { cookie: projectManager } });
+  assert.equal(milestoneAcceptanceDossierFile.statusCode, 200, milestoneAcceptanceDossierFile.payload);
+  assert.equal(milestoneAcceptanceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-aceite-marco.json"');
+  assert.equal(milestoneAcceptanceDossierFile.headers['cache-control'], 'private, no-store');
+  const milestoneAcceptanceDossier = milestoneAcceptanceDossierFile.json();
+  assert.equal(milestoneAcceptanceDossier.schemaVersion, 1);
+  assert.deepEqual(milestoneAcceptanceDossier.acceptance, approvedAcceptance.json().acceptance);
+  assert.equal(milestoneAcceptanceDossier.milestone.id, milestone.json().milestone.id);
+  assert.equal(milestoneAcceptanceDossier.measurement.id, billingMeasurementId);
+  assert.equal(milestoneAcceptanceDossier.measurement.amountMinor, requestedMeasurement.json().measurement.amountMinor);
+  await get(milestoneAcceptanceDossierPath, projectMember, 403);
+  await get(milestoneAcceptanceDossierPath, remoteController, 404);
   assert.equal((await get(milestoneAcceptancePath, projectManager)).status, 'APPROVED');
   const acceptedPortfolio = await get(`${projectDeadlinesPath}&acceptance=APPROVED`, controller);
   assert.ok(acceptedPortfolio.milestones.some(row => row.id === milestone.json().milestone.id && row.acceptanceStatus === 'APPROVED'));
@@ -3545,6 +3565,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       && event.orderId === orderId && event.actorId === 'horizonte-sp-controller'));
   }
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
+  const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
+  const commercialInvoiceFile = await app.inject({ url: commercialInvoicePath, headers: { cookie: treasury } });
+  assert.equal(commercialInvoiceFile.statusCode, 200, commercialInvoiceFile.payload);
+  assert.equal(commercialInvoiceFile.headers['content-disposition'], 'attachment; filename="dossie-fatura-comercial.json"');
+  assert.equal(commercialInvoiceFile.headers['cache-control'], 'private, no-store');
+  const commercialInvoiceDossier = commercialInvoiceFile.json();
+  assert.equal(commercialInvoiceDossier.invoice.id, 'FAT-1');
+  assert.deepEqual(commercialInvoiceDossier.receipts.map(row => row.id), ['RC-1']);
+  assert.deepEqual(commercialInvoiceDossier.returns.map(row => row.id), ['DEV-1']);
+  assert.deepEqual(commercialInvoiceDossier.refunds.map(row => row.id), ['REEMB-1']);
+  assert.ok(commercialInvoiceDossier.journal.some(row => row.kind === 'INVOICE' && row.reference === 'FAT-1'));
+  assert.ok(commercialInvoiceDossier.timeline.some(row => row.action === 'unreconcile' && row.targetType === 'REFUND'));
+  await get(commercialInvoicePath, remoteController, 404);
   const saleReceiptFile = await app.inject({ url: `${saleSettlementPath}/receipts/RC-1/export`, headers: { cookie: treasury } });
   assert.equal(saleReceiptFile.statusCode, 200, saleReceiptFile.payload);
   assert.equal(saleReceiptFile.headers['content-disposition'], 'attachment; filename="dossie-financeiro-venda.json"');
@@ -4229,6 +4262,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(attestationDraft.statusCode, 201, attestationDraft.payload);
   const attestationId = attestationDraft.json().attestation.id;
   assert.equal(attestationDraft.json().attestation.status, 'PENDING');
+  const attestationHistoryQuery = `?status=PENDING&limit=1&cursor=${attestationId}`;
+  const attestationHistory = await get(`${attestationPath}${attestationHistoryQuery}`, rolloutPlanner);
+  assert.deepEqual(attestationHistory, { attestations: [], truncated: false, nextCursor: null, latestConfirmedId: null, hasPending: true });
+  await get(`${attestationPath}/export${attestationHistoryQuery}`, requester, 403);
+  assert.deepEqual(await get(`${attestationPath}/export${attestationHistoryQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id,
+    filters: { status: 'PENDING', limit: 1, cursor: attestationId }, ...attestationHistory,
+  });
   const continuation = { decision: 'CONTINUE', issueId: issueIdForDecision, evidenceReference: 'EVID-RETOMADA-01', reason: 'Correção verificada' };
   assert.equal((await post(rolloutPlanner, exceptionPath, continuation)).statusCode, 409);
   const supportActions = `${supportPath}/${reportedIssue.json().issue.id}/actions`;

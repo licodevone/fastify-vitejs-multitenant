@@ -1,22 +1,27 @@
-export function renderEvidenceAttestations(wavePath, { api, actor, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderEvidenceAttestations(wavePath, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/evidence-attestations`;
   const panel = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  panel.append(element('summary', 'Conferências do dossiê'), output);
   const labels = { PENDING: 'Pendente', CONFIRMED: 'Conferida', RETURNED: 'Devolvida' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar conferências', 'secondary');
+  submit.type = 'submit';
+  form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+  panel.append(element('summary', 'Conferências do dossiê'), form, output);
   let loading = false;
+  let loaded = false;
 
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open || loading) return;
-    loading = true;
+  async function load(params = new URLSearchParams()) {
+    if (loading) return;
+    loading = submit.disabled = true;
     output.textContent = 'Consultando conferências…';
     try {
-      const { attestations, truncated } = await api(path);
-      const latestConfirmed = attestations.find(item => item.status === 'CONFIRMED');
+      const query = params.size ? `?${params}` : '';
+      const { attestations, nextCursor, hasPending, latestConfirmedId } = await api(path + query);
       const toolbar = element('div', undefined, 'filter');
-      if (actor.role === 'rollout_planner' && !attestations.some(item => item.status === 'PENDING')) {
+      if (actor.role === 'rollout_planner' && !hasPending) {
         toolbar.append(button('Enviar dossiê para conferência', () => openOperationalForm('Enviar dossiê para conferência', path, [reason],
           'O ERP registra uma cópia das evidências e lacunas atuais da onda para revisão.')));
       }
@@ -25,16 +30,37 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
         const actions = element('div', undefined, 'filter');
         const download = element('a', 'Baixar retrato JSON');
         download.href = `${itemPath}?download=1`;
-        actions.append(download, renderEvidenceComparison(itemPath, item, item.id === latestConfirmed?.id, { api, element }));
+        actions.append(download, renderEvidenceComparison(itemPath, item, item.id === latestConfirmedId, { api, element }));
         actions.append(...evidenceAttestationReviewActions(itemPath, item, { actor, button, openOperationalForm }));
         return [activityDate(item.createdAt), item.createdBy, item.reason, item.gaps.length,
           labels[item.status], item.reviewedBy ?? '—', item.reviewReason ?? '—', actions];
       });
       output.replaceChildren(toolbar, rows.length ? makeTable(['Data', 'Solicitante', 'Justificativa', 'Lacunas no retrato', 'Estado',
-        'Revisor', 'Parecer', 'Ações'], rows) : element('p', 'Nenhum dossiê encaminhado para conferência.'));
-      if (truncated) output.append(element('p', 'Exibindo as conferências mais recentes.'));
+        'Revisor', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma conferência neste recorte.'));
+      const navigation = element('div', undefined, 'filter');
+      if (params.has('cursor')) {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        navigation.append(button('Primeira página', () => load(first)));
+      }
+      if (nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        navigation.append(button('Próximas conferências', () => load(next)));
+      }
+      const file = element('a', 'Baixar página de conferências em JSON', 'secondary');
+      file.href = `${path}/export${query}`;
+      navigation.append(file);
+      output.append(navigation);
+      loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { loading = submit.disabled = false; }
+  }
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    void load(params);
   });
   return panel;
 }
