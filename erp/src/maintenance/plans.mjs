@@ -78,7 +78,7 @@ export async function exportMaintenancePlans(db, actor, selection) {
   return { schemaVersion: 1, filters, ...page };
 }
 
-async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, deadlineStatus, orderStatus } = {}) {
+async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, deadlineStatus, orderStatus, limit, cursor } = {}) {
   allow(actor);
   const window = typeof days === 'string' && /^[0-9]{1,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(window) || window < 1 || window > 90) {
@@ -90,6 +90,18 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
       || (orderStatus !== undefined && !['TO_GENERATE', 'REQUESTED', 'IN_PROGRESS'].includes(orderStatus))) {
     fail(400, 'Informe uma situação de prazo ou de ordem válida.', 'INVALID_MAINTENANCE_DEADLINE_STATUS');
   }
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 ocorrências.', 'INVALID_MAINTENANCE_DEADLINE_LIMIT');
+  }
+  const parts = typeof cursor === 'string' && cursor.length <= 84 ? cursor.split('/') : [];
+  const [dueAfter, planAfter, orderAfter] = parts;
+  if (cursor !== undefined && (parts.length !== 3 || !isBusinessDate(dueAfter)
+    || planAfter.length !== 36 || !uuid.test(planAfter)
+    || (orderAfter !== 'none' && (orderAfter.length !== 36 || !uuid.test(orderAfter))))) {
+    fail(400, 'Informe um cursor válido da fila preventiva.', 'INVALID_MAINTENANCE_DEADLINE_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows: [result] } = await db.query(
     `WITH scoped_plans AS (
        SELECT plan.id, plan.company_id, plan.branch_id, plan.asset_code, asset.name AS asset_name, plan.summary,
@@ -127,7 +139,10 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
        WHERE ($6::text IS NULL OR deadline_status = $6)
          AND ($7::text IS NULL OR coalesce(order_status, 'TO_GENERATE') = $7)
      ), page AS (
-       SELECT * FROM filtered ORDER BY "daysUntilDue", "dueOn", "planId", "orderId" LIMIT $4
+       SELECT * FROM filtered
+       WHERE $8::text IS NULL OR ("dueOn", "planId", coalesce("orderId"::text, '~') COLLATE "C")
+         > ($8, $9::uuid, $10::text COLLATE "C")
+       ORDER BY CASE WHEN $11::boolean THEN 0 ELSE "daysUntilDue" END, "dueOn", "planId", "orderId" LIMIT $4
      )
      SELECT jsonb_build_object(
        'rows', count(*)::text,
@@ -136,13 +151,19 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
        'requestedOrders', count(*) FILTER (WHERE "orderStatus" = 'REQUESTED')::text,
        'inProgressOrders', count(*) FILTER (WHERE "orderStatus" = 'IN_PROGRESS')::text
      ) AS totals,
-       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "daysUntilDue", "dueOn", "planId", "orderId") FROM page), '[]') AS deadlines
+       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY CASE WHEN $11::boolean THEN 0 ELSE "daysUntilDue" END,
+         "dueOn", "planId", "orderId") FROM page), '[]') AS deadlines
      FROM filtered`,
-    [actor.companyId, actor.branchId, window, pageSize + 1, asset ?? null, deadlineStatus ?? null, orderStatus ?? null],
+    [actor.companyId, actor.branchId, window, size + 1, asset ?? null, deadlineStatus ?? null, orderStatus ?? null,
+      dueAfter ?? null, planAfter ?? null, orderAfter === 'none' ? '~' : orderAfter?.toLowerCase() ?? null, paged],
   );
-  const filters = Object.fromEntries(Object.entries({ assetCode: asset, deadlineStatus, orderStatus }).filter(([, value]) => value !== undefined));
-  return { filters, report: { days: window, deadlines: result.deadlines.slice(0, pageSize),
-    truncated: result.deadlines.length > pageSize, totals: result.totals } };
+  const filters = Object.fromEntries(Object.entries({ assetCode: asset, deadlineStatus, orderStatus,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  const deadlines = result.deadlines.slice(0, size);
+  const truncated = result.deadlines.length > size;
+  const last = deadlines.at(-1);
+  return { filters, report: { days: window, deadlines, truncated, totals: result.totals,
+    ...(paged ? { nextCursor: truncated ? `${last.dueOn}/${last.planId}/${last.orderId ?? 'none'}` : null } : {}) } };
 }
 
 export async function listMaintenancePlanDeadlines(db, actor, selection) {

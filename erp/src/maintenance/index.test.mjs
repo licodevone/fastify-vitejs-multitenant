@@ -45,6 +45,8 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { assetCode: 'M 01' }), { code: 'INVALID_MAINTENANCE_PLAN_ASSET' });
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { deadlineStatus: 'CLOSED' }), { code: 'INVALID_MAINTENANCE_DEADLINE_STATUS' });
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { orderStatus: 'COMPLETED' }), { code: 'INVALID_MAINTENANCE_DEADLINE_STATUS' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_DEADLINE_LIMIT' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { cursor: 'invalido' }), { code: 'INVALID_MAINTENANCE_DEADLINE_CURSOR' });
   await assert.rejects(exportMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(exportMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
   await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
@@ -934,6 +936,27 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual([linked[0].orderId, linked[0].orderStatus, linked[0].deadlineStatus, linked[0].timeZone],
       [workOrder.id, 'REQUESTED', 'OVERDUE', 'America/Sao_Paulo']);
     assert.deepEqual([linked[0].dueToGenerate, linked[0].toGenerateThrough], [0, 0]);
+    const pagedSelection = { days: 4, limit: '1' };
+    const page = await listMaintenancePlanDeadlines(db, tech, pagedSelection);
+    assert.deepEqual(page.totals, report.totals);
+    assert.ok(page.nextCursor);
+    const ids = new Set();
+    let next = page;
+    for (let index = 0; index < report.deadlines.length; index += 1) {
+      const [row] = next.deadlines;
+      assert.ok(row);
+      ids.add(`${row.dueOn}/${row.planId}/${row.orderId ?? 'none'}`);
+      assert.deepEqual(next.totals, page.totals);
+      if (next.nextCursor) {
+        const selection = { ...pagedSelection, cursor: next.nextCursor };
+        next = await listMaintenancePlanDeadlines(db, tech, selection);
+        assert.deepEqual(await exportMaintenancePlanDeadlines(db, tech, selection), {
+          schemaVersion: 1, ...next, filters: { limit: 1, cursor: selection.cursor },
+        });
+      }
+    }
+    assert.equal(next.nextCursor, null);
+    assert.equal(ids.size, report.deadlines.length);
     const requestedSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'REQUESTED' };
     const requestedQueue = await listMaintenancePlanDeadlines(db, tech, requestedSelection);
     assert.deepEqual(requestedQueue.deadlines, report.deadlines.filter(row =>

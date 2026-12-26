@@ -22,6 +22,8 @@ Os filtros opcionais `sourceType` e `sourceId` aceitam o código exato da origem
 
 O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, independentemente do cursor e do limite da lista. `bySource` separa as origens observadas. As contagens e as variações física, reservada e disponível são textos decimais. A variação disponível é a diferença entre a variação física e a reservada.
 
+`checkPosition=1` acrescenta ao painel, à API e ao JSON a conferência da posição atual do SKU na filial. Os saldos físico, reservado e disponível registrados são comparados com a soma de todos os movimentos do SKU, inclusive fora do intervalo e dos filtros da página. A diferença é a posição registrada menos a soma dos movimentos. O resultado distingue posição ausente (`NO_POSITION`), conferida (`MATCHED`) e divergente (`DIVERGENT`).
+
 `GET /api/stock/movements/export` usa os mesmos filtros, permissões e paginação. O arquivo JSON com `schemaVersion: 1` inclui o resumo integral do período, os detalhes da página e o próximo cursor. O painel oferece um download por página carregada e consulta o banco com os mesmos parâmetros no momento do download.
 
 # Transferências entre filiais

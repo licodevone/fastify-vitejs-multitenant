@@ -348,7 +348,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {
-    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
+    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews?limit=50")]);
     if (version !== state.selectionVersion) return;
     state.accessReview = { grants, registry };
   } else if (view === "indicadores") {

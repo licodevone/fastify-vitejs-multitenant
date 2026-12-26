@@ -23,6 +23,8 @@ test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta',
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
   await assert.rejects(exportStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
+  await assert.rejects(listStockMovements(db, actor, { ...filter, checkPosition: 'yes' }),
+    { code: 'INVALID_STOCK_HISTORY_POSITION_CHECK' });
 });
 
 test('histórico por SKU preserva escopo, virada local, saldos históricos e paginação com IDs exatos', { skip: !testUrl }, async t => {
@@ -109,4 +111,24 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.equal(external.timeZone, 'Europe/Lisbon');
   assert.equal(external.summary.onHandDelta, '88');
   assert.deepEqual(external.movements.map(row => row.onHandAfter), ['88']);
+
+  await db.query(`UPDATE erp_stock_position SET on_hand = 18, reserved = 3 WHERE company_id = 'erp-test'
+    AND branch_id = 'warehouse' AND sku = 'ABC-01'`);
+  const probe = { ...filter, checkPosition: '1', sourceType: 'purchase', limit: 1 };
+  const matched = await listStockMovements(db, actor, probe);
+  assert.equal(matched.summary.count, '1');
+  assert.deepEqual(matched.positionCheck, { status: 'MATCHED',
+    recorded: { onHand: '18', reserved: '3', available: '15' },
+    ledger: { onHand: '18', reserved: '3', available: '15' },
+    difference: { onHand: '0', reserved: '0', available: '0' } });
+  assert.deepEqual(await exportStockMovements(db, actor, probe), { schemaVersion: 1, ...matched });
+  const mismatch = await listStockMovements(db, actor, { ...probe, sku: 'ABC-02' });
+  assert.deepEqual(mismatch.positionCheck, { status: 'DIVERGENT',
+    recorded: { onHand: '0', reserved: '0', available: '0' },
+    ledger: { onHand: '9007199254741004', reserved: '7', available: '9007199254740997' },
+    difference: { onHand: '-9007199254741004', reserved: '-7', available: '-9007199254740997' } });
+  const absent = await listStockMovements(db, actor, { ...probe, sku: 'ABSENT' });
+  assert.deepEqual(absent.positionCheck, { status: 'NO_POSITION' });
+  const separated = await listStockMovements(db, { ...actor, branchId: 'other' }, probe);
+  assert.equal(separated.positionCheck.ledger.onHand, '99');
 });

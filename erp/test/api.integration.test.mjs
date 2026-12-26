@@ -3167,6 +3167,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${branchGenerationPath}?period=2027-02`, riskReviewer, 403);
   const branchPreview = await get(`${branchGenerationPath}?period=2027-02`, riskOwner);
   assert.equal(branchPreview.occurrences.find(row => row.recurrenceId === recurrence.json().recurrence.id).status, 'READY');
+  assert.ok(BigInt(branchPreview.summary.ready) >= 1n);
+  const branchPreviewFile = await app.inject({ url: `${branchGenerationPath}?period=2027-02&download=1`, headers: { cookie: riskOwner } });
+  assert.equal(branchPreviewFile.statusCode, 200, branchPreviewFile.payload);
+  assert.equal(branchPreviewFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(branchPreviewFile.json(), { schemaVersion: 1, ...branchPreview });
   const branchGeneration = await post(riskOwner, branchGenerationPath, branchGenerationPeriod);
   assert.equal(branchGeneration.statusCode, 200, branchGeneration.payload);
   const createdBranchOccurrence = branchGeneration.json().occurrences.find(row => row.recurrenceId === recurrence.json().recurrence.id);
@@ -5844,6 +5849,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === null && row.dueOn === '2025-12-16'));
   assert.ok(BigInt(maintenanceQueue.totals.toGenerateThrough) >= BigInt(maintenanceQueue.totals.dueToGenerate));
   assert.ok(BigInt(maintenanceQueue.totals.rows) >= BigInt(maintenanceQueue.deadlines.length));
+  const maintenancePageQuery = `days=15&assetCode=${encodeURIComponent(maintenancePlan.assetCode)}&limit=1`;
+  const maintenanceFirstPage = await get(`${plansUrl}/deadlines?${maintenancePageQuery}`, technician);
+  assert.ok(maintenanceFirstPage.nextCursor);
+  const maintenanceContinuation = `${maintenancePageQuery}&cursor=${encodeURIComponent(maintenanceFirstPage.nextCursor)}`;
+  const maintenanceSecondPage = await get(`${plansUrl}/deadlines?${maintenanceContinuation}`, technician);
+  assert.deepEqual(maintenanceSecondPage.totals, maintenanceFirstPage.totals);
+  assert.notDeepEqual(maintenanceSecondPage.deadlines, maintenanceFirstPage.deadlines);
+  assert.deepEqual(await get(`${plansUrl}/deadlines/export?${maintenanceContinuation}`, technician), {
+    schemaVersion: 1, ...maintenanceSecondPage,
+    filters: { assetCode: maintenancePlan.assetCode, limit: 1, cursor: maintenanceFirstPage.nextCursor },
+  });
   const maintenanceDeadlinesExportPath = `${plansUrl}/deadlines/export?days=15`;
   await get(maintenanceDeadlinesExportPath, warehouse, 403);
   const maintenanceDeadlinesDownload = await app.inject({ url: maintenanceDeadlinesExportPath, headers: { cookie: technician } });
@@ -6005,6 +6021,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reviewedAccessQueue = await get(`${accessUrl}?status=REVIEWED`, accessReviewer);
   assert.ok(reviewedAccessQueue.reviews.some(row => row.id === review.id));
   assert.ok(reviewedAccessQueue.reviews.every(row => row.status === 'REVIEWED'));
+  const accessPagePath = `${accessUrl}?status=REVIEWED&limit=1`;
+  const accessPage = await get(accessPagePath, accessReviewer);
+  const accessTerminal = await get(`${accessPagePath}&cursor=${review.id}`, accessReviewer);
+  assert.equal(accessTerminal.nextCursor, null);
+  assert.deepEqual(accessTerminal.reviews, []);
+  assert.equal(accessTerminal.total, accessPage.total);
+  const accessTerminalFile = await get(`${accessUrl}/export?status=REVIEWED&limit=1&cursor=${review.id}`, accessReviewer);
+  assert.deepEqual(accessTerminalFile, {
+    schemaVersion: 1, filters: { status: 'REVIEWED', limit: 1, cursor: review.id }, ...accessTerminal,
+  });
   assert.ok(!(await get(`${accessUrl}?status=PENDING`, accessRequester)).reviews.some(row => row.id === review.id));
   assert.equal((await get(`${accessUrl}?status=INVALID`, accessReviewer, 400)).code, 'INVALID_ACCESS_REVIEW_STATUS');
   await get(`${accessUrl}?status=REVIEWED`, controller, 403);
@@ -6129,6 +6155,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedMovement.sourceId, movementReference);
   assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection, warehouse),
     { schemaVersion: 1, ...scopedMovement });
+  const checkedStock = await get(stockHistory + '&checkPosition=1', warehouse);
+  const scopedStock = await get(stockHistory + movementSelection + '&checkPosition=1', warehouse);
+  assert.deepEqual(scopedStock.positionCheck, checkedStock.positionCheck);
+  const { recorded: recordedStock, ledger: ledgerStock, difference: stockDifference } = checkedStock.positionCheck;
+  assert.equal(stockDifference.onHand, String(BigInt(recordedStock.onHand) - BigInt(ledgerStock.onHand)));
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection + '&checkPosition=1', warehouse),
+    { schemaVersion: 1, ...scopedStock });
   assert.ok(BigInt(movementPage.summary.count) > 1n);
   assert.ok(movementPage.summary.bySource.some(row => row.sourceType === 'production_loss_reversal' && BigInt(row.onHandDelta) >= 1n));
   assert.equal(movementPage.summary.availableDelta,

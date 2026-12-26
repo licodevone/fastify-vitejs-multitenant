@@ -27,15 +27,20 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
     } catch (error) { if (request === orderRequest) orderOutput.textContent = error.message; }
   }
 
-  async function load() {
+  function deadlineFilters() {
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('limit', '50');
+    return params;
+  }
+
+  async function load(params = deadlineFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando prazos…';
     orderRequest += 1;
     orderOutput.replaceChildren();
     try {
-      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-      const { deadlines, truncated, totals } = await api(`${base}/deadlines?${params}`);
+      const { deadlines, nextCursor, totals } = await api(`${base}/deadlines?${params}`);
       const rows = deadlines.map(row => {
         let order = 'A gerar';
         if (row.orderId) order = button(`${orderLabels[row.orderStatus]} · ${row.orderId.slice(0, 8).toUpperCase()}`, () => showOrder(row.orderId));
@@ -46,16 +51,24 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
         return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, labels[row.deadlineStatus],
           row.orderId ? '—' : row.dueToGenerate, row.orderId ? '—' : row.toGenerateThrough, order];
       });
-      output.replaceChildren(rows.length
-        ? makeTable(['A gerar até hoje', 'A gerar até o horizonte', 'Ordens solicitadas', 'Ordens em execução'],
-          [[totals.dueToGenerate, totals.toGenerateThrough, totals.requestedOrders, totals.inProgressOrders]])
-        : element('p', 'Nenhuma ocorrência preventiva no período.'));
+      output.replaceChildren(makeTable(['A gerar até hoje', 'A gerar até o horizonte', 'Ordens solicitadas', 'Ordens em execução'],
+        [[totals.dueToGenerate, totals.toGenerateThrough, totals.requestedOrders, totals.inProgressOrders]]));
       if (rows.length) output.append(makeTable(['Ativo', 'Serviço', 'Vencimento', 'Fuso', 'Prazo', 'A gerar até hoje', 'A gerar até o horizonte', 'Ordem'], rows));
-      if (truncated) output.append(element('p', `Exibindo ${rows.length} de ${totals.rows} linhas, priorizadas pelo prazo.`));
-      const download = element('a', 'Baixar prazos em JSON', 'secondary');
+      else output.append(element('p', 'Nenhuma ocorrência preventiva nesta página.'));
+      const download = element('a', 'Baixar página de prazos em JSON', 'secondary');
       download.href = `${base}/deadlines/export?${params}`;
       download.download = 'prazos-manutencao-preventiva.json';
       output.append(download);
+      if (params.has('cursor')) output.append(button('Primeira página', () => {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        void load(first);
+      }));
+      if (nextCursor) output.append(button('Próxima página', () => {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        void load(next);
+      }));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }

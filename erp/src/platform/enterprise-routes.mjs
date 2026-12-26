@@ -161,9 +161,14 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const branchBatchPath = '/api/governance/control-test-recurrences/branch-batch';
-  app.get(branchBatchPath, async request => {
+  app.get(branchBatchPath, async (request, reply) => {
     const actor = requireActor(request);
-    return transaction(pool, client => previewBranchRecurringControlTests(client, actor, request.query), { consistentSnapshot: true });
+    const report = await previewBranchRecurringControlTests(pool, actor, request.query);
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="previa-recorrencias-testes.json"');
+      return reply.header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(branchBatchPath, async request => {
     const actor = requireActor(request);

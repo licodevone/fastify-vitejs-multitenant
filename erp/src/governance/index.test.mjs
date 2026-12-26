@@ -304,17 +304,23 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const branchGenerate = () => transaction(db, client => generateBranchRecurringControlTests(client, owner, filter));
     await assert.rejects(branchPreview(reviewer), { code: 'CONTROL_TEST_RECURRENCE_ACCESS_DENIED' });
     await assert.rejects(branchPreview(owner, { ...filter, cursor: 'invalid' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_BRANCH_BATCH' });
-    assert.deepEqual((await branchPreview({ ...owner, id: 'another-owner' })).occurrences, []);
+    const emptyBranch = await branchPreview({ ...owner, id: 'another-owner' });
+    assert.deepEqual(emptyBranch.occurrences, []);
+    assert.deepEqual(emptyBranch.summary, { total: '0', ready: '0', existing: '0', conflict: '0' });
     assert.deepEqual((await branchPreview({ ...owner, branchId: 'mg' })).occurrences, []);
     assert.deepEqual((await branchPreview(owner, { period: '2027-02' })).occurrences, []);
     const firstPage = await branchPreview(owner, { ...filter, limit: '1' });
     const lastPage = await branchPreview(owner, { ...filter, limit: 1, cursor: firstPage.nextCursor });
     assert.equal(firstPage.truncated, true);
     assert.equal(lastPage.nextCursor, null);
+    assert.deepEqual(firstPage.summary, { total: '2', ready: '1', existing: '0', conflict: '1' });
+    assert.deepEqual(lastPage.summary, firstPage.summary);
+    assert.deepEqual(lastPage.filters, { limit: 1, cursor: firstPage.nextCursor });
     assert.deepEqual([...firstPage.occurrences, ...lastPage.occurrences].map(row => row.status).sort(), ['CONFLICT', 'READY']);
     const branchBatches = await Promise.all([branchGenerate(), branchGenerate()]);
     assert.deepEqual(branchBatches.map(result => result.occurrences.find(row => row.recurrenceId === secondRule.id).status).sort(), ['CREATED', 'EXISTING']);
     assert.ok(branchBatches.every(result => result.occurrences.find(row => row.recurrenceId === recurrence.id).scheduleId === conflict.scheduleId));
+    assert.deepEqual((await branchPreview()).summary, { total: '2', ready: '0', existing: '1', conflict: '1' });
   });
 
   await t.test('programa competências explícitas e acompanha somente a revisão vigente do teste correspondente', async () => {

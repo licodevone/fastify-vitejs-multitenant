@@ -98,7 +98,7 @@ function renderBranchControlTestBatch({ api, element, button, field, makeTable }
     form.elements.period.disabled = true;
     result.textContent = generate ? 'Gerando programações…' : 'Consultando programações…';
     try {
-      const { occurrences, nextCursor } = generate ? await api(path, values, crypto.randomUUID())
+      const { occurrences, nextCursor, summary } = generate ? await api(path, values, crypto.randomUUID())
         : await api(`${path}?${new URLSearchParams(values)}`);
       result.replaceChildren(occurrences.length ? makeTable(['Risco', 'Controle', 'Situação'],
         occurrences.map(row => [row.riskTitle, row.controlCode, messages[row.status]]))
@@ -106,6 +106,16 @@ function renderBranchControlTestBatch({ api, element, button, field, makeTable }
       if (occurrences.some(row => row.status === 'READY')) {
         result.append(button('Gerar programações desta página', () => run(values, true)));
       }
+      if (summary) {
+        result.prepend(makeTable(['Total da competência', 'A gerar', 'Já geradas', 'Conflitos'],
+          [[summary.total, summary.ready, summary.existing, summary.conflict]]));
+        const download = element('a', 'Baixar prévia desta página em JSON', 'secondary');
+        download.href = `${path}?${new URLSearchParams({ ...values, download: '1' })}`;
+        result.append(download);
+      } else {
+        result.append(button('Atualizar prévia', () => run(values)));
+      }
+      if (values.cursor) result.append(button('Primeira página', () => run({ period: values.period })));
       if (nextCursor) result.append(button('Ver próximas recorrências', () => run({ period: values.period, cursor: nextCursor })));
     } catch (error) { result.textContent = error.message; }
     finally {

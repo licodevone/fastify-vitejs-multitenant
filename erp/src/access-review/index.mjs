@@ -126,7 +126,7 @@ export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', r
     summary: { grants: coverage.length, followUp: pending.length, matching: entries.length, byReason }, entries };
 }
 
-async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo } = {}, projection, serialize) {
+async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo, limit, cursor } = {}, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
@@ -143,22 +143,46 @@ async function readAccessReviewRegistry(db, actor, { status, decision, id, opene
   }
   const pending = status === undefined ? null : status === 'PENDING';
   const normalizedId = id?.toLowerCase();
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 revisões.', 'INVALID_ACCESS_REVIEW_PAGE_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_PAGE_CURSOR');
+  }
+  const anchor = cursor?.toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `SELECT ${projection} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
+    `WITH filtered AS (
+      SELECT * FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
        AND ($3::boolean IS NULL OR (decision IS NULL) = $3)
        AND ($5::text IS NULL OR decision = $5) AND ($6::uuid IS NULL OR id = $6)
        AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
        AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
-     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $4`,
-    [...scope(actor), pending, pageSize + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null]);
-  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo })
-    .filter(([, value]) => value !== undefined)) };
-  return { filters, reviews: rows.slice(0, pageSize).map(serialize), truncated: rows.length > pageSize };
+    ), anchor AS (
+      SELECT created_at, id FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+    ), page AS (
+      SELECT ${projection}, (NOT $10::boolean AND decision IS NULL) AS pending_priority FROM filtered
+      WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY pending_priority DESC, created_at DESC, id DESC LIMIT $4
+    )
+    SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found,
+      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+    FROM (SELECT 1) scope LEFT JOIN page ON true
+    ORDER BY pending_priority DESC, "createdAt" DESC, id DESC`,
+    [...scope(actor), pending, size + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null, anchor ?? null, paged]);
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ACCESS_REVIEW_PAGE_CURSOR');
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo,
+    limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
+  const reviews = rows[0].id ? rows.slice(0, size).map(({ pending_priority, cursor_found, total, ...row }) => serialize(row)) : [];
+  const truncated = rows.length > size;
+  return { filters, reviews, truncated,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? reviews.at(-1).id : null } : {}) };
 }
 
 export async function listAccessReviews(db, actor, selection) {
-  const { reviews, truncated } = await readAccessReviewRegistry(db, actor, selection, columns, expose);
-  return { reviews, truncated };
+  const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, columns, expose);
+  return registry;
 }
 
 export async function exportAccessReviewRegistry(db, actor, selection) {

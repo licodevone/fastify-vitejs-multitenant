@@ -8,6 +8,8 @@ O perfil solicitante abre a revisão. Os perfis revisores podem recomendar mante
 
 `GET /api/access-review/reviews/export` baixa um resumo JSON versionado da última consulta do painel. O arquivo inclui o filtro, o indicador de truncamento e apenas identificador da revisão, situação, decisão e datas de abertura e decisão. O resumo omite identificação de pessoas, dados da concessão e campos de texto livre.
 
+Lista e exportação aceitam `limit` (1–100) e `cursor` (UUID de revisão da filial). Ao paginar, o painel usa a data de abertura e o UUID para manter a posição mesmo quando uma revisão recebe parecer. O total textual abrange o recorte inteiro, e `nextCursor` aponta a próxima página. As chamadas sem parâmetros de paginação mantêm a ordenação inicial que prioriza pendências.
+
 Cada revisão tem um dossiê JSON em `GET /api/access-review/reviews/:id/export`. O relatório informa a empresa, a filial e a revisão registrada, com versão do formato, concessão preservada, autoria, datas e parecer quando disponível. A consulta usa as permissões da lista e lê apenas a revisão da filial ativa.
 
 O painel compara o papel e a alçada preservados na revisão com o catálogo atual da filial. `GET /api/access-review/reviews/:id/comparison` retorna `MATCHED`, `CHANGED` ou `UNAVAILABLE` e identifica os campos alterados quando a concessão está disponível. O caminho `/comparison/export` baixa a mesma consulta em JSON, respeitando o acesso à revisão e o escopo da filial.

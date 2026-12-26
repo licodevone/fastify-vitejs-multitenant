@@ -428,10 +428,20 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
     submit.disabled = more.disabled = true;
     try {
       const params = new URLSearchParams(filters);
+      params.set("checkPosition", "1");
       if (append) params.set("cursor", cursor);
       const registry = await api(`${path}?${params}`);
       const totals = registry.summary;
       summary.replaceChildren();
+      const position = registry.positionCheck;
+      if (position.status === "NO_POSITION") {
+        summary.append(element("p", "Nenhuma posição de estoque registrada para este SKU na filial."));
+      } else {
+        const labels = { MATCHED: "Saldo atual confere com os movimentos", DIVERGENT: "Saldo atual diverge dos movimentos" };
+        summary.append(element("h4", labels[position.status]), makeTable(["Base", "Físico", "Reservado", "Físico menos reservado"], [
+          ["Posição atual", position.recorded], ["Movimentos da filial", position.ledger], ["Diferença", position.difference],
+        ].map(([label, row]) => [label, row.onHand, row.reserved, row.available])));
+      }
       if (totals.bySource.length) {
         const values = row => [row.count, row.onHandDelta, row.reservedDelta, row.availableDelta];
         const grouped = totals.bySource.map(row => [sourceLabels[row.sourceType] ?? row.sourceType, ...values(row)]);

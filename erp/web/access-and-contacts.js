@@ -100,30 +100,43 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ reviews, truncated }, query = "") {
-    const download = element("a", "Baixar resumo de revisões em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+  function show({ reviews, total, nextCursor }, params) {
+    const download = element("a", "Baixar resumo desta página em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
     output.replaceChildren(reviews.length
       ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(reviewRow))
       : element("p", "Nenhuma revisão neste recorte da filial."), download);
-    notice.textContent = truncated ? "Exibindo até 100 revisões." : "";
+    notice.textContent = `${total} revisões no recorte.`;
+    if (params.has("cursor")) output.append(button("Primeira página", () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      void load(first);
+    }));
+    if (nextCursor) output.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void load(next);
+    }));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando revisões…";
     try {
-      show(await api(base + query), query);
+      show(await api(`${base}?${params}`), params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    void load(params);
   });
-  show(registry);
+  show(registry, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(header, form, notice, output,
     renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base }), coverage, snapshot);
 }
