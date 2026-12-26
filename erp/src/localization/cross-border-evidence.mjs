@@ -4,10 +4,10 @@ import { buildCrossBorderPreflight } from './cross-border.mjs';
 
 const roles = ['controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const evidenceFields = `evidence.id, evidence.snapshot, evidence.created_by AS "createdBy",
-  evidence.created_at AS "createdAt", evidence.reason,
-  COALESCE(review.status, 'DRAFT') AS status, review.reviewed_by AS "reviewedBy",
-  review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"`;
+const registryFields = `evidence.id, COALESCE(review.status, 'DRAFT') AS status,
+  evidence.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
+const evidenceFields = `${registryFields}, evidence.snapshot, evidence.created_by AS "createdBy",
+  evidence.reason, review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason"`;
 const scopedRecords = `FROM erp_cross_border_evidence evidence
   LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
   WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
@@ -41,18 +41,27 @@ async function getScopedRecord(db, keys) {
   return record;
 }
 
-export async function listCrossBorderEvidence(db, actor, { status } = {}) {
+async function readCrossBorderEvidenceRegistry(db, actor, status, fields) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
   }
   const { rows } = await db.query(
-    `SELECT ${evidenceFields} ${scopedRecords}
+    `SELECT ${fields} ${scopedRecords}
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
      ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`,
     [...keys, status ?? null],
   );
   return { records: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function listCrossBorderEvidence(db, actor, { status } = {}) {
+  return readCrossBorderEvidenceRegistry(db, actor, status, evidenceFields);
+}
+
+export async function exportCrossBorderEvidenceRegistry(db, actor, { status } = {}) {
+  const report = await readCrossBorderEvidenceRegistry(db, actor, status, registryFields);
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
 }
 
 export async function getCrossBorderEvidence(db, actor, id) {

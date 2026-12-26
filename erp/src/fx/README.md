@@ -2,7 +2,7 @@
 
 A empresa registra cotações por par direcionado, data civil e fonte declarada. Uma taxa de `5.005` no par `USD` → `BRL` representa 5,005 unidades de BRL para uma unidade de USD. O registrador cadastra a taxa em formato decimal textual. Outro usuário, com perfil de revisão, aprova ou rejeita a versão e registra a justificativa. Uma nova versão pendente ou rejeitada preserva a última aprovação utilizável.
 
-O histórico aceita filtros por moeda de origem, moeda de destino, data e fonte. `GET /api/fx/quotes/export` usa as permissões e os filtros da consulta, inclusive o cursor. O arquivo JSON versionado informa o recorte efetivo, os valores decimais em texto e o cursor da próxima página quando há mais de 100 registros no recorte. O download consulta as cotações da empresa no momento da solicitação.
+O histórico aceita filtros por moeda de origem, moeda de destino, data, fonte e situação da revisão (`PENDING`, `APPROVED` ou `REJECTED`). `GET /api/fx/quotes/export` usa as permissões e os filtros da consulta, inclusive o cursor. O arquivo JSON versionado informa o recorte efetivo, os valores decimais em texto e o cursor da próxima página quando há mais de 100 registros no recorte. O download consulta as cotações da empresa no momento da solicitação.
 
 A conversão usa uma taxa aprovada da mesma empresa, no par, na data e na fonte informados. Informe o valor de origem como número inteiro textual em unidades monetárias mínimas e as escalas das moedas de origem e destino. Por exemplo, `amountMinor: "100"` com ambas as escalas iguais a 2 representa uma unidade da moeda de origem. Para o exemplo acima, o resultado é `"501"` unidades mínimas da moeda de destino, com arredondamento ao inteiro mais próximo e empates afastados de zero.
 

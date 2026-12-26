@@ -14,4 +14,6 @@ A gerência contábil aprova ou devolve a captura com justificativa. Para aprova
 
 O painel consulta as evidências da filial por situação da revisão. A rota `GET /api/localization/cross-border/evidence` aceita `status=DRAFT`, `status=APPROVED` ou `status=RETURNED`. O filtro é aplicado antes do limite de 100 evidências. A resposta sinaliza quando o recorte foi truncado.
 
+O painel baixa o mesmo recorte em JSON versionado por `GET /api/localization/cross-border/evidence/export`. O arquivo contém apenas identificador interno, situação e datas de registro e revisão, com indicação de truncamento. A exportação usa as mesmas permissões da consulta.
+
 O JSON de revisão usa `formatVersion: 1` e os dados congelados, inclusive quando o pedido ou o parceiro são alterados depois. O pacote documenta a conferência interna e pode ser consultado pelo controle ou pela gerência da mesma filial após aprovação ou devolução.

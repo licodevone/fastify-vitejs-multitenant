@@ -120,24 +120,28 @@ export async function reviewFxQuote(client, actor, id, input) {
 }
 
 async function queryFxQuotes(db, actor, {
-  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status,
 } = {}) {
   readPermission(actor);
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação de revisão válida.', 'FX_INVALID_STATUS');
+  }
   const filters = {
     baseCurrency: baseCurrency === null ? null : validateCurrency(baseCurrency),
     quoteCurrency: quoteCurrency === null ? null : validateCurrency(quoteCurrency),
     rateDate: rateDate === null ? null : validateDate(rateDate),
     source: source === null ? null : label(source, 'a fonte', 120),
     cursor: cursor?.toLowerCase() ?? null,
+    ...(status === undefined ? {} : { status }),
   };
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
      AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
-     ORDER BY id LIMIT $7`,
+     AND ($7::text IS NULL OR status = $7) ORDER BY id LIMIT $8`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
-      filters.source, filters.cursor, pageSize + 1],
+      filters.source, filters.cursor, status ?? null, pageSize + 1],
   );
   return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null, filters };
 }

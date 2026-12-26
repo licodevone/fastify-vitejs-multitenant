@@ -2383,6 +2383,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fxDownload.headers['content-disposition'], 'attachment; filename="historico-cotacoes-cambiais.json"');
   assert.equal(fxDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fxDownload.json(), { schemaVersion: 1, ...fxQuoteReport, filters: { ...quoteKey, cursor: null, limit: 100 } });
+  const approvedFxQuotes = await get(`/api/fx/quotes?${fxQuotesQuery}&status=APPROVED`, fxChecker);
+  assert.deepEqual(approvedFxQuotes.quotes.map(row => row.id), [quote.id]);
+  assert.deepEqual(await get(`${fxExportPath}&status=APPROVED`, fxChecker),
+    { schemaVersion: 1, ...approvedFxQuotes, filters: { ...quoteKey, cursor: null, limit: 100, status: 'APPROVED' } });
+  assert.equal((await get('/api/fx/quotes?status=INVALID', fxChecker, 400)).code, 'FX_INVALID_STATUS');
   const converted = await post(controller, '/api/fx/conversions', { ...quoteKey, quoteId: quote.id, amountMinor: '-100', baseScale: 2, quoteScale: 2 });
   assert.equal(converted.statusCode, 200, converted.payload);
   assert.equal(converted.json().conversion.outputMinor, '-513');
@@ -3825,6 +3830,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedExchange = await get(`${evidenceBase}?status=APPROVED`, controller);
   assert.ok(approvedExchange.records.some(row => row.id === capturedExchange.json().record.id));
   assert.ok(approvedExchange.records.every(row => row.status === 'APPROVED'));
+  const exchangeRegistryPath = `${evidenceBase}/export?status=APPROVED`;
+  await get(exchangeRegistryPath, requester, 403);
+  const exchangeRegistry = await app.inject({ url: exchangeRegistryPath, headers: { cookie: controller } });
+  assert.equal(exchangeRegistry.statusCode, 200, exchangeRegistry.payload);
+  assert.equal(exchangeRegistry.headers['content-disposition'], 'attachment; filename="fila-evidencias-brasil-portugal.json"');
+  assert.equal(exchangeRegistry.headers['cache-control'], 'private, no-store');
+  const exchangeMetadata = approvedExchange.records.map(({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt }));
+  assert.deepEqual(exchangeRegistry.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, records: exchangeMetadata,
+    truncated: approvedExchange.truncated });
   assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));
   assert.equal((await get(`${evidenceBase}?status=INVALID`, controller, 400)).code, 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
   await get(`${evidenceBase}?status=APPROVED`, requester, 403);
@@ -4248,6 +4262,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
   const closedOperationalAlerts = await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor);
   assert.equal(closedOperationalAlerts.alerts[0].history.length, 2);
+  const alertDossierPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/export`;
+  await get(alertDossierPath, requester, 403);
+  await get(`${operationalAlertsPath}/${randomUUID()}/export`, technicalActor, 404);
+  const alertDossierFile = await app.inject({ url: alertDossierPath, headers: { cookie: technicalActor } });
+  assert.equal(alertDossierFile.statusCode, 200, alertDossierFile.payload);
+  assert.equal(alertDossierFile.headers['content-disposition'], 'attachment; filename="dossie-alerta-operacional.json"');
+  assert.equal(alertDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(alertDossierFile.json(), { schemaVersion: 1, alert: closedOperationalAlerts.alerts.find(row => row.id === observedAlert.json().alert.id) });
   const alertExportPath = `${operationalAlertsPath}/export?status=CLOSED`;
   await get(alertExportPath, requester, 403);
   const alertDownload = await app.inject({ url: alertExportPath, headers: { cookie: technicalActor } });

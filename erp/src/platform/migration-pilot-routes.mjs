@@ -31,7 +31,7 @@ import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStoc
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
-import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
+import { createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -209,6 +209,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request), {
     status: request.query.status,
   }));
+  app.get('/api/localization/cross-border/evidence/export', async (request, reply) => {
+    const report = await exportCrossBorderEvidenceRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-evidencias-brasil-portugal.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/localization/cross-border/evidence/:id', async request => ({
     record: await getCrossBorderEvidence(pool, requireActor(request), request.params.id),
   }));

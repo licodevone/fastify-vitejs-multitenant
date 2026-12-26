@@ -57,12 +57,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/fx/quotes', async request => {
-    const { baseCurrency, quoteCurrency, rateDate, source, cursor } = request.query;
-    return listFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor });
+    const { baseCurrency, quoteCurrency, rateDate, source, cursor, status } = request.query;
+    return listFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor, status });
   });
   app.get('/api/fx/quotes/export', async (request, reply) => {
-    const { baseCurrency, quoteCurrency, rateDate, source, cursor } = request.query;
-    const report = await exportFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor });
+    const { baseCurrency, quoteCurrency, rateDate, source, cursor, status } = request.query;
+    const report = await exportFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor, status });
     return reply.header('Content-Disposition', 'attachment; filename="historico-cotacoes-cambiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

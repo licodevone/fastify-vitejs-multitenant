@@ -489,11 +489,14 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
-  function show({ records, truncated }) {
+  function show({ records, truncated }, query = '') {
     output.replaceChildren(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
     if (truncated) output.append(element('p', 'Exibindo o primeiro conjunto de conferências deste recorte.'));
+    const download = element('a', 'Baixar metadados das conferências em JSON', 'secondary');
+    download.href = `${base}/export${query}`;
+    output.append(download);
   }
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -503,7 +506,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     submit.disabled = true;
     alerts.textContent = 'Consultando evidências…';
     try {
-      show(await api(`${base}${query}`));
+      show(await api(`${base}${query}`), query);
       alerts.textContent = '';
     } catch (error) {
       alerts.textContent = error.message;

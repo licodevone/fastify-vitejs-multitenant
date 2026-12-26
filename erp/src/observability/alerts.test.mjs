@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './alerts.mjs';
+import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './alerts.mjs';
 import { createOperationalErrorDetector } from './detection.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -44,6 +44,14 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.equal(detected.find(result => result.status === 'rejected').reason.code, 'OPERATIONAL_ALERT_DUPLICATE');
   assert.equal(alert.status, 'OPEN');
   assert.deepEqual(alert.history, []);
+  assert.deepEqual(await exportOperationalAlert(db, operations, alert.id.toUpperCase()), { schemaVersion: 1, alert });
+  await assert.rejects(exportOperationalAlert(db, controller, 'invalido'), { statusCode: 400, code: 'INVALID_OPERATIONAL_ALERT_ID' });
+  for (const actor of [otherController, { ...controller, companyId: 'external' }]) {
+    await assert.rejects(exportOperationalAlert(db, actor, alert.id), { statusCode: 404, code: 'OPERATIONAL_ALERT_NOT_FOUND' });
+  }
+  await assert.rejects(exportOperationalAlert(db, controller, randomUUID()), { statusCode: 404, code: 'OPERATIONAL_ALERT_NOT_FOUND' });
+  await assert.rejects(exportOperationalAlert(db, { ...controller, role: 'requester' }, alert.id),
+    { statusCode: 403, code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
   assert.deepEqual(await listOperationalAlerts(db, otherController), empty);
   assert.deepEqual(await listOperationalAlerts(db, { ...controller, companyId: 'external' }), empty);
   await assert.rejects(listOperationalAlerts(db, { ...controller, role: 'requester' }), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
@@ -66,6 +74,7 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
     ['acknowledge', null, controller.id], ['close', close.evidenceReference, controller.id],
   ]);
   const closedOnly = await listOperationalAlerts(db, controller, { status: 'CLOSED' });
+  assert.deepEqual(await exportOperationalAlert(db, controller, alert.id), { schemaVersion: 1, alert: closedOnly.alerts[0] });
   assert.equal(closedOnly.alerts[0].id, alert.id);
   assert.deepEqual(closedOnly.summary, empty.summary);
   assert.deepEqual(await exportOperationalAlerts(db, controller, { status: 'CLOSED' }), {

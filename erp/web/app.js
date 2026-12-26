@@ -2007,15 +2007,18 @@ function renderOperationalAlerts(container) {
   function display({ alerts, truncated, summary }, query = "") {
     const rows = alerts.map(alert => {
       const history = element("details");
+      const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
+      const dossier = element("a", "Baixar dossiê do alerta em JSON", "secondary");
+      dossier.href = `${alertPath}/export`;
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
         ["Registro", activityDate(alert.createdAt), alert.createdBy === "system:http-5xx" ? "Detecção de falhas HTTP" : alert.createdBy, "—", alert.evidenceReference],
         ...alert.history.map(event => [actions[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason, event.evidenceReference ?? "—"]),
-      ]));
+      ]), dossier);
       const action = ({ OPEN: "acknowledge", ACKNOWLEDGED: "close" })[alert.status];
       const control = actor.role === "controller" && actor.id !== alert.createdBy && action ? button(actions[action], () => {
         const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
         if (action === "close") fields.push({ name: "evidenceReference", label: "Referência da evidência de encerramento", options: { maxLength: 160 } });
-        openOperationalForm(`${actions[action]} alerta`, `${path}/${encodeURIComponent(alert.id)}/actions/${action}`, fields);
+        openOperationalForm(`${actions[action]} alerta`, `${alertPath}/actions/${action}`, fields);
       }) : "—";
       return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status], history, control];
     });

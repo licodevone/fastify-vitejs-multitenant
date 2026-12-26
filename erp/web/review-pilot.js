@@ -175,7 +175,10 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar cotações", "secondary");
   search.type = "submit";
-  filters.append(...keyFields.map(({ name, label, options }) => field(name, label, { ...options, optional: true })), search);
+  filters.append(...keyFields.map(({ name, label, options }) => field(name, label, { ...options, optional: true })),
+    field("status", "Situação da revisão", { optional: true, choices: [
+      ["", "Todas"], ...["PENDING", "APPROVED", "REJECTED"].map(status => [status, states[status]]),
+    ] }), search);
   const history = element("div");
   history.setAttribute("aria-live", "polite");
   function display({ quotes, nextCursor }, query) {

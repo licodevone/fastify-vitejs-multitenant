@@ -33,7 +33,7 @@ import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.
 import { registerMigrationPilotRoutes } from './platform/migration-pilot-routes.mjs';
 import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
-import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './observability/alerts.mjs';
+import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
@@ -239,6 +239,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(`${alertPath}/export`, async (request, reply) => {
     const report = await exportOperationalAlerts(pool, alertActor(request), alertFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="alertas-operacionais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${alertPath}/:id/export`, async (request, reply) => {
+    const report = await exportOperationalAlert(pool, alertActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-alerta-operacional.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/ops/metrics/history', async request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours }));

@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildCrossBorderPreflight, listCrossBorderSources } from './cross-border.mjs';
-import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from './cross-border-evidence.mjs';
+import { createCrossBorderEvidence, exportCrossBorderEvidence, exportCrossBorderEvidenceRegistry, getCrossBorderEvidence,
+  listCrossBorderEvidence, reviewCrossBorderEvidence } from './cross-border-evidence.mjs';
 import { transaction } from '../platform/store.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -136,6 +137,20 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       { records: [], truncated: false });
     await assert.rejects(listCrossBorderEvidence(db, reviewer, { status: 'PENDING' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });
     await assert.rejects(listCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
+      { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
+    const metadata = ({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt });
+    assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, { status: 'APPROVED' }), {
+      schemaVersion: 1, filters: { status: 'APPROVED' }, records: [metadata(exported.record)], truncated: false,
+    });
+    assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer), {
+      schemaVersion: 1, filters: { status: null }, records: unfiltered.records.map(metadata), truncated: true,
+    });
+    assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, { ...reviewer, branchId: 'other' }, { status: 'APPROVED' }), {
+      schemaVersion: 1, filters: { status: 'APPROVED' }, records: [], truncated: false,
+    });
+    await assert.rejects(exportCrossBorderEvidenceRegistry(db, reviewer, { status: 'PENDING' }),
+      { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });
+    await assert.rejects(exportCrossBorderEvidenceRegistry(db, { ...reviewer, role: 'warehouse' }),
       { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
   });
 

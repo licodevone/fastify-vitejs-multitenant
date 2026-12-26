@@ -41,6 +41,12 @@ async function getAlert(db, params, id) {
   return alert;
 }
 
+function validateAlertId(id) {
+  if (typeof id !== 'string' || !idPattern.test(id)) {
+    fail(400, 'Informe um identificador de alerta válido.', 'INVALID_OPERATIONAL_ALERT_ID');
+  }
+}
+
 export async function listOperationalAlerts(db, actor, { status, category, severity } = {}) {
   const params = scope(actor);
   if (status !== undefined && !statuses.includes(status)) {
@@ -89,6 +95,12 @@ export async function exportOperationalAlerts(db, actor, { status, category, sev
   return { schemaVersion: 1, ...report, filters };
 }
 
+export async function exportOperationalAlert(db, actor, alertId) {
+  const params = scope(actor);
+  validateAlertId(alertId);
+  return { schemaVersion: 1, alert: await getAlert(db, params, alertId) };
+}
+
 export async function createOperationalAlert(client, actor, { reference, category, severity, summary, evidenceReference } = {}) {
   const params = scope(actor, ['operations']);
   if (!categories.includes(category) || !severities.includes(severity)) {
@@ -111,9 +123,7 @@ export async function createOperationalAlert(client, actor, { reference, categor
 
 export async function actOnOperationalAlert(client, actor, alertId, { action, reason, evidenceReference } = {}) {
   const params = scope(actor, ['controller']);
-  if (typeof alertId !== 'string' || !idPattern.test(alertId)) {
-    fail(400, 'Informe um identificador de alerta válido.', 'INVALID_OPERATIONAL_ALERT_ID');
-  }
+  validateAlertId(alertId);
   const requiredStatus = transitions.get(action);
   if (!requiredStatus) fail(400, 'Informe ciência ou encerramento.', 'INVALID_OPERATIONAL_ALERT_ACTION');
   const justification = requiredText(reason, 'a justificativa da ação', 400);

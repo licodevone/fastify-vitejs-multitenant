@@ -16,6 +16,7 @@ test('exige dezena decimal textual, data real, escala explícita e papéis próp
   await assert.rejects(listFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
   await assert.rejects(exportFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
   await assert.rejects(exportFxQuotes(null, maker, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(listFxQuotes(null, maker, { status: 'ARCHIVED' }), { code: 'FX_INVALID_STATUS' });
   await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
   for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
     await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
@@ -85,7 +86,7 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   await db.query(`INSERT INTO erp_fx_series VALUES ('a', 'USD', 'BRL', '2026-04-01', $1)`, [source]);
   await db.query(`INSERT INTO erp_fx_quote (id, company_id, base_currency, quote_currency, rate_date, source,
       rate, version, status, created_by, reviewed_by, reviewed_at, review_reason)
-    SELECT gen_random_uuid(), 'a', 'USD', 'BRL', '2026-04-01', $1,
+    SELECT ('abcdef12-0000-4000-8000-' || lpad(version::text, 12, '0'))::uuid, 'a', 'USD', 'BRL', '2026-04-01', $1,
       123456789012.123456789012, version, 'APPROVED', 'make', 'check', clock_timestamp(), 'Ensaio'
     FROM generate_series(1, 101) AS version`, [source]);
   const filters = { baseCurrency: 'USD', quoteCurrency: 'BRL', rateDate: '2026-04-01', source: ` ${source} ` };
@@ -100,4 +101,19 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal(secondPage.nextCursor, null);
   assert.equal(secondPage.filters.cursor, firstPage.nextCursor);
   assert.equal((await exportFxQuotes(db, { ...maker, companyId: 'b' }, filters)).quotes.length, 0);
+
+  const rejectedId = 'abcdef12-0000-4000-8000-000000000102';
+  await db.query(`INSERT INTO erp_fx_quote (id, company_id, base_currency, quote_currency, rate_date, source,
+      rate, version, status, created_by, reviewed_by, reviewed_at, review_reason)
+    VALUES ($1, 'a', 'USD', 'BRL', '2026-04-01', $2, 1, 102, 'REJECTED', 'make', 'check', clock_timestamp(), 'Ensaio')`,
+  [rejectedId, source]);
+  const rejectedFilters = { ...filters, status: 'REJECTED', cursor: firstPage.nextCursor };
+  const rejected = await listFxQuotes(db, maker, rejectedFilters);
+  assert.deepEqual(rejected.quotes.map(row => row.id), [rejectedId]);
+  assert.deepEqual(await exportFxQuotes(db, maker, rejectedFilters), {
+    schemaVersion: 1, ...rejected,
+    filters: { ...rejectedFilters, source, limit: 100 },
+  });
+  assert.deepEqual((await listFxQuotes(db, maker, { ...filters, status: 'REJECTED' })).quotes, rejected.quotes);
+  assert.deepEqual((await listFxQuotes(db, { ...maker, companyId: 'b' }, rejectedFilters)).quotes, []);
 });
