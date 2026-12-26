@@ -44,4 +44,6 @@ A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para c
 
 Para refinar a busca, combine `reference`, trecho literal do identificador de pagamento, recebimento ou reembolso, com `documentId`, UUID completo do pedido de compra ou venda. A pesquisa por referência ignora maiúsculas e minúsculas e trata `%` e `_` como caracteres comuns. Os filtros são opcionais e se aplicam antes do limite de candidatos.
 
+A controladoria também pode abrir a busca de candidatos diretamente nas linhas de extrato exibidas na fila de pendências, inclusive no recorte de um recibo. A seleção e a confirmação usam o mesmo fluxo do registro de extratos.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

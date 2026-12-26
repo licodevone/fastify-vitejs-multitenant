@@ -123,7 +123,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 }
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
-  status, sku, currency, direction, comparison, mismatch, trace, cursor, limit = 50,
+  status, sku, currency, direction, comparison, mismatch, trace, reference, cursor, limit = 50,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if (status !== undefined && !statuses.includes(status)) {
@@ -149,6 +149,10 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   if (trace !== undefined && !['CONFIRMED', 'UNCONFIRMED'].includes(trace)) {
     fail(400, 'Informe uma situação válida para o rastreio atual.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_TRACE');
   }
+  const referenceTerm = typeof reference === 'string' ? reference.trim() : '';
+  if (reference !== undefined && (!referenceTerm || referenceTerm.length > 160 || /[\u0000-\u001f\u007f]/.test(reference))) {
+    fail(400, 'Informe um trecho válido da referência da valoração.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REFERENCE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Informe um cursor válido da fila.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CURSOR');
   }
@@ -159,7 +163,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size,
     ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
     ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
-    ...(documentedCurrency ? { currency: documentedCurrency } : {}) };
+    ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}) };
   const { rows: result } = await db.query(`WITH compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       basis.id AS basis_id, basis.currency, basis.value_delta_minor,
@@ -173,6 +177,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
       AND ($11::text IS NULL OR basis.currency = $11)
+      AND ($12::text IS NULL OR strpos(lower(record.valuation_reference), lower($12)) > 0)
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -225,7 +230,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = page.basis_id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
-    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null]);
+    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null]);
   const { summary, totalsByCurrency } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);

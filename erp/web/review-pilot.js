@@ -298,7 +298,8 @@ function renderBankImportPreview(base, { api, element, field, button, makeTable,
   return details;
 }
 
-function renderBankWorklist({ api, element, field, makeTable, accountingMoney }) {
+function renderBankWorklist(context) {
+  const { actor, api, element, field, makeTable, accountingMoney } = context;
   const path = "/api/bank/reconciliation-worklist";
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -320,6 +321,16 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
+  const canMatch = actor.role === "controller";
+  const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor"];
+  if (canMatch) columns.push("Conciliação");
+  function worklistRow(row) {
+    const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays,
+      direction(row.direction), accountingMoney(row.amountMinor, row.currency)];
+    if (!canMatch) return cells;
+    if (!row.statementEntryId) return [...cells, "—"];
+    return [...cells, renderBankMatchCandidates({ id: row.statementEntryId, reference: row.reference }, context)];
+  }
   let queryVersion = 0;
   async function load() {
     const version = ++queryVersion;
@@ -360,9 +371,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
       }
       output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
         data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
-        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor"],
-        data.lines.map(row => [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays, direction(row.direction),
-          accountingMoney(row.amountMinor, row.currency)])));
+        element("h4", "Pendências mais antigas"), makeTable(columns, data.lines.map(worklistRow)));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
     } catch (error) {
       if (version === queryVersion) output.textContent = error.message;

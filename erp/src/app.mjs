@@ -777,7 +777,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
     currency: query.currency, direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
-    cursor: query.cursor, limit: query.limit });
+    reference: query.reference, cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
   app.get(`${reconciliationQueuePath}/export`, async (request, reply) => {
@@ -1275,9 +1275,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const branchClosingReconciliation = '/api/accounting/period-closing-readiness/branches/:branchId/reconciliation';
   const loadBranchClosingReconciliation = request => {
     const actor = requireActor(request);
-    const { period, offset } = request.query;
+    const { period, offset, status } = request.query;
     return transaction(pool, client => inspectBranchClosingReconciliation(client, actor,
-      { period, offset, branchId: request.params.branchId }), { consistentSnapshot: true });
+      { period, offset, status, branchId: request.params.branchId }), { consistentSnapshot: true });
   };
   app.get(branchClosingReconciliation, async (request, reply) =>
     reply.header('Cache-Control', 'private, no-store').send(await loadBranchClosingReconciliation(request)));

@@ -81,6 +81,8 @@ O revisor independente registra confirmação ou devolução em `POST .../:attes
 
 `GET .../:attestationId/comparison` compara o retrato preservado com a versão atual em uma leitura consistente. A consulta apresenta as seções alteradas e as lacunas novas e resolvidas. `OUTDATED` indica diferença observada. `CURRENT` indica igualdade entre históricos completos. `INDETERMINATE` indica igualdade nas páginas consultadas com histórico parcial em pelo menos uma seção. A interface abre a comparação da conferência confirmada mais recente ao consultar a lista.
 
+A comparação individual inclui `sectionChanges` para checklist, observações, ensaios, janelas, ocorrências e exceções. Cada seção mostra seu total de diferenças nas páginas comparadas e até 20 itens, com identificador, referência e situação em cada retrato. `ENTERED_PAGE` e `LEFT_PAGE` indicam mudanças nas páginas quando o histórico do outro retrato está truncado. O indicador `truncated` em cada seção sinaliza quando o total comparado supera os detalhes exibidos.
+
 ## Fila de conferência dos dossiês
 
 `GET /api/rollout/evidence-attestation-worklist` verifica até dez ondas da filial por página, a partir das ondas criadas mais recentemente. O filtro opcional `waveStatus` restringe a situação da onda antes da verificação da página. Use o mesmo filtro com `nextCursor` para continuar a consulta, inclusive quando a página não tiver pendências. A fila compara o dossiê atual com a última conferência confirmada e mostra ondas com evidências alteradas, histórico parcial ou sem conferência confirmada.

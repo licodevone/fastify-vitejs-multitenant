@@ -2812,17 +2812,24 @@ function renderCompanyPeriodClosingReadiness(month) {
     const notice = element("p");
     notice.setAttribute("role", "status");
     const branchPath = `${path}/branches/${encodeURIComponent(row.branchId)}/reconciliation`;
-    const pageQuery = offset => new URLSearchParams({ period: month, offset });
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar divergências", "secondary");
+    submit.type = "submit";
+    form.append(field("status", "Situação no razão", {
+      choices: [["", "Todas"], ...Object.entries(differenceLabels)], optional: true,
+    }), submit);
+    const pageQuery = (offset, status) => new URLSearchParams(status ? { period: month, offset, status } : { period: month, offset });
     let loading = false;
-    async function loadPage(offset, control) {
+    async function loadPage(offset, status, control) {
       if (loading) return;
       loading = true;
       control.disabled = true;
       notice.textContent = "Consultando divergências da filial.";
       try {
-        const report = await api(`${branchPath}?${pageQuery(offset)}`);
-        renderPage(report.differences, report.offset, report.nextOffset);
-        notice.textContent = `Filial com ${report.summary.missing + report.summary.extra + report.summary.mismatched} divergência(s).`;
+        const report = await api(`${branchPath}?${pageQuery(offset, status)}`);
+        renderPage(report.differences, report.offset, report.nextOffset, status);
+        const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
+        notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
         notice.textContent = error.message;
       } finally {
@@ -2830,17 +2837,17 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset) {
+    function renderPage(items, offset, nextOffset, status = "") {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
-      download.href = `${branchPath}/export?${pageQuery(offset)}`;
+      download.href = `${branchPath}/export?${pageQuery(offset, status)}`;
       const controls = element("div", undefined, "filter");
       controls.append(download);
       if (offset > 0) {
-        const first = button("Primeira página", () => loadPage(0, first));
+        const first = button("Primeira página", () => loadPage(0, status, first));
         controls.append(first);
       }
       if (nextOffset !== null) {
-        const next = button("Próximas divergências", () => loadPage(nextOffset, next));
+        const next = button("Próximas divergências", () => loadPage(nextOffset, status, next));
         controls.append(next);
       }
       content.replaceChildren(items.length
@@ -2849,8 +2856,12 @@ function renderCompanyPeriodClosingReadiness(month) {
             differenceLabels[item.status] ?? item.status, item.fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—"]))
         : element("p", "Nenhuma divergência nesta página."), controls);
     }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void loadPage(0, new FormData(form).get("status"), submit);
+    });
     renderPage(row.ledgerDifferences, 0, row.ledgerDifferencesTruncated ? row.ledgerDifferences.length : null);
-    details.append(element("summary", "Ver divergências do razão"), notice, content);
+    details.append(element("summary", "Ver divergências do razão"), form, notice, content);
     return details;
   }
   const consult = button("Consultar prontidão das filiais", async () => {

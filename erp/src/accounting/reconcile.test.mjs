@@ -20,6 +20,8 @@ test('reconciliação valida perfil e período antes de consultar o banco', asyn
   await assert.rejects(exportLedgerReconciliation(null, { ...actor, role: 'requester' }, { period: '2026-04' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(exportLedgerReconciliation(null, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(reconcileLedger(null, actor, { period: '2026-04', status: 'UNKNOWN' }),
+    { code: 'INVALID_LEDGER_DIFFERENCE_STATUS' });
 });
 
 test('reconcilia os dois módulos e aponta registros ausentes, órfãos e divergentes por filial', { skip: !testUrl }, async t => {
@@ -100,4 +102,9 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(exported.differences.length, 100);
   assert.equal(exported.summary.missing, 102);
   assert.equal(exported.truncated, true);
+  const mismatches = await reconcileLedger(db, actor, { period: '2026-04', status: 'MISMATCH' });
+  assert.deepEqual(mismatches.summary, limited.summary);
+  assert.equal(mismatches.filteredCount, 2);
+  assert.equal(mismatches.truncated, false);
+  assert.deepEqual(mismatches.differences, reported.differences.filter(item => item.status === 'MISMATCH'));
 });

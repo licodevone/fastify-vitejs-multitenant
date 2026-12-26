@@ -52,6 +52,20 @@ export function evidenceAttestationReviewActions(path, attestation, { actor, but
       'A decisão registra a revisão do retrato das evidências e das lacunas.', { decision })));
 }
 
+function renderSectionChanges(section, element) {
+  const kinds = { ADDED: 'Incluído', REMOVED: 'Removido', CHANGED: 'Alterado',
+    ENTERED_PAGE: 'Entrou na página', LEFT_PAGE: 'Saiu da página' };
+  const criteria = { TRAINING: 'Treinamento', MIGRATION: 'Migração', RECONCILIATION: 'Reconciliação', ROLLBACK: 'Plano de retorno' };
+  const snapshot = row => row ? [row.reference, row.status].filter(Boolean).join(' · ') || 'Sem referência' : 'Ausente da página';
+  const notes = element('details');
+  const list = element('ul');
+  list.append(...section.changes.map(change => element('li',
+    `${criteria[change.id] ?? change.id} · ${kinds[change.kind]} · Antes: ${snapshot(change.before)} · Atual: ${snapshot(change.after)}`)));
+  notes.append(element('summary', `${sectionLabels[section.section]} · ${section.changeCount} diferença(s) na comparação`), list);
+  if (section.truncated) notes.append(element('p', `Exibindo as primeiras ${section.changes.length} diferenças.`));
+  return notes;
+}
+
 export function renderEvidenceComparison(path, attestation, open, { api, element }) {
   const details = element('details');
   const title = element('summary', 'Comparar com o dossiê atual');
@@ -74,6 +88,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
         `${comparison.addedGaps.length} lacunas novas e ${comparison.resolvedGaps.length} resolvidas.`));
       if (comparison.partialSections.length) output.append(element('p',
         `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
+      output.append(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });

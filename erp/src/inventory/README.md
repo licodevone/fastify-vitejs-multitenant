@@ -106,6 +106,8 @@ O quadro `totalsByCurrency` agrupa as conferências e as bases documentais disti
 
 Cada linha inclui `declared` e `documented` com o movimento, a moeda, a quantidade e o valor usados na comparação. Movimento, quantidade e valor são strings, o que preserva a precisão também na exportação JSON. A mesa permite conferir os dois lados na própria fila.
 
+O filtro opcional `reference` seleciona por trecho literal da referência declarada, sem distinção entre maiúsculas e minúsculas. A consulta remove espaços nas pontas e aplica o filtro ao recorte inteiro antes dos totais e do cursor. A exportação mantém o mesmo recorte e inclui o valor em `filters.reference`.
+
 `GET /api/stock/inventory-adjustment-rules` consulta o histórico de regras contábeis da filial com filtros opcionais `direction` e `status`. A gestão contábil propõe uma regra via `POST` no mesmo caminho, informando `direction`, `debitAccount`, `creditAccount` e `reason`. Para sobra (`SURPLUS`), use débito em ativo e crédito em receita. Para falta (`SHORTAGE`), use débito em despesa e crédito em ativo. Ambas as contas devem ser ativas e postáveis. Há até uma proposta pendente por direção e filial.
 
 A controladoria decide a proposta em `POST /api/stock/inventory-adjustment-rules/:id/review`, com `decision` (`approve` ou `reject`) e `reason`. A aprovação revalida as contas, exige outro autor e preserva a versão decidida. O campo `postingReadiness.rule` mostra a última regra aprovada na direção do ajuste, desde que suas contas continuem elegíveis. A regra elimina a pendência de configuração. A valoração permanece necessária para preparar o lançamento.

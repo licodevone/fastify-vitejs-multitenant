@@ -274,7 +274,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       await assert.rejects(register(evidence, reviewer), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
       await assert.rejects(register(evidence, { ...manager, branchId: 'other' }), { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
       await assert.rejects(register({ ...evidence, valueDeltaMinor: 1 }), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT' });
-      const divergent = await register({ ...evidence, movementId: '1', currency: 'EUR', quantityDelta: '-3', valueDeltaMinor: '-1' });
+      const divergent = await register({ ...evidence, valuationReference: 'VAL-EXTERNA-%_17', movementId: '1',
+        currency: 'EUR', quantityDelta: '-3', valueDeltaMinor: '-1' });
       assert.deepEqual(divergent.mismatches, ['MOVEMENT', 'CURRENCY', 'QUANTITY', 'AMOUNT']);
       await assert.rejects(decide(divergent.id), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_MISMATCH' });
       await decide(divergent.id, { ...approve, decision: 'reject' });
@@ -354,6 +355,19 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.deepEqual(filtered.summary, { total: '1', matched: '0', mismatched: '1', byMismatch: eachMismatch,
         traceConfirmed: '0', traceUnconfirmed: '1' });
       assert.deepEqual(filtered.totalsByCurrency, [{ ...queue.totalsByCurrency[0], reconciliationCount: '1' }]);
+      const referenceFilters = { reference: ' externa-%_ ', sku: 'ABC-01', currency: 'BRL', limit: 1 };
+      const byReference = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, referenceFilters);
+      assert.deepEqual(byReference.reconciliations, last.reconciliations);
+      assert.deepEqual(byReference.summary, filtered.summary);
+      assert.deepEqual(byReference.totalsByCurrency, filtered.totalsByCurrency);
+      assert.equal(byReference.filters.reference, 'externa-%_');
+      assert.equal(byReference.nextCursor, null);
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, referenceFilters),
+        { schemaVersion: 1, ...byReference });
+      for (const reference of ['', ' '.repeat(2), 'A'.repeat(161), ['EXTERNA'], 'EXT\x00ERNA']) {
+        await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reference }),
+          { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REFERENCE' });
+      }
       const matched = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { comparison: 'MATCHED', limit: 1 });
       assert.deepEqual(matched.reconciliations, queue.reconciliations);
       assert.deepEqual(matched.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noMismatch,
@@ -401,6 +415,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         [reviewer, { status: 'REJECTED', comparison: 'MATCHED' }],
         [reviewer, { comparison: 'MATCHED', mismatch: 'MOVEMENT' }],
         [reviewer, { comparison: 'MATCHED', trace: 'UNCONFIRMED' }],
+        [reviewer, { reference: '%_17', status: 'APPROVED' }],
+        [{ ...reviewer, branchId: 'other' }, referenceFilters],
         [{ ...reviewer, branchId: 'other' }, {}], [{ ...reviewer, companyId: 'foreign' }, {}],
       ]) {
         const empty = await listInventoryAdjustmentValuationReconciliationQueue(db, scope, filters);

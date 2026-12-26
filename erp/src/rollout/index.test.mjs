@@ -78,7 +78,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(listEvidenceAttestations(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(compare(id, frozen.id, other), { code: 'EVIDENCE_ATTESTATION_NOT_FOUND' });
     assert.deepEqual(await compare(id, frozen.id), { attestationId: frozen.id, waveId: id, attestationStatus: 'PENDING',
-      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [] });
+      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [] });
     for (const criterion of ROLLOUT_CRITERIA) {
       await transaction(db, client => actOnRolloutWave(client, planner, id, 'record_evidence', {
         criterion, evidenceReference: `EVID-${criterion}`, reason: 'Evidência incluída após o envio',
@@ -93,8 +93,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_ALREADY_REVIEWED');
     assert.equal((await listEvidenceAttestations(db, approver, id)).attestations[0].status, 'CONFIRMED');
-    assert.deepEqual(await compare(id, frozen.id, approver), { attestationId: frozen.id, waveId: id, attestationStatus: 'CONFIRMED',
+    const { sectionChanges, ...comparison } = await compare(id, frozen.id, approver);
+    assert.deepEqual(comparison, { attestationId: frozen.id, waveId: id, attestationStatus: 'CONFIRMED',
       status: 'OUTDATED', changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [], addedGaps: [], resolvedGaps: ['CHECKLIST_INCOMPLETE'] });
+    assert.equal(sectionChanges.length, 1);
+    assert.equal(sectionChanges[0].section, 'CHECKLIST');
+    assert.equal(sectionChanges[0].changeCount, 4);
+    assert.equal(sectionChanges[0].truncated, false);
+    for (const item of sectionChanges[0].changes) {
+      assert.equal(item.kind, 'CHANGED');
+      assert.deepEqual(item.before, { reference: null, status: null });
+      assert.deepEqual(item.after, { reference: `EVID-${item.id}`, status: null });
+    }
     assert.equal((await getRolloutWave(db, planner, id)).status, 'DRAFT');
     await assert.rejects(db.query('UPDATE erp_rollout_evidence_attestation SET bundle = $2 WHERE id = $1', [frozen.id, {}]), { code: '55000' });
     const pending = await attest();
@@ -511,6 +521,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(partial.status, 'INDETERMINATE');
       assert.deepEqual(partial.partialSections, ['SUPPORT']);
       assert.deepEqual(partial.changedSections, []);
+      assert.deepEqual(partial.sectionChanges, []);
       await transaction(db, client => reviewEvidenceAttestation(client, approver, id, attestation.id,
         { decision: 'confirm', reason: 'Conferência dos registros disponíveis' }));
       const page = await worklist();
@@ -518,6 +529,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const partialRow = page.entries.find(row => row.waveId === id);
       assert.equal(partialRow.status, 'INDETERMINATE');
       assert.deepEqual(partialRow.partialSections, ['SUPPORT']);
+      const addIssues = (from, through) => db.query(`INSERT INTO erp_rollout_support_issue
+          (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+        SELECT gen_random_uuid(), $1, 'OPERATIONAL', 'LOW', 'TESTE-' || ordinal, 'Ocorrência de paginação', $2,
+          $3::timestamptz + make_interval(secs => ordinal)
+        FROM generate_series($4::integer, $5::integer) ordinal`, [cutover.id, planner.id, older.createdAt, from, through]);
+      await addIssues(102, 102);
+      const [shift] = (await compare(id, attestation.id)).sectionChanges;
+      assert.equal(shift.section, 'SUPPORT');
+      assert.equal(shift.changeCount, 2);
+      assert.deepEqual(shift.changes.map(item => [item.kind, item.before?.reference ?? null, item.after?.reference ?? null]),
+        [['ENTERED_PAGE', null, 'TESTE-102'], ['LEFT_PAGE', 'TESTE-2', null]]);
+      await addIssues(103, 122);
+      const [bounded] = (await compare(id, attestation.id)).sectionChanges;
+      assert.equal(bounded.changeCount, 42);
+      assert.equal(bounded.changes.length, 20);
+      assert.equal(bounded.truncated, true);
     });
   });
 });

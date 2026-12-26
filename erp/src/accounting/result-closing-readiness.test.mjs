@@ -87,8 +87,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(limited.ledgerDifferences.length, 100);
   assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
   assert.equal(limited.ledgerDifferencesTruncated, true);
-  const branchReport = (branchId, offset) => transaction(db,
-    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset }), { consistentSnapshot: true });
+  const branchReport = (branchId, offset, status) => transaction(db,
+    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status }), { consistentSnapshot: true });
   const first = await branchReport(branch.branchId);
   assert.deepEqual(first.differences, limited.ledgerDifferences);
   assert.equal(first.nextOffset, 100);
@@ -98,6 +98,14 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(second.truncated, false);
   assert.deepEqual(second.summary, first.summary);
   assert.deepEqual(second.differences.map(item => item.sourceEntryId), ['J-MISSING-100']);
+  const missing = await branchReport(branch.branchId, 100, 'MISSING');
+  assert.deepEqual(missing, { ...second, filteredCount: 101, filters: { status: 'MISSING' } });
+  const extra = await branchReport(branch.branchId, 0, 'EXTRA');
+  assert.equal(extra.filteredCount, 0);
+  assert.equal(extra.balanced, false);
+  assert.deepEqual(extra.summary, first.summary);
+  assert.deepEqual(extra.differences, []);
+  assert.equal(extra.nextOffset, null);
   assert.deepEqual((await branchReport('horizonte-sp')).differences, []);
   await assert.rejects(branchReport('vertice-pr'), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
   await assert.rejects(branchReport(branch.branchId, '-1'), { code: 'INVALID_LEDGER_DIFFERENCE_OFFSET' });

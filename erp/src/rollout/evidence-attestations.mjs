@@ -8,6 +8,15 @@ const readers = ['rollout_planner', 'rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
 const worklistPageSize = 10;
+const sectionChangeLimit = 20;
+const evidenceCollections = {
+  CHECKLIST: { key: 'criterion', reference: 'evidenceReference' },
+  PARALLEL_RUN: { list: 'observations', key: 'id', reference: 'businessDate' },
+  REHEARSALS: { list: 'rehearsals', key: 'id', reference: 'reference' },
+  CUTOVER_WINDOWS: { list: 'windows', key: 'id', reference: 'communicationReference' },
+  SUPPORT: { list: 'issues', key: 'id', reference: 'reference' },
+  EXCEPTIONS: { list: 'exceptions', key: 'id', reference: 'issueReference' },
+};
 const scoped = 'company_id = $1 AND branch_id = $2 AND wave_id = $3';
 const columns = `id, wave_id AS "waveId", reason, status, bundle->'gaps' AS gaps,
     created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
@@ -62,7 +71,30 @@ function evidenceSections(bundle) {
   };
 }
 
-function compareBundles(attestation, bundle) {
+function compareCollection(section, before, after, { list, key, reference }) {
+  const rows = value => list ? value?.[list] : value;
+  const index = items => new Map((Array.isArray(items) ? items : []).map(row => [row[key], row]));
+  const previous = index(rows(before));
+  const latest = index(rows(after));
+  const beforePartial = before?.truncated || !Array.isArray(rows(before));
+  const afterPartial = after?.truncated || !Array.isArray(rows(after));
+  const describe = row => row ? { reference: row[reference] ?? null, status: row.status ?? null } : null;
+  const changes = [];
+  let changeCount = 0;
+  for (const id of new Set([...latest.keys(), ...previous.keys()])) {
+    const frozen = previous.get(id);
+    const current = latest.get(id);
+    if (isDeepStrictEqual(frozen, current)) continue;
+    changeCount++;
+    if (changes.length >= sectionChangeLimit) continue;
+    const kind = !frozen ? (beforePartial ? 'ENTERED_PAGE' : 'ADDED')
+      : !current ? (afterPartial ? 'LEFT_PAGE' : 'REMOVED') : 'CHANGED';
+    changes.push({ id, kind, before: describe(frozen), after: describe(current) });
+  }
+  return { section, changeCount, changes, truncated: changeCount > changes.length };
+}
+
+function compareBundles(attestation, bundle, includeItemDetails = false) {
   const current = JSON.parse(JSON.stringify(bundle));
   const frozenSections = evidenceSections(attestation.bundle);
   const currentSections = evidenceSections(current);
@@ -71,15 +103,19 @@ function compareBundles(attestation, bundle) {
   const addedGaps = current.gaps.filter(gap => !attestation.gaps.includes(gap));
   const resolvedGaps = attestation.gaps.filter(gap => !current.gaps.includes(gap));
   const changed = changedSections.length || addedGaps.length || resolvedGaps.length;
-  return { attestationId: attestation.id, waveId: attestation.waveId, attestationStatus: attestation.status,
+  const comparison = { attestationId: attestation.id, waveId: attestation.waveId, attestationStatus: attestation.status,
     status: changed ? 'OUTDATED' : partialSections.length ? 'INDETERMINATE' : 'CURRENT',
     changedSections, partialSections, addedGaps, resolvedGaps };
+  if (includeItemDetails) comparison.sectionChanges = changedSections.filter(key => evidenceCollections[key])
+    .map(key => compareCollection(key, frozenSections[key], currentSections[key], evidenceCollections[key]))
+    .filter(section => section.changeCount > 0);
+  return comparison;
 }
 
 // The caller keeps all reads in a repeatable-read transaction.
 export async function compareEvidenceAttestation(client, actor, waveId, id) {
   const attestation = await getEvidenceAttestation(client, actor, waveId, id);
-  return compareBundles(attestation, await getCutoverEvidenceBundle(client, actor, waveId));
+  return compareBundles(attestation, await getCutoverEvidenceBundle(client, actor, waveId), true);
 }
 
 export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus } = {}) {

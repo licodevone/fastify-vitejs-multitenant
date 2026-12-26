@@ -1502,9 +1502,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
-  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1&direction=SHORTAGE&currency=brl';
+  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1&direction=SHORTAGE&currency=brl&reference=declarada-01';
   await get(valuationQueuePath, warehouse, 403);
   const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
+  assert.equal(valuationQueue.filters.reference, 'declarada-01');
   assert.equal(valuationQueue.filters.direction, 'SHORTAGE');
   assert.equal(valuationQueue.filters.currency, 'BRL');
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
@@ -3714,6 +3715,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(branchReconciliation.nextOffset, null);
   assert.deepEqual(await get(`${branchReconciliationPath}/export?period=2027-01`, localAccountingManager),
     { schemaVersion: 1, ...branchReconciliation });
+  const branchFilter = '?period=2027-01&status=MISSING';
+  const filteredBranch = await get(`${branchReconciliationPath}${branchFilter}`, localAccountingManager);
+  assert.deepEqual(filteredBranch.summary, branchReconciliation.summary);
+  assert.equal(filteredBranch.filteredCount, branchReconciliation.summary.missing);
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${branchFilter}`, localAccountingManager),
+    { schemaVersion: 1, ...filteredBranch });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });
