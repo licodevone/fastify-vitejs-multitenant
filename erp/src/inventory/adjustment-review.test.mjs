@@ -33,6 +33,7 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ status: 'INVALID' }, 'STATUS'], [{ sku: '\0SKU' }, 'SKU'], [{ limit: '101' }, 'LIMIT'],
     [{ cursor: '9223372036854775808' }, 'CURSOR'], [{ cursor: ['1'] }, 'CURSOR'], [{ comparison: ['MATCHED'] }, 'COMPARISON'],
     [{ mismatch: ['AMOUNT'] }, 'MISMATCH'], [{ mismatch: 'constructor' }, 'MISMATCH'], [{ trace: 'INVALID' }, 'TRACE'],
+    [{ direction: ['SHORTAGE'] }, 'DIRECTION'], [{ direction: 'INVALID' }, 'DIRECTION'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -408,6 +409,20 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(zeroPosting.amountMinor, '0');
     assert.deepEqual(zeroPosting.lines, []);
     assert.equal(zeroPosting.status, 'BLOCKED');
+    const surplusDeclaration = await transaction(db, client => createInventoryAdjustmentValuationReconciliation(client, manager,
+      surplusTrace, { valuationReference: 'VAL-SOBRA', reason: 'Conferência da sobra', movementId: zero.movementId,
+        currency: zero.currency, quantityDelta: zero.quantityDelta, valueDeltaMinor: zero.valueDeltaMinor }));
+    const shortage = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { direction: 'SHORTAGE', limit: 1 });
+    assert.equal(shortage.reconciliations[0].countId, trace);
+    assert.equal(shortage.summary.total, '2');
+    assert.equal(shortage.truncated, true);
+    const surplusFilters = { direction: 'SURPLUS', comparison: 'MATCHED', limit: 1 };
+    const surplus = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, surplusFilters);
+    assert.deepEqual(surplus.reconciliations.map(entry => entry.id), [surplusDeclaration.id]);
+    assert.equal(surplus.summary.total, '1');
+    assert.equal(surplus.truncated, false);
+    assert.equal(surplus.filters.direction, 'SURPLUS');
+    assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, surplusFilters), { schemaVersion: 1, ...surplus });
     await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_basis WHERE id = $1', [proposed.id]), { code: '55000' });
     await db.query(`INSERT INTO erp_stock_movement
       (company_id, branch_id, sku, source_id, source_type, occurred_at, on_hand_delta, reserved_delta)

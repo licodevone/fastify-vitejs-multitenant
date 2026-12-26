@@ -17,6 +17,15 @@ test('diagnóstico de cobertura exige perfil técnico ou controladoria e escopo 
     { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
   await assert.rejects(scanBranchIntegrationAlerts(null, { ...actor, role: 'operations', companyId: '' }),
     { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
+  for (const filters of [
+    { from: '2020-03-29' },
+    { from: '2020-03-30', to: '2020-03-29' },
+    { from: '2020-02-30', to: '2020-03-29' },
+    { from: '2020-03-01', to: '2020-04-01' },
+  ]) {
+    await assert.rejects(getIntegrationAlertCoverage(null, { ...actor, role: 'controller' }, filters),
+      { code: 'INVALID_INTEGRATION_COVERAGE_DATES' });
+  }
 });
 
 test('evidências persistidas geram alertas por filial, sem duplicatas ou exposição de dados de origem', { skip: !url }, async t => {
@@ -36,7 +45,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
-    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','PT'),
       ('external','main','Externa','BR-SP');`);
   const actor = { id: 'ops', role: 'operations', companyId: 'co', branchId: 'main' };
   const addPreview = async ({ status, age, accessKey }) => {
@@ -55,6 +64,10 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   await addPreview({ status: 'REVIEW_REQUIRED', age: 8, accessKey: '9'.repeat(44) });
   await addPreview({ status: 'PARTIAL_ORDER_QUANTITY', age: 1, accessKey: '1'.repeat(44) });
   await addPreview({ status: 'MATCHES_ORDER_FIELDS', age: 1, accessKey: '2'.repeat(44) });
+  for (const [digit, importedAt] of [['3', '2020-03-29T02:59:59.999Z'], ['4', '2020-03-29T03:00:00Z'], ['5', '2020-03-30T03:00:00Z']]) {
+    const id = await addPreview({ status: 'REVIEW_REQUIRED', age: 8, accessKey: digit.repeat(44) });
+    await db.query('UPDATE erp_incoming_nfe SET imported_at = $2 WHERE id = $1', [id, importedAt]);
+  }
   const rejected = randomUUID();
   const approved = randomUUID();
   const foreign = randomUUID();
@@ -93,6 +106,22 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '0', '1'),
   ]);
+  const dates = { from: '2020-03-29', to: '2020-03-29' };
+  const historical = await getIntegrationAlertCoverage(db, actor, dates);
+  assert.deepEqual(historical, {
+    from: '2020-03-29T03:00:00.000Z', to: '2020-03-30T03:00:00.000Z',
+    calendar: { ...dates, timeZone: 'America/Sao_Paulo' },
+    sources: [
+      evidenceCounts('NFE_PREVIEW', '1', '0', '1'),
+      evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
+      evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
+    ],
+  });
+  const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
+  assert.deepEqual(lisbon.calendar, { ...dates, timeZone: 'Europe/Lisbon' });
+  assert.equal(lisbon.from, '2020-03-29T00:00:00.000Z');
+  assert.equal(lisbon.to, '2020-03-29T23:00:00.000Z');
+  assert.ok(lisbon.sources.every(row => row.eligible === '0'));
   const manualScans = await Promise.all([scanBranchIntegrationAlerts(db, actor), scanBranchIntegrationAlerts(db, actor)]);
   assert.deepEqual(manualScans.sort((left, right) => left.created - right.created),
     [{ created: 0, batchLimit: 250 }, { created: 2, batchLimit: 250 }]);

@@ -249,13 +249,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity });
+  const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request),
+    { from: request.query.from, to: request.query.to });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
   app.get(`${alertPath}/integration-coverage`, async (request, reply) => {
-    const report = await getIntegrationAlertCoverage(pool, alertActor(request));
+    const report = await integrationCoverage(request);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${alertPath}/integration-coverage/export`, async (request, reply) => {
-    const report = await getIntegrationAlertCoverage(pool, alertActor(request));
+    const report = await integrationCoverage(request);
     return reply.header('Content-Disposition', 'attachment; filename="cobertura-alertas-integracao.json"')
       .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
   });
@@ -774,7 +776,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
-    comparison: query.comparison, mismatch: query.mismatch, trace: query.trace, cursor: query.cursor, limit: query.limit });
+    direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
+    cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
   app.get(`${reconciliationQueuePath}/export`, async (request, reply) => {
@@ -953,9 +956,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="propostas-encerramento-resultado.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get(`${closingProposalsPath}/:id/later-movements`, async request => {
+  const closingMovementsPath = `${closingProposalsPath}/:id/later-movements`;
+  const closingMovements = request => {
     const actor = requireActor(request);
-    return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id), { consistentSnapshot: true });
+    return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id, { impact: request.query.impact }),
+      { consistentSnapshot: true });
+  };
+  app.get(closingMovementsPath, closingMovements);
+  app.get(`${closingMovementsPath}/export`, async (request, reply) => {
+    const report = await closingMovements(request);
+    return reply.header('Content-Disposition', 'attachment; filename="movimentos-apos-encerramento.json"')
+      .header('Cache-Control', 'private, no-store')
+      .send({ schemaVersion: 1, filters: { impact: request.query.impact ?? null }, ...report });
   });
   app.post(closingProposalsPath, async (request, reply) => {
     const actor = requireActor(request);

@@ -278,7 +278,8 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
   const receiptField = field("receiptId", "ID do recibo de importação", { optional: true, maxLength: 36 });
-  form.append(field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
+  form.append(field("from", "Data inicial dos lançamentos", { type: "date", optional: true }),
+    field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
@@ -294,6 +295,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     output.textContent = "Consultando pendências…";
     const fields = new FormData(form);
     const params = new URLSearchParams({ asOf: fields.get("asOf") });
+    if (fields.get("from")) params.set("from", fields.get("from"));
     const currency = fields.get("currency").trim().toUpperCase();
     const accountCode = fields.get("accountCode").trim().toUpperCase();
     const reference = fields.get("reference").trim();

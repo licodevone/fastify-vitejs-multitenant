@@ -1502,9 +1502,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
-  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1';
+  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1&direction=SHORTAGE';
   await get(valuationQueuePath, warehouse, 403);
   const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
+  assert.equal(valuationQueue.filters.direction, 'SHORTAGE');
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
     [[valuationReconciliationId, 'CAIXA', 'APPROVED', []]]);
   const noValuationMismatches = { MOVEMENT: '0', CURRENCY: '0', QUANTITY: '0', AMOUNT: '0' };
@@ -1516,6 +1517,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&trace=UNCONFIRMED`, controller)).reconciliations, []);
   assert.equal((await get(`${valuationQueuePath}?sku=CAIXA&trace=CONFIRMED`, controller)).reconciliations[0].id, valuationReconciliationId);
   assert.deepEqual((await get(`${valuationQueuePath}?mismatch=AMOUNT`, controller)).reconciliations, []);
+  assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&direction=SURPLUS`, controller)).reconciliations, []);
   assert.equal((await get(`${valuationQueuePath}?mismatch=UNKNOWN`, controller, 400)).code,
     'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_MISMATCH');
   const valuationQueueDownload = await app.inject({ url: `${valuationQueuePath}/export${valuationQueueQuery}`, headers: { cookie: controller } });
@@ -3607,6 +3609,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postedMovementReview = await get(laterMovementsPath, controller);
   assert.equal(postedMovementReview.status, 'POSTED');
   assert.equal(postedMovementReview.summary.entryCount, '0');
+  await get(`${laterMovementsPath}/export`, warehouse, 403);
+  const resultMovementExport = await app.inject({ url: `${laterMovementsPath}/export?impact=RESULT`, headers: { cookie: controller } });
+  assert.equal(resultMovementExport.statusCode, 200, resultMovementExport.payload);
+  assert.equal(resultMovementExport.headers['content-disposition'], 'attachment; filename="movimentos-apos-encerramento.json"');
+  assert.equal(resultMovementExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(resultMovementExport.json(), { schemaVersion: 1, filters: { impact: 'RESULT' },
+    ...await get(`${laterMovementsPath}?impact=RESULT`, controller) });
+  assert.equal((await get(`${laterMovementsPath}/export?impact=INVALID`, controller, 400)).code, 'INVALID_RESULT_CLOSING_MOVEMENT_IMPACT');
   const closingReversalPath = `${closingProposalsPath}/${closingDraftId}/reverse`;
   const closingReversalReason = { reason: 'Estornar integralmente o encerramento para nova conferência' };
   assert.equal((await post(controller, closingReversalPath, closingReversalReason)).statusCode, 403);
@@ -3939,6 +3949,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bankExportPath}${receiptWorklistQuery}`, controller), {
     schemaVersion: 1, ...receiptWorklist, filters: { ...bankWorklistDownload.json().filters, receiptId: originalImportReceipt.id },
   });
+  const from = '2026-12-20';
+  assert.deepEqual(await get(`${worklistUrl}${receiptWorklistQuery}&from=${from}`, controller), receiptWorklist);
+  assert.deepEqual(await get(`${bankExportPath}${receiptWorklistQuery}&from=${from}`, controller), {
+    schemaVersion: 1, ...receiptWorklist, filters: { ...bankWorklistDownload.json().filters, receiptId: originalImportReceipt.id, from },
+  });
+  assert.deepEqual(await get(`${worklistUrl}${receiptWorklistQuery}&from=2026-12-21`, controller),
+    { asOf: '2026-12-21', summary: [], agingBuckets: [], lines: [], truncated: false });
+  assert.equal((await get(`${worklistUrl}&from=2026-12-22`, controller, 400)).code, 'INVALID_BANK_WORKLIST_FILTER');
   assert.equal((await get(`${worklistUrl}&receiptId=invalido`, controller, 400)).code, 'INVALID_BANK_WORKLIST_FILTER');
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
@@ -4802,6 +4820,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(integrationCoverageDownload.statusCode, 200, integrationCoverageDownload.payload);
   assert.equal(integrationCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-alertas-integracao.json"');
   assert.equal(integrationCoverageDownload.json().schemaVersion, 1);
+  const coverageDates = '?from=2020-03-29&to=2020-03-29';
+  const historicalCoverage = await get(`${integrationCoveragePath}${coverageDates}`, technicalActor);
+  assert.equal(historicalCoverage.calendar.from, '2020-03-29');
+  assert.equal(historicalCoverage.calendar.to, '2020-03-29');
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${coverageDates}`, technicalActor),
+    { schemaVersion: 1, ...historicalCoverage });
+  assert.equal((await get(`${integrationCoveragePath}?from=2020-03-29`, technicalActor, 400)).code,
+    'INVALID_INTEGRATION_COVERAGE_DATES');
   const scanPath = `${integrationCoveragePath}/scan`;
   assert.equal((await post(controller, scanPath)).statusCode, 403);
   const firstScan = await post(technicalActor, scanPath);

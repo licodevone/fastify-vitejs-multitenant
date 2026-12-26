@@ -417,6 +417,7 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
   await assert.rejects(listBankReconciliationWorklist(db, { role: 'requester' }, { asOf: '2026-12-20' }),
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
+    { from: '' }, { from: '2026-02-29' }, { from: '2026-12-21' }, { from: ['2026-12-18'] },
     { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
     { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] },
     { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' },
@@ -478,6 +479,14 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(credits.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]),
     [['C-ERP', '2026-12-18', 1], ['C-01', '2026-12-18', 1]]);
   assert.deepEqual(credits.agingBuckets, agingBuckets.filter(row => row.currency === 'USD' && row.direction === 'CREDIT'));
+  const day = { asOf, from: asOf };
+  const singleDay = await listBankReconciliationWorklist(db, treasury, day);
+  assert.deepEqual(singleDay.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]), [['P-01', asOf, 0]]);
+  assert.deepEqual(singleDay.summary, [summary[1]]);
+  assert.deepEqual(singleDay.agingBuckets, [agingBuckets[1]]);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, day), {
+    schemaVersion: 1, ...singleDay, filters: { ...day, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 },
+  });
   const statements = await listBankReconciliationWorklist(db, treasury, {
     asOf, currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7', limit: 1,
   });

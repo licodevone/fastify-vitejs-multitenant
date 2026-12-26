@@ -2439,28 +2439,41 @@ function renderIntegrationAlertCoverage() {
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial" };
-  async function loadCoverage() {
+  const download = element("a", "Baixar cobertura em JSON", "secondary");
+  download.href = `${path}/export`;
+  let currentQuery = "";
+  async function loadCoverage(query = currentQuery) {
     output.textContent = "Consultando cobertura…";
-    const { from, to, sources } = await api(path);
-    output.replaceChildren(element("p", `${activityDate(from)} a ${activityDate(to)}`),
+    download.hidden = true;
+    const { from, to, calendar, sources } = await api(`${path}${query}`);
+    const range = calendar ? `${calendar.from} a ${calendar.to} · ${calendar.timeZone}`
+      : `${activityDate(from)} a ${activityDate(to)}`;
+    output.replaceChildren(element("p", range),
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+    currentQuery = query;
+    download.href = `${path}/export${query}`;
+    download.hidden = false;
   }
-  const consult = button("Consultar cobertura", async () => {
+  const controls = element("form", undefined, "filter");
+  const consult = element("button", "Consultar cobertura", "secondary");
+  consult.type = "submit";
+  controls.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (consult.disabled) return;
     consult.disabled = true;
+    const params = new URLSearchParams([...new FormData(controls)].filter(([, value]) => value));
     try {
-      await loadCoverage();
+      await loadCoverage(params.size ? `?${params}` : "");
     } catch (error) { output.textContent = error.message; }
     finally { consult.disabled = false; }
   });
-  const download = element("a", "Baixar cobertura em JSON", "secondary");
-  download.href = `${path}/export`;
-  const controls = element("div", undefined, "filter");
-  controls.append(consult, download);
+  controls.append(field("from", "Data inicial", { type: "date", optional: true }),
+    field("to", "Data final", { type: "date", optional: true }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");
   if (state.actor.role === "operations") {
-    const scan = button("Executar varredura da filial", async () => {
+    const scan = button("Varrer últimos sete dias", async () => {
       if (consult.disabled) return;
       scan.disabled = consult.disabled = true;
       status.textContent = "Executando varredura…";
@@ -2473,7 +2486,9 @@ function renderIntegrationAlertCoverage() {
     });
     controls.append(scan);
   }
-  section.append(element("h3", "Cobertura dos alertas de integração"), controls, status, output);
+  section.append(element("h3", "Cobertura dos alertas de integração"),
+    element("p", "Preencha as duas datas para consultar até 31 dias da filial. Com os campos em branco, a consulta usa os últimos sete dias."),
+    controls, status, output);
   return section;
 }
 
@@ -2591,15 +2606,22 @@ function renderResultClosingPreview(month) {
 
 function renderClosingLaterMovements(proposalId) {
   const panel = element("details");
+  const path = `${resultClosingProposalsPath}/${encodeURIComponent(proposalId)}/later-movements`;
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar movimentos", "secondary");
+  submit.type = "submit";
+  form.append(field("impact", "Impacto contábil", { optional: true, choices: [["", "Todos"], ["RESULT", "Contas de resultado"],
+    ["UNCLASSIFIED", "Contas sem classificação"], ["OTHER", "Demais contas"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  let loading = false;
-  panel.addEventListener("toggle", async () => {
-    if (!panel.open || loading) return;
-    loading = true;
+  async function load() {
+    if (!panel.open || submit.disabled) return;
+    submit.disabled = true;
+    const impact = new FormData(form).get("impact");
+    const query = impact ? `?${new URLSearchParams({ impact })}` : "";
     output.textContent = "Consultando movimentos registrados depois do encerramento…";
     try {
-      const report = await api(`${resultClosingProposalsPath}/${encodeURIComponent(proposalId)}/later-movements`);
+      const report = await api(`${path}${query}`);
       const { entryCount, resultEntryCount, unclassifiedEntryCount } = report.summary;
       output.replaceChildren(element("p", `${entryCount} lançamentos posteriores, ${resultEntryCount} com contas de resultado e ${unclassifiedEntryCount} com contas sem classificação.`));
       if (report.entries.length) output.append(makeTable(["Origem", "Referência", "Data contábil", "Moeda", "Linhas de resultado", "Linhas sem classificação"],
@@ -2608,10 +2630,15 @@ function renderClosingLaterMovements(proposalId) {
       if (report.truncated) output.append(element("p", "Há outros lançamentos posteriores neste recorte."));
       if (report.resultBalances.length) output.append(element("h4", "Saldos atuais das contas de resultado"),
         makeTable(["Conta", "Moeda", "Saldo"], report.resultBalances.map(row => [row.account, row.currency, accountingMoney(row.closingMinor, row.currency)])));
+      const download = element("a", "Baixar movimentos e saldos em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
-  });
-  panel.append(element("summary", "Movimentos registrados depois do encerramento"), output);
+    finally { submit.disabled = false; }
+  }
+  panel.addEventListener("toggle", load);
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  panel.append(element("summary", "Movimentos registrados depois do encerramento"), form, output);
   return panel;
 }
 

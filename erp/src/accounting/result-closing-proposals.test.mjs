@@ -119,8 +119,8 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const postedProposal = proposals.find(row => row.posting);
   assert.equal(postedProposal?.posting.id, posting.id);
   assert.equal(postedProposal.posting.reversal, null);
-  const readLater = (id = postedProposal.id, actor = controller) => transaction(db,
-    client => reviewResultClosingLaterMovements(client, actor, id), { consistentSnapshot: true });
+  const readLater = (id = postedProposal.id, actor = controller, options) => transaction(db,
+    client => reviewResultClosingLaterMovements(client, actor, id, options), { consistentSnapshot: true });
   await assert.rejects(readLater(postedProposal.id, { ...controller, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
   await assert.rejects(readLater(first.id), { code: 'RESULT_CLOSING_NOT_POSTED' });
   await assert.rejects(readLater(postedProposal.id, { ...controller, role: 'warehouse' }), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
@@ -204,6 +204,14 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.ok(afterReversal.entries.every(row => BigInt(row.id) > BigInt(afterReversal.ledgerBoundaryId)));
   assert.equal(afterReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, String(-BigInt(result) - 3n));
   assert.equal(afterReversal.truncated, false);
+  const resultMovements = await readLater(postedProposal.id, controller, { impact: 'RESULT' });
+  assert.deepEqual(resultMovements.summary, { entryCount: '1', resultEntryCount: '1', unclassifiedEntryCount: '0' });
+  assert.deepEqual(resultMovements.entries, [afterReversal.entries[1]]);
+  assert.deepEqual(resultMovements.resultBalances, afterReversal.resultBalances);
+  const unclassifiedMovements = await readLater(postedProposal.id, controller, { impact: 'UNCLASSIFIED' });
+  assert.deepEqual(unclassifiedMovements.entries, [afterReversal.entries[0]]);
+  assert.deepEqual((await readLater(postedProposal.id, controller, { impact: 'OTHER' })).entries, []);
+  await assert.rejects(readLater(postedProposal.id, controller, { impact: 'UNKNOWN' }), { code: 'INVALID_RESULT_CLOSING_MOVEMENT_IMPACT' });
 
   await assert.rejects(effect(postedProposal), { code: 'RESULT_CLOSING_ALREADY_POSTED' });
   const unused = [approved, secondApproved].find(proposal => proposal.id !== postedProposal.id);

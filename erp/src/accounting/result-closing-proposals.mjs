@@ -86,10 +86,13 @@ export async function exportResultClosingProposals(db, actor, { period, status }
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function reviewResultClosingLaterMovements(db, actor, proposalId) {
+export async function reviewResultClosingLaterMovements(db, actor, proposalId, { impact } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   if (typeof proposalId !== 'string' || !uuid.test(proposalId)) {
     fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  if (impact !== undefined && !['RESULT', 'UNCLASSIFIED', 'OTHER'].includes(impact)) {
+    fail(400, 'Informe um impacto contábil válido.', 'INVALID_RESULT_CLOSING_MOVEMENT_IMPACT');
   }
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -112,10 +115,15 @@ export async function reviewResultClosingLaterMovements(db, actor, proposalId) {
       JOIN erp_ledger_line line ON line.entry_id = entry.id
       LEFT JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
       GROUP BY entry.id
+    ), filtered AS (
+      SELECT * FROM later
+      WHERE $5::text IS NULL OR ($5 = 'RESULT' AND result_count > 0)
+        OR ($5 = 'UNCLASSIFIED' AND unclassified_count > 0)
+        OR ($5 = 'OTHER' AND result_count = 0 AND unclassified_count = 0)
     ), recent AS (
       SELECT id AS sort_id, id::text, module, "documentId", "sourceType", "sourceReference", "occurredAt", currency,
         result_count::text AS "resultLineCount", unclassified_count::text AS "unclassifiedLineCount"
-      FROM later ORDER BY later.id DESC LIMIT $4
+      FROM filtered ORDER BY filtered.id DESC LIMIT $4
     ), result_balances AS (
       SELECT line.account, chart.type, entry.currency, sum(line.debit_minor - line.credit_minor)::text AS "closingMinor"
       FROM target JOIN erp_ledger_entry entry ON entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= target.period
@@ -126,10 +134,10 @@ export async function reviewResultClosingLaterMovements(db, actor, proposalId) {
     ) SELECT proposal_id AS "proposalId", posting_id AS "postingId", to_char(period, 'YYYY-MM') AS period,
       CASE WHEN reversal_id IS NULL THEN 'POSTED' ELSE 'REVERSED' END AS status, boundary_id::text AS "ledgerBoundaryId",
       (SELECT jsonb_build_object('entryCount', count(*)::text, 'resultEntryCount', count(*) FILTER (WHERE result_count > 0)::text,
-        'unclassifiedEntryCount', count(*) FILTER (WHERE unclassified_count > 0)::text) FROM later) AS summary,
+        'unclassifiedEntryCount', count(*) FILTER (WHERE unclassified_count > 0)::text) FROM filtered) AS summary,
       coalesce((SELECT jsonb_agg(to_jsonb(recent) - 'sort_id' ORDER BY sort_id DESC) FROM recent), '[]') AS entries,
       coalesce((SELECT jsonb_agg(to_jsonb(result_balances) ORDER BY currency, account) FROM result_balances), '[]') AS "resultBalances"
-    FROM target`, [...keys, proposalId, pageSize + 1]);
+    FROM target`, [...keys, proposalId, pageSize + 1, impact ?? null]);
   if (!report) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
   if (!report.postingId) fail(409, 'Efetive o encerramento para consultar movimentos posteriores.', 'RESULT_CLOSING_NOT_POSTED');
   if (!report.ledgerBoundaryId) fail(409, 'As partidas originais não identificam a sequência do encerramento.', 'RESULT_CLOSING_BOUNDARY_MISSING');

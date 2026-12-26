@@ -1,17 +1,34 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const scanIntervalMs = 60 * 1000;
 const batchSize = 250;
+const maxCalendarDays = 31;
+const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
 
-function integrationEvidence({ scoped = false } = {}) {
+const rollingBounds = "SELECT now() - interval '7 days' AS start_at, now() AS end_at";
+const calendarBounds = `
+  SELECT $3::date::timestamp AT TIME ZONE settings.zone AS start_at,
+    ($4::date + 1)::timestamp AT TIME ZONE settings.zone AS end_at, settings.zone
+  FROM (
+    SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+      ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+        THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
+    FROM erp_branch branch
+    LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+    WHERE branch.company_id = $1 AND branch.id = $2
+  ) settings`;
+
+function integrationEvidence({ scoped = false, calendar = false } = {}) {
   const scope = alias => scoped ? `AND ${alias}.company_id = $1 AND ${alias}.branch_id = $2` : '';
-  return `WITH bounds AS (SELECT now() - interval '7 days' AS start_at, now() AS end_at), evidence AS (
+  const when = date => `${date} >= bounds.start_at AND ${date} ${calendar ? '<' : '<='} bounds.end_at`;
+  return `WITH bounds AS (${calendar ? calendarBounds : rollingBounds}), evidence AS (
     SELECT 'NFE_PREVIEW' AS source, preview.company_id, preview.branch_id, 'AUTO-INTEGRATION:NFE-PREVIEW:' || preview.id AS reference,
       'NFE-PREVIEW:' || preview.id AS evidence_reference, preview.imported_at AS observed_at,
       'A pré-entrada de NF-e de homologação requer revisão da conferência com a compra.' AS summary
     FROM erp_incoming_nfe preview CROSS JOIN bounds
-    WHERE preview.imported_at BETWEEN bounds.start_at AND bounds.end_at
+    WHERE ${when('preview.imported_at')}
       AND preview.comparison->>'status' = 'REVIEW_REQUIRED' ${scope('preview')}
     UNION ALL
     SELECT 'MASTER_IMPORT', batch.company_id, batch.branch_id, 'AUTO-INTEGRATION:MASTER-IMPORT:' || batch.id,
@@ -20,7 +37,7 @@ function integrationEvidence({ scoped = false } = {}) {
     FROM erp_master_import_review review
     JOIN erp_master_import_batch batch ON batch.id = review.batch_id
     CROSS JOIN bounds
-    WHERE review.reviewed_at BETWEEN bounds.start_at AND bounds.end_at
+    WHERE ${when('review.reviewed_at')}
       AND review.decision = 'reject' ${scope('batch')}
     UNION ALL
     SELECT 'OPENING_STOCK_RECONCILIATION', reconciliation.company_id, reconciliation.branch_id,
@@ -28,7 +45,7 @@ function integrationEvidence({ scoped = false } = {}) {
       'OPENING-STOCK-RECONCILIATION:' || reconciliation.id, reconciliation.created_at,
       'A conferência do estoque inicial identificou divergências nos movimentos de abertura.'
     FROM erp_opening_stock_reconciliation reconciliation CROSS JOIN bounds
-    WHERE reconciliation.created_at BETWEEN bounds.start_at AND bounds.end_at
+    WHERE ${when('reconciliation.created_at')}
       AND reconciliation.difference_count > 0 ${scope('reconciliation')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
@@ -40,21 +57,29 @@ function integrationEvidence({ scoped = false } = {}) {
   )`;
 }
 
-export async function getIntegrationAlertCoverage(db, actor) {
+export async function getIntegrationAlertCoverage(db, actor, { from, to } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   }
-  const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true })},
+  const calendar = from !== undefined || to !== undefined;
+  if (calendar && (!isBusinessDate(from) || !isBusinessDate(to) || from > to
+    || Date.parse(to) - Date.parse(from) >= maxCalendarDays * dayMs)) {
+    fail(400, 'Informe duas datas válidas em ordem crescente, com período de até 31 dias.', 'INVALID_INTEGRATION_COVERAGE_DATES');
+  }
+  const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
+  const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
       count(*) FILTER (WHERE NOT materialized)::text AS pending
     FROM coverage GROUP BY source
   )
-  SELECT start_at AS "from", end_at AS "to", coalesce((SELECT jsonb_object_agg(source, to_jsonb(counts) - 'source')
+  SELECT start_at AS "from", end_at AS "to", ${calendar ? 'zone,' : ''} coalesce((SELECT jsonb_object_agg(source, to_jsonb(counts) - 'source')
     FROM counts), '{}'::jsonb) AS counts
-  FROM bounds`, [actor.companyId, actor.branchId]);
+  FROM bounds`, params);
+  if (!report) fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   return {
     from: report.from.toISOString(), to: report.to.toISOString(),
+    ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
   };
 }
