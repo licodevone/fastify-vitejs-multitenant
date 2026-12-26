@@ -173,7 +173,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };
 }
 
-export async function listLedger(pool, actor, { period, module, sourceReference } = {}) {
+async function readLedger(pool, actor, { period, module, sourceReference, account, currency } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
@@ -183,12 +183,22 @@ export async function listLedger(pool, actor, { period, module, sourceReference 
   if (sourceReference !== undefined && (!reference || reference.length > 200 || reference.includes('\0'))) {
     fail(400, 'Informe até 200 caracteres da referência de origem.', 'INVALID_ACCOUNTING_LEDGER_REFERENCE');
   }
+  const accountCode = typeof account === 'string' ? account.trim() : '';
+  if (account !== undefined && (!accountCode || accountCode.length > 120 || /[\u0000-\u001f\u007f]/.test(accountCode))) {
+    fail(400, 'Informe o código completo da conta contábil.', 'INVALID_ACCOUNTING_LEDGER_ACCOUNT');
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe uma moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_LEDGER_CURRENCY');
+  }
   const { rows: [result] } = await pool.query(
     `WITH scoped AS (
        SELECT entry.* FROM erp_ledger_entry entry
        WHERE company_id = $1 AND branch_id = $2 AND period = $3
          AND ($4::text IS NULL OR entry.module = $4)
          AND ($5::text IS NULL OR strpos(entry.source_reference COLLATE "C", $5) > 0)
+         AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM erp_ledger_line candidate
+           WHERE candidate.entry_id = entry.id AND candidate.account COLLATE "C" = $6))
+         AND ($7::text IS NULL OR entry.currency = $7)
      ), details AS (
        SELECT entry.id, entry.occurred_at, jsonb_build_object(
          'id', entry.id::text, 'module', entry.module, 'documentId', entry.document_id, 'sourceEntryId', entry.source_entry_id,
@@ -208,17 +218,20 @@ export async function listLedger(pool, actor, { period, module, sourceReference 
      )
      SELECT coalesce((SELECT jsonb_agg(data ORDER BY occurred_at, id) FROM details), '[]') AS entries,
             coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances`,
-    [actor.companyId, actor.branchId, date, module ?? null, reference || null],
+    [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null],
   );
-  return result;
+  const filters = { period, module: module ?? null, sourceReference: reference || null,
+    ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }) };
+  return { result, filters };
 }
 
-export async function exportLedger(db, actor, { period, module, sourceReference } = {}) {
-  const report = await listLedger(db, actor, { period, module, sourceReference });
-  return {
-    schemaVersion: 1, ...report,
-    filters: { period, module: module ?? null, sourceReference: sourceReference?.trim() ?? null },
-  };
+export async function listLedger(db, actor, selection) {
+  return (await readLedger(db, actor, selection)).result;
+}
+
+export async function exportLedger(db, actor, selection) {
+  const { result, filters } = await readLedger(db, actor, selection);
+  return { schemaVersion: 1, ...result, filters };
 }
 
 export async function listPeriodBalances(pool, actor, { period } = {}) {

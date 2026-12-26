@@ -26,6 +26,7 @@ test('previsão rejeita perfis e parâmetros inválidos antes de consultar a bas
   await assert.rejects(backtestDemandForecast(db, { ...planner, role: 'warehouse' }, selection), { statusCode: 403 });
   await assert.rejects(exportDemandForecastBacktest(db, { ...planner, role: 'warehouse' }, selection), { statusCode: 403 });
   await assert.rejects(backtestDemandForecast(db, planner, { ...selection, evaluationMonths: '13' }), { code: 'INVALID_DEMAND_BACKTEST_HORIZON' });
+  await assert.rejects(backtestDemandForecast(db, planner, { ...selection, includeTraining: 'yes' }), { code: 'INVALID_DEMAND_BACKTEST_TRAINING' });
   await assert.rejects(backtestDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0004-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
 });
 
@@ -117,6 +118,12 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     ]);
     assert.deepEqual(result.summary, { comparedMonths: 2, excludedMonths: 1,
       absoluteErrorQuantity: '9007199254741088', signedErrorQuantity: '9007199254740890' });
+    const traced = await backtestDemandForecast(db, planner, { ...input, includeTraining: 'true' });
+    assert.deepEqual({ ...traced, rows: traced.rows.map(({ training, ...row }) => row) }, result);
+    assert.deepEqual(traced.rows[1].training, { usablePeriods: 2, totalShippedQuantity: '18014398509481982',
+      history: [{ month: '2025-01', shippedQuantity: '18014398509481982' }, { month: '2025-02', shippedQuantity: '0' }] });
+    assert.ok(traced.rows.every(row => row.training.history.every(sample => sample.month < row.month)));
+    assert.deepEqual(await exportDemandForecastBacktest(db, planner, { ...input, includeTraining: true }), { schemaVersion: 1, backtest: traced });
     const seasonalInput = { ...seasonalSelection, throughMonth: '2025-04', evaluationMonths: '1', years: 3 };
     const seasonal = await backtestDemandForecast(db, planner, seasonalInput);
     assert.equal(seasonal.rows[0].forecastQuantity, '9007199254740993');
@@ -124,6 +131,10 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     const branch = await backtestDemandForecast(db, { ...planner, branchId: 'other' }, seasonalInput);
     assert.equal(branch.rows[0].status, 'INSUFFICIENT_HISTORY');
     assert.equal(branch.summary.absoluteErrorQuantity, null);
+    const seasonalTrace = await backtestDemandForecast(db, { ...planner, branchId: 'other' }, { ...seasonalInput, includeTraining: true });
+    assert.deepEqual(seasonalTrace.rows[0].training, { usablePeriods: 1, totalShippedQuantity: '7',
+      history: [{ month: '2022-04', shippedQuantity: null }, { month: '2023-04', shippedQuantity: null },
+        { month: '2024-04', shippedQuantity: '7' }] });
     await assert.rejects(backtestDemandForecast(db, planner, { ...input, throughMonth: '9999-11' }), { code: 'DEMAND_FORECAST_MONTH_NOT_CLOSED' });
     assert.deepEqual(await exportDemandForecastBacktest(db, planner, input), { schemaVersion: 1, backtest: result });
     assert.deepEqual(await exportDemandForecastBacktest(db, { ...planner, branchId: 'other' }, seasonalInput),

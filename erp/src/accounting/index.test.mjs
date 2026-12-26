@@ -193,6 +193,17 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
   assert.deepEqual(await exportLedger(pool, { ...actor, branchId: 'mg' }, { period: '2026-04', sourceReference: '%_' }), {
     schemaVersion: 1, entries: [], balances: [], filters: { period: '2026-04', module: null, sourceReference: '%_' },
   });
+  const accountSelection = { period: '2026-04', module: 'purchase', account: ' INVENTORY ', currency: 'BRL' };
+  assert.deepEqual(await listLedger(pool, actor, accountSelection), report);
+  assert.deepEqual(await exportLedger(pool, actor, accountSelection), {
+    schemaVersion: 1, ...report, filters: { ...accountSelection, account: 'INVENTORY', sourceReference: null },
+  });
+  assert.deepEqual(await listLedger(pool, actor, { ...accountSelection, sourceReference: '%_' }), reference);
+  assert.deepEqual(await listLedger(pool, actor, { ...accountSelection, currency: 'USD' }), { entries: [], balances: [] });
+  assert.deepEqual(await listLedger(pool, actor, { ...accountSelection, account: 'INVENT' }), { entries: [], balances: [] });
+  assert.deepEqual(await listLedger(pool, { ...actor, branchId: 'mg' }, accountSelection), { entries: [], balances: [] });
+  await assert.rejects(listLedger(pool, actor, { ...accountSelection, account: '\0' }), { code: 'INVALID_ACCOUNTING_LEDGER_ACCOUNT' });
+  await assert.rejects(listLedger(pool, actor, { ...accountSelection, currency: 'BRL\n' }), { code: 'INVALID_ACCOUNTING_LEDGER_CURRENCY' });
   for (const filters of [
     { sourceReference: 'Received' }, { sourceReference: 'NF001' }, { module: 'sales', sourceReference: '%_' },
     { period: '2026-05', sourceReference: '%_' },

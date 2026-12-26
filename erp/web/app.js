@@ -3064,7 +3064,9 @@ function renderLedgerEntries(month, entries) {
   const submit = element("button", "Filtrar lançamentos", "secondary");
   submit.type = "submit";
   form.append(field("module", "Origem dos lançamentos", { choices: [["", "Todas"], ...Object.entries(modules)], optional: true }),
-    field("sourceReference", "Trecho da referência de origem", { optional: true, maxLength: 200 }), submit);
+    field("sourceReference", "Trecho da referência de origem", { optional: true, maxLength: 200 }),
+    field("account", "Código completo da conta", { optional: true, maxLength: 120 }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   function renderEntries(rows) {
@@ -3085,18 +3087,17 @@ function renderLedgerEntries(month, entries) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const filters = new FormData(form);
-    const module = filters.get("module");
-    const sourceReference = filters.get("sourceReference").trim();
     const query = new URLSearchParams({ period: month });
-    if (module) query.set("module", module);
-    if (sourceReference) query.set("sourceReference", sourceReference);
+    for (const [key, value] of new FormData(form)) {
+      const input = value.trim();
+      if (input) query.set(key, key === "currency" ? input.toUpperCase() : input);
+    }
     submit.disabled = true;
     output.textContent = "Consultando lançamentos.";
     try {
       const ledger = await api(`${path}?${query}`);
       output.replaceChildren(renderEntries(ledger.entries));
-      if ((module || sourceReference) && ledger.balances.length) {
+      if (query.size > 1 && ledger.balances.length) {
         output.append(element("h4", "Totais dos lançamentos filtrados"),
           makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
             row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
@@ -3566,12 +3567,14 @@ function renderMasterImportBatches() {
           audit.dataset.loading = "true";
           lines.textContent = "Consultando registros da importação…";
           try {
-            const { batch: record } = await api(batchPath);
-            lines.replaceChildren(makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada"], record.rows.map(row => [
-              catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
-            ])));
+            const { batch: { audit: evidence } } = await api(`${batchPath}?audit=true`);
+            lines.replaceChildren(element("p", `${evidence.matched} de ${evidence.total} registros localizados na trilha cadastral.`),
+              makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada", "Evento de origem", "Data do evento"], evidence.lines.map(row => [
+                catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
+                row.auditEventId ?? "Não localizado", row.occurredAt ? activityDate(row.occurredAt) : "—",
+              ])));
             const download = element("a", "Baixar dossiê da importação em JSON", "secondary");
-            download.href = `${batchPath}/export`;
+            download.href = `${batchPath}/export?audit=true`;
             lines.append(download);
             audit.dataset.loaded = "true";
           } catch (error) { lines.textContent = error.message; }

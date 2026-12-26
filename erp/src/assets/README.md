@@ -24,6 +24,8 @@ O razão é conciliado contra a solicitação aprovada. Uma baixa retroativa que
 
 O painel de depreciação contábil permite baixar o dossiê de um ativo em `GET /api/assets/:id/depreciation/export`. O JSON versionado inclui as solicitações da consulta com competência, contas, valores exatos em unidades monetárias mínimas, autoria, justificativas, decisões e identificação do lançamento aprovado. O arquivo respeita as permissões da consulta e indica com `truncated` quando há mais de 100 solicitações.
 
+A consulta e o JSON aceitam filtros combináveis por situação (`status`) e competência exata (`period`, em `AAAA-MM`), aplicados antes do limite. `GET /api/assets/:id/depreciation/:postingId/export` baixa o dossiê individual com a solicitação, o parecer e as partidas do razão vinculadas à depreciação aprovada. Solicitações pendentes ou rejeitadas têm `ledgerEntry: null`. O dossiê usa o mesmo escopo de empresa e filial da consulta.
+
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.

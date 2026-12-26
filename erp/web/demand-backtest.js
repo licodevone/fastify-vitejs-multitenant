@@ -29,14 +29,22 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
     submit.disabled = true;
     output.textContent = "Avaliando previsões…";
     const params = new URLSearchParams(new FormData(form));
+    params.set("includeTraining", "true");
     try {
       const { backtest } = await api(`${backtestPath}?${params}`);
       const { summary, unit, rows } = backtest;
       const comparison = `${summary.comparedMonths} de ${backtest.evaluationMonths} meses com previsão e expedição comparáveis.`;
       output.replaceChildren(element("h4", `${backtest.sku} · ${unit}`), element("p", comparison));
       if (summary.comparedMonths) output.append(element("p", `Soma dos erros absolutos de ${summary.absoluteErrorQuantity} ${unit}. Diferença líquida de ${summary.signedErrorQuantity} ${unit}.`));
-      output.append(makeTable(["Mês", "Previsão", "Expedido", "Diferença", "Erro absoluto", "Situação"], rows.map(row => [row.month,
-        row.forecastQuantity ?? "—", row.actualQuantity ?? "—", row.signedErrorQuantity ?? "—", row.absoluteErrorQuantity ?? "—", statuses[row.status]])));
+      output.append(makeTable(["Mês", "Previsão", "Expedido", "Diferença", "Erro absoluto", "Situação", "Histórico utilizado"], rows.map(row => {
+        const details = element("details");
+        details.append(element("summary", `${row.training.usablePeriods} de ${row.training.history.length} meses utilizados`),
+          element("p", `Total do histórico: ${row.training.totalShippedQuantity} ${unit}.`),
+          makeTable(["Mês anterior", "Expedições no cálculo"], row.training.history.map(sample =>
+            [sample.month, sample.shippedQuantity ?? "Sem registro"])));
+        return [row.month, row.forecastQuantity ?? "—", row.actualQuantity ?? "—", row.signedErrorQuantity ?? "—",
+          row.absoluteErrorQuantity ?? "—", statuses[row.status], details];
+      })));
       const download = element("a", "Exportar avaliação em JSON");
       download.href = `${backtestPath}/export?${params}`;
       output.append(download);

@@ -23,6 +23,8 @@ Cada nova importação grava o identificador do lote, as contagens por coleção
 
 A controladoria pode aprovar ou rejeitar o lote da própria filial, com justificativa e referência de evidência. A aprovação verifica a correspondência de todas as referências com a trilha de inserção do cadastro. Revisões posteriores do cadastro não alteram a evidência de origem do lote. A decisão registra o resultado da conferência, e correções cadastrais seguem o fluxo de dados mestres.
 
+O painel mostra quais linhas têm correspondência na trilha cadastral, o identificador do evento de origem e a data do evento. O detalhamento está disponível em `GET /api/catalog/imports/batches/:id?audit=true` e no dossiê com `GET /api/catalog/imports/batches/:id/export?audit=true`. A conferência usa a versão inicial e a autoria do lote em cada linha, sem incluir os dados do cadastro gravados nos eventos. O total de correspondências conta registros distintos.
+
 `GET /api/catalog/imports/batches` aceita `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O parâmetro opcional `q` busca um trecho literal do identificador do lote ou da referência da evidência de revisão, sem distinção entre maiúsculas e minúsculas. Os filtros podem ser combinados e são aplicados antes do limite de 100 lotes da filial.
 
 O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `PRODUCTS` para lotes somente de produtos e `MIXED` para lotes com os dois cadastros. `importedFrom` e `importedTo` filtram a data da importação em UTC com limites inclusivos em `AAAA-MM-DD`. O painel e a exportação aplicam o mesmo recorte.

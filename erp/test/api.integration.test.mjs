@@ -558,6 +558,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importDownload.headers['content-disposition'], 'attachment; filename="dossie-importacao-cadastral.json"');
   assert.equal(importDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(importDownload.json(), { schemaVersion: 1, ...await get(importBatchPath, controller) });
+  const importAudit = await get(`${importBatchPath}?audit=true`, controller);
+  assert.equal(importAudit.batch.audit.matched, importAudit.batch.total);
+  assert.ok(importAudit.batch.audit.lines.every(row => row.auditEventId && row.occurredAt));
+  assert.deepEqual(await get(`${importExportPath}?audit=true`, masterData), { schemaVersion: 1, ...importAudit });
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -625,6 +629,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(ledgerDownload.json(), { schemaVersion: 1, ...ledgerByReference, filters: {
     period: date, module: 'purchase', sourceReference: purchaseReference,
   } });
+  const ledgerLineQuery = new URLSearchParams({ module: 'purchase', sourceReference: purchaseReference,
+    account: ledgerByReference.entries[0].lines[0].account, currency: ledgerByReference.entries[0].currency });
+  const ledgerByLine = await get(`${ledgerUrl}&${ledgerLineQuery}`, controller);
+  assert.deepEqual(ledgerByLine.entries, ledgerByReference.entries.filter(row => row.currency === ledgerLineQuery.get('currency') &&
+    row.lines.some(line => line.account === ledgerLineQuery.get('account'))));
+  assert.deepEqual(await get(`/api/accounting/ledger/export?period=${date}&${ledgerLineQuery}`, controller), {
+    schemaVersion: 1, ...ledgerByLine, filters: { period: date, ...Object.fromEntries(ledgerLineQuery) },
+  });
   await get(`${ledgerUrl}&sourceReference=%20`, controller, 400);
   await get(`${ledgerUrl}&module=INVALID`, controller, 400);
   await get(`${ledgerUrl}&module=purchase`, warehouse, 403);
@@ -1431,6 +1443,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(backtestExport.headers['content-disposition'], 'attachment; filename="avaliacao-previsao-demanda.json"');
   assert.equal(backtestExport.headers['cache-control'], 'private, no-store');
   assert.deepEqual(backtestExport.json(), { schemaVersion: 1, backtest });
+  const detailedBacktestPath = `${backtestPath}&includeTraining=true`;
+  const { backtest: detailedBacktest } = await get(detailedBacktestPath, planner);
+  assert.deepEqual(detailedBacktest.rows[1].training, { usablePeriods: 2, totalShippedQuantity: '0',
+    history: [{ month: '2025-09', shippedQuantity: '0' }, { month: '2025-10', shippedQuantity: '0' }] });
+  assert.deepEqual(await get(`${backtestExportPath}&includeTraining=true`, planner), { schemaVersion: 1, backtest: detailedBacktest });
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -2816,6 +2833,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(depreciationDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...depreciationRegistry });
   const depreciationLedger = await get(`/api/accounting/ledger?period=${depreciationMonth}`, controller);
   assert.equal(depreciationLedger.entries.find(row => row.module === 'depreciation').lines.find(line => line.account === '1.45').creditMinor, '3001');
+  const depreciationFilters = { period: depreciationMonth, status: 'APPROVED' };
+  const depreciationQuery = new URLSearchParams(depreciationFilters);
+  const scopedDepreciation = await get(`${depreciationPath}?${depreciationQuery}`, assetManager);
+  assert.deepEqual(scopedDepreciation.postings.map(row => row.id), [approvedDepreciation.json().posting.id]);
+  assert.deepEqual(await get(`${depreciationExportPath}?${depreciationQuery}`, assetManager), {
+    schemaVersion: 1, assetId: fixedAssetId, filters: depreciationFilters, ...scopedDepreciation,
+  });
+  const depreciationPostingPath = `${depreciationPath}/${approvedDepreciation.json().posting.id}/export`;
+  const depreciationPostingFile = await app.inject({ url: depreciationPostingPath, headers: { cookie: assetManager } });
+  assert.equal(depreciationPostingFile.statusCode, 200, depreciationPostingFile.payload);
+  assert.equal(depreciationPostingFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(depreciationPostingFile.json().posting, approvedDepreciation.json().posting);
+  assert.deepEqual(depreciationPostingFile.json().ledgerEntry.lines, depreciationLedger.entries.find(row => row.module === 'depreciation').lines);
+  await get(depreciationPostingPath, budgetManager, 403);
   assert.equal((await get(`/api/accounting/reconciliation?period=${depreciationMonth}`, controller)).balanced, true);
   const acquisitionPath = `${assetUrl}/acquisition`;
   const requestedCapitalization = await post(assetManager, acquisitionPath, {

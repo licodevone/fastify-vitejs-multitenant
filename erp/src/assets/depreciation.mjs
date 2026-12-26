@@ -47,19 +47,48 @@ async function checkAccounts(client, companyId, debitAccount, creditAccount) {
   }
 }
 
-export async function listAssetDepreciation(db, actor, assetId, { status } = {}) {
+async function readAssetDepreciation(db, actor, assetId, { status, period } = {}) {
   const params = scope(actor);
   const statusFilter = assetPostingStatusFilter(status);
+  if (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !month.test(period))) {
+    fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
+  }
   await getAsset(db, actor, assetId);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_depreciation
     WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND ($4::text IS NULL OR status = $4)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter]);
-  return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
+      AND ($5::date IS NULL OR period = $5)
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter, period ? `${period}-01` : null]);
+  const filters = Object.fromEntries(Object.entries({ status, period }).filter(([, value]) => value !== undefined));
+  return { filters, registry: { postings: rows.slice(0, 100), truncated: rows.length > 100 } };
 }
 
-export async function exportAssetDepreciation(db, actor, assetId, { status } = {}) {
-  const registry = await listAssetDepreciation(db, actor, assetId, { status });
-  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...registry };
+export async function listAssetDepreciation(db, actor, assetId, selection) {
+  return (await readAssetDepreciation(db, actor, assetId, selection)).registry;
+}
+
+export async function exportAssetDepreciation(db, actor, assetId, selection) {
+  const { filters, registry } = await readAssetDepreciation(db, actor, assetId, selection);
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
+}
+
+export async function exportAssetDepreciationPosting(db, actor, assetId, id) {
+  const params = scope(actor);
+  if ([assetId, id].some(value => typeof value !== 'string' || value.length !== 36 || !uuid.test(value))) {
+    fail(400, 'Informe um ativo e um lançamento de depreciação válidos.', 'INVALID_ASSET_DEPRECIATION_IDENTIFIER');
+  }
+  const { rows: [row] } = await db.query(`SELECT ${columns}, (
+      SELECT jsonb_build_object('id', entry.id::text, 'period', to_char(entry.period, 'YYYY-MM'), 'currency', entry.currency,
+        'occurredAt', entry.occurred_at, 'lines', ARRAY(SELECT jsonb_build_object('account', line.account,
+          'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
+          FROM erp_ledger_line line WHERE line.entry_id = entry.id ORDER BY line.line_number))
+      FROM erp_ledger_entry entry WHERE posting.status = 'APPROVED' AND entry.id = posting.posted_entry_id
+        AND entry.company_id = posting.company_id AND entry.branch_id = posting.branch_id
+        AND entry.module = 'depreciation' AND entry.document_id = posting.id AND entry.source_entry_id = posting.id::text
+    ) AS "ledgerEntry" FROM erp_asset_depreciation posting
+    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND id = $4`, [...params, assetId, id]);
+  if (!row) fail(404, 'Depreciação não encontrada para este ativo.', 'ASSET_DEPRECIATION_NOT_FOUND');
+  const { ledgerEntry, ...posting } = row;
+  return { schemaVersion: 1, posting, ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null };
 }
 
 export async function createAssetDepreciation(client, actor, assetId, { period, debitAccount, creditAccount, reason } = {}) {

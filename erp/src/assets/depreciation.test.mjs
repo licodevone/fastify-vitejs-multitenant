@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
+import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -48,6 +48,9 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   const pending = await listAssetDepreciation(db, reviewer, asset.id);
   assert.equal(pending.postings[0].status, 'PENDING');
   assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id), { schemaVersion: 1, assetId: asset.id, ...pending });
+  assert.deepEqual(await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id), {
+    schemaVersion: 1, posting: pending.postings[0], ledgerEntry: null,
+  });
   await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'reopen', reason: 'Reaberto para teste' }));
   const reviews = await Promise.allSettled([approve(), approve()]);
   assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
@@ -69,6 +72,16 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   assert.equal(evidence.postedEntryId, String(entries[0].id));
   assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id, { status: 'APPROVED' }),
     { ...dossier, filters: { status: 'APPROVED' } });
+  const filters = { status: 'APPROVED', period: data.period };
+  assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id, filters), { ...dossier, filters });
+  assert.deepEqual(await listAssetDepreciation(db, reviewer, asset.id, { ...filters, period: '2026-02' }), { postings: [], truncated: false });
+  await assert.rejects(listAssetDepreciation(null, reviewer, asset.id, { period: '2026-01\n' }), { code: 'INVALID_ASSET_DEPRECIATION_PERIOD' });
+  assert.deepEqual(await exportAssetDepreciationPosting(db, forRole('asset_registrar'), asset.id, accepted.id.toUpperCase()), {
+    schemaVersion: 1, posting: evidence, ledgerEntry: { id: evidence.postedEntryId, period: data.period, currency: asset.currency,
+      occurredAt: entries[0].occurredAt, lines: entries[0].lines },
+  });
+  await assert.rejects(exportAssetDepreciationPosting(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id, accepted.id), { code: 'ASSET_DEPRECIATION_NOT_FOUND' });
+  await assert.rejects(exportAssetDepreciationPosting(db, forRole('requester'), asset.id, accepted.id), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
   assert.deepEqual(await listAssetDepreciation(db, reviewer, asset.id, { status: 'REJECTED' }),
     { postings: [], truncated: false });
   await assert.rejects(exportAssetDepreciation(db, reviewer, asset.id, { status: 'INVALID' }),

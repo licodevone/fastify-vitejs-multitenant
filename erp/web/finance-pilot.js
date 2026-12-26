@@ -192,13 +192,20 @@ export function renderFixedAssets(container, {
           const postingForm = element("form", undefined, "filter");
           const postingSubmit = element("button", "Consultar lançamentos", "secondary");
           postingSubmit.type = "submit";
-          postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }), postingSubmit);
+          postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }));
+          if (kind === "depreciation") postingForm.append(field("period", "Competência", { type: "month", optional: true }));
+          postingForm.append(postingSubmit);
           const result = element("div");
           const notice = element("p");
           notice.setAttribute("role", "status");
           detail.append(postingForm, notice, result);
           const postingRow = posting => {
             const actions = element("div", undefined, "filter");
+            if (kind === "depreciation") {
+              const download = element("a", "Baixar dossiê do lançamento em JSON", "secondary");
+              download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export`;
+              actions.append(download);
+            }
             if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
                 `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
@@ -230,8 +237,8 @@ export function renderFixedAssets(container, {
             event.preventDefault();
             if (postingSubmit.disabled) return;
             postingSubmit.disabled = true;
-            const status = new FormData(postingForm).get("status");
-            const query = status ? `?${new URLSearchParams({ status })}` : "";
+            const params = new URLSearchParams([...new FormData(postingForm)].filter(([, value]) => value));
+            const query = params.size ? `?${params}` : "";
             notice.textContent = "Consultando contabilizações…";
             try {
               const report = await api(`${postingPath}${query}`);

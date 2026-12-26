@@ -1,7 +1,7 @@
 import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
-import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
+import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
@@ -232,9 +232,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/assets/:id/depreciation/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportAssetDepreciation(client, actor, request.params.id, { status: request.query.status }),
+    const report = await transaction(pool, client => exportAssetDepreciation(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-depreciacao-patrimonial.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/assets/:id/depreciation/:postingId/export', async (request, reply) => {
+    const report = await exportAssetDepreciationPosting(pool, requireActor(request), request.params.id, request.params.postingId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-lancamento-depreciacao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   for (const [kind, list, create, review] of [
@@ -244,7 +249,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   ]) {
     const path = `/api/assets/:id/${kind}`;
     const module = `asset-${kind}`;
-    app.get(path, async request => list(pool, requireActor(request), request.params.id, { status: request.query.status }));
+    app.get(path, async request => list(pool, requireActor(request), request.params.id, request.query));
     app.post(path, async (request, reply) => {
       const actor = requireActor(request);
       const { id } = request.params;

@@ -156,4 +156,6 @@ O cálculo mede a saída física registrada. Pedidos em aberto, devoluções e m
 
 A diferença de cada comparação é a previsão menos a quantidade expedida. O resumo soma os valores absolutos e as diferenças com sinal. Quantidades e somas usam inteiros textuais. Meses sem expedição registrada ou sem estimativa ficam fora desses totais, com a situação indicada na resposta.
 
+Com `includeTraining=true`, cada linha inclui `training` com as competências anteriores consultadas, as quantidades, o total e a quantidade de competências usadas. Na média móvel, um mês sem expedição entra com zero. No método sazonal, uma competência sem dados aparece com quantidade nula e fica fora da média. O painel permite abrir essas evidências por mês e usa o mesmo parâmetro no JSON.
+
 `GET /api/planning/demand-forecast/backtest/export` recalcula a avaliação com os mesmos parâmetros e permissões da consulta e baixa o JSON com `schemaVersion` e `backtest`. A tela usa os parâmetros da última avaliação concluída. As quantidades, as lacunas e os totais preservam os formatos da consulta.

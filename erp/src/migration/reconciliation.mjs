@@ -30,7 +30,7 @@ function reference(value, label, max) {
 }
 
 async function readBatch(db, keys, id, lock = false) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um identificador de lote válido.', 'INVALID_MASTER_IMPORT_BATCH');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(400, 'Informe um identificador de lote válido.', 'INVALID_MASTER_IMPORT_BATCH');
   const { rows: [batch] } = await db.query(`SELECT ${columns}, batch.lines AS rows ${scopeQuery} AND batch.id = $3${lock ? ' FOR UPDATE OF batch' : ''}`,
     [...keys, id]);
   if (!batch) fail(404, 'Lote de importação não encontrado nesta filial.', 'MASTER_IMPORT_BATCH_NOT_FOUND');
@@ -86,12 +86,26 @@ export async function exportMasterImportRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readMasterImportRegistry(db, actor, selection, registryColumns) };
 }
 
-export async function getMasterImportBatch(db, actor, id) {
-  return readBatch(db, scope(actor), id);
+async function auditBatchLines(db, companyId, batch) {
+  const { rows } = await db.query(`SELECT line.data AS row, source.id::text AS "auditEventId", source.occurred_at AS "occurredAt"
+    FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
+    LEFT JOIN erp_master_change source ON source.company_id = $1 AND source.entity_id = line.data->>'entityId'
+      AND source.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
+      AND line.data->>'recordVersion' = '1' AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = $3
+    ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), batch.createdBy]);
+  const matches = new Set(rows.filter(row => row.auditEventId !== null).map(row => row.auditEventId));
+  return { matched: matches.size, total: batch.total, complete: matches.size === batch.total,
+    lines: rows.map(({ row, ...evidence }) => ({ ...row, ...evidence })) };
 }
 
-export async function exportMasterImportBatch(db, actor, id) {
-  const batch = await getMasterImportBatch(db, actor, id);
+export async function getMasterImportBatch(db, actor, id, { includeAudit = false } = {}) {
+  const keys = scope(actor);
+  const batch = await readBatch(db, keys, id);
+  return includeAudit ? { ...batch, audit: await auditBatchLines(db, keys[0], batch) } : batch;
+}
+
+export async function exportMasterImportBatch(db, actor, id, options) {
+  const batch = await getMasterImportBatch(db, actor, id, options);
   return { schemaVersion: 1, batch };
 }
 
@@ -104,13 +118,8 @@ export async function reviewMasterImportBatch(client, actor, id, { decision, rea
   if (batch.createdBy === actor.id) fail(403, 'A conferência exige um responsável independente.', 'MASTER_IMPORT_RECONCILIATION_SEGREGATION');
   if (batch.status !== 'PENDING') fail(409, 'Este lote já recebeu uma decisão.', 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
   if (decision === 'approve') {
-    const { rows: [result] } = await client.query(`SELECT count(DISTINCT (source.entity, source.entity_id))::integer AS matched
-      FROM jsonb_to_recordset($2::jsonb) AS line(collection text, "entityId" text, "recordVersion" integer)
-      JOIN erp_master_change source ON source.company_id = $1 AND source.entity_id = line."entityId"
-        AND source.entity = CASE line.collection WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
-        AND source.version = line."recordVersion" AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = $3`,
-    [actor.companyId, JSON.stringify(batch.rows), batch.createdBy]);
-    if (result.matched !== batch.total) fail(409, 'A trilha cadastral não confere com todas as linhas importadas.', 'MASTER_IMPORT_AUDIT_MISMATCH');
+    const audit = await auditBatchLines(client, keys[0], batch);
+    if (!audit.complete) fail(409, 'A trilha cadastral não confere com todas as linhas importadas.', 'MASTER_IMPORT_AUDIT_MISMATCH');
   }
   const { rowCount } = await client.query(`INSERT INTO erp_master_import_review (batch_id, decision, reason, evidence_reference, reviewed_by)
     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (batch_id) DO NOTHING`, [id, decision, justification, evidence, actor.id]);

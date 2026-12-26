@@ -87,12 +87,16 @@ export async function previewDemandForecast(db, actor, input) {
 
 export async function backtestDemandForecast(db, actor, input = {}) {
   const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
-  const { evaluationMonths: requestedEvaluation = 6 } = input;
+  const { evaluationMonths: requestedEvaluation = 6, includeTraining = false } = input;
   const evaluationMonths = typeof requestedEvaluation === 'string' && /^(?:[1-9]|1[0-2])$/.test(requestedEvaluation)
     ? Number(requestedEvaluation) : requestedEvaluation;
   if (!Number.isInteger(evaluationMonths) || evaluationMonths < 1 || evaluationMonths > 12) {
     fail(400, 'Informe de 1 a 12 meses para a avaliação.', 'INVALID_DEMAND_BACKTEST_HORIZON');
   }
+  if (![true, false, 'true', 'false'].includes(includeTraining)) {
+    fail(400, 'Informe true ou false para incluir as amostras de treinamento.', 'INVALID_DEMAND_BACKTEST_TRAINING');
+  }
+  const showTraining = includeTraining === true || includeTraining === 'true';
   const year = Number(throughMonth.slice(0, 4));
   const month = Number(throughMonth.slice(5, 7));
   if (year * 12 + month - (evaluationMonths - 1) - periods * (seasonal ? 12 : 1) < 13) {
@@ -117,8 +121,9 @@ export async function backtestDemandForecast(db, actor, input = {}) {
       CROSS JOIN LATERAL (${shipmentsInMonth}) shipments
     ), reports AS (
       SELECT target.month, actual.quantity::text AS actual_quantity,
-             jsonb_agg(jsonb_build_object('shippedQuantity',
-               CASE WHEN $7::boolean THEN historical.quantity ELSE coalesce(historical.quantity, 0) END::text)) AS history
+             jsonb_agg(jsonb_build_object('month', to_char(training.month, 'YYYY-MM'), 'shippedQuantity',
+               CASE WHEN $7::boolean THEN historical.quantity ELSE coalesce(historical.quantity, 0) END::text)
+               ORDER BY training.month) AS history
       FROM targets target
       JOIN observed actual ON actual.month = target.month
       JOIN training ON training.target_month = target.month
@@ -135,10 +140,11 @@ export async function backtestDemandForecast(db, actor, input = {}) {
   let absoluteError = 0n;
   let signedError = 0n;
   const rows = report.periods.map(({ month: targetMonth, actualQuantity, history }) => {
-    const { status, forecastQuantity } = estimate(history, seasonal);
+    const { status, forecastQuantity, usablePeriods, totalShippedQuantity } = estimate(history, seasonal);
+    const training = showTraining ? { training: { history, usablePeriods, totalShippedQuantity } } : {};
     if (forecastQuantity === null || actualQuantity === null) {
       return { month: targetMonth, forecastQuantity, actualQuantity, status: forecastQuantity === null ? status : 'NO_ACTUAL',
-        absoluteErrorQuantity: null, signedErrorQuantity: null };
+        absoluteErrorQuantity: null, signedErrorQuantity: null, ...training };
     }
     const difference = BigInt(forecastQuantity) - BigInt(actualQuantity);
     const distance = difference < 0n ? -difference : difference;
@@ -146,7 +152,7 @@ export async function backtestDemandForecast(db, actor, input = {}) {
     absoluteError += distance;
     signedError += difference;
     return { month: targetMonth, forecastQuantity, actualQuantity, status: 'COMPARED',
-      absoluteErrorQuantity: distance.toString(), signedErrorQuantity: difference.toString() };
+      absoluteErrorQuantity: distance.toString(), signedErrorQuantity: difference.toString(), ...training };
   });
   return { sku: normalizedSku, unit: report.unit, timeZone: zone, throughMonth, method, evaluationMonths, rows,
     ...(seasonal ? { years: periods } : { months: periods }), summary: { comparedMonths, excludedMonths: evaluationMonths - comparedMonths,

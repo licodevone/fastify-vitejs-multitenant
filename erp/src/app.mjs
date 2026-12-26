@@ -720,9 +720,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="fila-importacoes-cadastrais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
+  app.get(`${masterImportBatchPath}/:id`, async request => ({
+    batch: await getMasterImportBatch(pool, requireActor(request), request.params.id, { includeAudit: request.query.audit === 'true' }),
+  }));
   app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
-    const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id);
+    const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id, { includeAudit: request.query.audit === 'true' });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-importacao-cadastral.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -962,13 +964,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.code(201).send({ document });
   });
 
-  app.get('/api/accounting/ledger', async request => {
-    const { period, module, sourceReference } = request.query;
-    return listLedger(pool, requireActor(request), { period, module, sourceReference });
-  });
+  app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), request.query));
   app.get('/api/accounting/ledger/export', async (request, reply) => {
-    const { period, module, sourceReference } = request.query;
-    const report = await exportLedger(pool, requireActor(request), { period, module, sourceReference });
+    const report = await exportLedger(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="razao-contabil.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

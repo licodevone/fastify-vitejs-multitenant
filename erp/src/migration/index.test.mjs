@@ -131,6 +131,12 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.equal(detail.status, 'PENDING');
   assert.equal(detail.total, 2);
   assert.equal(detail.partnerCount, 1);
+  const auditOptions = { includeAudit: true };
+  const auditedBatch = await getMasterImportBatch(db, reviewer, batchId, auditOptions);
+  assert.deepEqual([auditedBatch.audit.matched, auditedBatch.audit.total, auditedBatch.audit.complete], [2, 2, true]);
+  assert.deepEqual(auditedBatch.audit.lines.map(({ auditEventId, occurredAt, ...line }) => line), detail.rows);
+  assert.ok(auditedBatch.audit.lines.every(line => /^[1-9][0-9]*$/.test(line.auditEventId) && line.occurredAt instanceof Date));
+  assert.deepEqual(await exportMasterImportBatch(db, actor, batchId, auditOptions), { schemaVersion: 1, batch: auditedBatch });
   assert.equal(detail.productCount, 1);
   assert.deepEqual(detail.rows, [
     { collection: 'partners', row: 1, entityId: created[0].record.id, recordVersion: 1 },
@@ -156,7 +162,6 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.deepEqual(dossier, { schemaVersion: 1, batch: confirmed.value });
   assert.deepEqual(dossier.batch.rows, detail.rows);
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
-
   const rejected = await withTransaction(db, client => applyMasterImport(client, actor, { products: [product('MOTOR-02')] }));
   await withTransaction(db, client => reviewMasterImportBatch(client, reviewer, rejected.batchId, { ...payload, decision: 'reject' }));
   await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by, created_at)
@@ -216,6 +221,15 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
     }
   }
   await assert.rejects(listMasterImportBatches(db, reviewer, { status: '' }), { statusCode: 400, code: 'INVALID_MASTER_IMPORT_BATCH_STATUS' });
+  const unsupportedBatch = randomUUID();
+  await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by)
+    SELECT $2, company_id, branch_id, partner_count, product_count, lines, 'other-author'
+    FROM erp_master_import_batch WHERE id = $1`, [batchId, unsupportedBatch]);
+  const unverified = (await getMasterImportBatch(db, reviewer, unsupportedBatch, auditOptions)).audit;
+  assert.deepEqual([unverified.matched, unverified.total, unverified.complete], [0, 2, false]);
+  assert.ok(unverified.lines.every(line => line.auditEventId === null && line.occurredAt === null));
+  await assert.rejects(withTransaction(db, client => reviewMasterImportBatch(client, reviewer, unsupportedBatch, payload)),
+    { code: 'MASTER_IMPORT_AUDIT_MISMATCH' });
   await assert.rejects(listMasterImportBatches(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
     { statusCode: 403, code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
   await assert.rejects(db.query('UPDATE erp_master_import_batch SET created_at = now() WHERE id = $1', [batchId]), /evidence is immutable/);
