@@ -107,6 +107,40 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     download.setAttribute('aria-label', `Baixar conferências do lote ${reference} em JSON`);
     return download;
   }
+  function showComparison(recordPath) {
+    const comparison = element('details');
+    const panel = element('div');
+    panel.setAttribute('aria-live', 'polite');
+    comparison.append(element('summary', 'Comparar com movimentos atuais'), panel);
+    const comparisonLabels = {
+      MATCHED: 'A evidência registrada corresponde aos movimentos atuais.',
+      CHANGED: 'A evidência registrada e o confronto atual apresentam diferenças.',
+      PARTIAL: 'As linhas disponíveis correspondem. A comparação é parcial.',
+    };
+    const describe = row => row
+      ? `${results[row.result]} · linha ${row.lineNumber ?? '—'} · esperado ${row.expectedQuantity ?? '—'} · saldo ${row.actualQuantity ?? '—'} · reserva ${row.reservedDelta ?? '—'} · ${row.movementCount} movimento(s) · primeiro ID ${row.movementId ?? '—'}`
+      : 'Sem linha no recorte';
+    comparison.addEventListener('toggle', async () => {
+      if (!comparison.open || comparison.dataset.loading) return;
+      comparison.dataset.loading = 'true';
+      panel.textContent = 'Comparando evidências…';
+      try {
+        const { comparisonStatus, recorded, current, changes } = await api(`${recordPath}/comparison`);
+        const download = element('a', 'Baixar comparação em JSON', 'secondary');
+        download.href = `${recordPath}/comparison?download=1`;
+        panel.replaceChildren(element('p', comparisonLabels[comparisonStatus]), makeTable(['Evidência', 'Referência', 'Corte', 'Divergências'], [
+          ['Registrada', recorded.reference, recorded.cutoffDate, recorded.differenceCount],
+          ['Atual', current.reference, current.cutoffDate, current.differenceCount],
+        ]));
+        if (recorded.rowsTruncated || current.rowsTruncated) panel.append(element('p', 'A comparação por SKU usa até 250 linhas por evidência.'));
+        if (changes.length) panel.append(makeTable(['SKU', 'Registrado', 'Atual'],
+          changes.map(change => [change.sku, describe(change.recorded), describe(change.current)])));
+        panel.append(download);
+      } catch (error) { panel.textContent = error.message; }
+      finally { delete comparison.dataset.loading; }
+    });
+    return comparison;
+  }
   async function load(query = '') {
     if (details.dataset.loading) return;
     details.dataset.loading = 'true';
@@ -128,14 +162,17 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       const linkedBatches = new Set();
       const rows = reconciliations.map(record => {
         const controls = element('div', undefined, 'filter');
+        const recordPath = `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}`;
+        controls.append(showComparison(recordPath));
         if (!batch && !linkedBatches.has(record.batchId)) {
           controls.append(downloadReport({ id: record.batchId, reference: record.reference }));
           linkedBatches.add(record.batchId);
         }
         if (actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {
-          const decisions = record.differenceCount === 0 ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']] : [['reject', 'Rejeitar']];
+          const decisions = record.differenceCount === 0 && !record.rowsTruncated
+            ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']] : [['reject', 'Rejeitar']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`,
-            `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
+            `${recordPath}/review`, [reason], '', { decision })));
         }
         const snapshot = element('details');
         snapshot.append(element('summary', 'Ver confronto por SKU'), element('p', `UUID do lote: ${record.batchId}`),

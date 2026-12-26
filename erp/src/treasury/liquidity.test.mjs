@@ -119,6 +119,15 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       { ...projection.days[1], closingMinor: '9007199254740899', shortfallMinor: '0' },
       { ...projection.days[2], closingMinor: '9007199254740949' },
     ] });
+    assert.deepEqual(comparison.shortfall, {
+      baseline: { daysBelowMinimum: 1, lowestClosingDate: '2026-12-21', lowestClosingMinor: '9007199254740898',
+        requiredOpeningMinor: '9007199254741000', additionalOpeningMinor: '1' },
+      alternative: { daysBelowMinimum: 0, lowestClosingDate: '2026-12-21', lowestClosingMinor: '9007199254740899',
+        requiredOpeningMinor: '9007199254741000', additionalOpeningMinor: '0' },
+    });
+    const stressed = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, openingMinor: '-9007199254741000' });
+    assert.equal(stressed.shortfall.alternative.daysBelowMinimum, 3);
+    assert.equal(stressed.shortfall.alternative.additionalOpeningMinor, '18014398509482000');
     const exportScenario = (actor = controller, assumptions = alternative) =>
       transaction(pool, client => exportLiquidityPlanScenario(client, actor, plan.id, assumptions), { consistentSnapshot: true });
     const scenarioEvidence = JSON.parse(JSON.stringify(await exportScenario()));

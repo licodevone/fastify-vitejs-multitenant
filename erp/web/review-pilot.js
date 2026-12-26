@@ -670,22 +670,22 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     suggestions.append(option);
   }
   jurisdictionField.append(suggestions);
-  deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField, deadlineSubmit);
-  deadlines.append(element("summary", "Prazos de mudanças em aberto"), deadlineForm, deadlineOutput);
   const deadlineLabels = { OVERDUE: "Em atraso", DUE_TODAY: "Vigência hoje", UPCOMING: "Próxima" };
+  deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField,
+    field("status", "Etapa do processo", { optional: true, choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] }),
+    field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }), deadlineSubmit);
+  deadlines.append(element("summary", "Prazos de mudanças em aberto"), deadlineForm, deadlineOutput);
   async function loadDeadlines() {
     if (deadlineSubmit.disabled) return;
     deadlineSubmit.disabled = true;
     deadlineOutput.textContent = "Consultando prazos…";
     try {
-      const params = new URLSearchParams(new FormData(deadlineForm));
-      const jurisdiction = params.get("jurisdiction").trim();
-      if (jurisdiction) params.set("jurisdiction", jurisdiction);
-      else params.delete("jurisdiction");
+      const params = new URLSearchParams([...new FormData(deadlineForm)]
+        .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       const { asOf, through, timeZone, changes, truncated } = await api(`${base}/deadlines?${params}`);
       const rows = changes.map(change => [deadlineLabels[change.deadlineStatus], change.daysUntilEffective, change.evidence.preparation ?? "—",
         change.evidence.simulation ?? "—", ...changeRow(change)]);
-      deadlineOutput.replaceChildren(element("p", `Consulta em ${asOf} até ${through}, no fuso ${timeZone}. O recorte também inclui mudanças vencidas.`),
+      deadlineOutput.replaceChildren(element("p", `Data de referência ${asOf} · Horizonte até ${through} · ${timeZone}`),
         rows.length ? makeTable(["Prazo", "Dias até a vigência", "Evidência de preparação", "Evidência de simulação", ...columns], rows)
           : element("p", "Nenhuma mudança em aberto neste horizonte."));
       if (truncated) deadlineOutput.append(element("p", "Exibindo as mudanças com vigência mais próxima ou vencida primeiro."));

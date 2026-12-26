@@ -678,14 +678,18 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       try {
         const params = new URLSearchParams(new FormData(form));
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
-        const { projection, scenario } = await api(`${scenarioPath}?${params}`);
+        const { projection, scenario, shortfall } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
         const amount = value => accountingMoney(value, plan.currency);
         const download = element("a", "Baixar comparação em JSON", "secondary");
         download.href = `${scenarioPath}/export?${new URLSearchParams({ openingMinor: scenario.openingMinor, minimumMinor: scenario.minimumMinor })}`;
         download.download = "comparacao-cenarios-liquidez.json";
-        result.replaceChildren(makeTable(["Primeiro dia abaixo do mínimo", "Plano aprovado", "Cenário alternativo"], [
-          ["Data", projection.firstShortfallDate ?? "Sem insuficiência", scenario.projection.firstShortfallDate ?? "Sem insuficiência"],
+        result.replaceChildren(makeTable(["Indicador", "Plano aprovado", "Cenário alternativo"], [
+          ["Primeiro dia abaixo do mínimo", projection.firstShortfallDate ?? "Sem insuficiência", scenario.projection.firstShortfallDate ?? "Sem insuficiência"],
+          ["Dias abaixo do mínimo", shortfall.baseline.daysBelowMinimum, shortfall.alternative.daysBelowMinimum],
+          ["Menor saldo de fechamento", ...[shortfall.baseline, shortfall.alternative].map(row => `${amount(row.lowestClosingMinor)} · ${row.lowestClosingDate}`)],
+          ["Saldo inicial necessário", amount(shortfall.baseline.requiredOpeningMinor), amount(shortfall.alternative.requiredOpeningMinor)],
+          ["Reforço inicial necessário", amount(shortfall.baseline.additionalOpeningMinor), amount(shortfall.alternative.additionalOpeningMinor)],
         ]), makeTable(["Data", "Saldo no plano", "Insuficiência no plano", "Saldo no cenário", "Insuficiência no cenário"],
           projection.days.map((day, index) => {
             const alternate = scenario.projection.days[index];

@@ -1237,28 +1237,31 @@ function renderProductionOrders() {
     const routing = order.routing ? renderRouteExecution(order, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }) : "—";
-    return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
+    return [order.id, order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar ordens", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  filters.append(field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("orderId", "Identificador da ordem", { optional: true, maxLength: 36 }),
+    field("sku", "SKU fabricado", { optional: true, maxLength: 80 }),
+    field("componentSku", "SKU do insumo", { optional: true, maxLength: 80 }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
   const show = (orders, query = "") => {
     const download = element("a", "Baixar este recorte de ordens em JSON", "secondary");
     download.href = `${base}/export${query}`;
-    output.replaceChildren(orders.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
+    output.replaceChildren(orders.length ? makeTable(["Ordem", "Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
       : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"), download);
     feedback.textContent = orders.length === 100 ? "Exibindo até 100 ordens." : "";
   };
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando ordens de produção…";
     try {

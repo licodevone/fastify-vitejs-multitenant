@@ -205,11 +205,26 @@ export async function exportLiquidityPlanDay(db, actor, id, date, selection) {
   return { schemaVersion: 1, ...await getLiquidityPlanDay(db, actor, id, date, selection) };
 }
 
+function summarizeShortfall({ days }, { openingMinor, minimumMinor }) {
+  let lowestClosing = days[0];
+  let daysBelowMinimum = 0;
+  for (const day of days) {
+    if (BigInt(day.closingMinor) < BigInt(lowestClosing.closingMinor)) lowestClosing = day;
+    if (day.shortfallMinor !== '0') daysBelowMinimum++;
+  }
+  const requiredOpening = BigInt(openingMinor) + BigInt(minimumMinor) - BigInt(lowestClosing.closingMinor);
+  return { daysBelowMinimum, lowestClosingDate: lowestClosing.date, lowestClosingMinor: lowestClosing.closingMinor,
+    requiredOpeningMinor: String(requiredOpening), additionalOpeningMinor: lowestClosing.shortfallMinor };
+}
+
 export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
   const flows = await projectionFlows(db, actor, plan);
-  return { plan, projection: projectDays(plan, flows), scenario: { ...scenario, projection: projectDays({ ...plan, ...scenario }, flows) } };
+  const projection = projectDays(plan, flows);
+  const alternative = projectDays({ ...plan, ...scenario }, flows);
+  return { plan, projection, scenario: { ...scenario, projection: alternative },
+    shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
 }
 
 export async function exportLiquidityPlanScenario(db, actor, id, assumptions) {

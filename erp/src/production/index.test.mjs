@@ -94,7 +94,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   assert.equal(legacyOrder.routing, null);
   assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
 
-  await t.test('filtra ordens por situação antes do limite e preserva o escopo de leitura', async () => {
+  await t.test('filtra ordens por situação, identificador, produto e insumo antes do limite da filial', async () => {
     const client = await db.connect();
     try {
       await client.query('BEGIN');
@@ -104,10 +104,18 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
         FROM unnest($2::uuid[]) AS drafts(draft_id)
         CROSS JOIN erp_production_order legacy WHERE legacy.id = $3`,
       [oldBill.id, Array.from({ length: 101 }, () => randomUUID()), legacyId]);
+      await client.query("INSERT INTO erp_production_order_component (company_id, order_id, sku, quantity) VALUES ('co', $1, 'BB', 3)", [legacyId]);
       const latest = await listProductionOrders(client, planner);
       assert.equal(latest.length, 100);
       assert.ok(latest.every(order => order.status === 'DRAFT'));
-      assert.deepEqual(await listProductionOrders(client, planner, { status: 'COMPLETED' }), [legacyOrder]);
+      const [older] = await listProductionOrders(client, planner, { status: 'COMPLETED' });
+      assert.deepEqual(older, { ...legacyOrder, components: [{ sku: 'BB', quantity: 3 }] });
+      assert.deepEqual(await listProductionOrders(client, planner, { componentSku: 'bb' }), [older]);
+      const exact = { orderId: legacyId.toUpperCase(), sku: 'leg', componentSku: 'bb' };
+      assert.deepEqual(await listProductionOrders(client, planner, exact), [older]);
+      assert.deepEqual(await listProductionOrders(client, planner, { ...exact, status: 'DRAFT' }), []);
+      assert.deepEqual(await listProductionOrders(client, planner, { ...exact, sku: 'BB' }), []);
+      assert.deepEqual(await listProductionOrders(client, other, exact), []);
       assert.deepEqual(await listProductionOrders(client, other, { status: 'COMPLETED' }), []);
       await assert.rejects(listProductionOrders(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
       await assert.rejects(listProductionOrders(client, { ...planner, role: 'requester' }, { status: 'COMPLETED' }),
@@ -116,12 +124,18 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
         schemaVersion: 1, filters: { status: null }, orders: latest, truncated: true,
       });
       assert.deepEqual(await exportProductionOrderRegistry(client, planner, { status: 'COMPLETED' }), {
-        schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [legacyOrder], truncated: false,
+        schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [older], truncated: false,
+      });
+      assert.deepEqual(await exportProductionOrderRegistry(client, planner, exact), {
+        schemaVersion: 1, filters: { status: null, orderId: legacyId, sku: 'LEG', componentSku: 'BB' },
+        orders: [older], truncated: false,
       });
       assert.deepEqual(await exportProductionOrderRegistry(client, other, { status: 'COMPLETED' }), {
         schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [], truncated: false,
       });
       await assert.rejects(exportProductionOrderRegistry(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
+      await assert.rejects(listProductionOrders(client, planner, { orderId: 'abc' }), { code: 'INVALID_PRODUCTION_ORDER_ID' });
+      await assert.rejects(exportProductionOrderRegistry(client, planner, { componentSku: '%' }), { code: 'INVALID_PRODUCTION_ORDER_SKU' });
       await assert.rejects(exportProductionOrderRegistry(client, { ...planner, role: 'requester' }),
         { code: 'PRODUCTION_ACCESS_DENIED' });
     } finally {

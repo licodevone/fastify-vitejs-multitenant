@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
-import { createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -165,6 +165,15 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(archived.reviewedBy, checker.id);
     assert.equal(archived.rowsTruncated, false);
     assert.deepEqual(archived.rows, captured.rows);
+    const matched = await compareOpeningStockReconciliation(db, warehouse, applied.id, captured.id);
+    assert.equal(matched.reconciliationStatus, 'APPROVED');
+    assert.equal(matched.comparisonStatus, 'MATCHED');
+    assert.deepEqual(matched.recorded, matched.current);
+    assert.deepEqual(matched.changes, []);
+    await assert.rejects(compareOpeningStockReconciliation(db, { ...checker, branchId: 'other' }, applied.id, captured.id),
+      { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
+    await assert.rejects(compareOpeningStockReconciliation(db, checker, applied.id, randomUUID()),
+      { code: 'OPENING_STOCK_RECONCILIATION_NOT_FOUND' });
     assert.deepEqual((await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' })).reconciliations, []);
     await assert.rejects(db.query('UPDATE erp_opening_stock_reconciliation SET reason = $2 WHERE id = $1', [captured.id, 'Tentativa']),
       /immutable/);
@@ -175,6 +184,14 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     await decide(controller, divergent.id);
     const beforeTamper = await request(divergent.id);
     await transaction(db, client => moveStock(client, warehouse, 'opening_stock', divergent.id, new Map([['C', { onHand: 1, reserved: 0 }]])));
+    const changed = await compareOpeningStockReconciliation(db, checker, divergent.id, beforeTamper.id);
+    assert.equal(changed.reconciliationStatus, 'PENDING');
+    assert.equal(changed.comparisonStatus, 'CHANGED');
+    assert.equal(changed.recorded.differenceCount, 0);
+    assert.equal(changed.current.differenceCount, 1);
+    assert.deepEqual(changed.changes.map(({ sku, recorded, current }) =>
+      [sku, recorded.actualQuantity, current.actualQuantity, current.movementCount, current.result]),
+    [['C', '6', '7', '2', 'MISMATCHED']]);
     await assert.rejects(review(divergent.id, beforeTamper.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_CHANGED' });
     assert.equal((await review(divergent.id, beforeTamper.id, 'reject')).status, 'REJECTED');
     const difference = await request(divergent.id);
@@ -237,5 +254,18 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
       { code: 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS' });
     await assert.rejects(listOpeningStockReconciliations(db, warehouse, undefined, { status: 'APPROVED' }),
       { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+
+    await db.query(`WITH positions AS (
+      INSERT INTO erp_stock_position (company_id, branch_id, sku)
+      SELECT 'co', 'main', 'EXTRA-' || line FROM generate_series(1, 250) AS line RETURNING sku
+    )
+    INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+    SELECT 'co', 'main', sku, 'opening_stock', $1, 1, 0 FROM positions`, [divergent.id]);
+    const limited = await request(divergent.id);
+    const partial = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
+    assert.equal(partial.comparisonStatus, 'PARTIAL');
+    assert.equal(partial.recorded.rowsTruncated, true);
+    assert.equal(partial.current.differenceCount, 251);
+    assert.deepEqual(partial.changes, []);
   });
 });

@@ -1,6 +1,6 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { fail } from './errors.mjs';
-import { createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
@@ -1417,6 +1417,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));
+  app.get(`${openingReconciliationPath}/:reconciliationId/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, reconciliationId } = request.params;
+    const report = await transaction(pool, client => compareOpeningStockReconciliation(client, actor, id, reconciliationId),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-conferencia-estoque-inicial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${openingReconciliationPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool, client => exportOpeningStockReconciliations(client, actor, request.params.id),

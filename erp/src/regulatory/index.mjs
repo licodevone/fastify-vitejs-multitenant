@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_release']);
 const statuses = new Set(['DRAFT', 'PREPARED', 'SIMULATED', 'IN_REVIEW', 'APPROVED', 'ACTIVATION_RECORDED']);
+const deadlineStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING']);
 const registryLimit = 100;
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -122,13 +123,19 @@ export async function exportRegulatoryRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readRegulatoryRegistry(db, actor, selection) };
 }
 
-async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = {}) {
+async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, status, deadlineStatus } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
     fail(400, 'Informe um horizonte de 1 a 180 dias.', 'INVALID_REGULATORY_DEADLINE_HORIZON');
   }
   const jurisdictionCode = jurisdiction === undefined ? null : normalizeJurisdiction(jurisdiction);
+  if (status !== undefined && (!statuses.has(status) || status === 'ACTIVATION_RECORDED')) {
+    fail(400, 'Informe uma etapa válida para uma mudança em aberto.', 'INVALID_REGULATORY_STATUS');
+  }
+  if (deadlineStatus !== undefined && !deadlineStatuses.has(deadlineStatus)) {
+    fail(400, 'Informe uma situação de prazo válida.', 'INVALID_REGULATORY_DEADLINE_STATUS');
+  }
   const { rows } = await db.query(`WITH zone AS (
     SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
       ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -141,10 +148,15 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = 
     to_char(clock.as_of + $3::integer, 'YYYY-MM-DD') AS through,
     c.effective_date - clock.as_of AS "daysUntilEffective", evidence.preparation, evidence.simulation
     FROM local_clock clock LEFT JOIN LATERAL (
-      SELECT * FROM erp_regulatory_change
-      WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
-        AND effective_date <= clock.as_of + $3::integer
-        AND ($4::text IS NULL OR jurisdiction = $4)
+      SELECT * FROM (
+        SELECT change.*, CASE WHEN effective_date < clock.as_of THEN 'OVERDUE'
+          WHEN effective_date = clock.as_of THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline_status
+        FROM erp_regulatory_change change
+        WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
+          AND effective_date <= clock.as_of + $3::integer
+          AND ($4::text IS NULL OR jurisdiction = $4)
+          AND ($5::text IS NULL OR status = $5)
+      ) classified WHERE ($6::text IS NULL OR deadline_status = $6)
       ORDER BY effective_date, id LIMIT 101
     ) c ON true LEFT JOIN LATERAL (
       SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
@@ -152,17 +164,19 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = 
       FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
         AND event.id > (SELECT coalesce(max(reset.id), 0) FROM erp_regulatory_change_event reset
           WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
-    ) evidence ON true ORDER BY c.effective_date, c.id`, [actor.companyId, actor.branchId, horizon, jurisdictionCode]);
+    ) evidence ON true ORDER BY c.effective_date, c.id`, [
+    actor.companyId, actor.branchId, horizon, jurisdictionCode, status ?? null, deadlineStatus ?? null,
+  ]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
   const { asOf, through, timeZone } = rows[0];
   const changes = rows[0].id ? rows.slice(0, 100).map(row => ({
     ...serialize(row), daysUntilEffective: row.daysUntilEffective,
-    deadlineStatus: row.daysUntilEffective < 0 ? 'OVERDUE' : row.daysUntilEffective === 0 ? 'DUE_TODAY' : 'UPCOMING',
+    deadlineStatus: row.deadline_status,
     evidence: { preparation: row.preparation, simulation: row.simulation },
   })) : [];
   return {
     report: { asOf, through, timeZone, days: horizon, changes, truncated: rows.length > 100 },
-    filters: { days: horizon, jurisdiction: jurisdictionCode },
+    filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}), ...(deadlineStatus ? { deadlineStatus } : {}) },
   };
 }
 

@@ -73,6 +73,39 @@ async function getRecord(db, params, batchId, id) {
   return record;
 }
 
+function evidenceSummary({ reference, cutoffDate, differenceCount, rowsTruncated }) {
+  return { reference, cutoffDate, differenceCount, rowsTruncated };
+}
+
+function recordedEvidence(record) {
+  return { ...evidenceSummary(record), rows: record.rows };
+}
+
+async function currentEvidence(db, params, { reference, cutoffDate }) {
+  return { reference, cutoffDate, ...await snapshot(db, params) };
+}
+
+export async function compareOpeningStockReconciliation(db, actor, batchId, id) {
+  const params = scope(actor);
+  const key = [...params, identifier(batchId)];
+  const recordId = identifier(id);
+  const batch = await getBatch(db, key);
+  const record = await getRecord(db, params, batchId, recordId);
+  const recorded = recordedEvidence(record);
+  const current = await currentEvidence(db, key, batch);
+  const before = new Map(recorded.rows.map(row => [row.sku, row]));
+  const after = new Map(current.rows.map(row => [row.sku, row]));
+  const changes = [...new Set([...before.keys(), ...after.keys()])].flatMap(sku => {
+    const previous = before.get(sku) ?? null;
+    const latest = after.get(sku) ?? null;
+    return isDeepStrictEqual(previous, latest) ? [] : [{ sku, recorded: previous, current: latest }];
+  });
+  const comparisonStatus = !isDeepStrictEqual(recorded, current) ? 'CHANGED'
+    : current.rowsTruncated ? 'PARTIAL' : 'MATCHED';
+  return { schemaVersion: 1, batchId: record.batchId, reconciliationId: record.id, reconciliationStatus: record.status,
+    comparisonStatus, recorded: evidenceSummary(recorded), current: evidenceSummary(current), changes };
+}
+
 async function readOpeningStockReconciliations(db, actor, batchId, { status, batchId: selectedBatch, differences } = {}, columns) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
@@ -142,9 +175,8 @@ export async function reviewOpeningStockReconciliation(client, actor, batchId, i
   }
   if (record.status !== 'PENDING') fail(409, 'A conferência já foi revisada.', 'OPENING_STOCK_RECONCILIATION_ALREADY_REVIEWED');
   if (decision === 'approve') {
-    const current = await snapshot(client, key);
-    if (record.reference !== batch.reference || record.cutoffDate !== batch.cutoffDate ||
-        !isDeepStrictEqual(current, { rows: record.rows, differenceCount: record.differenceCount, rowsTruncated: record.rowsTruncated })) {
+    const current = await currentEvidence(client, key, batch);
+    if (!isDeepStrictEqual(recordedEvidence(record), current)) {
       fail(409, 'A origem da conferência diverge da evidência registrada.', 'OPENING_STOCK_RECONCILIATION_CHANGED');
     }
     if (current.differenceCount || current.rowsTruncated) {

@@ -813,6 +813,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scenarioBaseline, cashProjection);
   assert.deepEqual(liquidityScenario.projection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '3000', shortfallMinor: '0' });
   assert.equal(liquidityScenario.projection.firstShortfallDate, null);
+  assert.ok(scenarioComparison.shortfall.baseline.daysBelowMinimum >= 1);
+  assert.equal(scenarioComparison.shortfall.alternative.daysBelowMinimum, 0);
+  assert.equal(scenarioComparison.shortfall.alternative.additionalOpeningMinor, '0');
   const scenarioExportPath = `${liquidityRecordPath}/scenario/export?openingMinor=9000&minimumMinor=2000`;
   await get(scenarioExportPath, requester, 403);
   const scenarioDownload = await app.inject({ url: scenarioExportPath, headers: { cookie: treasury } });
@@ -1258,6 +1261,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(productionRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(productionRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'RELEASED' },
     ...releasedProductionOrders, truncated: false });
+  const productionSearch = `?status=RELEASED&orderId=${production.id}&sku=kit&componentSku=caixa`;
+  const foundProduction = await get(`${productionUrl}${productionSearch}`, planner);
+  assert.deepEqual(foundProduction.orders.map(row => row.id), [production.id]);
+  assert.deepEqual(await get(`${productionUrl}/export${productionSearch}`, planner), {
+    schemaVersion: 1, filters: { status: 'RELEASED', orderId: production.id, sku: 'KIT', componentSku: 'CAIXA' },
+    ...foundProduction, truncated: false,
+  });
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
   const productionResourceRegistry = await get('/api/planning/resources', planner);
@@ -3533,6 +3543,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       assert.deepEqual(regulatoryDownload.json(), { schemaVersion: 1, ...nationalDeadlines, filters: { days: 30, jurisdiction: 'BR' } });
       const stateDeadlines = await get(`${regulatoryUrl}/deadlines?days=30&jurisdiction=BR-SP`, regulatoryAnalyst);
       assert.ok(!stateDeadlines.changes.some(row => row.id === inQueue.id));
+      const regulatoryDeadlineQuery = `?days=30&jurisdiction=BR&status=SIMULATED&deadlineStatus=${inQueue.deadlineStatus}`;
+      const regulatoryDeadlineSelection = await get(`${regulatoryUrl}/deadlines${regulatoryDeadlineQuery}`, regulatoryAnalyst);
+      assert.ok(regulatoryDeadlineSelection.changes.some(row => row.id === inQueue.id));
+      assert.ok(regulatoryDeadlineSelection.changes.every(row => row.status === 'SIMULATED' && row.deadlineStatus === inQueue.deadlineStatus));
+      assert.deepEqual(await get(`${regulatoryUrl}/deadlines/export${regulatoryDeadlineQuery}`, regulatoryAnalyst), {
+        schemaVersion: 1, ...regulatoryDeadlineSelection,
+        filters: { days: 30, jurisdiction: 'BR', status: 'SIMULATED', deadlineStatus: inQueue.deadlineStatus },
+      });
       await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
     }
   }
@@ -4132,6 +4150,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Movimento de abertura e quantidade de origem conferidos',
   });
   assert.equal(confirmedStockReconciliation.statusCode, 200, confirmedStockReconciliation.payload);
+  const openingComparisonPath = `${stockReconciliationPath}/${openingEvidenceId}/comparison`;
+  await get(openingComparisonPath, requester, 403);
+  await get(openingComparisonPath, remoteController, 404);
+  const openingComparison = await get(openingComparisonPath, localAccountingManager);
+  assert.equal(openingComparison.comparisonStatus, 'MATCHED');
+  assert.equal(openingComparison.reconciliationStatus, 'APPROVED');
+  assert.deepEqual(openingComparison.recorded, openingComparison.current);
+  assert.deepEqual(openingComparison.changes, []);
+  const openingComparisonDownload = await app.inject({ url: `${openingComparisonPath}?download=1`, headers: { cookie: warehouse } });
+  assert.equal(openingComparisonDownload.statusCode, 200, openingComparisonDownload.payload);
+  assert.equal(openingComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.equal(openingComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-conferencia-estoque-inicial.json"');
+  assert.deepEqual(openingComparisonDownload.json(), openingComparison);
   const stockReconciliations = await get('/api/stock/opening-reconciliations', localAccountingManager);
   const confirmedOpeningEvidence = stockReconciliations.reconciliations.find(row => row.id === openingEvidenceId);
   assert.equal(confirmedOpeningEvidence.status, 'APPROVED');

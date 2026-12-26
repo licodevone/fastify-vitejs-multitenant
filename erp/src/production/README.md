@@ -1,8 +1,8 @@
 # Ordens de produção do piloto
 
-`GET /api/production/orders` lista as 100 ordens mais recentes da empresa e filial ativas. O filtro opcional `status` aceita `DRAFT`, `RELEASED`, `COMPLETED` ou `CANCELLED` e é aplicado antes do limite da lista.
+`GET /api/production/orders` lista as 100 ordens mais recentes da empresa e filial ativas. Os filtros opcionais `status` (`DRAFT`, `RELEASED`, `COMPLETED` ou `CANCELLED`), `orderId` (UUID completo), `sku` (produto fabricado) e `componentSku` (insumo da estrutura congelada) são combináveis e aplicados antes do limite. A busca de produto ou insumo usa o código exato e aceita letras maiúsculas ou minúsculas.
 
-`GET /api/production/orders/export` baixa `ordens-producao.json` com a versão do esquema, a situação consultada em `filters.status` e as ordens exibidas pela listagem para o mesmo filtro. O recorte respeita as permissões da empresa e da filial. `truncated` indica que existem ordens além das 100 incluídas, e cada ordem mantém `reportHistoryTruncated` para seu histórico de apontamentos.
+`GET /api/production/orders/export` baixa `ordens-producao.json` com a versão do esquema, os filtros aplicados e as ordens exibidas pela listagem. O recorte respeita as permissões da empresa e da filial. `truncated` indica que existem ordens além das 100 incluídas, e cada ordem mantém `reportHistoryTruncated` para seu histórico de apontamentos.
 
 O planejador cria uma ordem na filial com base na revisão ativa da estrutura. O ERP congela a revisão e multiplica as quantidades diretas dos componentes pelo total de unidades planejadas. O gerente libera a ordem com justificativa. Um operador diferente do planejador e do gerente pode apontar uma quantidade e sua referência, ou concluir o saldo que resta. Cada apontamento registra o consumo proporcional dos insumos e a entrada de produto acabado na mesma transação.
 

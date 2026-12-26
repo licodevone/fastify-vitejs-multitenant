@@ -57,9 +57,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="liquidez-documentos-do-dia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get(`${liquidityPath}/:id/scenario`, async request => {
+  app.get(`${liquidityPath}/:id/scenario`, async (request, reply) => {
     const actor = requireActor(request);
-    return transaction(pool, client => compareLiquidityPlanScenario(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+    const report = await transaction(pool, client => compareLiquidityPlanScenario(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${liquidityPath}/:id/scenario/export`, async (request, reply) => {
     const actor = requireActor(request);

@@ -1108,10 +1108,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/production/orders', async request => ({
-    orders: await listProductionOrders(pool, requireActor(request), { status: request.query.status }),
+    orders: await listProductionOrders(pool, requireActor(request), request.query),
   }));
   app.get('/api/production/orders/export', async (request, reply) => {
-    const report = await exportProductionOrderRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportProductionOrderRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ordens-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

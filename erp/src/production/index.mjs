@@ -70,29 +70,52 @@ async function requireActiveProducts(client, companyId, sku, components, { lock 
   if (products.rowCount !== skus.length) fail(409, 'Todos os produtos da ordem precisam estar ativos.', 'PRODUCTION_PRODUCT_INACTIVE');
 }
 
-async function readProductionOrders(db, actor, status, limit) {
+function productionOrderFilters(actor, { status, orderId, sku, componentSku }) {
   authorize(actor, readers);
   if (status !== undefined && !orderStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a ordem de produção.', 'INVALID_PRODUCTION_ORDER_STATUS');
   }
+  if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !validId.test(orderId))) {
+    fail(400, 'Informe o identificador completo da ordem de produção.', 'INVALID_PRODUCTION_ORDER_ID');
+  }
+  const filters = { status: status ?? null };
+  if (orderId !== undefined) filters.orderId = orderId.toLowerCase();
+  for (const [key, value] of Object.entries({ sku, componentSku })) {
+    if (value === undefined) continue;
+    const normalized = typeof value === 'string' ? value.trim().toUpperCase() : '';
+    if (!validSku.test(normalized)) fail(400, 'Informe o código completo do produto ou insumo.', 'INVALID_PRODUCTION_ORDER_SKU');
+    filters[key] = normalized;
+  }
+  return filters;
+}
+
+async function readProductionOrders(db, actor, { status, orderId, sku, componentSku }, limit) {
   const { rows } = await db.query(
     `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2
        AND ($3::text IS NULL OR order_row.status = $3)
-     ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT $4`, [actor.companyId, actor.branchId, status ?? null, limit],
+       AND ($4::uuid IS NULL OR order_row.id = $4)
+       AND ($5::text IS NULL OR order_row.sku = $5)
+       AND ($6::text IS NULL OR EXISTS (
+         SELECT 1 FROM erp_production_order_component part
+         WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id AND part.sku = $6
+       ))
+     ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT $7`,
+    [actor.companyId, actor.branchId, status, orderId ?? null, sku ?? null, componentSku ?? null, limit],
   );
   return rows;
 }
 
-export async function listProductionOrders(db, actor, { status } = {}) {
-  const rows = await readProductionOrders(db, actor, status, orderPageSize);
+export async function listProductionOrders(db, actor, selection = {}) {
+  const rows = await readProductionOrders(db, actor, productionOrderFilters(actor, selection), orderPageSize);
   return rows.map(expose);
 }
 
-export async function exportProductionOrderRegistry(db, actor, { status } = {}) {
-  const rows = await readProductionOrders(db, actor, status, orderPageSize + 1);
+export async function exportProductionOrderRegistry(db, actor, selection = {}) {
+  const filters = productionOrderFilters(actor, selection);
+  const rows = await readProductionOrders(db, actor, filters, orderPageSize + 1);
   return {
     schemaVersion: 1,
-    filters: { status: status ?? null },
+    filters,
     orders: rows.slice(0, orderPageSize).map(expose),
     truncated: rows.length > orderPageSize,
   };

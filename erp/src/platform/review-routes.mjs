@@ -134,12 +134,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/regulatory/changes/deadlines', async request => {
-    const { days, jurisdiction } = request.query;
-    return listRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });
+    return listRegulatoryDeadlines(pool, requireActor(request), request.query);
   });
   app.get('/api/regulatory/changes/deadlines/export', async (request, reply) => {
-    const { days, jurisdiction } = request.query;
-    const report = await exportRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });
+    const report = await exportRegulatoryDeadlines(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-regulatorios.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

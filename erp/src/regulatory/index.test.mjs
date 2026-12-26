@@ -133,6 +133,15 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'BR' }), {
       schemaVersion: 1, ...filteredAfterLimit, filters: { days: 2, jurisdiction: 'BR' },
     });
+    const selected = { days: 2, jurisdiction: 'BR-SP', status: 'PREPARED', deadlineStatus: 'DUE_TODAY' };
+    const selectedQueue = await listRegulatoryDeadlines(db, analyst, selected);
+    assert.equal(selectedQueue.truncated, false);
+    assert.deepEqual(selectedQueue.changes.map(row => row.id), [today.id]);
+    assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, selected), { schemaVersion: 1, ...selectedQueue, filters: selected });
+    assert.deepEqual((await listRegulatoryDeadlines(db, analyst, { ...selected, deadlineStatus: 'UPCOMING' })).changes, []);
+    assert.deepEqual((await listRegulatoryDeadlines(db, other, selected)).changes, []);
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { status: 'ACTIVATION_RECORDED' }), { code: 'INVALID_REGULATORY_STATUS' });
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { deadlineStatus: 'EXPIRED' }), { code: 'INVALID_REGULATORY_DEADLINE_STATUS' });
     assert.deepEqual((await exportRegulatoryDeadlines(db, other, { days: 2, jurisdiction: 'BR-SP' })).changes.map(row => row.daysUntilEffective), [-3]);
     await assert.rejects(exportRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
   });

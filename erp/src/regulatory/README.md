@@ -21,3 +21,5 @@ A consulta e a exportação aceitam também o código exato de `jurisdiction` e 
 `GET /api/regulatory/changes/deadlines` aceita `jurisdiction` para filtrar um código de país ou subdivisão, como `BR` ou `BR-SP`. A consulta normaliza espaços externos e maiúsculas, compara o código completo e aplica o filtro antes do limite de 100 mudanças. O painel sugere os códigos do registro da filial e aceita outros códigos válidos.
 
 `GET /api/regulatory/changes/deadlines/export` oferece um arquivo JSON versionado com a fila, as evidências do ciclo vigente e os filtros efetivamente aplicados. O link usa os filtros da última consulta no painel. O download consulta a situação vigente com as mesmas permissões, ordenação e limite.
+
+A fila combina jurisdição e horizonte com a etapa do processo (`status` de `DRAFT` a `APPROVED`) e a situação do prazo (`deadlineStatus` com `OVERDUE`, `DUE_TODAY` ou `UPCOMING`). A situação do prazo usa a data local da filial. Os dois filtros valem antes do limite e são preservados na exportação.
