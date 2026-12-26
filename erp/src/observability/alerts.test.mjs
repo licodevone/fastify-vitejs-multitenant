@@ -135,6 +135,17 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(await exportOperationalAlerts(db, operations, criticalScope), {
     schemaVersion: 1, ...critical, filters: { ...criticalScope, limit: 100 },
   });
+  assert.equal(critical.nextCursor, critical.alerts.at(-1).id);
+  const pageSelection = { ...criticalScope, cursor: critical.nextCursor };
+  const next = await listOperationalAlerts(db, controller, pageSelection);
+  assert.equal(next.alerts.length, 1);
+  assert.ok(!critical.alerts.some(row => row.id === next.alerts[0].id));
+  assert.deepEqual(next.summary, critical.summary);
+  assert.equal(next.nextCursor, undefined);
+  assert.deepEqual(await exportOperationalAlerts(db, operations, pageSelection),
+    { schemaVersion: 1, ...next, filters: { ...pageSelection, limit: 100 } });
+  await assert.rejects(listOperationalAlerts(db, otherController, pageSelection), { code: 'INVALID_OPERATIONAL_ALERT_CURSOR' });
+  await assert.rejects(listOperationalAlerts(null, controller, { limit: '101' }), { code: 'INVALID_OPERATIONAL_ALERT_LIMIT' });
   const databaseHigh = await listOperationalAlerts(db, controller, { category: 'DATABASE', severity: 'HIGH' });
   assert.deepEqual(databaseHigh.alerts.map(row => row.reference), [alert.reference, 'FAIXA-25']);
   assert.equal(databaseHigh.summary.pendingCount, '1');

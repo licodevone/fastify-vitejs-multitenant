@@ -594,6 +594,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importAudit.batch.audit.matched, importAudit.batch.total);
   assert.ok(importAudit.batch.audit.lines.every(row => row.auditEventId && row.occurredAt));
   assert.deepEqual(await get(`${importExportPath}?audit=true`, masterData), { schemaVersion: 1, ...importAudit });
+  const importComparisonPath = `${importBatchPath}/comparison`;
+  const importComparison = await get(importComparisonPath, controller);
+  assert.equal(importComparison.batchId, importedBatch.id);
+  assert.deepEqual(importComparison.counts, { unchanged: importedBatch.total, revised: 0, missing: 0 });
+  assert.deepEqual(importComparison.lines, importAudit.batch.rows.map(row => ({
+    ...row, currentVersion: row.recordVersion, active: true, status: 'UNCHANGED',
+  })));
+  await get(importComparisonPath, requester, 403);
+  const importComparisonFile = await app.inject({ url: `${importComparisonPath}?download=1`, headers: { cookie: masterData } });
+  assert.equal(importComparisonFile.statusCode, 200, importComparisonFile.payload);
+  assert.equal(importComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-importacao-cadastral.json"');
+  assert.equal(importComparisonFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(importComparisonFile.json(), importComparison);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -758,6 +771,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashPartyForecast.filters.counterparty, openBill.supplier);
   assert.deepEqual(cashPartyForecast.documents, requestedInvoiceForecast.documents);
   assert.deepEqual(await get(`${cashForecastExportPath}${selectedCashParty}`, treasury), { schemaVersion: 1, ...cashPartyForecast });
+  const cashPartyLink = cashPartyForecast.counterpartySummary[0].linked ? 'LINKED' : 'UNLINKED';
+  const cashLinkedSelection = `${selectedCashParty}&counterpartyRole=supplier&counterpartyLink=${cashPartyLink}`;
+  const cashLinkedForecast = (await get(`${forecastUrl}${cashLinkedSelection}`, treasury)).forecast;
+  assert.deepEqual(cashLinkedForecast.documents, cashPartyForecast.documents);
+  assert.deepEqual(cashLinkedForecast.filters, { ...cashPartyForecast.filters, counterpartyRole: 'supplier', counterpartyLink: cashPartyLink });
+  assert.deepEqual(await get(`${cashForecastExportPath}${cashLinkedSelection}`, treasury), { schemaVersion: 1, ...cashLinkedForecast });
+  assert.deepEqual((await get(`${forecastUrl}${selectedCashParty}&counterpartyRole=customer`, treasury)).forecast.documents, []);
   const dueWindowSelection = `${cashInvoiceSelection}&dueFrom=${requestedInvoiceForecast.documents[0].dueDate}&dueTo=${requestedInvoiceForecast.documents[0].dueDate}`;
   const dueWindowForecast = (await get(`${forecastUrl}${dueWindowSelection}`, treasury)).forecast;
   assert.deepEqual(dueWindowForecast.documents, requestedInvoiceForecast.documents);
@@ -1822,6 +1842,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const basisId = proposedBasis.json().basis.id;
   const reviewedBasis = await post(controller, `${basisPath}/${basisId}/review`, { decision: 'approve', reason: 'Documento verificado' });
   assert.equal(reviewedBasis.statusCode, 200, reviewedBasis.payload);
+  const basisDossierPath = `${basisPath}/${basisId}/export`;
+  await get(basisDossierPath, warehouse, 403);
+  await get(basisDossierPath, remoteController, 404);
+  const basisDownload = await app.inject({ url: basisDossierPath, headers: { cookie: controller } });
+  assert.equal(basisDownload.statusCode, 200, basisDownload.payload);
+  assert.equal(basisDownload.headers['content-disposition'], 'attachment; filename="dossie-base-valoracao.json"');
+  assert.equal(basisDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(basisDownload.json(), { schemaVersion: 1, basis: reviewedBasis.json().basis,
+    currentTrace: { status: 'TRACE_CONFIRMED', movementId: reviewedBasis.json().basis.movementId, movementConfirmed: true } });
   assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor]),
     [[basisId, 'APPROVED', '-2500']]);
   const documentedAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
@@ -6239,6 +6268,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(alertDownload.headers['content-disposition'], 'attachment; filename="alertas-operacionais.json"');
   assert.equal(alertDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(alertDownload.json(), { schemaVersion: 1, ...closedOperationalAlerts, filters: { status: 'CLOSED', limit: 100 } });
+  for (const suffix of ['A', 'B']) {
+    const pagingAlert = await post(technicalActor, operationalAlertsPath, { reference: `OPS-PAGINA-${suffix}`, category: 'PROCESS',
+      severity: 'LOW', summary: 'Ocorrência para verificar a página seguinte', evidenceReference: `EVID-PAGINA-${suffix}` });
+    assert.equal(pagingAlert.statusCode, 201, pagingAlert.payload);
+  }
+  const alertPageScope = 'reference=OPS-PAGINA-&limit=1';
+  const alertFirstPage = await get(`${operationalAlertsPath}?${alertPageScope}`, technicalActor);
+  assert.equal(alertFirstPage.nextCursor, alertFirstPage.alerts[0].id);
+  const alertPageQuery = `${alertPageScope}&cursor=${alertFirstPage.nextCursor}`;
+  const alertNextPage = await get(`${operationalAlertsPath}?${alertPageQuery}`, technicalActor);
+  assert.equal(alertNextPage.alerts.length, 1);
+  assert.notEqual(alertNextPage.alerts[0].id, alertFirstPage.alerts[0].id);
+  assert.deepEqual(alertNextPage.summary, alertFirstPage.summary);
+  assert.equal(alertNextPage.summary.pendingCount, '2');
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${alertPageQuery}`, technicalActor), {
+    schemaVersion: 1, ...alertNextPage, filters: { status: null, limit: 1, reference: 'OPS-PAGINA-', cursor: alertFirstPage.nextCursor },
+  });
 
   const traceProduct = await post(masterData, '/api/catalog/products', { sku: 'KIT-RASTRO', name: 'Kit rastreável de teste', unit: 'UN' });
   assert.equal(traceProduct.statusCode, 201, traceProduct.payload);

@@ -48,7 +48,7 @@ function validateAlertId(id) {
   }
 }
 
-async function readOperationalAlerts(db, actor, { status, category, severity, reference, ageBand } = {}) {
+async function readOperationalAlerts(db, actor, { status, category, severity, reference, ageBand, cursor, limit = pageSize } = {}) {
   const params = scope(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
@@ -61,6 +61,13 @@ async function readOperationalAlerts(db, actor, { status, category, severity, re
   }
   if (ageBand !== undefined && !ageBands.includes(ageBand)) {
     fail(400, 'Informe uma faixa de idade válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_AGE_BAND');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !idPattern.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a fila de alertas.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 alertas.', 'INVALID_OPERATIONAL_ALERT_LIMIT');
   }
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do alerta', 120);
   const { rows: [report] } = await db.query(`WITH scoped AS (
@@ -78,21 +85,29 @@ async function readOperationalAlerts(db, actor, { status, category, severity, re
     ), buckets AS (
       SELECT category, severity, "ageBand", count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
+    ), anchor AS (
+      SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
     ), page AS (
-      SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $6
+      SELECT * FROM filtered
+      WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY created_at DESC, id DESC LIMIT $6
     ), details AS (
       SELECT ${alertColumns}, page.status, ${alertHistory}
       FROM page JOIN erp_operational_alert alert ON alert.id = page.id
     )
-    SELECT coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
+    SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
-  [...params, status ?? null, category ?? null, severity ?? null, pageSize + 1, search ?? null, ageBand ?? null]);
-  const alerts = report.alerts.slice(0, pageSize).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
-  const filters = { status: status ?? null, limit: pageSize,
-    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { alerts, truncated: report.alerts.length > pageSize, summary: report.summary } };
+  [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null]);
+  if (!report.cursorFound) fail(400, 'Informe um cursor de alerta desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
+  const alerts = report.alerts.slice(0, size).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
+  const truncated = report.alerts.length > size;
+  const filters = { status: status ?? null, limit: size,
+    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, cursor: cursor?.toLowerCase() })
+      .filter(([, value]) => value !== undefined)) };
+  return { filters, report: { alerts, truncated, summary: report.summary, ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
 }
 
 export async function listOperationalAlerts(db, actor, selection) {

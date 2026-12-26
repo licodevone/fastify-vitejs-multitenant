@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
-import { previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
+import { previewInventoryAdjustmentValuation, readInventoryAdjustment } from './adjustment-review.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `id, count_id AS "countId", movement_id::text AS "movementId", currency,
@@ -39,6 +39,23 @@ export async function listInventoryAdjustmentValuationBases(db, actor, countId) 
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1]);
   if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
   return { bases: report.bases.slice(0, pageSize), truncated: report.bases.length > pageSize };
+}
+
+export async function exportInventoryAdjustmentValuationBasis(db, actor, countId, basisId) {
+  const keys = scope(actor, countId, ['accounting_manager', 'controller']);
+  if (typeof basisId !== 'string' || !uuid.test(basisId)) {
+    fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  }
+  const { rows: [basis] } = await db.query(`SELECT ${columns} FROM erp_inventory_adjustment_valuation_basis
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4`, [...keys, basisId]);
+  if (!basis) fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  const adjustment = await readInventoryAdjustment(db, actor, countId);
+  const movementId = adjustment.status === 'TRACE_CONFIRMED' ? adjustment.movements[0].id : null;
+  return {
+    schemaVersion: 1,
+    basis,
+    currentTrace: { status: adjustment.status, movementId, movementConfirmed: movementId === basis.movementId },
+  };
 }
 
 export async function createInventoryAdjustmentValuationBasis(client, actor, countId, input = {}) {

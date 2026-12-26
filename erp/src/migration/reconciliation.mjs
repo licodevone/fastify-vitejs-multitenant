@@ -109,6 +109,28 @@ export async function exportMasterImportBatch(db, actor, id, options) {
   return { schemaVersion: 1, batch };
 }
 
+export async function compareMasterImportBatch(db, actor, id) {
+  const keys = scope(actor);
+  const batch = await readBatch(db, keys, id);
+  const { rows } = await db.query(`SELECT line.data AS row, coalesce(partner.version, product.version) AS "currentVersion",
+    coalesce(partner.active, product.active) AS active
+    FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
+    LEFT JOIN erp_partner partner ON partner.company_id = $1 AND partner.id = CASE
+      WHEN line.data->>'collection' = 'partners' AND line.data->>'entityId' ~* $3
+      THEN (line.data->>'entityId')::uuid END
+    LEFT JOIN erp_product product ON product.company_id = $1 AND line.data->>'collection' = 'products'
+      AND product.sku = line.data->>'entityId'
+    ORDER BY line.position`, [keys[0], JSON.stringify(batch.rows), uuid.source]);
+  const counts = { unchanged: 0, revised: 0, missing: 0 };
+  const lines = rows.map(({ row, currentVersion, active }) => {
+    const outcome = currentVersion === null ? 'missing' : currentVersion === row.recordVersion ? 'unchanged' : 'revised';
+    counts[outcome]++;
+    return { collection: row.collection, row: row.row, entityId: row.entityId, recordVersion: row.recordVersion,
+      currentVersion, active, status: outcome.toUpperCase() };
+  });
+  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, counts, lines };
+}
+
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
   const keys = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');

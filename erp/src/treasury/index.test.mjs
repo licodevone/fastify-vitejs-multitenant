@@ -134,6 +134,18 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(supplierForecast.counterpartySummary, [forecast.counterpartySummary[1]]);
     assert.deepEqual(supplierForecast.filters, { counterparty: 'AÇÚCAR %_', field: 'payableMinor' });
     assert.deepEqual(await exportCashForecast(pool, treasury, supplierFilters), { schemaVersion: 1, ...supplierForecast });
+    const unlinkedCustomerFilters = { asOf, counterpartyRole: 'customer', counterpartyLink: 'UNLINKED', limit: 1, offset: 1 };
+    const unlinkedCustomers = await getCashForecast(pool, treasury, unlinkedCustomerFilters);
+    assert.deepEqual(unlinkedCustomers.documents, []);
+    assert.deepEqual(unlinkedCustomers.pagination, { limit: 1, offset: 1, nextOffset: null, total: 1 });
+    assert.deepEqual(unlinkedCustomers.currencies, [forecast.currencies[1]]);
+    assert.deepEqual(unlinkedCustomers.counterpartySummary, [forecast.counterpartySummary[0]]);
+    assert.deepEqual(await exportCashForecast(pool, treasury, unlinkedCustomerFilters), { schemaVersion: 1, ...unlinkedCustomers });
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...unlinkedCustomerFilters, offset: 0 })).documents, [forecast.documents[1]]);
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...unlinkedCustomerFilters, counterpartyRole: 'supplier' })).currencies, []);
+    assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, unlinkedCustomerFilters)).counterpartySummary, []);
+    await assert.rejects(getCashForecast(null, treasury, { counterpartyRole: 'both' }), { code: 'INVALID_FORECAST_FILTER' });
+    await assert.rejects(getCashForecast(null, treasury, { counterpartyLink: ['LINKED'] }), { code: 'INVALID_FORECAST_FILTER' });
     assert.deepEqual((await getCashForecast(pool, treasury, { asOf, counterparty: 'norte' })).documents, [forecast.documents[1]]);
     assert.deepEqual((await getCashForecast(pool, treasury, { asOf, counterparty: '%NAO_VALE%' })).documents, []);
     await assert.rejects(getCashForecast(null, treasury, { counterparty: ['norte'] }), { code: 'INVALID_FORECAST_FILTER' });

@@ -33,4 +33,6 @@ O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `P
 
 `GET /api/catalog/imports/batches/:id/export` baixa o dossiê JSON com `schemaVersion: 1` e o detalhe do lote. O arquivo reúne as contagens, a autoria, as referências por linha e a decisão de conferência quando disponível. Os perfis de dados mestres e controladoria podem baixar lotes da própria filial.
 
+**Comparar com cadastro atual** localiza na empresa os produtos e parceiros referenciados pelo lote da filial. Cada linha indica a versão importada, a versão e a atividade atuais e a situação da comparação (`UNCHANGED`, `REVISED` ou `MISSING`). O relatório preserva a ordem do lote e emite somente metadados cadastrais. A consulta em `GET /api/catalog/imports/batches/:id/comparison` também permite download JSON versionado com `download=1`. A decisão de conferência continua usando a trilha de inserção do cadastro.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.

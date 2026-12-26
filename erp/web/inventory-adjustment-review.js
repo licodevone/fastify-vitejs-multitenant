@@ -112,9 +112,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
-        if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId),
-          renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
-            { actor, api, element, button, makeTable, activityDate, openOperationalForm }));
+        const traceConfirmed = row.status === 'TRACE_CONFIRMED';
+        if (traceConfirmed) details.append(valuationScenario(row.countId));
+        details.append(renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
+          { actor, api, element, button, makeTable, activityDate, openOperationalForm, traceConfirmed }));
         const { period, periodStatus, blockers, rule, valuationBasis } = row.postingReadiness;
         if (rule) details.append(element('p', `Regra aprovada · Débito ${rule.debitAccount} · Crédito ${rule.creditAccount} · Revisão por ${rule.reviewedBy}`));
         if (valuationBasis) details.append(renderValuationReconciliations(`${path}/${encodeURIComponent(row.countId)}/valuation-reconciliations`,
@@ -335,7 +336,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
   return details;
 }
 
-function renderValuationBases(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm }) {
+function renderValuationBases(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm, traceConfirmed }) {
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -352,16 +353,22 @@ function renderValuationBases(path, { actor, api, element, button, makeTable, ac
       const { bases, truncated } = await api(path);
       const rows = bases.map(basis => {
         const controls = element('div', undefined, 'filter');
+        const dossier = element('a', 'Baixar dossiê da base em JSON', 'secondary');
+        dossier.href = `${path}/${encodeURIComponent(basis.id)}/export`;
+        controls.append(dossier);
         if (actor.role === 'controller' && basis.status === 'PENDING' && basis.createdBy !== actor.id) {
-          for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) controls.append(button(label,
-            () => openOperationalForm(`${label} base de custo`, `${path}/${encodeURIComponent(basis.id)}/review`, [reason], '', { decision })));
+          for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
+            if (decision === 'approve' && !traceConfirmed) continue;
+            controls.append(button(label,
+              () => openOperationalForm(`${label} base de custo`, `${path}/${encodeURIComponent(basis.id)}/review`, [reason], '', { decision })));
+          }
         }
         return [basis.evidenceReference, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
           `${basis.createdBy} · ${activityDate(basis.createdAt)} · ${basis.reason}`,
           basis.reviewedBy ? `${basis.reviewedBy} · ${activityDate(basis.reviewedAt)} · ${basis.reviewReason}` : '—', controls];
       });
       output.replaceChildren();
-      if (actor.role === 'accounting_manager' && !bases.some(basis => basis.status === 'PENDING' || basis.status === 'APPROVED')) {
+      if (traceConfirmed && actor.role === 'accounting_manager' && !bases.some(basis => basis.status === 'PENDING' || basis.status === 'APPROVED')) {
         output.append(button('Propor base documental', () => openOperationalForm('Propor base de custo do ajuste', path, [
           { name: 'currency', label: 'Moeda', options: { maxLength: 3 } },
           { name: 'unitCostMinor', label: 'Custo unitário em unidades monetárias mínimas', options: { maxLength: 26 } },

@@ -5,6 +5,8 @@ const millisPerDay = 86_400_000;
 const roles = new Set(['treasury', 'controller', 'accounting_manager']);
 const buckets = ['overdue', 'dueToday', 'next7Days', 'next30Days', 'later', 'unknownDueDate'];
 const amountFields = ['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor'];
+const counterpartyRoles = new Set(['supplier', 'customer']);
+const counterpartyLinks = new Set(['LINKED', 'UNLINKED']);
 const defaultDocumentLimit = 50;
 const documentIdFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -119,7 +121,10 @@ function validateDueWindow(dueFrom, dueTo) {
   }
 }
 
-export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty }) {
+export function buildCashForecast({
+  purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
+  counterparty, counterpartyRole, counterpartyLink,
+}) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   validateDueWindow(dueFrom, dueTo);
@@ -131,6 +136,8 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
     && (field === undefined || position.field === field)
     && (documentId === undefined || position.documentId === documentId)
     && (name === undefined || (typeof position.counterparty === 'string' && position.counterparty.normalize('NFC').toLowerCase().includes(name)))
+    && (counterpartyRole === undefined || position.role === counterpartyRole)
+    && (counterpartyLink === undefined || (position.counterpartyId !== null) === (counterpartyLink === 'LINKED'))
     && (invoiceId === undefined || position.invoiceId === invoiceId)
     && (dueFrom === undefined || (position.dueDate !== null && position.dueDate >= dueFrom))
     && (dueTo === undefined || (position.dueDate !== null && position.dueDate <= dueTo)));
@@ -144,7 +151,8 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
     group.buckets[bucket][field] += amount;
   }
 
-  const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty })
+  const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
+    counterparty, counterpartyRole, counterpartyLink })
     .filter(([, value]) => value !== undefined));
   const { summary, ordinals } = groupCounterparties(positions);
   return {
@@ -173,7 +181,7 @@ function pageInteger(value, fallback, min, max) {
 }
 
 export async function getCashForecast(pool, actor, {
-  asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty, limit, offset,
+  asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty, counterpartyRole, counterpartyLink, limit, offset,
 } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
@@ -186,7 +194,9 @@ export async function getCashForecast(pool, actor, {
     || (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId)))
     || (invoiceId !== undefined && (typeof invoiceId !== 'string' || !invoiceId.trim() || invoiceId.trim().length > 120 || invoiceId.includes('\0')))
     || (counterparty !== undefined && (typeof counterparty !== 'string' || !counterparty.trim()
-      || counterparty.trim().length > 160 || /[\u0000-\u001f\u007f]/.test(counterparty)))) {
+      || counterparty.trim().length > 160 || /[\u0000-\u001f\u007f]/.test(counterparty)))
+    || (counterpartyRole !== undefined && !counterpartyRoles.has(counterpartyRole))
+    || (counterpartyLink !== undefined && !counterpartyLinks.has(counterpartyLink))) {
     fail(400, 'Informe filtros válidos de moeda, vencimento, tipo, pedido, nota/fatura ou contraparte.', 'INVALID_FORECAST_FILTER');
   }
   const normalizedDocumentId = documentId?.toLowerCase();
@@ -205,7 +215,7 @@ export async function getCashForecast(pool, actor, {
   );
   const forecast = buildCashForecast({
     asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(), dueFrom, dueTo,
-    counterparty: counterparty?.trim().normalize('NFC'),
+    counterparty: counterparty?.trim().normalize('NFC'), counterpartyRole, counterpartyLink,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });

@@ -8,7 +8,7 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
-import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
+import { createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
   getInventoryAdjustmentValuationReconciliationDossier, listInventoryAdjustmentValuationReconciliationQueue, listInventoryAdjustmentValuationReconciliations,
@@ -332,6 +332,23 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     const proposed = await create();
     assert.equal(proposed.valueDeltaMinor, '-18014398509481986');
     assert.equal(proposed.movementId, '9007199254740996');
+    const pendingBasis = await exportInventoryAdjustmentValuationBasis(db, reviewer, trace, proposed.id);
+    assert.deepEqual(pendingBasis, {
+      schemaVersion: 1,
+      basis: proposed,
+      currentTrace: { status: 'TRACE_CONFIRMED', movementId: proposed.movementId, movementConfirmed: true },
+    });
+    const rejectedBasis = await exportInventoryAdjustmentValuationBasis(db, manager, trace, rejected.id);
+    assert.equal(rejectedBasis.basis.status, 'REJECTED');
+    assert.equal(rejectedBasis.basis.reviewedBy, reviewer.id);
+    await assert.rejects(exportInventoryAdjustmentValuationBasis(db, { ...reviewer, branchId: 'other' }, trace, proposed.id),
+      { code: 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND' });
+    await assert.rejects(exportInventoryAdjustmentValuationBasis(db, { ...reviewer, companyId: 'foreign' }, trace, proposed.id),
+      { code: 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND' });
+    await assert.rejects(exportInventoryAdjustmentValuationBasis(db, { ...reviewer, role: 'warehouse' }, trace, proposed.id),
+      { code: 'INVENTORY_ADJUSTMENT_BASIS_DENIED' });
+    await assert.rejects(exportInventoryAdjustmentValuationBasis(db, reviewer, missing, proposed.id),
+      { code: 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND' });
     await assert.rejects(create(), { code: 'INVENTORY_ADJUSTMENT_BASIS_EXISTS' });
     await assert.rejects(review(proposed.id, approve, { ...reviewer, id: manager.id }), { code: 'INVENTORY_ADJUSTMENT_BASIS_SEGREGATION' });
     const decisions = await Promise.allSettled([review(proposed.id), review(proposed.id)]);
@@ -617,6 +634,10 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       VALUES ('test','main','ABC-01',$1,'inventory_count','2026-12-20T12:00:00Z',-2,0)`, [trace]);
     row = await diagnostic();
     assert.equal(row.status, 'DIVERGENT');
+    const historicalBasis = await exportInventoryAdjustmentValuationBasis(db, reviewer, trace, proposed.id);
+    assert.deepEqual(historicalBasis.currentTrace, { status: 'DIVERGENT', movementId: null, movementConfirmed: false });
+    assert.equal(historicalBasis.basis.status, 'APPROVED');
+    assert.equal(historicalBasis.basis.valueDeltaMinor, proposed.valueDeltaMinor);
     assert.equal(row.postingReadiness.valuationBasis, null);
     assert.equal(row.postingReadiness.valuationReconciliation, null);
     const historicalDossier = await transaction(db, client => getInventoryAdjustmentValuationReconciliationDossier(client, reviewer, trace,

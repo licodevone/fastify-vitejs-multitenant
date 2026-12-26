@@ -10,6 +10,8 @@ O painel oferece o download em `GET /api/ops/alerts/export` com os filtros da ú
 
 O filtro `reference` busca um trecho literal da referência sem distinção de maiúsculas. O filtro `ageBand` aceita `UNDER_24H`, `FROM_24H_TO_72H` ou `AT_LEAST_72H`. A fila e o resumo aplicam os filtros antes do limite. A classificação usa a hora de cada consulta, inclusive no download.
 
+Quando há mais alertas, a fila retorna `nextCursor`, o UUID do último alerta da página. Use esse valor em `cursor` com os mesmos filtros e `limit` (de 1 a 100, padrão 100). A posição usa o instante de registro e o UUID no banco, inclusive em caso de empate. O painel exporta a página exibida e o resumo continua abrangendo todo o recorte.
+
 O histórico de cada alerta oferece um dossiê JSON por `GET /api/ops/alerts/:id/export`. O arquivo inclui a situação vigente, as referências de evidência e o histórico de ciência e encerramento, com as mesmas permissões e o mesmo escopo da consulta. O identificador permite baixar um alerta mesmo quando ele está fora da página de detalhes mais recentes.
 
 O detector HTTP observa respostas de operações autenticadas por filial em janelas fixas de cinco minutos por instância. A amostra inclui respostas 2xx, 3xx e 5xx e exclui as rotas de sessão e de operação técnica. Um alerta interno de gravidade alta exige ao menos dez respostas, cinco falhas 5xx e uma proporção de falhas de pelo menos 20%. A referência da janela é única por filial e impede registros duplicados ao reiniciar o processo ou operar mais de uma instância. A evidência guarda a janela e as contagens agregadas. Se a gravação falhar, a próxima tentativa só ocorre após 30 segundos em uma nova resposta elegível da mesma janela. A análise não acumula tráfego entre instâncias ou após reinício.

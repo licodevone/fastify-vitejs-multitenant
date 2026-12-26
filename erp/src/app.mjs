@@ -47,7 +47,8 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
   linkProjectContractCustomer, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
-import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
+import { createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
+  reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
   getInventoryAdjustmentValuationReconciliationDossier,
@@ -70,7 +71,8 @@ import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procur
 import { exportPurchasePaymentDossier, exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
+import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
+  reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -252,9 +254,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
-    reference: query.reference, ageBand: query.ageBand });
+    reference: query.reference, ageBand: query.ageBand, cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
-  app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
+  app.get(alertPath, async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(await listOperationalAlerts(pool, alertActor(request), alertFilters(request))));
   app.get(`${alertPath}/integration-coverage`, async (request, reply) => {
     const report = await integrationCoverage(request);
     return reply.header('Cache-Control', 'private, no-store').send(report);
@@ -738,6 +741,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="dossie-importacao-cadastral.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get(`${masterImportBatchPath}/:id/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareMasterImportBatch(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-importacao-cadastral.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -787,6 +796,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';
   app.get(adjustmentBasisPath, async request =>
     listInventoryAdjustmentValuationBases(pool, requireActor(request), request.params.id));
+  app.get(`${adjustmentBasisPath}/:basisId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, basisId } = request.params;
+    const report = await transaction(pool, client => exportInventoryAdjustmentValuationBasis(client, actor, id, basisId),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-base-valoracao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(adjustmentBasisPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

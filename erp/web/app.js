@@ -2498,7 +2498,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, truncated, summary }, query = "") {
+  function display({ alerts, nextCursor, summary }, params = new URLSearchParams()) {
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
@@ -2523,11 +2523,22 @@ function renderOperationalAlerts(container) {
     if (summary.groups.length) pending.append(makeTable(["Categoria", "Gravidade", "Tempo desde o registro", "Alertas"],
       summary.groups.map(row => [categories[row.category], severities[row.severity], ages[row.ageBand], row.count])));
     result.prepend(pending);
-    if (truncated) result.append(element("p", "Exibindo os alertas mais recentes do recorte."));
-    const download = element("a", "Baixar alertas em JSON", "secondary");
-    download.href = `${path}/export${query}`;
+    const navigation = element("div", undefined, "filter");
+    if (params.has("cursor")) {
+      const firstPage = new URLSearchParams(params);
+      firstPage.delete("cursor");
+      navigation.append(button("Primeira página", () => load(firstPage)));
+    }
+    if (nextCursor) {
+      const nextPage = new URLSearchParams(params);
+      nextPage.set("cursor", nextCursor);
+      navigation.append(button("Próximos alertas", () => load(nextPage)));
+    }
+    const download = element("a", "Baixar página de alertas em JSON", "secondary");
+    download.href = `${path}/export${params.size ? `?${params}` : ""}`;
     download.download = "alertas-operacionais.json";
-    result.append(download);
+    navigation.append(download);
+    result.append(navigation);
   }
   const submit = element("button", "Consultar", "secondary");
   submit.type = "submit";
@@ -2536,16 +2547,18 @@ function renderOperationalAlerts(container) {
     field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }), submit);
-  filter.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const params = new URLSearchParams([...new FormData(filter)].filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     result.textContent = "Consultando alertas…";
-    try { display(await api(`${path}${query}`), query); }
+    try { display(await api(`${path}${query}`), params); }
     catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  filter.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(filter)].filter(([, value]) => value)));
   });
   container.replaceChildren(header, filter, result);
   display(state.operationalAlerts);
@@ -3406,6 +3419,8 @@ function forecastMoney(amount, code) {
 
 function renderTreasury(container) {
   const { asOf, currencies, counterpartySummary = [], documents, filters = {}, pagination } = state.treasury;
+  const partyRoles = { supplier: "Fornecedor", customer: "Cliente" };
+  const partyLinks = { LINKED: "Com vínculo", UNLINKED: "Sem vínculo" };
   const title = element("h2", "Projeção por vencimento");
   title.id = "alternate-title";
   title.tabIndex = -1;
@@ -3423,7 +3438,11 @@ function renderTreasury(container) {
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
     field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }),
-    field("counterparty", "Trecho do nome do fornecedor ou cliente", { optional: true, maxLength: 160, value: filters.counterparty ?? "" }), search);
+    field("counterparty", "Trecho do nome do fornecedor ou cliente", { optional: true, maxLength: 160, value: filters.counterparty ?? "" }),
+    field("counterpartyRole", "Papel comercial", { optional: true, value: filters.counterpartyRole ?? "",
+      choices: [["", "Todos"], ...Object.entries(partyRoles)] }),
+    field("counterpartyLink", "Vínculo cadastral", { optional: true, value: filters.counterpartyLink ?? "",
+      choices: [["", "Todos"], ...Object.entries(partyLinks)] }), search);
   async function loadPage(selected, trigger) {
     const version = ++state.selectionVersion;
     trigger.disabled = true;
@@ -3460,13 +3479,21 @@ function renderTreasury(container) {
     container.append(section);
   }
   const counterpartyLabel = (name, ordinal) => `${name ?? "Nome não informado"}${ordinal === undefined ? "" : ` (grupo ${ordinal})`}`;
+  function filterByLink(row) {
+    const counterpartyRole = row.role;
+    const counterpartyLink = row.linked ? "LINKED" : "UNLINKED";
+    if (counterpartyRole === filters.counterpartyRole && counterpartyLink === filters.counterpartyLink) return partyLinks[counterpartyLink];
+    const view = button(partyLinks[counterpartyLink], () => loadPage({ asOf, ...filters, counterpartyRole, counterpartyLink }, view));
+    view.setAttribute("aria-label", `Filtrar por ${partyRoles[counterpartyRole].toLowerCase()} ${partyLinks[counterpartyLink].toLowerCase()}`);
+    return view;
+  }
   if (counterpartySummary.length) {
     const summary = element("details", undefined, "accounting-section");
     summary.append(element("summary", "Totais por contraparte"),
       element("p", "Os totais incluem todo o recorte. Quando há homônimos, a numeração dos grupos vale apenas para esta consulta.", "forecast-note"),
       makeTable(["Contraparte", "Papel", "Vínculo cadastral", "Moeda", ...Object.values(forecastAmounts)], counterpartySummary.map((row) => [
-        counterpartyLabel(row.counterparty, row.ordinal), row.role === "supplier" ? "Fornecedor" : "Cliente",
-        row.linked ? "Com vínculo" : "Sem vínculo", row.currency ?? "Moeda não identificada",
+        counterpartyLabel(row.counterparty, row.ordinal), partyRoles[row.role],
+        filterByLink(row), row.currency ?? "Moeda não identificada",
         ...fields.map((field) => forecastMoney(row[field], row.currency)),
       ])));
     container.append(summary);
@@ -3652,6 +3679,28 @@ function renderMasterImportBatches() {
           } catch (error) { lines.textContent = error.message; }
           finally { delete audit.dataset.loading; }
         });
+        const comparison = element("details");
+        const comparisonOutput = element("div");
+        comparisonOutput.setAttribute("aria-live", "polite");
+        comparison.append(element("summary", "Comparar com cadastro atual"), comparisonOutput);
+        comparison.addEventListener("toggle", async () => {
+          if (!comparison.open || comparison.dataset.loading) return;
+          comparison.dataset.loading = "true";
+          comparisonOutput.textContent = "Consultando versões atuais dos cadastros…";
+          try {
+            const { counts, lines: currentLines } = await api(`${batchPath}/comparison`);
+            const states = { UNCHANGED: "Inalterado", REVISED: "Revisado", MISSING: "Ausente" };
+            const download = element("a", "Baixar comparação cadastral em JSON", "secondary");
+            download.href = `${batchPath}/comparison?download=1`;
+            comparisonOutput.replaceChildren(element("p", `${counts.unchanged} inalterado(s) · ${counts.revised} revisado(s) · ${counts.missing} ausente(s)`),
+              makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", "Versão atual", "Atividade", "Comparação"],
+                currentLines.map(row => [catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
+                  row.currentVersion ?? "—", row.active === null ? "—" : row.active ? "Ativo" : "Inativo", states[row.status]])), download);
+          } catch (error) { comparisonOutput.textContent = error.message; }
+          finally { delete comparison.dataset.loading; }
+        });
+        const evidence = element("div");
+        evidence.append(audit, comparison);
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
           for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,
@@ -3661,9 +3710,9 @@ function renderMasterImportBatches() {
             ], "", { decision })));
         }
         return [batch.id.slice(0, 8).toUpperCase(), activityDate(batch.createdAt), batch.partnerCount, batch.productCount, labels[batch.status],
-          batch.evidenceReference ?? "—", batch.reviewReason ?? "—", audit, controls];
+          batch.evidenceReference ?? "—", batch.reviewReason ?? "—", evidence, controls];
       });
-      output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Origem", "Ações"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Conferência cadastral", "Ações"], rows)
         : element("p", "Nenhum lote neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo os lotes mais recentes."));
       const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
