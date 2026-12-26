@@ -119,6 +119,19 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   ]);
   assert.deepEqual(report.adjustments.at(-1).movements.map(row => [row.id, row.onHandDelta]), [['9007199254740996', '-2']]);
   assert.equal(report.adjustments.at(-1).movementCount, '1');
+  assert.deepEqual(report.workflow, [
+    { reviewStep: 'NO_ADJUSTMENT', count: '1' },
+    { reviewStep: 'REVIEW_POSTING_RULE', count: '1' },
+    { reviewStep: 'VERIFY_MOVEMENT', count: '2' },
+  ]);
+  const workflowSelection = { ...filters, reviewStep: 'REVIEW_POSTING_RULE', limit: '1' };
+  const byStep = await listInventoryAdjustmentReview(db, actor, workflowSelection);
+  assert.deepEqual(byStep.adjustments.map(row => [row.countId, row.reviewStep]), [[trace, 'REVIEW_POSTING_RULE']]);
+  assert.equal(byStep.summary.total, '1');
+  assert.deepEqual(byStep.workflow, report.workflow);
+  assert.equal(byStep.nextCursor, null);
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, workflowSelection), { schemaVersion: 1, ...byStep });
+  await assert.rejects(listInventoryAdjustmentReview(null, actor, { reviewStep: 'UNKNOWN' }), { code: 'INVALID_INVENTORY_ADJUSTMENT_REVIEW_STEP' });
   assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
     status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
     rule: null, valuationBasis: null, valuationReconciliation: null,
@@ -330,6 +343,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     const rejected = await create();
     await review(rejected.id, { ...approve, decision: 'reject' });
     const proposed = await create();
+    assert.equal((await listInventoryAdjustmentReview(db, actor, { countId: trace })).adjustments[0].reviewStep,
+      'REVIEW_POSTING_RULE');
     assert.equal(proposed.valueDeltaMinor, '-18014398509481986');
     assert.equal(proposed.movementId, '9007199254740996');
     const pendingBasis = await exportInventoryAdjustmentValuationBasis(db, reviewer, trace, proposed.id);
@@ -358,6 +373,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       [[proposed.id, 'APPROVED'], [rejected.id, 'REJECTED']]);
     const diagnostic = async () => (await listInventoryAdjustmentReview(db, actor, filters)).adjustments.find(row => row.countId === trace);
     let row = await diagnostic();
+    assert.equal(row.reviewStep, 'REVIEW_POSTING_RULE');
     assert.equal(row.valuationStatus, 'DOCUMENTED_COST_BASIS');
     assert.equal(row.postingReadiness.valuationBasis.id, proposed.id);
     assert.ok(row.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
@@ -596,6 +612,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       { code: 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN' });
     await db.query(`UPDATE erp_chart_account SET active = true WHERE company_id = 'test' AND code = 'LOSS2'`);
     const posting = await previewInventoryAdjustmentPosting(db, reviewer, trace);
+    assert.equal(posting.adjustment.reviewStep, 'AWAIT_OFFICIAL_VALUATION');
     assert.deepEqual(posting, {
       schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', period: '2026-12', currency: 'BRL',
       amountMinor: '18014398509481986',
@@ -605,10 +622,13 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       ],
       adjustment: await diagnostic(),
     });
+    assert.equal((await listInventoryAdjustmentReview(db, actor, { countId: surplusTrace })).adjustments[0].reviewStep,
+      'REVIEW_VALUATION_BASIS');
     const zero = await transaction(db, client => createInventoryAdjustmentValuationBasis(client, manager, surplusTrace,
       { ...input, unitCostMinor: '0' }));
     await transaction(db, client => reviewInventoryAdjustmentValuationBasis(client, reviewer, surplusTrace, zero.id, approve));
     const zeroPosting = await previewInventoryAdjustmentPosting(db, manager, surplusTrace);
+    assert.equal(zeroPosting.adjustment.reviewStep, 'RECONCILE_VALUATION');
     assert.equal(zeroPosting.amountMinor, '0');
     assert.deepEqual(zeroPosting.lines, []);
     assert.equal(zeroPosting.status, 'BLOCKED');

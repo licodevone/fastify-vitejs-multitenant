@@ -208,6 +208,41 @@ export async function exportRegulatoryChangeDossier(db, actor, id) {
   return { schemaVersion: 1, change: await getRegulatoryChange(db, actor, id) };
 }
 
+function reviewCycle(events, number, openedAt) {
+  const byAction = new Map(events.map(entry => [entry.action, entry]));
+  const fact = action => {
+    const entry = byAction.get(action);
+    return entry ? { actorId: entry.actorId, occurredAt: entry.occurredAt, reason: entry.reason,
+      evidenceReference: entry.evidenceReference } : null;
+  };
+  return { number, openedAt, preparation: fact('prepare'), simulation: fact('simulate'),
+    submission: fact('submit'), approval: fact('approve'), activation: fact('record_activation') };
+}
+
+export async function compareRegulatoryReviewCycles(db, actor, id) {
+  const change = await getRegulatoryChange(db, actor, id);
+  const { history } = change;
+  const returns = history.flatMap((entry, index) => entry.action === 'request_changes' ? [index] : []);
+  const lastReturn = returns.at(-1);
+  const earlierReturn = returns.at(-2);
+  const events = history.slice((lastReturn ?? -1) + 1);
+  const currentCycle = reviewCycle(events, returns.length + 1, history[lastReturn]?.occurredAt ?? change.createdAt);
+  if (lastReturn === undefined) {
+    return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle: null, changes: [] };
+  }
+  const decision = history[lastReturn];
+  const returnedCycle = {
+    ...reviewCycle(history.slice((earlierReturn ?? -1) + 1, lastReturn), returns.length,
+      history[earlierReturn]?.occurredAt ?? change.createdAt),
+    decision: { actorId: decision.actorId, occurredAt: decision.occurredAt, reason: decision.reason },
+  };
+  const baseline = events.find(entry => entry.action === 'revise')?.details?.before;
+  const changes = baseline ? Object.entries(baseline)
+    .filter(([field, before]) => change[field] !== before)
+    .map(([field, before]) => ({ field, before, after: change[field] })) : [];
+  return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle, changes };
+}
+
 export async function createRegulatoryChange(client, actor, payload) {
   authorize(actor, 'regulatory_analyst');
   const entry = fields(payload);

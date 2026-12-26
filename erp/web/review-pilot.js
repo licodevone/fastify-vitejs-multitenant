@@ -614,6 +614,40 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     APPROVED: "Aprovada", ACTIVATION_RECORDED: "Ativação registrada" };
   const actions = { prepare: "Registrar preparação", simulate: "Registrar simulação", submit: "Enviar para revisão", revise: "Revisar rascunho",
     request_changes: "Solicitar ajustes", approve: "Aprovar", record_activation: "Registrar evidência de ativação" };
+  function changeReviewComparison(path) {
+    const panel = element("details");
+    const result = element("div");
+    result.setAttribute("aria-live", "polite");
+    panel.append(element("summary", "Conferir ciclos de revisão"), result);
+    const fields = { title: "Título", jurisdiction: "Jurisdição", effectiveDate: "Vigência", sourceUrl: "Fonte", impact: "Impacto" };
+    const stages = { preparation: "Preparação", simulation: "Simulação", submission: "Envio", approval: "Aprovação", activation: "Ativação registrada" };
+    const format = event => event ? [activityDate(event.occurredAt), event.actorId, event.evidenceReference, event.reason].filter(Boolean).join(" · ") : "—";
+    let loading = false;
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open || loading) return;
+      loading = true;
+      result.textContent = "Consultando ciclos de revisão…";
+      try {
+        const { currentCycle, returnedCycle, changes } = await api(path);
+        const columns = returnedCycle ? ["Etapa", `Ciclo devolvido ${returnedCycle.number}`, `Ciclo atual ${currentCycle.number}`]
+          : ["Etapa", `Ciclo atual ${currentCycle.number}`];
+        const rows = Object.entries(stages).map(([key, label]) =>
+          returnedCycle ? [label, format(returnedCycle[key]), format(currentCycle[key])] : [label, format(currentCycle[key])]);
+        result.replaceChildren(makeTable(columns, rows));
+        if (returnedCycle) {
+          result.append(element("p", `Devolução · ${format(returnedCycle.decision)}`),
+            changes.length ? makeTable(["Campo alterado", "Registro devolvido", "Registro atual"],
+              changes.map(({ field, before, after }) => [fields[field] ?? field, before, after]))
+              : element("p", "Os campos do registro coincidem com os do ciclo devolvido."));
+        }
+        const download = element("a", "Baixar ciclos de revisão em JSON", "secondary");
+        download.href = `${path}?download=1`;
+        result.append(download);
+      } catch (error) { result.textContent = error.message; }
+      finally { loading = false; }
+    });
+    return panel;
+  }
   function changeRow(change) {
     const path = `${base}/${encodeURIComponent(change.id)}`;
     const tools = element("div", undefined, "filter");
@@ -633,7 +667,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     });
     const dossier = element("a", "Baixar dossiê da mudança em JSON", "secondary");
     dossier.href = `${path}/export`;
-    tools.append(history, dossier);
+    tools.append(history, changeReviewComparison(`${path}/review-comparison`), dossier);
     const available = actor.role === "regulatory_analyst" ? ({ DRAFT: ["revise", "prepare"], PREPARED: ["simulate"], SIMULATED: ["submit"] })[change.status] :
       actor.role === "regulatory_reviewer" && change.status === "IN_REVIEW" ? ["request_changes", "approve"] :
       actor.role === "regulatory_release" && change.status === "APPROVED" ? ["record_activation"] : [];

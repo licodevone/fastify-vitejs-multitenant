@@ -864,10 +864,14 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(linked.length, 1);
     assert.deepEqual([linked[0].orderId, linked[0].orderStatus, linked[0].deadlineStatus, linked[0].timeZone],
       [workOrder.id, 'REQUESTED', 'OVERDUE', 'America/Sao_Paulo']);
+    assert.deepEqual([linked[0].dueToGenerate, linked[0].toGenerateThrough], [0, 0]);
     const requestedSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'REQUESTED' };
     const requestedQueue = await listMaintenancePlanDeadlines(db, tech, requestedSelection);
     assert.deepEqual(requestedQueue.deadlines, report.deadlines.filter(row =>
       row.assetCode === asset.code && row.deadlineStatus === 'OVERDUE' && row.orderStatus === 'REQUESTED'));
+    const requestedCount = String(requestedQueue.deadlines.length);
+    assert.deepEqual(requestedQueue.totals,
+      { rows: requestedCount, dueToGenerate: '0', toGenerateThrough: '0', requestedOrders: requestedCount, inProgressOrders: '0' });
     assert.deepEqual((await listMaintenancePlanDeadlines(db, { ...tech, branchId: 'mg' }, requestedSelection)).deadlines, []);
     await act(tech, workOrder.id, 'start', { downtime: false });
     assert.equal((await list()).deadlines.find(row => row.orderId === workOrder.id).orderStatus, 'IN_PROGRESS');
@@ -876,9 +880,11 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       .deadlines.some(row => row.orderId === workOrder.id));
     await act(tech, workOrder.id, 'finish', { reason: 'Ocorrência atendida' });
     assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
-    assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
+    const empty = { days: 30, deadlines: [], truncated: false,
+      totals: { rows: '0', dueToGenerate: '0', toGenerateThrough: '0', requestedOrders: '0', inProgressOrders: '0' } };
+    assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), empty);
     assert.deepEqual(await exportMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }),
-      { schemaVersion: 1, days: 30, deadlines: [], truncated: false });
+      { schemaVersion: 1, ...empty });
     const pausedAsset = await createAsset(db, planner, { code: 'M-02', name: 'Ativo com plano pausado' });
     const uncovered = await createAsset(db, planner, { code: 'M-03', name: 'Ativo sem plano' });
     const pausedOnly = await transaction(db, client => createMaintenancePlan(client, planner, {
@@ -912,16 +918,27 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       { schemaVersion: 1, ...otherBranch, filters: { status: null, limit: 100 } });
     assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
       { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, assets: [], truncated: false });
+    const overdueSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'TO_GENERATE' };
+    const overdueBefore = await listMaintenancePlanDeadlines(db, tech, overdueSelection);
     await db.query(`INSERT INTO erp_maintenance_plan (id, company_id, branch_id, asset_code, summary, interval_days, first_due_on,
         next_due_on, time_zone, created_by)
       SELECT gen_random_uuid(), 'a', 'sp', $1, 'Ocorrência anterior', 7, '2020-01-01', '2020-01-01', 'America/Sao_Paulo', $2
       FROM generate_series(1, 101)`, [asset.code, planner.id]);
     assert.equal((await list()).truncated, true);
     assert.ok(!(await list()).deadlines.some(row => row.planId === due.id));
+    const overdue = await listMaintenancePlanDeadlines(db, tech, overdueSelection);
+    const archivedSchedule = overdue.deadlines.find(row => row.dueOn === '2020-01-01');
+    assert.equal(archivedSchedule.dueToGenerate, 1 + Math.floor(-archivedSchedule.daysUntilDue / 7));
+    assert.equal(archivedSchedule.toGenerateThrough, 1 + Math.floor((4 - archivedSchedule.daysUntilDue) / 7));
+    assert.equal(overdue.totals.rows, String(Number(overdueBefore.totals.rows) + 101));
+    for (const key of ['dueToGenerate', 'toGenerateThrough']) {
+      assert.equal(overdue.totals[key], String(BigInt(overdueBefore.totals[key]) + 101n * BigInt(archivedSchedule[key])));
+    }
     const dueSelection = { days: '4', assetCode: ` ${asset.code.toLowerCase()} `, deadlineStatus: 'DUE_TODAY', orderStatus: 'TO_GENERATE' };
     const upcoming = await listMaintenancePlanDeadlines(db, tech, dueSelection);
     assert.deepEqual(upcoming.deadlines.map(row => row.planId), [due.id]);
     assert.equal(upcoming.truncated, false);
+    assert.deepEqual(upcoming.totals, { rows: '1', dueToGenerate: '1', toGenerateThrough: '1', requestedOrders: '0', inProgressOrders: '0' });
     assert.deepEqual(await exportMaintenancePlanDeadlines(db, tech, dueSelection), {
       schemaVersion: 1, ...upcoming, filters: { assetCode: asset.code, deadlineStatus: 'DUE_TODAY', orderStatus: 'TO_GENERATE' },
     });

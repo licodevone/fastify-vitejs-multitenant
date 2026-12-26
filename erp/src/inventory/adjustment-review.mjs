@@ -4,6 +4,8 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
 const periodStatuses = new Set(['OPEN', 'CLOSED', 'PERIOD_MISSING', 'POLICY_MISSING']);
+const reviewSteps = new Set(['NO_ADJUSTMENT', 'VERIFY_MOVEMENT', 'REVIEW_CALENDAR', 'REVIEW_POSTING_RULE',
+  'REVIEW_VALUATION_BASIS', 'RECONCILE_VALUATION', 'AWAIT_OFFICIAL_VALUATION']);
 const validPeriod = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].[0-9]{6}Z$/;
@@ -53,7 +55,7 @@ function requireAdjustmentAccess(actor) {
   }
 }
 
-export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, period, periodStatus, countId, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, period, periodStatus, countId, reviewStep, cursor, limit = 50 } = {}) {
   requireAdjustmentAccess(actor);
   const code = typeof sku === 'string' ? sku.trim() : '';
   const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -64,6 +66,9 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   }
   if (periodStatus !== undefined && !periodStatuses.has(periodStatus)) {
     fail(400, 'Informe uma situação válida da competência.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD_STATUS');
+  }
+  if (reviewStep !== undefined && !reviewSteps.has(reviewStep)) {
+    fail(400, 'Informe uma etapa válida de conferência do ajuste.', 'INVALID_INVENTORY_ADJUSTMENT_REVIEW_STEP');
   }
   if (period !== undefined && (typeof period !== 'string' || !validPeriod.test(period))) {
     fail(400, 'Informe a competência contábil no formato AAAA-MM.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD');
@@ -76,14 +81,15 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
     || !validCountId.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a conferência de ajustes.', 'INVALID_INVENTORY_ADJUSTMENT_CURSOR');
   }
-  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, countId: countId?.toLowerCase(), position });
+  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus,
+    countId: countId?.toLowerCase(), reviewStep, position });
 }
 
 export const inventoryBranchZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
   ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
     THEN 'America/Sao_Paulo' ELSE 'UTC' END) END`;
 
-async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, countId, position = [] }) {
+async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, countId, reviewStep, position = [] }) {
   const { rows: [report] } = await db.query(`WITH scope AS (
       SELECT ${inventoryBranchZone} AS zone,
              policy.time_zone AS accounting_zone
@@ -120,18 +126,46 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
         AND ($8::uuid IS NULL OR count_row.id = $8)
         AND ($5::text IS NULL OR count_row.sku = $5)
         AND ($12::date IS NULL OR calendar.period = $12)
+    ), latest_rules AS (
+      SELECT DISTINCT ON (direction) * FROM erp_inventory_adjustment_posting_rule
+      WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+      ORDER BY direction, sequence DESC
+    ), eligible_rules AS (
+      SELECT approved.* FROM latest_rules approved
+      JOIN erp_chart_account debit ON debit.company_id = approved.company_id AND debit.code = approved.debit_account
+      JOIN erp_chart_account credit ON credit.company_id = approved.company_id AND credit.code = approved.credit_account
+      WHERE debit.active AND debit.postable AND credit.active AND credit.postable
+        AND ((approved.direction = 'SURPLUS' AND debit.type = 'ASSET' AND credit.type = 'REVENUE')
+          OR (approved.direction = 'SHORTAGE' AND debit.type = 'EXPENSE' AND credit.type = 'ASSET'))
     ), classified AS (
       SELECT candidate."countId", candidate.sku, candidate."approvedAt", candidate."approvedOn", candidate."approvedBy", candidate.reason,
              candidate."expectedQuantity", candidate."countedQuantity", candidate.delta::text AS "expectedDelta",
              candidate."accountingPeriod", candidate."accountingPeriodStatus",
-             trace.quantity::text AS "movementCount", trace.status,
+             trace.quantity::text AS "movementCount", trace.status, rule.id AS "ruleId", basis.id AS "basisId",
              CASE WHEN candidate.delta = 0 AND NOT trace.has_quantity THEN 'NOT_REQUIRED'
-                  ELSE 'PENDING_COST_BASIS' END AS "valuationStatus"
+                  ELSE 'PENDING_COST_BASIS' END AS "valuationStatus",
+             CASE WHEN trace.status = 'ZERO_DIFFERENCE' THEN 'NO_ADJUSTMENT'
+                  WHEN trace.status <> 'TRACE_CONFIRMED' THEN 'VERIFY_MOVEMENT'
+                  WHEN candidate."accountingPeriodStatus" <> 'OPEN' THEN 'REVIEW_CALENDAR'
+                  WHEN rule.id IS NULL THEN 'REVIEW_POSTING_RULE'
+                  WHEN basis.id IS NULL THEN 'REVIEW_VALUATION_BASIS'
+                  WHEN NOT EXISTS (SELECT 1 FROM erp_inventory_adjustment_valuation_reconciliation record
+                    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = candidate."countId"
+                      AND record.basis_id = basis.id AND record.status = 'APPROVED') THEN 'RECONCILE_VALUATION'
+                  ELSE 'AWAIT_OFFICIAL_VALUATION' END AS "reviewStep"
       FROM candidates candidate
       ${inventoryAdjustmentTraceJoin}
-    ), filtered AS (
+      LEFT JOIN eligible_rules rule ON rule.direction = CASE WHEN candidate.delta > 0 THEN 'SURPLUS' WHEN candidate.delta < 0 THEN 'SHORTAGE' END
+      LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.company_id = $1 AND basis.branch_id = $2
+        AND basis.count_id = candidate."countId" AND trace.status = 'TRACE_CONFIRMED' AND basis.status = 'APPROVED'
+        AND basis.movement_id = trace.movement_id AND basis.quantity_delta = candidate.delta
+    ), selected AS (
       SELECT * FROM classified WHERE ($7::text IS NULL OR status = $7)
         AND ($11::text IS NULL OR "accountingPeriodStatus" = $11)
+    ), filtered AS (
+      SELECT * FROM selected WHERE ($13::text IS NULL OR "reviewStep" = $13)
+    ), workflow AS (
+      SELECT "reviewStep", count(*)::text AS count FROM selected GROUP BY "reviewStep"
     ), page AS (
       SELECT *, to_char("approvedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
       FROM filtered WHERE $9::timestamptz IS NULL OR ("approvedAt", "countId") < ($9::timestamptz, $10::uuid)
@@ -143,18 +177,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       LEFT JOIN LATERAL (
         SELECT jsonb_build_object('id', approved.id, 'direction', approved.direction, 'debitAccount', approved.debit_account,
           'creditAccount', approved.credit_account, 'reviewedBy', approved.reviewed_by, 'reviewedAt', approved.reviewed_at) AS evidence
-        FROM (
-          SELECT * FROM erp_inventory_adjustment_posting_rule
-          WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
-            AND direction = CASE WHEN page."expectedDelta"::bigint > 0 THEN 'SURPLUS'
-                                 WHEN page."expectedDelta"::bigint < 0 THEN 'SHORTAGE' END
-          ORDER BY sequence DESC LIMIT 1
-        ) approved
-        JOIN erp_chart_account debit ON debit.company_id = approved.company_id AND debit.code = approved.debit_account
-        JOIN erp_chart_account credit ON credit.company_id = approved.company_id AND credit.code = approved.credit_account
-        WHERE debit.active AND debit.postable AND credit.active AND credit.postable
-          AND ((approved.direction = 'SURPLUS' AND debit.type = 'ASSET' AND credit.type = 'REVENUE')
-            OR (approved.direction = 'SHORTAGE' AND debit.type = 'EXPENSE' AND credit.type = 'ASSET'))
+        FROM eligible_rules approved WHERE approved.id = page."ruleId"
       ) rule ON true
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(to_jsonb(movement) ORDER BY movement.id::bigint), '[]') AS movements
@@ -171,10 +194,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
           'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
           'reviewedBy', basis.reviewed_by, 'reviewedAt', basis.reviewed_at, 'reviewReason', basis.review_reason) AS evidence
         FROM erp_inventory_adjustment_valuation_basis basis
-        WHERE basis.company_id = $1 AND basis.branch_id = $2 AND basis.count_id = page."countId"
-          AND page.status = 'TRACE_CONFIRMED' AND basis.status = 'APPROVED'
-          AND basis.movement_id = (evidence.movements->0->>'id')::bigint
-          AND basis.quantity_delta = page."expectedDelta"::bigint
+        WHERE basis.id = page."basisId"
       ) valuation ON true
       LEFT JOIN LATERAL (
         SELECT jsonb_build_object('id', record.id, 'basisId', record.basis_id, 'valuationReference', record.valuation_reference,
@@ -193,9 +213,11 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              'missingMovement', count(*) FILTER (WHERE status = 'MISSING_MOVEMENT')::text,
              'traceConfirmed', count(*) FILTER (WHERE status = 'TRACE_CONFIRMED')::text,
              'divergent', count(*) FILTER (WHERE status = 'DIVERGENT')::text) FROM filtered) AS summary,
+           coalesce((SELECT jsonb_agg(to_jsonb(workflow) ORDER BY "reviewStep") FROM workflow), '[]') AS workflow,
            coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
-    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`]);
+    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`,
+    reviewStep ?? null]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (countId === undefined && report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...reportScope } = report;
@@ -203,8 +225,9 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
   const truncated = adjustments.length > pageSize;
   const last = page.at(-1);
   return { ...reportScope, ...(period === undefined ? {} : { period }), ...(periodStatus === undefined ? {} : { periodStatus }),
+    ...(reviewStep === undefined ? {} : { reviewStep }),
     ...(countId === undefined ? {} : { countId, from: from ?? null, to: to ?? null }),
-    adjustments: page.map(({ cursorAt, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
+    adjustments: page.map(({ cursorAt, ruleId, basisId, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
     nextCursor: truncated ? `${last.cursorAt}|${last.countId}` : null };
 }
 

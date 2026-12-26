@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readMonthlyIncomeStatement, summarizePeriodBalancesByType } from './index.mjs';
+  listPeriods, postJournalDelta, previewResultClosing, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -366,6 +367,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const may = await readMonthlyIncomeStatement(pool, actor, { period: '2026-05', currency: 'BRL' });
     assert.equal(may.currencies[0].status, 'INCOMPLETE');
     assert.deepEqual(may.currencies[0].unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', debitMinor: '0', creditMinor: '6' }]);
+    const position = await readPeriodFinancialPosition(pool, actor, { period });
+    const [realPosition, dollarPosition] = position.currencies;
+    assert.equal(realPosition.status, 'INCOMPLETE');
+    assert.equal(realPosition.differenceMinor, '6');
+    assert.deepEqual(realPosition.unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', closingMinor: '-6' }]);
+    assert.equal(realPosition.equityMinor, '0');
+    assert.equal(realPosition.unclosedResultMinor, '9007199254741000');
+    assert.equal(dollarPosition.status, 'BALANCED');
+    assert.equal(dollarPosition.unclosedResultMinor, '-5');
+    assert.deepEqual(await readPeriodFinancialPosition(pool, actor, { period, currency: 'USD' }),
+      { schemaVersion: 1, period, currency: 'USD', currencies: [dollarPosition] });
+    assert.deepEqual((await readPeriodFinancialPosition(pool, { ...actor, branchId: 'mg' }, { period, currency: 'BRL' })).currencies, []);
     const closeEntry = { ...post('CLOSE-TEST', 'BRL', 21, '2026-06-30T12:00:00Z'), sourceType: 'result_closing',
       lines: [{ account: 'TEST_REVENUE', debitMinor: 21, creditMinor: 0 },
         { account: 'TEST_EQUITY', debitMinor: 0, creditMinor: 21 }] };
@@ -376,6 +389,11 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await postJournalDelta(client, actor, { module: 'result_closing', documentId: randomUUID(), entries: [closeEntry] });
     });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
+    const [afterClosing] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
+    assert.equal(afterClosing.equityMinor, '21');
+    assert.equal(afterClosing.unclosedResultMinor, String(BigInt(realPosition.unclosedResultMinor) - 21n));
+    assert.equal(afterClosing.equityWithResultMinor, realPosition.equityWithResultMinor);
+    assert.equal(afterClosing.differenceMinor, realPosition.differenceMinor);
     await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, currency: 'brl' }), { code: 'INVALID_INCOME_STATEMENT_CURRENCY' });
   });
 });

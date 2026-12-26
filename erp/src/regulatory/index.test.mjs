@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
+import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -46,6 +46,14 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.deepEqual(await listRegulatoryChanges(db, other), []);
   assert.deepEqual(await listRegulatoryChanges(db, external), []);
   await assert.rejects(getRegulatoryChange(db, other, draft.id), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+  const initial = await compareRegulatoryReviewCycles(db, reviewer, draft.id);
+  assert.equal(initial.currentCycle.number, 1);
+  assert.equal(initial.currentCycle.preparation, null);
+  assert.equal(initial.returnedCycle, null);
+  assert.deepEqual(initial.changes, []);
+  await assert.rejects(compareRegulatoryReviewCycles(db, other, draft.id), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+  await assert.rejects(compareRegulatoryReviewCycles(db, external, draft.id), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+  await assert.rejects(compareRegulatoryReviewCycles(db, { ...reviewer, role: 'controller' }, draft.id), { code: 'REGULATORY_ACCESS_DENIED' });
 
   const act = (actor, action, payload = {}) => transaction(db, client =>
     actOnRegulatoryChange(client, actor, draft.id, action, { reason: 'Revisão de teste', ...payload }));
@@ -59,6 +67,13 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   await act(analyst, 'submit');
   await assert.rejects(act({ ...reviewer, id: analyst.id }, 'approve'), { code: 'REGULATORY_SEGREGATION_REQUIRED' });
   assert.equal((await act(reviewer, 'request_changes')).status, 'DRAFT');
+  const returned = await compareRegulatoryReviewCycles(db, reviewer, draft.id);
+  assert.equal(returned.currentCycle.number, 2);
+  assert.equal(returned.currentCycle.simulation, null);
+  assert.equal(returned.returnedCycle.number, 1);
+  assert.equal(returned.returnedCycle.simulation.evidenceReference, 'SIM-01');
+  assert.equal(returned.returnedCycle.decision.actorId, reviewer.id);
+  assert.deepEqual(returned.changes, []);
   const revision = await act(analyst, 'revise', { impact: 'Incluir o tratamento de documentos rejeitados' });
   assert.equal(revision.history.at(-1).details.before.impact, entry.impact);
   assert.equal(revision.history.at(-1).details.after.impact, revision.impact);
@@ -75,6 +90,13 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.equal(registered.history.at(-1).evidenceReference, 'CHANGE-001');
   assert.deepEqual(registered.history.map(row => row.action),
     ['create', 'prepare', 'simulate', 'submit', 'request_changes', 'revise', 'prepare', 'simulate', 'submit', 'approve', 'record_activation']);
+  const comparison = await compareRegulatoryReviewCycles(db, reviewer, draft.id);
+  assert.deepEqual(comparison.changes, [{ field: 'impact', before: entry.impact, after: revision.impact }]);
+  assert.equal(comparison.currentCycle.preparation.evidenceReference, 'PREP-NOVA');
+  assert.equal(comparison.currentCycle.simulation.actorId, 'simulator');
+  assert.equal(comparison.currentCycle.activation.evidenceReference, 'CHANGE-001');
+  assert.equal(comparison.returnedCycle.simulation.evidenceReference, 'SIM-01');
+  assert.equal(comparison.returnedCycle.activation, null);
   await assert.rejects(act(release, 'record_activation', { evidenceReference: 'CHANGE-002' }), { code: 'REGULATORY_STATE_CONFLICT' });
 
   await t.test('fila ordena vigências no fuso da filial e usa evidências do ciclo atual', async () => {
@@ -180,5 +202,25 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual((await exportRegulatoryRegistry(db, external, activation)).changes, []);
     await assert.rejects(exportRegulatoryRegistry(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
     await assert.rejects(exportRegulatoryRegistry(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
+  });
+
+  await t.test('compara somente a devolução mais recente e a diferença líquida dos campos', async () => {
+    const { id } = await create(analyst);
+    const advance = (actor, action, payload = {}) => transaction(db, client =>
+      actOnRegulatoryChange(client, actor, id, action, { reason: 'Conferência do ciclo', ...payload }));
+    for (const cycle of [1, 2]) {
+      await advance(analyst, 'prepare', { evidenceReference: `PREP-${cycle}` });
+      await advance(analyst, 'simulate', { evidenceReference: `SIM-${cycle}` });
+      await advance(analyst, 'submit');
+      await advance(reviewer, 'request_changes');
+    }
+    await advance(analyst, 'revise', { title: 'Título intermediário', effectiveDate: '2027-03-15' });
+    await advance(analyst, 'revise', { title: entry.title });
+    const report = await compareRegulatoryReviewCycles(db, reviewer, id);
+    assert.equal(report.returnedCycle.number, 2);
+    assert.equal(report.returnedCycle.preparation.evidenceReference, 'PREP-2');
+    assert.equal(report.currentCycle.number, 3);
+    assert.equal(report.currentCycle.preparation, null);
+    assert.deepEqual(report.changes, [{ field: 'effectiveDate', before: entry.effectiveDate, after: '2027-03-15' }]);
   });
 });

@@ -19,12 +19,17 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const statuses = { TRACE_CONFIRMED: 'Movimento conferido', ZERO_DIFFERENCE: 'Sem diferença',
     MISSING_MOVEMENT: 'Movimento ausente', DIVERGENT: 'Movimento divergente' };
   const periods = { OPEN: 'Aberta', CLOSED: 'Encerrada', PERIOD_MISSING: 'Sem cadastro', POLICY_MISSING: 'Sem política contábil' };
+  const steps = { VERIFY_MOVEMENT: 'Conferir o movimento físico', REVIEW_CALENDAR: 'Verificar o calendário contábil',
+    REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
+    RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Aguardar a valoração oficial',
+    NO_ADJUSTMENT: 'Sem ajuste a preparar' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('countId', 'ID completo da contagem', { maxLength: 36, optional: true }),
     field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }),
     field('period', 'Competência contábil', { type: 'month', optional: true }),
-    field('periodStatus', 'Situação da competência', { choices: [['', 'Todas'], ...Object.entries(periods)], optional: true }), submit);
+    field('periodStatus', 'Situação da competência', { choices: [['', 'Todas'], ...Object.entries(periods)], optional: true }),
+    field('reviewStep', 'Próxima etapa', { choices: [['', 'Todas'], ...Object.entries(steps)], optional: true }), submit);
   const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', DOCUMENTED_COST_BASIS: 'Base documental aprovada',
     NOT_REQUIRED: 'Sem quantidade a valorar' };
   const postingBlockers = {
@@ -99,7 +104,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     next.hidden = true;
     output.textContent = 'Consultando ajustes…';
     try {
-      const { from, to, timeZone, summary, adjustments, nextCursor, countId, period: accountingPeriod } = await api(`${path}?${params}`);
+      const { from, to, timeZone, summary, workflow, adjustments, nextCursor, countId, period: accountingPeriod } = await api(`${path}?${params}`);
       const dateRange = from && to ? `${from} a ${to}` : from ? `Desde ${from}` : to ? `Até ${to}` : '';
       const period = element('p', [countId && `Contagem ${countId}`, dateRange, timeZone,
         accountingPeriod && `Competência ${accountingPeriod}`].filter(Boolean).join(' · '));
@@ -126,11 +131,23 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
           : 'Sem lançamento a preparar';
         return [row.sku, row.approvedOn, row.expectedQuantity, row.countedQuantity, row.expectedDelta,
-          statuses[row.status], valuation[row.valuationStatus], posting, details];
+          statuses[row.status], valuation[row.valuationStatus], posting, steps[row.reviewStep], details];
       });
       const overview = makeTable(['Contagens no recorte', 'Movimento conferido', 'Sem diferença', 'Movimento ausente', 'Movimento divergente'],
         [[summary.total, summary.traceConfirmed, summary.zeroDifference, summary.missingMovement, summary.divergent]]);
-      output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Contabilização', 'Evidências'], rows)
+      output.replaceChildren(period, overview);
+      if (workflow.length) {
+        const counts = new Map(workflow.map(row => [row.reviewStep, row.count]));
+        output.append(makeTable(['Próxima etapa', 'Contagens antes do filtro de etapa', 'Ação'], Object.entries(steps)
+          .filter(([key]) => counts.has(key)).map(([key, label]) => [label, counts.get(key), button('Consultar etapa', () => {
+            form.elements.namedItem('reviewStep').value = key;
+            const selection = new URLSearchParams(params);
+            selection.delete('cursor');
+            selection.set('reviewStep', key);
+            void load(selection);
+          })])));
+      }
+      output.append(rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Contabilização', 'Próxima etapa', 'Evidências'], rows)
         : element('p', 'Nenhuma contagem aprovada no recorte.'));
       if (from) params.set('from', from);
       if (to) params.set('to', to);

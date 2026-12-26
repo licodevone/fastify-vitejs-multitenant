@@ -42,6 +42,8 @@ O painel oferece o download em `GET /api/maintenance/plans/deadlines/export` com
 
 A fila de prazos combina o código completo do ativo (`assetCode`), a situação do prazo (`deadlineStatus=OVERDUE|DUE_TODAY|UPCOMING`) e a situação da ordem (`orderStatus=TO_GENERATE|REQUESTED|IN_PROGRESS`). Os filtros são aplicados antes do limite, considerando a data local do plano. Quando preenchidos, aparecem no JSON em `filters`.
 
+Para planos ativos, a linha da próxima ocorrência mostra quantas ordens ainda precisam ser geradas até hoje (`dueToGenerate`) e até o fim do horizonte (`toGenerateThrough`). Ambos os limites incluem o último dia e usam o intervalo registrado no plano. O segundo valor já inclui o primeiro. Ordens geradas entram nas contagens de solicitadas e em execução, inclusive se o plano estiver pausado. O resumo `totals` usa contagens decimais exatas de todo o recorte filtrado, antes do limite, no painel e no JSON.
+
 `GET /api/maintenance/plans/coverage` conta ativos cadastrados na filial que têm plano ativo, que só têm planos pausados ou que ainda não têm plano. `status` filtra a lista de ativos, com `ACTIVE_PLAN`, `PAUSED_ONLY` ou `NO_PLAN`. O filtro e o `limit` opcional de 1 a 100 preservam os totais da filial. A menor data persistida vem dos planos ativos e pode estar vencida. A indicação de prazo usa o fuso de cada plano e cobre somente as próximas ocorrências preventivas ainda a gerar.
 
 O painel baixa essa cobertura em `GET /api/maintenance/plans/coverage/export`. O JSON versionado inclui os filtros efetivos, os totais exatos da filial e o indicador de truncamento. O download consulta os dados vigentes com os filtros da última consulta do painel e aplica as mesmas permissões.

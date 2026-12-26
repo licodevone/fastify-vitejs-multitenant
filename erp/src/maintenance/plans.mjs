@@ -90,10 +90,10 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
       || (orderStatus !== undefined && !['TO_GENERATE', 'REQUESTED', 'IN_PROGRESS'].includes(orderStatus))) {
     fail(400, 'Informe uma situação de prazo ou de ordem válida.', 'INVALID_MAINTENANCE_DEADLINE_STATUS');
   }
-  const { rows } = await db.query(
+  const { rows: [result] } = await db.query(
     `WITH scoped_plans AS (
        SELECT plan.id, plan.company_id, plan.branch_id, plan.asset_code, asset.name AS asset_name, plan.summary,
-              plan.status, plan.version, plan.time_zone, plan.next_due_on,
+              plan.status, plan.version, plan.time_zone, plan.next_due_on, plan.interval_days,
               (statement_timestamp() AT TIME ZONE plan.time_zone)::date AS local_date
        FROM erp_maintenance_plan plan JOIN erp_maintenance_asset asset
          ON asset.company_id = plan.company_id AND asset.branch_id = plan.branch_id AND asset.code = plan.asset_code
@@ -113,20 +113,36 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
        SELECT *, CASE WHEN due_on < local_date THEN 'OVERDUE'
          WHEN due_on = local_date THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline_status
        FROM occurrences
+     ), filtered AS (
+       SELECT id AS "planId", asset_code AS "assetCode", asset_name AS "assetName", summary,
+              to_char(due_on, 'YYYY-MM-DD') AS "dueOn", to_char(local_date, 'YYYY-MM-DD') AS "localDate",
+              time_zone AS "timeZone", due_on - local_date AS "daysUntilDue",
+              deadline_status AS "deadlineStatus",
+              version AS "planVersion", order_id AS "orderId", order_status AS "orderStatus",
+              CASE WHEN order_id IS NULL AND due_on <= local_date
+                THEN 1 + (local_date - due_on) / interval_days ELSE 0 END AS "dueToGenerate",
+              CASE WHEN order_id IS NULL
+                THEN 1 + (local_date + $3::int - due_on) / interval_days ELSE 0 END AS "toGenerateThrough"
+       FROM classified
+       WHERE ($6::text IS NULL OR deadline_status = $6)
+         AND ($7::text IS NULL OR coalesce(order_status, 'TO_GENERATE') = $7)
+     ), page AS (
+       SELECT * FROM filtered ORDER BY "daysUntilDue", "dueOn", "planId", "orderId" LIMIT $4
      )
-     SELECT id AS "planId", asset_code AS "assetCode", asset_name AS "assetName", summary,
-            to_char(due_on, 'YYYY-MM-DD') AS "dueOn", to_char(local_date, 'YYYY-MM-DD') AS "localDate",
-            time_zone AS "timeZone", due_on - local_date AS "daysUntilDue",
-            deadline_status AS "deadlineStatus",
-            version AS "planVersion", order_id AS "orderId", order_status AS "orderStatus"
-     FROM classified
-     WHERE ($6::text IS NULL OR deadline_status = $6)
-       AND ($7::text IS NULL OR COALESCE(order_status, 'TO_GENERATE') = $7)
-     ORDER BY due_on - local_date, due_on, id, order_id LIMIT $4`,
+     SELECT jsonb_build_object(
+       'rows', count(*)::text,
+       'dueToGenerate', coalesce(sum("dueToGenerate"), 0)::text,
+       'toGenerateThrough', coalesce(sum("toGenerateThrough"), 0)::text,
+       'requestedOrders', count(*) FILTER (WHERE "orderStatus" = 'REQUESTED')::text,
+       'inProgressOrders', count(*) FILTER (WHERE "orderStatus" = 'IN_PROGRESS')::text
+     ) AS totals,
+       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "daysUntilDue", "dueOn", "planId", "orderId") FROM page), '[]') AS deadlines
+     FROM filtered`,
     [actor.companyId, actor.branchId, window, pageSize + 1, asset ?? null, deadlineStatus ?? null, orderStatus ?? null],
   );
   const filters = Object.fromEntries(Object.entries({ assetCode: asset, deadlineStatus, orderStatus }).filter(([, value]) => value !== undefined));
-  return { filters, report: { days: window, deadlines: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
+  return { filters, report: { days: window, deadlines: result.deadlines.slice(0, pageSize),
+    truncated: result.deadlines.length > pageSize, totals: result.totals } };
 }
 
 export async function listMaintenancePlanDeadlines(db, actor, selection) {

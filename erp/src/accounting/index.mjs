@@ -365,6 +365,43 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency }
     })) };
 }
 
+export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {
+  requireRead(actor);
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_FINANCIAL_POSITION_CURRENCY');
+  }
+  const { balances } = await listPeriodBalances(db, actor, { period });
+  const selected = currency === undefined ? balances : balances.filter(row => row.currency === currency);
+  const chart = await chartForBalances(db, actor, selected);
+  const debitNature = new Set(['ASSET', 'EXPENSE']);
+  const groups = new Map();
+  for (const row of selected) {
+    const { account, currency: code, closingMinor } = row;
+    if (closingMinor === '0') continue;
+    if (!groups.has(code)) groups.set(code, { currency: code, accounts: [], unclassifiedAccounts: [],
+      totals: { ASSET: 0n, LIABILITY: 0n, EQUITY: 0n, REVENUE: 0n, EXPENSE: 0n } });
+    const group = groups.get(code);
+    const classification = chart.get(account);
+    if (!classification) {
+      group.unclassifiedAccounts.push({ account, closingMinor });
+      continue;
+    }
+    const { type, active } = classification;
+    const balance = debitNature.has(type) ? BigInt(closingMinor) : -BigInt(closingMinor);
+    group.totals[type] += balance;
+    group.accounts.push({ account, type, active, balanceMinor: String(balance) });
+  }
+  const currencies = [...groups.values()].map(({ totals, ...group }) => {
+    const unclosedResult = totals.REVENUE - totals.EXPENSE;
+    const equityWithResult = totals.EQUITY + unclosedResult;
+    const difference = totals.ASSET - totals.LIABILITY - equityWithResult;
+    return { ...group, status: group.unclassifiedAccounts.length ? 'INCOMPLETE' : difference === 0n ? 'BALANCED' : 'UNBALANCED',
+      assetsMinor: String(totals.ASSET), liabilitiesMinor: String(totals.LIABILITY), equityMinor: String(totals.EQUITY),
+      unclosedResultMinor: String(unclosedResult), equityWithResultMinor: String(equityWithResult), differenceMinor: String(difference) };
+  });
+  return { schemaVersion: 1, period, currency: currency ?? null, currencies };
+}
+
 function closingAmounts(netDebit) {
   return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
 }

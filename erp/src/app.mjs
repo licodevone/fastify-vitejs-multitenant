@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readMonthlyIncomeStatement, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -1152,6 +1152,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(`${incomeStatementPath}/export`, async (request, reply) => {
     const report = await readMonthlyIncomeStatement(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="resultado-contabil-mensal.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const financialPositionPath = '/api/accounting/financial-position';
+  app.get(financialPositionPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readPeriodFinancialPosition(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${financialPositionPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readPeriodFinancialPosition(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="posicao-patrimonial-interna.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {

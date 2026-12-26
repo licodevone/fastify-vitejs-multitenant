@@ -35,7 +35,7 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
     orderOutput.replaceChildren();
     try {
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-      const { deadlines, truncated } = await api(`${base}/deadlines?${params}`);
+      const { deadlines, truncated, totals } = await api(`${base}/deadlines?${params}`);
       const rows = deadlines.map(row => {
         let order = 'A gerar';
         if (row.orderId) order = button(`${orderLabels[row.orderStatus]} · ${row.orderId.slice(0, 8).toUpperCase()}`, () => showOrder(row.orderId));
@@ -43,11 +43,15 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
           order = button('Gerar ordem', () => openOperationalForm('Gerar ordem preventiva', `${base}/${encodeURIComponent(row.planId)}/actions/generate`,
             [{ name: 'reason', label: 'Justificativa' }], '', { version: row.planVersion }));
         }
-        return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, labels[row.deadlineStatus], order];
+        return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, labels[row.deadlineStatus],
+          row.orderId ? '—' : row.dueToGenerate, row.orderId ? '—' : row.toGenerateThrough, order];
       });
-      output.replaceChildren(rows.length ? makeTable(['Ativo', 'Serviço', 'Vencimento', 'Fuso', 'Prazo', 'Ordem'], rows)
+      output.replaceChildren(rows.length
+        ? makeTable(['A gerar até hoje', 'A gerar até o horizonte', 'Ordens solicitadas', 'Ordens em execução'],
+          [[totals.dueToGenerate, totals.toGenerateThrough, totals.requestedOrders, totals.inProgressOrders]])
         : element('p', 'Nenhuma ocorrência preventiva no período.'));
-      if (truncated) output.append(element('p', `Exibindo as ${rows.length} ocorrências com prazo mais próximo ou mais atrasado.`));
+      if (rows.length) output.append(makeTable(['Ativo', 'Serviço', 'Vencimento', 'Fuso', 'Prazo', 'A gerar até hoje', 'A gerar até o horizonte', 'Ordem'], rows));
+      if (truncated) output.append(element('p', `Exibindo ${rows.length} de ${totals.rows} linhas, priorizadas pelo prazo.`));
       const download = element('a', 'Baixar prazos em JSON', 'secondary');
       download.href = `${base}/deadlines/export?${params}`;
       download.download = 'prazos-manutencao-preventiva.json';

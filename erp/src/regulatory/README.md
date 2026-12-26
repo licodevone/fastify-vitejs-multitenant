@@ -14,6 +14,8 @@ O estado **Ativação registrada** indica que a operação foi documentada. O m�
 
 A consulta e a exportação aceitam também o código exato de `jurisdiction` e um intervalo inclusivo da data de vigência (`effectiveFrom` e `effectiveTo`, em `AAAA-MM-DD`). O dossiê individual em `GET /api/regulatory/changes/:id/export` inclui a mudança vigente e o histórico com autoria, justificativas, referências de evidências e revisões registradas.
 
+Em **Conferir ciclos de revisão**, o painel consulta `GET /api/regulatory/changes/:id/review-comparison` e separa as evidências do ciclo vigente das evidências do último ciclo devolvido. O quadro mostra a devolução, os campos cujo valor atual difere do registro devolvido e as etapas registradas, com autoria, data e evidência. Cada solicitação de ajustes inicia um novo ciclo, inclusive quando os campos do registro permanecem iguais. Use `?download=1` para baixar o mesmo relatório em JSON versionado no escopo da filial.
+
 ## Acompanhamento de vigências
 
 `listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista traz primeiro as vigências mais antigas, inclui todos os registros vencidos e indica quando houver mais de 100 resultados. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.

@@ -87,3 +87,9 @@ No fechamento da competência, a aplicação repete a avaliação dentro da tran
 ## Resultado contábil mensal antes do encerramento
 
 Controle e gestão contábil podem consultar `GET /api/accounting/monthly-income-statement?period=AAAA-MM`, com filtro opcional `currency`. A consulta usa a filial autenticada, a competência do razão e o tipo atual da conta. Expõe receitas como créditos menos débitos, despesas como débitos menos créditos e resultado como receitas menos despesas, com valores textuais exatos e detalhe por conta. Exclui lançamentos de abertura e encerramento, inclusive estornos registrados nesses módulos. As contas ausentes do plano atual têm os seus totais de débito e crédito apresentados à parte e sinalizam classificação incompleta para a moeda. O sufixo `/export` baixa o mesmo relatório em JSON.
+
+## Posição patrimonial interna
+
+`GET /api/accounting/financial-position?period=AAAA-MM` apresenta os saldos acumulados da filial por moeda. Controle e gestão contábil podem usar o filtro opcional `currency` e baixar o mesmo JSON pelo sufixo `/export`.
+
+O relatório usa o tipo atual da conta e conserva saldos de contas inativas. Apresenta ativos em natureza devedora e passivos e patrimônio líquido em natureza credora. O saldo líquido acumulado das contas de receita e despesa aparece como resultado a encerrar e compõe o patrimônio líquido para a conferência da equação. A aprovação de lançamentos de encerramento no razão transfere valores entre esses componentes. Um saldo em conta ausente do plano deixa a conferência incompleta e aparece no detalhe com seu sinal devedor líquido. Os valores em unidades monetárias mínimas são textos decimais exatos.

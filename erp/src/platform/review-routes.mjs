@@ -5,7 +5,7 @@ import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQ
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
+import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
@@ -147,6 +147,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportRegulatoryChangeDossier(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-mudanca-regulatoria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/regulatory/changes/:id/review-comparison', async (request, reply) => {
+    const report = await compareRegulatoryReviewCycles(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="ciclos-revisao-regulatoria.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/regulatory/changes', async (request, reply) => {
     const actor = requireActor(request);

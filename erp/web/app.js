@@ -3138,6 +3138,45 @@ function renderMonthlyIncomeStatement(month) {
   return section;
 }
 
+function renderFinancialPosition(month) {
+  const path = "/api/accounting/financial-position";
+  const section = element("details", undefined, "accounting-section");
+  const params = new URLSearchParams({ period: month });
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const types = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
+  const statuses = { BALANCED: "Equação conferida", UNBALANCED: "Equação divergente", INCOMPLETE: "Classificação incompleta" };
+  let loading = false;
+  section.addEventListener("toggle", async () => {
+    if (!section.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando a posição patrimonial…";
+    try {
+      const { currencies } = await api(`${path}?${params}`);
+      output.replaceChildren(currencies.length ? makeTable(["Moeda", "Ativo", "Passivo", "Patrimônio líquido",
+        "Resultado acumulado a encerrar", "Patrimônio líquido com resultado", "Diferença", "Conferência"],
+      currencies.map(row => [row.currency, ...[row.assetsMinor, row.liabilitiesMinor, row.equityMinor,
+        row.unclosedResultMinor, row.equityWithResultMinor, row.differenceMinor].map(value => accountingMoney(value, row.currency)),
+      statuses[row.status]])) : element("p", "Nenhum saldo nesta competência."));
+      const accounts = currencies.flatMap(group => group.accounts.map(row => [
+        row.account, group.currency, types[row.type], row.active ? "Ativa" : "Inativa", accountingMoney(row.balanceMinor, group.currency),
+      ]));
+      if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Tipo atual", "Situação no plano", "Saldo"], accounts));
+      const missing = currencies.flatMap(group => group.unclassifiedAccounts.map(row => [
+        row.account, group.currency, accountingMoney(row.closingMinor, group.currency),
+      ]));
+      if (missing.length) output.append(element("h4", "Contas ausentes do plano atual"), makeTable(["Conta", "Moeda", "Saldo devedor líquido"], missing));
+      const download = element("a", "Baixar posição patrimonial em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  section.append(element("summary", "Posição patrimonial interna"),
+    element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output);
+  return section;
+}
+
 function renderTrialBalanceComparison(month) {
   const section = element("details", undefined, "accounting-section");
   const path = "/api/accounting/trial-balance/comparison";
@@ -3484,7 +3523,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
-    renderMonthlyIncomeStatement(month), renderTrialBalanceComparison(month),
+    renderMonthlyIncomeStatement(month), renderFinancialPosition(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));

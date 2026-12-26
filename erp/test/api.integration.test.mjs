@@ -1941,6 +1941,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledPostingPreview = await get(inventoryPostingPreviewPath, controller);
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
+  const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
+  const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
+  assert.deepEqual(adjustmentStep.adjustments.map(({ countId, reviewStep }) => [countId, reviewStep]), [[count.id, 'AWAIT_OFFICIAL_VALUATION']]);
+  assert.deepEqual(adjustmentStep.workflow, [{ reviewStep: 'AWAIT_OFFICIAL_VALUATION', count: '1' }]);
+  assert.deepEqual(await get(`/api/stock/inventory-adjustments/export?${adjustmentStepQuery}`, controller),
+    { schemaVersion: 1, ...adjustmentStep });
   const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1&direction=SHORTAGE&currency=brl&reference=declarada-01';
   await get(valuationQueuePath, warehouse, 403);
@@ -3947,6 +3953,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(regulatoryDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(regulatoryDossier.json(), { schemaVersion: 1, change: regulatoryRecorded });
   await get(`${changePath}/export`, requester, 403);
+  const regulatoryComparisonPath = `${changePath}/review-comparison`;
+  await get(regulatoryComparisonPath, requester, 403);
+  const regulatoryComparison = await get(regulatoryComparisonPath, regulatoryReviewer);
+  assert.equal(regulatoryComparison.changeId, regulatoryRecorded.id);
+  assert.equal(regulatoryComparison.currentCycle.number, 1);
+  assert.equal(regulatoryComparison.currentCycle.simulation.evidenceReference, 'SIM-01');
+  assert.equal(regulatoryComparison.currentCycle.activation.evidenceReference, 'REG-01');
+  assert.equal(regulatoryComparison.returnedCycle, null);
+  const regulatoryComparisonDownload = await app.inject({ url: `${regulatoryComparisonPath}?download=1`, headers: { cookie: regulatoryAnalyst } });
+  assert.equal(regulatoryComparisonDownload.headers['content-disposition'], 'attachment; filename="ciclos-revisao-regulatoria.json"');
+  assert.equal(regulatoryComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(regulatoryComparisonDownload.json(), regulatoryComparison);
   assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 
@@ -4876,6 +4894,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeStatement.currency, 'BRL');
   assert.ok(incomeStatement.currencies.every(row => row.currency === 'BRL'));
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}`, controller), incomeStatement);
+  const financialPositionPath = '/api/accounting/financial-position';
+  await get(`${financialPositionPath}?${incomeStatementQuery}`, warehouse, 403);
+  const financialPosition = await get(`${financialPositionPath}?${incomeStatementQuery}`, controller);
+  assert.equal(financialPosition.period, '2027-01');
+  assert.equal(financialPosition.currency, 'BRL');
+  assert.ok(financialPosition.currencies[0].accounts.some(row => row.account === 'INVENTORY' && row.type === 'ASSET'));
+  assert.deepEqual(await get(`${financialPositionPath}/export?${incomeStatementQuery}`, controller), financialPosition);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
@@ -5321,6 +5346,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === generated.json().workOrder.id
     && row.dueOn === '2025-12-01' && row.deadlineStatus === 'OVERDUE'));
   assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === null && row.dueOn === '2025-12-16'));
+  assert.ok(BigInt(maintenanceQueue.totals.toGenerateThrough) >= BigInt(maintenanceQueue.totals.dueToGenerate));
+  assert.ok(BigInt(maintenanceQueue.totals.rows) >= BigInt(maintenanceQueue.deadlines.length));
   const maintenanceDeadlinesExportPath = `${plansUrl}/deadlines/export?days=15`;
   await get(maintenanceDeadlinesExportPath, warehouse, 403);
   const maintenanceDeadlinesDownload = await app.inject({ url: maintenanceDeadlinesExportPath, headers: { cookie: technician } });
