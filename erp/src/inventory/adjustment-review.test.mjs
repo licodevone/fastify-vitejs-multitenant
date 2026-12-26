@@ -206,6 +206,27 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(withoutPolicy.postingReadiness.periodStatus, 'POLICY_MISSING');
   assert.ok(withoutPolicy.postingReadiness.blockers.includes('ACCOUNTING_POLICY_MISSING'));
 
+  const calendarFilters = { from: '2026-10-13', to: '2026-12-20', limit: 1 };
+  const openFilters = { ...calendarFilters, periodStatus: 'OPEN', status: 'TRACE_CONFIRMED' };
+  const openPage = await listInventoryAdjustmentReview(db, actor, openFilters);
+  assert.equal(openPage.periodStatus, 'OPEN');
+  assert.deepEqual(openPage.adjustments.map(row => row.countId), [trace]);
+  assert.equal(openPage.summary.total, '2');
+  assert.equal(openPage.summary.traceConfirmed, '2');
+  const openNextFilters = { ...openFilters, cursor: openPage.nextCursor };
+  const openNext = await listInventoryAdjustmentReview(db, actor, openNextFilters);
+  assert.deepEqual(openNext.adjustments.map(row => row.countId), [surplusTrace]);
+  assert.deepEqual(openNext.summary, openPage.summary);
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, openNextFilters), { schemaVersion: 1, ...openNext });
+  for (const [scope, periodStatus, expected] of [[lisbon, 'CLOSED', closed], [actor, 'PERIOD_MISSING', unregistered],
+    [external, 'POLICY_MISSING', withoutPolicy]]) {
+    const scoped = await listInventoryAdjustmentReview(db, scope, { ...calendarFilters, periodStatus });
+    assert.equal(scoped.summary.total, '1');
+    assert.deepEqual(scoped.adjustments.map(row => row.countId), [expected.countId]);
+  }
+  await assert.rejects(listInventoryAdjustmentReview(null, actor, { periodStatus: 'BLOCKED' }),
+    { code: 'INVALID_INVENTORY_ADJUSTMENT_PERIOD_STATUS' });
+
   await t.test('regras independentes por direção só habilitam contas vigentes da filial', async () => {
     await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES
       ('test', 'STOCK', 'Estoque', 'ASSET', true), ('test', 'LOSS', 'Perdas', 'EXPENSE', true),

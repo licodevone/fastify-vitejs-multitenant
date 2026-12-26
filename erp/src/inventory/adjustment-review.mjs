@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
+const periodStatuses = new Set(['OPEN', 'CLOSED', 'PERIOD_MISSING', 'POLICY_MISSING']);
 const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].[0-9]{6}Z$/;
 const validMinorAmount = /^(0|[1-9]\d{0,25})$/;
@@ -51,7 +52,7 @@ function requireAdjustmentAccess(actor) {
   }
 }
 
-export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, periodStatus, cursor, limit = 50 } = {}) {
   requireAdjustmentAccess(actor);
   const code = typeof sku === 'string' ? sku.trim() : '';
   const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -60,19 +61,22 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
     || (status !== undefined && !statuses.has(status)) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     fail(400, 'Informe datas em ordem, um SKU válido, uma situação de rastreio válida e um limite de 1 a 100.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   }
+  if (periodStatus !== undefined && !periodStatuses.has(periodStatus)) {
+    fail(400, 'Informe uma situação válida da competência.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD_STATUS');
+  }
   const position = typeof cursor === 'string' ? cursor.split('|') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(cursorInstant.exec(position[0])?.[1])
     || !validCountId.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a conferência de ajustes.', 'INVALID_INVENTORY_ADJUSTMENT_CURSOR');
   }
-  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, position });
+  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, periodStatus, position });
 }
 
 export const inventoryBranchZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
   ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
     THEN 'America/Sao_Paulo' ELSE 'UTC' END) END`;
 
-async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, countId, position = [] }) {
+async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, periodStatus, countId, position = [] }) {
   const { rows: [report] } = await db.query(`WITH scope AS (
       SELECT ${inventoryBranchZone} AS zone,
              policy.time_zone AS accounting_zone
@@ -86,8 +90,15 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       SELECT count_row.id AS "countId", count_row.sku, count_row.decided_at AS "approvedAt",
              to_char(count_row.decided_at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "approvedOn",
              count_row.decided_by AS "approvedBy", count_row.reason, count_row.expected_on_hand::text AS "expectedQuantity",
-             count_row.counted_quantity::text AS "countedQuantity", count_row.counted_quantity - count_row.expected_on_hand AS delta
+             count_row.counted_quantity::text AS "countedQuantity", count_row.counted_quantity - count_row.expected_on_hand AS delta,
+             to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
+             CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
+                  ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus"
       FROM erp_inventory_count count_row CROSS JOIN bounds
+      CROSS JOIN LATERAL (
+        SELECT date_trunc('month', count_row.decided_at AT TIME ZONE bounds.accounting_zone)::date AS period
+      ) calendar
+      LEFT JOIN erp_accounting_period accounting ON accounting.company_id = $1 AND accounting.period = calendar.period
       WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status = 'APPROVED'
         AND ($8::uuid IS NOT NULL OR (
           count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
@@ -98,27 +109,23 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
     ), classified AS (
       SELECT candidate."countId", candidate.sku, candidate."approvedAt", candidate."approvedOn", candidate."approvedBy", candidate.reason,
              candidate."expectedQuantity", candidate."countedQuantity", candidate.delta::text AS "expectedDelta",
+             candidate."accountingPeriod", candidate."accountingPeriodStatus",
              trace.quantity::text AS "movementCount", trace.status,
              CASE WHEN candidate.delta = 0 AND NOT trace.has_quantity THEN 'NOT_REQUIRED'
                   ELSE 'PENDING_COST_BASIS' END AS "valuationStatus"
       FROM candidates candidate
       ${inventoryAdjustmentTraceJoin}
     ), filtered AS (
-      SELECT * FROM classified WHERE $7::text IS NULL OR status = $7
+      SELECT * FROM classified WHERE ($7::text IS NULL OR status = $7)
+        AND ($11::text IS NULL OR "accountingPeriodStatus" = $11)
     ), page AS (
       SELECT *, to_char("approvedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
       FROM filtered WHERE $9::timestamptz IS NULL OR ("approvedAt", "countId") < ($9::timestamptz, $10::uuid)
       ORDER BY "approvedAt" DESC, "countId" DESC LIMIT $6
     ), details AS (
-      SELECT page.*, evidence.movements, to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
-             CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
-                  ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus",
+      SELECT page.*, evidence.movements,
              rule.evidence AS "postingRule", valuation.evidence AS "valuationBasis", reconciliation.evidence AS "valuationReconciliation"
-      FROM page CROSS JOIN bounds
-      CROSS JOIN LATERAL (
-        SELECT date_trunc('month', page."approvedAt" AT TIME ZONE bounds.accounting_zone)::date AS period
-      ) calendar
-      LEFT JOIN erp_accounting_period accounting ON accounting.company_id = $1 AND accounting.period = calendar.period
+      FROM page
       LEFT JOIN LATERAL (
         SELECT jsonb_build_object('id', approved.id, 'direction', approved.direction, 'debitAccount', approved.debit_account,
           'creditAccount', approved.credit_account, 'reviewedBy', approved.reviewed_by, 'reviewedAt', approved.reviewed_at) AS evidence
@@ -174,14 +181,15 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              'divergent', count(*) FILTER (WHERE status = 'DIVERGENT')::text) FROM filtered) AS summary,
            coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
-    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null]);
+    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...period } = report;
   const page = adjustments.slice(0, pageSize);
   const truncated = adjustments.length > pageSize;
   const last = page.at(-1);
-  return { ...period, adjustments: page.map(({ cursorAt, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
+  return { ...period, ...(periodStatus === undefined ? {} : { periodStatus }),
+    adjustments: page.map(({ cursorAt, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
     nextCursor: truncated ? `${last.cursorAt}|${last.countId}` : null };
 }
 

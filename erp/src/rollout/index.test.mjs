@@ -87,7 +87,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.deepEqual(pendingProvenance, { capturedBy: planner.id, capturedAt: frozen.createdAt.toISOString(),
       reviewedBy: null, reviewedAt: null });
     assert.deepEqual(pendingComparison, { attestationId: frozen.id, waveId: id, attestationStatus: 'PENDING',
-      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [], summaryChanges: [] });
+      status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [], summaryChanges: [],
+      milestoneChanges: [] });
     for (const criterion of ROLLOUT_CRITERIA) {
       await transaction(db, client => actOnRolloutWave(client, planner, id, 'record_evidence', {
         criterion, evidenceReference: `EVID-${criterion}`, reason: 'Evidência incluída após o envio',
@@ -102,7 +103,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_ALREADY_REVIEWED');
     assert.equal((await listEvidenceAttestations(db, approver, id)).attestations[0].status, 'CONFIRMED');
-    const { provenance, sectionChanges, summaryChanges, ...comparison } = await compare(id, frozen.id, approver);
+    const { provenance, sectionChanges, summaryChanges, milestoneChanges, ...comparison } = await compare(id, frozen.id, approver);
     const reviewRecord = decisions.find(result => result.status === 'fulfilled').value;
     assert.equal(provenance.capturedBy, planner.id);
     assert.equal(provenance.capturedAt, frozen.createdAt.toISOString());
@@ -116,6 +117,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(sectionChanges[0].changeCount, 4);
     assert.equal(sectionChanges[0].truncated, false);
     assert.deepEqual(summaryChanges, []);
+    assert.deepEqual(milestoneChanges, []);
     for (const item of sectionChanges[0].changes) {
       assert.equal(item.kind, 'CHANGED');
       assert.deepEqual(item.before, { reference: null, status: null });
@@ -489,6 +491,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(interruptedBundle.summary.openSevereIssues, '1');
       assert.equal(interruptedBundle.summary.confirmedRehearsal, true);
       assert.equal(interruptedBundle.exceptions.effectiveDecision.id, pending.id);
+      const interruptedAttestation = await transaction(db, client => createEvidenceAttestation(client, planner, id,
+        { reason: 'Preservar a decisão vigente de interrupção' }), { consistentSnapshot: true });
+      await transaction(db, client => reviewEvidenceAttestation(client, approver, id, interruptedAttestation.id,
+        { decision: 'confirm', reason: 'Conferir a evidência de interrupção' }));
       await assert.rejects(propose('CONTINUE'), { code: 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES' });
       await close(severe);
       const firstContinuation = await propose('CONTINUE');
@@ -515,6 +521,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(continuedBundle.rehearsals.rehearsals[0].baselineCount, '9007199254740993');
       assert.equal(continuedBundle.cutoverWindows.windows.find(row => row.id === continuedBundle.cutoverWindows.effectiveWindowId).communicationReference, 'AVISO-3');
       assert.equal(continuedBundle.exceptions.effectiveDecision.id, continuation.id);
+      const decisionChanges = (await compare(id, interruptedAttestation.id, approver)).milestoneChanges
+        .filter(change => change.field.startsWith('effectiveDecision'));
+      assert.deepEqual(decisionChanges, [
+        { field: 'effectiveDecision', before: 'INTERRUPT', after: 'CONTINUE' },
+        { field: 'effectiveDecisionId', before: pending.id, after: continuation.id },
+      ]);
       assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
       await assert.rejects(db.query('DELETE FROM erp_rollout_exception WHERE id = $1', [pending.id]), { code: 'P0001' });
       await assert.rejects(db.query('DELETE FROM erp_rollout_exception_review WHERE exception_id = $1', [pending.id]), { code: 'P0001' });

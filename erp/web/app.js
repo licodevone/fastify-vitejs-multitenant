@@ -1273,6 +1273,7 @@ function renderQuality(container) {
   }
   const eligible = state.personas.filter(person => person.branchId === state.actor.branchId && person.companyId === state.actor.companyId &&
     ["quality_manager", "quality_operator"].includes(person.role));
+  const ownerNames = new Map(eligible.map(person => [person.id, person.name]));
   const labels = { OPEN: "Aguardando responsável", ASSIGNED: "Em tratamento", RESOLVED: "Resolvido" };
   const inspectionRow = inspection => {
     const treatment = inspection.treatment;
@@ -1295,7 +1296,8 @@ function renderQuality(container) {
     }
     return [inspection.sku, inspection.specification?.revision ?? "—", inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
-      labels[treatment?.status] ?? "—", [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
+      labels[treatment?.status] ?? "—", ownerNames.get(treatment?.ownerId) ?? treatment?.ownerId ?? "—",
+      [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
   const results = element("div");
   const status = element("p");
@@ -1303,7 +1305,7 @@ function renderQuality(container) {
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
   download.href = `${base}/export`;
   const renderInspections = records => results.replaceChildren(records.length
-    ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"],
+    ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
       records.map(inspectionRow))
     : element("p", "Nenhuma inspeção neste recorte.", "empty"));
   const form = element("form", undefined, "filter");
@@ -1312,7 +1314,9 @@ function renderQuality(container) {
   form.append(field("result", "Resultado", { optional: true, choices: [
     ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
   ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
-  field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+  field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
+    ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -2255,7 +2259,7 @@ function canManageCatalog() {
 }
 
 async function loadTreasury(version, filters) {
-  const query = new URLSearchParams(filters);
+  const query = new URLSearchParams({ limit: 50, ...filters });
   const response = await api(`/api/treasury/forecast${query.size ? `?${query}` : ""}`);
   if (version === state.selectionVersion) state.treasury = response.forecast ?? response;
 }
@@ -3206,7 +3210,7 @@ function forecastMoney(amount, code) {
 }
 
 function renderTreasury(container) {
-  const { asOf, currencies, documents, filters = {} } = state.treasury;
+  const { asOf, currencies, documents, filters = {}, pagination } = state.treasury;
   const title = element("h2", "Projeção por vencimento");
   title.id = "alternate-title";
   title.tabIndex = -1;
@@ -3220,13 +3224,10 @@ function renderTreasury(container) {
     field("bucket", "Faixa de vencimento", { optional: true, value: filters.bucket ?? "",
       choices: [["", "Todas"], ...Object.entries(forecastBuckets)] }),
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }), search);
-  filter.addEventListener("submit", async (event) => {
-    event.preventDefault();
+  async function loadPage(selected, trigger) {
     const version = ++state.selectionVersion;
-    search.disabled = true;
+    trigger.disabled = true;
     try {
-      const selected = Object.fromEntries([...new FormData(filter)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
-      if (selected.currency) selected.currency = selected.currency.toUpperCase();
       await loadTreasury(version, selected);
       if (version !== state.selectionVersion) return;
       renderTreasury(container);
@@ -3235,11 +3236,18 @@ function renderTreasury(container) {
     } catch (error) {
       if (version === state.selectionVersion) feedback(error.message, true);
     } finally {
-      search.disabled = false;
+      trigger.disabled = false;
     }
+  }
+  filter.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const selected = Object.fromEntries([...new FormData(filter)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (selected.currency) selected.currency = selected.currency.toUpperCase();
+    void loadPage(selected, search);
   });
-  const download = element("a", "Baixar previsão da carteira em JSON", "secondary");
-  download.href = `/api/treasury/forecast/export?${new URLSearchParams({ asOf, ...filters })}`;
+  const pageParams = offset => ({ asOf, ...filters, limit: pagination.limit, offset });
+  const download = element("a", pagination ? "Baixar página e totais em JSON" : "Baixar previsão da carteira em JSON", "secondary");
+  download.href = `/api/treasury/forecast/export?${new URLSearchParams(pagination ? pageParams(pagination.offset) : { asOf, ...filters })}`;
   download.download = "previsao-carteira.json";
   header.append(title, filter, download);
   container.replaceChildren(header, element("p", "A projeção usa os saldos atuais de documentos em aberto. A data organiza os vencimentos. Os valores bloqueados ficam fora da projeção líquida.", "forecast-note"));
@@ -3253,9 +3261,24 @@ function renderTreasury(container) {
   }
   const details = element("section", undefined, "accounting-section");
   details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Tipo", "Vencimento", "Faixa", "Valor"],
-    documents.map((record) => [purchaseNumber({ id: record.documentId }), record.invoiceId, forecastAmounts[record.field],
+    documents.map((record) => [record.documentId, record.invoiceId, forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
+  if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {
+    const navigation = element("div", undefined, "filter");
+    const first = documents.length ? pagination.offset + 1 : 0;
+    const last = documents.length ? pagination.offset + documents.length : 0;
+    navigation.append(element("p", `Documentos ${first} a ${last} de ${pagination.total}. Os totais incluem todo o recorte.`));
+    if (pagination.offset > 0) {
+      const previous = button("Página anterior", () => loadPage(pageParams(Math.max(0, pagination.offset - pagination.limit)), previous));
+      navigation.append(previous);
+    }
+    if (pagination.nextOffset !== null) {
+      const next = button("Próxima página", () => loadPage(pageParams(pagination.nextOffset), next));
+      navigation.append(next);
+    }
+    details.append(navigation);
+  }
   container.append(details);
   if (["treasury", "controller", "accounting_manager"].includes(state.actor.role)) container.append(renderLiquidityPlans({
     actor: state.actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm,

@@ -18,9 +18,11 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   next.hidden = true;
   const statuses = { TRACE_CONFIRMED: 'Movimento conferido', ZERO_DIFFERENCE: 'Sem diferença',
     MISSING_MOVEMENT: 'Movimento ausente', DIVERGENT: 'Movimento divergente' };
+  const periods = { OPEN: 'Aberta', CLOSED: 'Encerrada', PERIOD_MISSING: 'Sem cadastro', POLICY_MISSING: 'Sem política contábil' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
-    field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }), submit);
+    field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }),
+    field('periodStatus', 'Situação da competência', { choices: [['', 'Todas'], ...Object.entries(periods)], optional: true }), submit);
   const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', DOCUMENTED_COST_BASIS: 'Base documental aprovada',
     NOT_REQUIRED: 'Sem quantidade a valorar' };
   const postingBlockers = {

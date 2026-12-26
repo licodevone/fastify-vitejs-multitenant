@@ -623,6 +623,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(selectedCash.documents.some(row => row.invoiceId === bill.invoiceId));
   assert.ok(selectedCash.documents.every(row => row.currency === 'BRL' && row.bucket === 'overdue' && row.field === 'payableMinor'));
   assert.deepEqual(await get(`${cashForecastExportPath}${cashSelection}`, treasury), { schemaVersion: 1, ...selectedCash });
+  const cashPageQuery = `${cashSelection}&limit=1&offset=0`;
+  const selectedCashPage = (await get(`${forecastUrl}${cashPageQuery}`, treasury)).forecast;
+  assert.deepEqual(selectedCashPage.documents, selectedCash.documents.slice(0, 1));
+  assert.deepEqual(selectedCashPage.currencies, selectedCash.currencies);
+  assert.equal(selectedCashPage.pagination.total, selectedCash.documents.length);
+  assert.deepEqual(await get(`${cashForecastExportPath}${cashPageQuery}`, treasury), { schemaVersion: 1, ...selectedCashPage });
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
@@ -1372,12 +1378,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
   const resolvedInspectionQuery = new URLSearchParams({ productionOrderId: production.id, result: 'FAIL', sku: inspected.sku,
-    treatmentStatus: 'RESOLVED' });
+    treatmentStatus: 'RESOLVED', treatmentOwnerId: resolved.json().inspection.treatment.ownerId });
   const resolvedInspections = await get(`${qualityUrl}?${resolvedInspectionQuery}`, inspector);
   assert.deepEqual(resolvedInspections.inspections.map(row => row.id), [inspected.id]);
   const resolvedInspectionListFile = await get(`${qualityUrl}/export?${resolvedInspectionQuery}`, inspector);
   assert.equal(resolvedInspectionListFile.filters.treatmentStatus, 'RESOLVED');
   assert.equal(resolvedInspectionListFile.filters.sku, inspected.sku);
+  assert.equal(resolvedInspectionListFile.filters.treatmentOwnerId, resolved.json().inspection.treatment.ownerId);
   assert.deepEqual(resolvedInspectionListFile.inspections, resolvedInspections.inspections);
   const qualityDossierPath = `${qualityUrl}/${inspected.id}/export`;
   await get(qualityDossierPath, requester, 403);

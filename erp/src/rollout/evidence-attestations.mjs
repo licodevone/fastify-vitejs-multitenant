@@ -95,6 +95,25 @@ function compareCollection(section, before, after, { list, key, reference }) {
   return { section, changeCount, changes, truncated: changeCount > changes.length };
 }
 
+function milestoneValues(sections) {
+  return {
+    waveStatus: sections.WAVE.status,
+    plannedStartDate: sections.WAVE.plannedStartDate,
+    authorizationId: sections.PARALLEL_RUN?.cutover?.id,
+    effectiveWindowId: sections.CUTOVER_WINDOWS?.effectiveWindowId,
+    effectiveDecision: sections.EXCEPTIONS?.effectiveDecision?.decision,
+    effectiveDecisionId: sections.EXCEPTIONS?.effectiveDecision?.id,
+  };
+}
+
+function compareValues(before, after, fields) {
+  return fields.flatMap(field => {
+    const previous = before?.[field] ?? null;
+    const current = after?.[field] ?? null;
+    return previous === current ? [] : [{ field, before: previous, after: current }];
+  });
+}
+
 function compareBundles(attestation, bundle, includeItemDetails = false) {
   const current = JSON.parse(JSON.stringify(bundle));
   const frozenSections = evidenceSections(attestation.bundle);
@@ -111,11 +130,9 @@ function compareBundles(attestation, bundle, includeItemDetails = false) {
     comparison.sectionChanges = changedSections.filter(key => evidenceCollections[key])
       .map(key => compareCollection(key, frozenSections[key], currentSections[key], evidenceCollections[key]))
       .filter(section => section.changeCount > 0);
-    comparison.summaryChanges = summaryFields.flatMap(field => {
-      const before = frozenSections.SUMMARY?.[field] ?? null;
-      const after = currentSections.SUMMARY?.[field] ?? null;
-      return before === after ? [] : [{ field, before, after }];
-    });
+    comparison.summaryChanges = compareValues(frozenSections.SUMMARY, currentSections.SUMMARY, summaryFields);
+    const currentMilestones = milestoneValues(currentSections);
+    comparison.milestoneChanges = compareValues(milestoneValues(frozenSections), currentMilestones, Object.keys(currentMilestones));
   }
   return comparison;
 }

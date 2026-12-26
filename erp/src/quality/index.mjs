@@ -77,7 +77,7 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus } = {}) {
+async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus, treatmentOwnerId } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
     fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
@@ -88,11 +88,16 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
     fail(400, 'Informe o SKU completo da inspeção.', 'INVALID_QUALITY_INSPECTION_SKU');
   }
+  if (treatmentOwnerId !== undefined && (typeof treatmentOwnerId !== 'string' || !treatmentOwnerId.trim()
+      || treatmentOwnerId.trim().length > 120 || treatmentOwnerId.includes('\0'))) {
+    fail(400, 'Informe a identificação completa do responsável pelo tratamento.', 'INVALID_QUALITY_TREATMENT_OWNER_FILTER');
+  }
   const filters = {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
     ...(sku === undefined ? {} : { sku: sku.trim() }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
+    ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
   };
   const { rows } = await db.query(
     `SELECT ${inspectionColumns}
@@ -100,9 +105,10 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
        AND ($6::text IS NULL OR i.sku = $6) AND ($7::text IS NULL OR t.status = $7)
+       AND ($8::text IS NULL OR t.owner_id = $8)
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1,
-      filters.sku ?? null, filters.treatmentStatus ?? null],
+      filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null],
   );
   return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
 }

@@ -5,6 +5,7 @@ const millisPerDay = 86_400_000;
 const roles = new Set(['treasury', 'controller', 'accounting_manager']);
 const buckets = ['overdue', 'dueToday', 'next7Days', 'next30Days', 'later', 'unknownDueDate'];
 const amountFields = ['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor'];
+const defaultDocumentLimit = 50;
 
 function dateMillis(value) {
   return isBusinessDate(value) ? Date.parse(`${value}T00:00:00Z`) : null;
@@ -105,7 +106,16 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
   };
 }
 
-export async function getCashForecast(pool, actor, { asOf, currency, bucket, field } = {}) {
+function pageInteger(value, fallback, min, max) {
+  const parsed = value === undefined ? fallback
+    : typeof value === 'string' && /^(?:0|[1-9]\d{0,15})$/.test(value) ? Number(value) : value;
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    fail(400, 'Informe uma página válida com até 100 documentos.', 'INVALID_FORECAST_PAGE');
+  }
+  return parsed;
+}
+
+export async function getCashForecast(pool, actor, { asOf, currency, bucket, field, limit, offset } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
   }
@@ -115,6 +125,9 @@ export async function getCashForecast(pool, actor, { asOf, currency, bucket, fie
     || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))) {
     fail(400, 'Informe filtros válidos de moeda, faixa de vencimento e tipo de documento.', 'INVALID_FORECAST_FILTER');
   }
+  const paginated = limit !== undefined || offset !== undefined;
+  const size = pageInteger(limit, defaultDocumentLimit, 1, 100);
+  const start = pageInteger(offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const result = await pool.query(
     `SELECT id, 'purchase' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
        FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
@@ -123,11 +136,17 @@ export async function getCashForecast(pool, actor, { asOf, currency, bucket, fie
        FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2
      ORDER BY source, id`, [actor.companyId, actor.branchId],
   );
-  return buildCashForecast({
+  const forecast = buildCashForecast({
     asOf: reference, currency, bucket, field,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });
+  if (!paginated) return forecast;
+  const total = forecast.documents.length;
+  const end = start + size;
+  return { ...forecast, documents: forecast.documents.slice(start, end), pagination: {
+    limit: size, offset: start, total, nextOffset: end < total ? end : null,
+  } };
 }
 
 export async function exportCashForecast(pool, actor, filters) {

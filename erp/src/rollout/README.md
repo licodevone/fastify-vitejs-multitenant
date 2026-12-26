@@ -89,6 +89,8 @@ A comparação individual inclui `sectionChanges` para checklist, observações,
 
 `summaryChanges` compara as contagens de ocorrências abertas e graves e o indicador de ensaio confirmado. O painel e o JSON mostram os valores anteriores e atuais somente para os indicadores alterados. As contagens exatas consideram o corte inteiro, inclusive quando o histórico de ocorrências é paginado. Campos ausentes no retrato aparecem como `null`.
 
+`milestoneChanges` mostra mudanças na situação da onda, data planejada, autorização de virada, janela vigente e decisão efetiva de interrupção ou retomada. Os identificadores anteriores e atuais são mantidos no painel e no JSON, inclusive quando a decisão não está na primeira página do histórico.
+
 ## Fila de conferência dos dossiês
 
 `GET /api/rollout/evidence-attestation-worklist` verifica até dez ondas da filial por página, a partir das ondas criadas mais recentemente. O filtro opcional `waveStatus` restringe a situação da onda antes da verificação da página. Use o mesmo filtro com `nextCursor` para continuar a consulta, inclusive quando a página não tiver pendências. A fila compara o dossiê atual com a última conferência confirmada e mostra ondas com evidências alteradas, histórico parcial ou sem conferência confirmada.

@@ -87,6 +87,23 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(filtered.documents.map(doc => doc.documentId), [saleId]);
     assert.equal(filtered.currencies[0].netProjectedMinor, '9007199254740993');
     assert.deepEqual(await exportCashForecast(pool, treasury, filters), { schemaVersion: 1, ...filtered });
+    const firstPage = await getCashForecast(pool, treasury, { asOf, limit: '1' });
+    assert.deepEqual(firstPage.documents, [forecast.documents[0]]);
+    assert.deepEqual(firstPage.currencies, forecast.currencies);
+    assert.deepEqual(firstPage.pagination, { offset: 0, limit: 1, total: 2, nextOffset: 1 });
+    const pageFilters = { asOf, offset: firstPage.pagination.nextOffset, limit: 1 };
+    const secondPage = await getCashForecast(pool, treasury, pageFilters);
+    assert.deepEqual(secondPage.documents, [forecast.documents[1]]);
+    assert.deepEqual(secondPage.currencies, forecast.currencies);
+    assert.deepEqual(secondPage.pagination, { offset: 1, limit: 1, total: 2, nextOffset: null });
+    assert.deepEqual(await exportCashForecast(pool, treasury, pageFilters), { schemaVersion: 1, ...secondPage });
+    const filteredPage = await getCashForecast(pool, treasury, { ...filters, limit: '1', offset: '1' });
+    assert.deepEqual(filteredPage.documents, []);
+    assert.deepEqual(filteredPage.currencies, filtered.currencies);
+    assert.deepEqual(filteredPage.pagination, { offset: 1, limit: 1, total: 1, nextOffset: null });
+    for (const invalid of [{ limit: '0' }, { limit: '101' }, { offset: '-1' }, { offset: ['1'] }]) {
+      await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_PAGE' });
+    }
     assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, filters)).documents, []);
     for (const invalid of [{ currency: '' }, { bucket: 'all' }, { field: 'netProjectedMinor' }]) {
       await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_FILTER' });

@@ -10,6 +10,8 @@ O painel exporta a previsão da carteira em `GET /api/treasury/forecast/export?a
 
 A consulta e a exportação também aceitam os filtros combináveis `currency` (código ou `UNKNOWN` para moeda não identificada), `bucket` (faixa de vencimento) e `field` (tipo de documento). As linhas, os totais por moeda e o líquido projetado refletem o mesmo recorte. Sem esses filtros, a consulta mostra toda a carteira da filial.
 
+A interface exibe até 50 documentos por página, com o identificador completo do pedido. A API e a exportação aceitam `limit` (1 a 100) e `offset` (posição inicial a partir de zero). Use `pagination.nextOffset` e mantenha a data de referência e os filtros para navegar. `pagination.total` e os totais monetários cobrem todo o recorte. O JSON da interface inclui os documentos da página mostrada, calculados sobre os saldos vigentes no momento do download. Consultas sem parâmetros de página continuam retornando todos os documentos.
+
 ## Orçamento de liquidez
 
 A tesouraria cadastra o saldo inicial de um cenário, sua moeda e o saldo mínimo diário desejado. A data inicial e a final são inclusivas e o horizonte é de até 366 dias. Um controlador distinto aprova ou rejeita as premissas. O registro e o parecer são imutáveis. Valores inteiros exatos são recebidos preferencialmente como strings em unidades monetárias mínimas.

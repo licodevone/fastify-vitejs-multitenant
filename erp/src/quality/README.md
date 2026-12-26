@@ -8,6 +8,8 @@ O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma únic
 
 `sku` seleciona o código exato do produto. `treatmentStatus` aceita `OPEN` (aguardando responsável), `ASSIGNED` (em tratamento) e `RESOLVED` (resolvido). Ambos podem ser combinados com resultado e ordem de produção e são aplicados antes do limite.
 
+`treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.
+
 `GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O painel oferece o download por inspeção.
 
 O inspetor cadastra uma revisão de especificação por SKU e filial e a gerência decide a ativação. Cada revisão fixa a amostra mínima e a quantidade máxima de unidades defeituosas tolerada. Ativar uma revisão substitui a anterior sem apagar o histórico. A gerência também pode retirar a revisão vigente.
