@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -72,7 +72,7 @@ import { inspectSalesInvoiceLedger, requireInvoiceLedgerReader } from './sales/i
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
-import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline } from './procurement/index.mjs';
+import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline, readPurchaseInvoicePaymentCoverage } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
@@ -1172,6 +1172,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="posicao-patrimonial-interna.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/accounting/asset-account-movements', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readAssetAccountMovements(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-contas-ativo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/trial-balance/comparison', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => comparePeriodBalances(client, actor, request.query), { consistentSnapshot: true });
@@ -1513,6 +1519,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = exportPurchasePaymentDossier(purchase, request.query.paymentId);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-pagamento-compra.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/purchases/:id/invoices/payment-coverage', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    return reply.header('Cache-Control', 'private, no-store')
+      .send(readPurchaseInvoicePaymentCoverage(purchase, request.query.invoiceId));
   });
   app.get('/api/purchases/:id/invoices/export', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));

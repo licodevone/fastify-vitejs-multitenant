@@ -1,5 +1,5 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
-import { renderHrStaffingSummary } from './hr-staffing-summary.js';
+import { renderHrStaffingMovements, renderHrStaffingSummary } from './hr-staffing-summary.js';
 import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets, renderLiquidityPlans } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
@@ -481,7 +481,7 @@ function renderAlternate() {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") {
       renderHr(container, { ...options, data: state.hr });
-      container.append(renderHrStaffingSummary(options));
+      container.append(renderHrStaffingSummary(options), renderHrStaffingMovements(options, state.hr.teams));
       return;
     }
     if (state.view === "transporte") {
@@ -3244,6 +3244,54 @@ function renderFinancialPosition(month) {
   return section;
 }
 
+function renderAssetAccountMovements(month) {
+  const path = "/api/accounting/asset-account-movements";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar movimentos", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência", { type: "month", value: month }),
+    field("accounts", "Códigos de contas do ativo, separados por vírgula", { maxLength: 819 }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const fields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", "debitMinor", "creditMinor", "netMinor", "closingMinor"];
+  const headers = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", "Débitos", "Créditos", "Movimento líquido", "Saldo final"];
+  const origins = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
+    asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
+    project_indirect_cost: "Custo indireto de projeto" };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ period: data.get("period"), accounts: data.get("accounts").trim() });
+    const currency = data.get("currency").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    submit.disabled = true;
+    output.textContent = "Consultando saldos e movimentos…";
+    try {
+      const { currencies } = await api(`${path}?${params}`);
+      const values = (row, code) => fields.map(key => accountingMoney(row[key], code));
+      output.replaceChildren(currencies.length ? makeTable(["Moeda", ...headers],
+        currencies.map(group => [group.currency, ...values(group.totals, group.currency)]))
+        : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
+      const accounts = currencies.flatMap(group => group.accounts.map(row => [
+        row.account, group.currency, row.active ? "Ativa" : "Inativa", ...values(row, group.currency),
+      ]));
+      if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Plano atual", ...headers], accounts));
+      const modules = currencies.flatMap(group => group.origins.map(row => [origins[row.module] ?? row.module, group.currency,
+        ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, group.currency))]));
+      if (modules.length) output.append(makeTable(["Origem no razão", "Moeda", "Débitos", "Créditos", "Movimento líquido"], modules));
+      const download = element("a", "Baixar movimentos em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Movimentos de contas do ativo"), form, output);
+  return section;
+}
+
 function renderTrialBalanceComparison(month) {
   const section = element("details", undefined, "accounting-section");
   const path = "/api/accounting/trial-balance/comparison";
@@ -3590,7 +3638,8 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
-    renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month), renderTrialBalanceComparison(month),
+    renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
+    renderAssetAccountMovements(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));

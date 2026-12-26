@@ -174,6 +174,48 @@ export async function exportHrStaffingSummary(db, actor, { teamId, asOf } = {}) 
   return { schemaVersion: 1, ...report, filters: { teamId: teamId?.toLowerCase() ?? null } };
 }
 
+export async function listHrStaffingMovements(db, actor, { from, to, teamId } = {}) {
+  authorize(actor);
+  const start = requiredDate(from);
+  const end = requiredDate(to);
+  if (start > end) fail(400, 'A data inicial deve ser anterior ou igual à final.', 'INVALID_HR_MOVEMENT_RANGE');
+  if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
+    fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
+  }
+  const { rows } = await db.query(`WITH timeline AS (
+    SELECT position.team_id, assignment.starts_on, assignment.ends_on,
+      lag(assignment.ends_on) OVER history AS previous_end,
+      lag(position.team_id) OVER history AS previous_team,
+      lead(assignment.starts_on) OVER history AS next_start,
+      lead(position.team_id) OVER history AS next_team
+    FROM erp_hr_assignment assignment
+    JOIN erp_hr_position position ON (position.company_id, position.branch_id, position.id) =
+      (assignment.company_id, assignment.branch_id, assignment.position_id)
+    WHERE assignment.company_id = $1 AND assignment.branch_id = $2
+    WINDOW history AS (PARTITION BY assignment.collaborator_id ORDER BY assignment.starts_on, assignment.id)
+  ), movements AS (
+    SELECT team_id, CASE WHEN previous_end IS DISTINCT FROM starts_on THEN 'START'
+      WHEN previous_team = team_id THEN 'INTERNAL_TRANSFER' ELSE 'TRANSFER_IN' END AS kind
+    FROM timeline WHERE starts_on BETWEEN $3::date AND $4::date
+    UNION ALL
+    SELECT team_id, CASE WHEN next_start IS DISTINCT FROM ends_on THEN 'END' ELSE 'TRANSFER_OUT' END
+    FROM timeline WHERE ends_on BETWEEN $3::date AND $4::date
+      AND (next_start IS DISTINCT FROM ends_on OR next_team IS DISTINCT FROM team_id)
+  )
+  SELECT team.id AS "teamId", team.name,
+    (count(*) FILTER (WHERE kind = 'START'))::text AS "starts",
+    (count(*) FILTER (WHERE kind = 'END'))::text AS "ends",
+    (count(*) FILTER (WHERE kind = 'TRANSFER_IN'))::text AS "transfersIn",
+    (count(*) FILTER (WHERE kind = 'TRANSFER_OUT'))::text AS "transfersOut",
+    (count(*) FILTER (WHERE kind = 'INTERNAL_TRANSFER'))::text AS "internalTransfers"
+  FROM movements JOIN erp_hr_team team ON team.id = movements.team_id
+  WHERE team.company_id = $1 AND team.branch_id = $2 AND ($5::uuid IS NULL OR team.id = $5)
+  GROUP BY GROUPING SETS ((team.id, team.name), ())
+  ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, start, end, teamId ?? null]);
+  const { teamId: _, name, ...totals } = rows.pop();
+  return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null }, teams: rows, totals };
+}
+
 export async function createHrTeam(client, actor, payload) {
   authorize(actor, true);
   allowFields(payload, ['name']);

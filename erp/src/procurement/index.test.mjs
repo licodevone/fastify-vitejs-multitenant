@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyPurchaseAction, exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline } from './index.mjs';
+import { applyPurchaseAction, exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline,
+  readPurchaseInvoicePaymentCoverage } from './index.mjs';
 
 const branch = { companyId: 'company-1', branchId: 'branch-1' };
 const actor = (role, scope = branch) => ({ id: role, role, ...scope });
@@ -94,6 +95,8 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   assert.deepEqual(exportPurchaseInvoiceDossier(purchase, 'NF-1'), {
     schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice: purchase.invoices[0], payments: [],
     timeline: [purchase.timeline.at(-1)], journal: [],
+    paymentCoverage: { totalMinor: '110000', paidMinor: '0', registeredPaidMinor: '0', outstandingMinor: null,
+      recordedMinor: '0', statementLinkedMinor: '0', referenceOnlyMinor: '0', reversedMinor: '0', status: 'NOT_PAYABLE', issues: [] },
   });
   assert.throws(() => apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' }),
     { statusCode: 409 });
@@ -113,6 +116,12 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
     { statusCode: 409 });
   purchase = apply(purchase, 'reconcile', 'controller', { paymentId: 'P2', reference: 'BANCO-2', amountMinor: 100_000 });
   assert.equal(purchase.payments[1].status, 'RECONCILED');
+  const coverage = readPurchaseInvoicePaymentCoverage(purchase, 'NF-1').coverage;
+  assert.deepEqual(coverage, { totalMinor: '110000', paidMinor: '110000', registeredPaidMinor: '110000', outstandingMinor: '0',
+    recordedMinor: '10000', statementLinkedMinor: '0', referenceOnlyMinor: '100000', reversedMinor: '0', status: 'CONSISTENT', issues: [] });
+  const inconsistent = { ...purchase, invoices: [{ ...purchase.invoices[0], status: 'OPEN', paidMinor: 0 }] };
+  assert.deepEqual(readPurchaseInvoicePaymentCoverage(inconsistent, 'NF-1').coverage.issues,
+    ['PAID_AMOUNT_MISMATCH', 'INVOICE_STATUS_MISMATCH']);
   assert.deepEqual(netAccounts(purchase), {
     INVENTORY: 100_000, RECEIPT_CLEARING: 0, PURCHASE_PRICE_VARIANCE: 10_000, ACCOUNTS_PAYABLE: 0, BANK: -110_000,
   });
@@ -138,6 +147,9 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'NF-1'));
   const invoiceDossier = exportPurchaseInvoiceDossier(purchase, ' NF-1 ');
   assert.equal(invoiceDossier.invoice.status, 'REVERSED');
+  assert.equal(invoiceDossier.paymentCoverage.reversedMinor, '110000');
+  assert.equal(invoiceDossier.paymentCoverage.paidMinor, '0');
+  assert.equal(invoiceDossier.paymentCoverage.outstandingMinor, null);
   assert.deepEqual(invoiceDossier.payments.map(payment => payment.id), ['P1', 'P2']);
   assert.deepEqual(invoiceDossier.timeline.map(({ action, targetId, targetType }) => [action, targetId, targetType ?? null]), [
     ['invoice', 'NF-1', null], ['resolve', 'NF-1', null], ['pay', 'P1', null], ['pay', 'P2', null], ['reconcile', 'P2', null],

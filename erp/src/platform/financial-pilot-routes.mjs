@@ -1,7 +1,8 @@
 import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition,
   previewAssetPurchaseAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
-import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
+import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal,
+  previewAssetSaleDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
@@ -300,6 +301,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-baixa-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/assets/:id/disposal/sale-preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => previewAssetSaleDisposal(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="previa-alienacao-patrimonial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/:id/acquisition/export', async (request, reply) => {
     const actor = requireActor(request);

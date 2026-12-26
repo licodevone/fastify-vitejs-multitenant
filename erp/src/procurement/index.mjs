@@ -468,10 +468,51 @@ export function exportPurchasePaymentDossier(purchase, id) {
     journal: (purchase.journal ?? []).filter(entry => journalIds.has(entry.id)) };
 }
 
-export function exportPurchaseInvoiceDossier(purchase, id) {
+function summarizePaymentCoverage(invoice, payments) {
+  const totals = { recordedMinor: 0n, statementLinkedMinor: 0n, referenceOnlyMinor: 0n, reversedMinor: 0n };
+  for (const payment of payments) {
+    const value = BigInt(payment.amountMinor);
+    if (payment.status === 'REVERSED') totals.reversedMinor += value;
+    else if (payment.status !== 'RECONCILED') totals.recordedMinor += value;
+    else if (payment.reconciliation?.bankStatement?.id) totals.statementLinkedMinor += value;
+    else totals.referenceOnlyMinor += value;
+  }
+  const paid = totals.recordedMinor + totals.statementLinkedMinor + totals.referenceOnlyMinor;
+  const total = BigInt(invoice.totalMinor);
+  const registeredPaid = invoice.paidMinor == null ? null : BigInt(invoice.paidMinor);
+  const posted = isPostedInvoice(invoice);
+  const expectedStatus = paid === total ? 'PAID' : paid > 0n ? 'PARTIALLY_PAID' : 'OPEN';
+  const issues = [];
+  if (registeredPaid === null) issues.push('PAID_AMOUNT_UNAVAILABLE');
+  else if (registeredPaid !== paid) issues.push('PAID_AMOUNT_MISMATCH');
+  if (posted && paid > total) issues.push('OVERPAYMENT');
+  if (posted && invoice.status !== expectedStatus) issues.push('INVOICE_STATUS_MISMATCH');
+  if (!posted && paid > 0n) issues.push('PAYMENTS_ON_INACTIVE_INVOICE');
+  return {
+    totalMinor: String(total), paidMinor: String(paid), registeredPaidMinor: registeredPaid?.toString() ?? null,
+    outstandingMinor: posted ? String(total - paid) : null,
+    ...Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, String(value)])),
+    status: issues.length ? 'REQUIRES_REVIEW' : posted ? 'CONSISTENT' : 'NOT_PAYABLE', issues,
+  };
+}
+
+function purchaseInvoice(purchase, id) {
   const invoiceId = label(id, 'Identificador da nota');
   const invoice = (purchase.invoices ?? []).find(candidate => candidate.id === invoiceId);
   requireThat(invoice, 'Nota não encontrada.', 404);
+  return invoice;
+}
+
+export function readPurchaseInvoicePaymentCoverage(purchase, id) {
+  const invoice = purchaseInvoice(purchase, id);
+  const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
+  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+    invoiceStatus: invoice.status, coverage: summarizePaymentCoverage(invoice, payments) };
+}
+
+export function exportPurchaseInvoiceDossier(purchase, id) {
+  const invoice = purchaseInvoice(purchase, id);
+  const invoiceId = invoice.id;
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoiceId);
   const paymentIds = new Set(payments.map(payment => payment.id));
   const journalIds = new Set([invoice, ...payments].flatMap(document =>
@@ -484,5 +525,6 @@ export function exportPurchaseInvoiceDossier(purchase, id) {
     return ['pay', 'reconcile', 'unreconcile'].includes(action) && paymentIds.has(targetId);
   });
   return { schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice, payments, timeline,
+    paymentCoverage: summarizePaymentCoverage(invoice, payments),
     journal: (purchase.journal ?? []).filter(entry => journalIds.has(entry.id)) };
 }

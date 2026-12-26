@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
-  listHrPositions, listHrRegistry } from './index.mjs';
+  listHrPositions, listHrRegistry, listHrStaffingMovements } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
@@ -63,6 +63,14 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.equal(moved.assignments[1].endReason, transfer.reason);
   const ended = await change(manager, person.id, 'end', { effectiveOn: '2000-07-01', reason: 'Fim da lotação' });
   assert.equal(ended.assignments[0].status, 'ENDED');
+  const movementWindow = { from: '2000-01-01', to: '2000-07-01' };
+  const history = await listHrStaffingMovements(db, reader, movementWindow);
+  assert.deepEqual(history.totals, { starts: '1', ends: '1', transfersIn: '0', transfersOut: '0', internalTransfers: '1' });
+  assert.deepEqual(history.teams, [{ teamId: operations.id, name: operations.name, ...history.totals }]);
+  assert.ok(!JSON.stringify(history).includes(person.id));
+  assert.deepEqual((await listHrStaffingMovements(db, remote, movementWindow)).teams, []);
+  await assert.rejects(listHrStaffingMovements(null, { ...reader, role: 'controller' }, movementWindow), { code: 'HR_ACCESS_DENIED' });
+  await assert.rejects(listHrStaffingMovements(null, reader, { from: movementWindow.to, to: movementWindow.from }), { code: 'INVALID_HR_MOVEMENT_RANGE' });
   await assert.rejects(change(manager, person.id, 'end', { effectiveOn: '2000-07-02', reason: 'Repetida' }), { code: 'HR_ASSIGNMENT_CLOSED' });
   const scheduled = await create(manager, { ...payload, code: 'OP-2', startsOn: '2999-01-01' });
   assert.equal(scheduled.assignments[0].status, 'SCHEDULED');
@@ -188,6 +196,13 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     assert.deepEqual(current.collaborators[0].assignments.map(row => row.status), ['SCHEDULED', 'ACTIVE']);
     const future = await listHrRegistry(db, reader, { teamId: destination.id, code: collaborator.code });
     assert.deepEqual(future.collaborators, []);
+    const movements = await listHrStaffingMovements(db, reader, { from: '2999-01-01', to: '2999-01-01' });
+    assert.deepEqual(movements.totals, { starts: '1', ends: '0', transfersIn: '1', transfersOut: '1', internalTransfers: '0' });
+    assert.equal(movements.teams.find(row => row.teamId === operations.id).transfersOut, '1');
+    assert.equal(movements.teams.find(row => row.teamId === destination.id).transfersIn, '1');
+    const outgoing = await listHrStaffingMovements(db, reader, { from: '2999-01-01', to: '2999-01-01', teamId: operations.id });
+    assert.equal(outgoing.totals.transfersOut, '1');
+    assert.equal(outgoing.totals.transfersIn, '0');
   });
   await db.query(`INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
     SELECT gen_random_uuid(), 'co', 'main', 'A-' || rank, 'Cadastro auxiliar', 'manager'

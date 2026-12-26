@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, listLedger } from '../accounting/index.mjs';
+import { changePeriod, listLedger, postJournalDelta } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { createAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { createAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
-import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal, reviewAssetDisposal } from './disposal.mjs';
+import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal,
+  previewAssetSaleDisposal, reviewAssetDisposal } from './disposal.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -52,6 +53,45 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     period: '2026-01', debitAccount: 'DEPRECIATION_EXPENSE', creditAccount: 'ACCUMULATED', reason: 'Depreciação do último mês em uso',
   }));
   await transaction(db, client => reviewAssetDepreciation(client, reviewer, asset.id, depreciation.id, { decision: 'approve', reason: 'Projeção conferida' }));
+  await t.test('confronta fatura de venda e valor contábil sem lançar a alienação', async () => {
+    const saleId = randomUUID();
+    const invoiceId = 'FAT-ALIENACAO';
+    const shipmentId = 'EXP-ALIENACAO';
+    const sku = 'BEM-TESTE';
+    const entry = { id: 'J-1', occurredAt: '2026-02-15T12:00:00Z', kind: 'INVOICE', reference: invoiceId, currency: 'BRL',
+      lines: [{ account: 'ACCOUNTS_RECEIVABLE', debitMinor: 9000, creditMinor: 0 },
+        { account: 'SALES', debitMinor: 0, creditMinor: 9000 }] };
+    const snapshot = { currency: 'BRL', invoices: [{ id: invoiceId, totalMinor: 9000, items: [{ shipmentId, sku, quantity: 1, totalMinor: 9000 }] }],
+      journal: [entry], returns: [] };
+    await transaction(db, async client => {
+      await client.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+        [saleId, manager.companyId, manager.branchId, snapshot]);
+      await postJournalDelta(client, manager, { module: 'sales', documentId: saleId, entries: [entry] });
+    });
+    const input = { saleId, invoiceId, shipmentId, sku };
+    const ledgerBefore = (await listLedger(db, reviewer, { period: '2026-02' })).entries;
+    const report = await previewAssetSaleDisposal(db, manager, asset.id, input);
+    assert.deepEqual(report.blockers, ['DISPOSAL_REVENUE_NOT_LINKED']);
+    assert.equal(report.asset.carryingMinor, '7000');
+    assert.equal(report.source.ledger.id, ledgerBefore[0].id);
+    assert.equal(report.source.ledger.creditMinor, '9000');
+    assert.equal(report.resultMinor, '2000');
+    assert.equal(report.status, 'BLOCKED');
+    const foreignSaleId = randomUUID();
+    await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+      [foreignSaleId, manager.companyId, 'horizonte-mg', snapshot]);
+    await assert.rejects(previewAssetSaleDisposal(db, manager, asset.id, { ...input, saleId: foreignSaleId }),
+      { code: 'ASSET_DISPOSAL_SALE_ITEM_NOT_FOUND' });
+    await assert.rejects(previewAssetSaleDisposal(db, actor('asset_registrar'), asset.id, input), { code: 'ASSET_DISPOSAL_ACCESS_DENIED' });
+    await db.query('UPDATE erp_sales_order SET snapshot = $2 WHERE id = $1',
+      [saleId, { ...snapshot, returns: [{ invoiceId, items: [{ shipmentId, sku, quantity: 1 }] }] }]);
+    const returned = await previewAssetSaleDisposal(db, reviewer, asset.id, input);
+    assert.equal(returned.source.returnedQuantity, '1');
+    assert.equal(returned.resultMinor, null);
+    assert.ok(returned.blockers.includes('ITEM_RETURNED'));
+    await db.query('UPDATE erp_sales_order SET snapshot = $2 WHERE id = $1', [saleId, snapshot]);
+    assert.deepEqual((await listLedger(db, reviewer, { period: '2026-02' })).entries, ledgerBefore);
+  });
   await assert.rejects(request('CAPITAL'), { code: 'INVALID_ASSET_DISPOSAL_ACCOUNTS' });
   await assert.rejects(request('DISPOSAL_LOSS', { ...manager, branchId: 'horizonte-mg' }), { code: 'ASSET_NOT_FOUND' });
   const rejected = await request();
@@ -75,8 +115,8 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   assert.equal(outcome.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(outcome.find(result => result.status === 'rejected').reason.code, 'ASSET_DISPOSAL_ALREADY_REVIEWED');
   const { entries } = await listLedger(db, reviewer, { period: '2026-02' });
-  assert.equal(entries[0].module, 'asset_disposal');
-  assert.deepEqual(entries[0].lines, [
+  const disposalLedger = entries.find(row => row.module === 'asset_disposal');
+  assert.deepEqual(disposalLedger.lines, [
     { account: 'ACCUMULATED', debitMinor: '3001', creditMinor: '0' },
     { account: 'DISPOSAL_LOSS', debitMinor: '7000', creditMinor: '0' },
     { account: 'FIXED_ASSET', debitMinor: '0', creditMinor: '10001' },
@@ -92,13 +132,13 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     [accepted.id, 'APPROVED', reviewer.id, 'Termo de baixa e contas conferidos']);
   assert.deepEqual([posted.acquisitionMinor, posted.accumulatedMinor, posted.carryingMinor], ['10001', '3001', '7000']);
   assert.deepEqual([posted.createdBy, posted.reason, posted.postedEntryId],
-    [manager.id, 'Baixa sem receita conforme termo de descarte', entries[0].id]);
+    [manager.id, 'Baixa sem receita conforme termo de descarte', disposalLedger.id]);
   assert.deepEqual([denied.id, denied.status, denied.reviewReason, denied.postedEntryId],
     [rejected.id, 'REJECTED', rejectionReason, null]);
   const disposalDossier = await exportAssetDisposalPosting(db, registrar, asset.id, accepted.id);
   assert.deepEqual(disposalDossier.posting, posted);
   assert.equal(disposalDossier.ledgerEntry.id, posted.postedEntryId);
-  assert.deepEqual(disposalDossier.ledgerEntry.lines, entries[0].lines);
+  assert.deepEqual(disposalDossier.ledgerEntry.lines, disposalLedger.lines);
   assert.deepEqual(await exportAssetDisposalPosting(db, registrar, asset.id, rejected.id),
     { schemaVersion: 1, posting: denied, ledgerEntry: null });
   const rejectedOnly = await listAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' });

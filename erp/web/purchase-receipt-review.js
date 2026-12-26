@@ -1,5 +1,42 @@
 const receiptStatus = { RECORDED: 'Registrado', REVERSED: 'Estornado' };
 const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', PAID: 'Paga', BLOCKED: 'Bloqueada', REVERSED: 'Estornada' };
+const coverageLabels = { CONSISTENT: 'Pagamentos conferidos com a nota', NOT_PAYABLE: 'Nota sem saldo a pagar',
+  REQUIRES_REVIEW: 'Pagamentos requerem conferência' };
+const issueLabels = { PAID_AMOUNT_UNAVAILABLE: 'O valor pago registrado está indisponível.',
+  PAID_AMOUNT_MISMATCH: 'A soma dos pagamentos vigentes difere do valor pago da nota.',
+  OVERPAYMENT: 'Os pagamentos vigentes excedem o total da nota.',
+  INVOICE_STATUS_MISMATCH: 'A situação da nota diverge dos pagamentos vigentes.',
+  PAYMENTS_ON_INACTIVE_INVOICE: 'Há pagamentos vigentes em uma nota bloqueada ou estornada.' };
+
+function renderPaymentCoverage({ purchasePath, invoiceId, api, element, makeTable, accountingMoney }) {
+  const section = element('details');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  section.append(element('summary', 'Conferir pagamentos da nota'), output);
+  let loading = false;
+  section.addEventListener('toggle', async () => {
+    if (!section.open || loading) return;
+    loading = true;
+    output.textContent = 'Conferindo pagamentos…';
+    try {
+      const query = new URLSearchParams({ invoiceId });
+      const { currency, coverage } = await api(`${purchasePath}/invoices/payment-coverage?${query}`);
+      const amount = value => value === null ? '—' : accountingMoney(value, currency);
+      output.replaceChildren(element('p', coverageLabels[coverage.status]),
+        makeTable(['Valor da nota', 'Pago na nota', 'Pagamentos vigentes', 'Saldo a pagar'],
+          [[coverage.totalMinor, coverage.registeredPaidMinor, coverage.paidMinor, coverage.outstandingMinor].map(amount)]),
+        makeTable(['A conciliar', 'Com vínculo no extrato', 'Conciliado por referência', 'Estornado'],
+          [[coverage.recordedMinor, coverage.statementLinkedMinor, coverage.referenceOnlyMinor, coverage.reversedMinor].map(amount)]));
+      if (coverage.issues.length) {
+        const issues = element('ul');
+        issues.append(...coverage.issues.map(code => element('li', issueLabels[code])));
+        output.append(issues);
+      }
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return section;
+}
 
 export function renderPurchaseReceiptReview(purchase, { api, element, field, makeTable, activityDate, accountingMoney }) {
   const section = element('details', undefined, 'accounting-section');
@@ -75,10 +112,12 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
         invoices.flatMap(invoice => {
           const dossier = element('a', `Baixar dossiê da nota ${invoice.id}`, 'secondary');
           dossier.href = `${purchasePath}/invoices/export?${new URLSearchParams({ invoiceId: invoice.id })}`;
+          const actions = element('div');
+          actions.append(renderPaymentCoverage({ purchasePath, invoiceId: invoice.id, api, element, makeTable, accountingMoney }), dossier);
           return invoice.items.map(({ sku, quantity, unitPriceMinor, totalMinor }, index) => [
             invoice.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor),
             invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
-            invoice.reversedAt ? activityDate(invoice.reversedAt) : '—', notes(invoice, sku), index === 0 ? dossier : '—',
+            invoice.reversedAt ? activityDate(invoice.reversedAt) : '—', notes(invoice, sku), index === 0 ? actions : '—',
           ]);
         })));
       else output.append(element('p', 'Nenhuma nota no recorte do histórico.'));

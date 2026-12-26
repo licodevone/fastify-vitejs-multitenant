@@ -38,7 +38,7 @@ async function lockAsset(client, actor, id, parameters) {
   return getAsset(client, actor, id);
 }
 
-async function disposalBasis(client, parameters, asset, lossAccount) {
+async function carryingBasis(client, parameters, asset) {
   if (asset.status !== 'DISPOSED') fail(409, 'Registre a baixa operacional do ativo antes de contabilizar.', 'ASSET_DISPOSAL_NOT_RECORDED');
   const scope = [...parameters, asset.id];
   const { rows: [acquisition] } = await client.query(`SELECT id, amount_minor::text AS amount, debit_account AS account, currency
@@ -60,6 +60,11 @@ async function disposalBasis(client, parameters, asset, lossAccount) {
   }
   const accumulated = depreciation.reduce((sum, row) => sum + BigInt(row.amount), 0n);
   const carrying = BigInt(acquisition.amount) - accumulated;
+  return { acquisition, contraAccount, accumulated, carrying };
+}
+
+async function disposalBasis(client, parameters, asset, lossAccount) {
+  const { acquisition, contraAccount, accumulated, carrying } = await carryingBasis(client, parameters, asset);
   if (carrying > 0n && (typeof lossAccount !== 'string' || !account.test(lossAccount))) {
     fail(400, 'Informe a conta de despesa da perda na baixa.', 'INVALID_ASSET_DISPOSAL_LOSS_ACCOUNT');
   }
@@ -101,6 +106,67 @@ export async function exportAssetDisposalPosting(db, actor, assetId, id) {
   return readAssetPostingDossier(db, scope(actor), assetId, id, {
     table: 'erp_asset_disposal', columns, module: 'asset_disposal', kind: 'DISPOSAL', label: 'baixa',
   });
+}
+
+export async function previewAssetSaleDisposal(db, actor, assetId, { saleId, invoiceId, shipmentId, sku } = {}) {
+  const parameters = scope(actor);
+  if (actor.role === 'asset_registrar') fail(403, 'Perfil sem acesso à conferência da alienação.', 'ASSET_DISPOSAL_ACCESS_DENIED');
+  const fields = [invoiceId, shipmentId, sku];
+  if (typeof saleId !== 'string' || saleId.length !== 36 || !uuid.test(saleId)
+    || fields.some(value => typeof value !== 'string' || !value.trim() || value.trim().length > 120 || value.includes('\0'))) {
+    fail(400, 'Informe o UUID da venda, a fatura, a expedição e o SKU.', 'INVALID_ASSET_DISPOSAL_SALE_INPUT');
+  }
+  const asset = await getAsset(db, actor, assetId);
+  const [invoiceKey, shipmentKey, skuKey] = fields.map(value => value.trim());
+  const { rows: [sale] } = await db.query(`SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [...parameters, saleId]);
+  const invoice = sale?.snapshot.invoices?.find(row => row.id === invoiceKey);
+  const matchesItem = item => item.shipmentId === shipmentKey && item.sku === skuKey;
+  const item = invoice?.items?.find(matchesItem);
+  if (!item) fail(404, 'Item da fatura de venda não encontrado nesta filial.', 'ASSET_DISPOSAL_SALE_ITEM_NOT_FOUND');
+
+  const journal = sale.snapshot.journal?.find(entry => entry.kind === 'INVOICE' && entry.reference === invoiceKey);
+  const { rows: [evidence] } = await db.query(`SELECT
+      (SELECT jsonb_build_object('id', entry.id::text, 'period', to_char(entry.period, 'YYYY-MM'),
+          'currency', entry.currency, 'lineCount', count(line.entry_id)::int,
+          'debitMinor', coalesce(sum(line.debit_minor), 0)::text, 'creditMinor', coalesce(sum(line.credit_minor), 0)::text)
+       FROM erp_ledger_entry entry LEFT JOIN erp_ledger_line line ON line.entry_id = entry.id
+       WHERE (entry.company_id, entry.branch_id, entry.document_id) = ($1, $2, $3)
+         AND entry.module = 'sales' AND entry.source_type = 'INVOICE' AND entry.source_reference = $4 AND entry.source_entry_id = $5
+         AND NOT EXISTS (SELECT 1 FROM erp_ledger_entry reversal
+           WHERE (reversal.company_id, reversal.branch_id, reversal.document_id, reversal.module, reversal.reversal_of) =
+             (entry.company_id, entry.branch_id, entry.document_id, entry.module, entry.source_entry_id))
+       GROUP BY entry.id) AS ledger,
+      EXISTS (SELECT 1 FROM erp_asset_disposal posting
+        WHERE (posting.company_id, posting.branch_id, posting.asset_id) = ($1, $2, $6)
+          AND posting.status IN ('PENDING', 'APPROVED')) AS "disposalInProgress"`,
+  [...parameters, saleId, invoiceKey, journal?.id ?? null, asset.id]);
+  const returned = (sale.snapshot.returns ?? []).filter(record => record.invoiceId === invoiceKey)
+    .flatMap(record => record.items ?? []).filter(matchesItem).reduce((sum, row) => sum + BigInt(row.quantity), 0n);
+  const { ledger } = evidence;
+  const ledgerMatches = ledger?.currency === sale.snapshot.currency && ledger.lineCount === 2
+    && ledger.debitMinor === String(invoice.totalMinor) && ledger.creditMinor === String(invoice.totalMinor);
+  const blockers = ['DISPOSAL_REVENUE_NOT_LINKED'];
+  let carryingMinor = null;
+  try {
+    const { carrying } = await carryingBasis(db, parameters, asset);
+    carryingMinor = String(carrying);
+  } catch (error) {
+    if (!['ASSET_DISPOSAL_NOT_RECORDED', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED', 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED',
+      'ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS'].includes(error.code)) throw error;
+    blockers.push(error.code);
+  }
+  if (evidence.disposalInProgress) blockers.push('ASSET_DISPOSAL_EXISTS');
+  if (sale.snapshot.currency !== asset.currency) blockers.push('CURRENCY_MISMATCH');
+  if (item.quantity !== 1) blockers.push('MULTIPLE_UNITS');
+  if (returned > 0n) blockers.push('ITEM_RETURNED');
+  if (!ledgerMatches) blockers.push('INVOICE_LEDGER_UNAVAILABLE');
+  if (ledger && asset.disposalDate && ledger.period !== asset.disposalDate.slice(0, 7)) blockers.push('PERIOD_MISMATCH');
+  const resultMinor = blockers.length === 1 ? String(BigInt(item.totalMinor) - BigInt(carryingMinor)) : null;
+  return { schemaVersion: 1, status: 'BLOCKED', asset: { id: asset.id, tag: asset.assetTag, currency: asset.currency,
+    disposalDate: asset.disposalDate, carryingMinor }, source: { saleId: saleId.toLowerCase(), invoiceId: invoiceKey,
+    shipmentId: shipmentKey, sku: skuKey, currency: sale.snapshot.currency, quantity: String(item.quantity),
+    amountMinor: String(item.totalMinor), returnedQuantity: String(returned), ledger }, resultMinor, blockers };
 }
 
 export async function createAssetDisposal(client, actor, assetId, input = {}) {

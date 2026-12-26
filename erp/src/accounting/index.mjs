@@ -439,6 +439,59 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies };
 }
 
+export async function readAssetAccountMovements(db, actor, { period, accounts, currency } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const codes = typeof accounts === 'string' && accounts.length <= 819
+    ? accounts.split(',').map(code => code.trim().toUpperCase()) : [];
+  if (!codes.length || codes.length > 20 || codes.some(code => !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(code))
+      || new Set(codes).size !== codes.length) {
+    fail(400, 'Informe de 1 a 20 códigos distintos de contas do ativo.', 'INVALID_ASSET_MOVEMENT_ACCOUNTS');
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ASSET_MOVEMENT_CURRENCY');
+  }
+  const chart = await chartForBalances(db, actor, codes.map(account => ({ account })));
+  if (codes.some(code => chart.get(code)?.type !== 'ASSET' || !chart.get(code).postable)) {
+    fail(400, 'As contas selecionadas devem ser contas lançáveis do ativo no plano da empresa.', 'INVALID_ASSET_MOVEMENT_ACCOUNTS');
+  }
+  const { rows: [{ balances, origins }] } = await db.query(`WITH selected AS (
+    SELECT entry.currency, entry.module, entry.period, line.account, line.debit_minor AS debit, line.credit_minor AS credit
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3 AND line.account = ANY($4::text[])
+      AND ($5::text IS NULL OR entry.currency = $5)
+  ), balances AS (
+    SELECT currency, account,
+      coalesce(sum(debit - credit) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
+      coalesce(sum(debit - credit) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
+      coalesce(sum(debit) FILTER (WHERE period = $3 AND module <> 'opening_balance'), 0)::text AS "debitMinor",
+      coalesce(sum(credit) FILTER (WHERE period = $3 AND module <> 'opening_balance'), 0)::text AS "creditMinor"
+    FROM selected GROUP BY currency, account
+  ), origins AS (
+    SELECT currency, module, sum(debit)::text AS "debitMinor", sum(credit)::text AS "creditMinor",
+      sum(debit - credit)::text AS "netMinor"
+    FROM selected WHERE period = $3 AND module <> 'opening_balance' GROUP BY currency, module
+  )
+  SELECT ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY currency, account) AS balances,
+    ARRAY(SELECT to_jsonb(origins) FROM origins ORDER BY currency, module) AS origins`,
+  [actor.companyId, actor.branchId, date, codes, currency ?? null]);
+  const groups = new Map();
+  const columns = ['previousMinor', 'openingAdjustmentMinor', 'debitMinor', 'creditMinor'];
+  const withEndingBalance = row => {
+    const opening = BigInt(row.previousMinor) + BigInt(row.openingAdjustmentMinor);
+    const net = BigInt(row.debitMinor) - BigInt(row.creditMinor);
+    return { ...row, openingMinor: String(opening), netMinor: String(net), closingMinor: String(opening + net) };
+  };
+  for (const { currency: code, ...row } of balances) {
+    if (!groups.has(code)) groups.set(code, { currency: code, accounts: [], origins: [] });
+    groups.get(code).accounts.push(withEndingBalance({ ...row, active: chart.get(row.account).active }));
+  }
+  for (const { currency: code, ...row } of origins) groups.get(code).origins.push(row);
+  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null,
+    currencies: [...groups.values()].map(group => ({ ...group, totals: withEndingBalance(Object.fromEntries(columns.map(key =>
+      [key, String(group.accounts.reduce((sum, row) => sum + BigInt(row[key]), 0n))]))) })) };
+}
+
 function closingAmounts(netDebit) {
   return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
 }

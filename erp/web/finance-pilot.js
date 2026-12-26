@@ -263,11 +263,64 @@ export function renderFixedAssets(container, {
     });
     detail.replaceChildren(element("h3", `Conferência de aquisição por compra · ${asset.assetTag}`), form, result);
   }
+  function showSaleDisposal(asset, path) {
+    const current = ++selection;
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Conferir fatura de venda", "secondary");
+    submit.type = "submit";
+    form.append(field("saleId", "UUID do pedido de venda", { maxLength: 36 }),
+      field("invoiceId", "Identificador da fatura", { maxLength: 120 }),
+      field("shipmentId", "Identificador da expedição", { maxLength: 120 }),
+      field("sku", "SKU do item faturado", { maxLength: 120 }), submit);
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    const labels = {
+      DISPOSAL_REVENUE_NOT_LINKED: "O vínculo formal entre o ativo e a venda ainda precisa ser comprovado.",
+      ASSET_DISPOSAL_NOT_RECORDED: "A baixa operacional ainda está pendente.",
+      ASSET_DISPOSAL_ACQUISITION_REQUIRED: "A aquisição contábil do ativo ainda precisa ser conferida.",
+      ASSET_DISPOSAL_DEPRECIATION_REQUIRED: "A depreciação anterior à baixa está incompleta ou divergente.",
+      ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS: "As contas de ativo e depreciação acumulada precisam de conferência.",
+      ASSET_DISPOSAL_EXISTS: "Há baixa contábil em revisão ou efetivada para o ativo.",
+      CURRENCY_MISMATCH: "O item faturado e o ativo têm moedas diferentes.",
+      MULTIPLE_UNITS: "Selecione um item de uma única unidade.",
+      ITEM_RETURNED: "O item tem devolução registrada.",
+      INVOICE_LEDGER_UNAVAILABLE: "O lançamento da fatura está ausente, estornado ou diverge do total faturado.",
+      PERIOD_MISMATCH: "A competência da fatura diverge da competência da baixa.",
+    };
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+      submit.disabled = true;
+      output.textContent = "Conferindo a fatura e a base patrimonial…";
+      try {
+        const report = await api(`${path}?${params}`);
+        if (selection !== current) return;
+        const { source } = report;
+        const issues = element("ul");
+        issues.append(...report.blockers.map(code => element("li", labels[code] ?? code)));
+        const amount = (value, currency) => value === null ? "—" : accountingMoney(value, currency);
+        const download = element("a", "Baixar pré-conferência em JSON", "secondary");
+        params.set("download", "1");
+        download.href = `${path}?${params}`;
+        output.replaceChildren(makeTable(["Fatura", "Expedição", "SKU", "Unidades", "Devolvidas", "Valor do item",
+          "Valor contábil do ativo", "Resultado hipotético", "Razão da fatura"], [[source.invoiceId, source.shipmentId,
+          source.sku, source.quantity, source.returnedQuantity, amount(source.amountMinor, source.currency),
+          amount(report.asset.carryingMinor, report.asset.currency), amount(report.resultMinor, report.asset.currency),
+          source.ledger ? `${source.ledger.id} · ${source.ledger.period}` : "—"]]), issues, download);
+      } catch (error) { if (selection === current) output.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    detail.replaceChildren(element("h3", `Conferência de alienação por venda · ${asset.assetTag}`), form, output);
+  }
   const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
     if (["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Conferir aquisição por compra",
       () => showPurchaseAcquisition(asset, `${path}/acquisition/purchase-preview`)));
+    if (asset.status === "DISPOSED" && ["asset_manager", "accounting_manager"].includes(actor.role)) {
+      controls.append(button("Conferir alienação por venda", () => showSaleDisposal(asset, `${path}/disposal/sale-preview`)));
+    }
     controls.append(button("Ver histórico patrimonial", async () => {
       const current = ++selection;
       detail.textContent = "Consultando histórico patrimonial…";

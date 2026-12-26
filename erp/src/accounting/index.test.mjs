@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -305,6 +305,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       openingMinor: '9007199254741000', debitMinor: '19', creditMinor: '0', movementMinor: '19', closingMinor: '9007199254741019',
     });
     assert.deepEqual(summary.unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', currency: 'BRL' }]);
+    const movementFilters = { period: '2026-05', accounts: 'inventory, bank', currency: 'BRL' };
+    const movements = await readAssetAccountMovements(pool, manager, movementFilters);
+    assert.deepEqual(movements.accounts, ['INVENTORY', 'BANK']);
+    assert.deepEqual(movements.currencies[0].totals, {
+      previousMinor: '9007199254740993', openingAdjustmentMinor: '7', openingMinor: '9007199254741000',
+      debitMinor: '19', creditMinor: '0', netMinor: '19', closingMinor: '9007199254741019',
+    });
+    assert.deepEqual(movements.currencies[0].accounts.map(row => [row.account, row.openingAdjustmentMinor, row.netMinor]),
+      [['BANK', '0', '8'], ['INVENTORY', '7', '11']]);
+    assert.deepEqual(movements.currencies[0].origins, [{ module: 'purchase', debitMinor: '19', creditMinor: '0', netMinor: '19' }]);
+    assert.deepEqual((await readAssetAccountMovements(pool, { ...actor, branchId: 'mg' }, movementFilters)).currencies, []);
+    await assert.rejects(readAssetAccountMovements(pool, actor, { ...movementFilters, accounts: 'RECEIPT_CLEARING' }),
+      { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
+    await assert.rejects(readAssetAccountMovements(null, actor, { ...movementFilters, accounts: 'BANK,bank' }),
+      { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
     const report = await exportPeriodBalancesByType(pool, manager, { period: '2026-05' });
     assert.deepEqual(JSON.parse(JSON.stringify(report)), { schemaVersion: 1, ...summary });
     const branch = await summarizePeriodBalancesByType(pool, { ...actor, branchId: 'mg' }, { period: '2026-05' });
