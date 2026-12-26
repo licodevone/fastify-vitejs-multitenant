@@ -3,7 +3,7 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
-  listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
+  inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
@@ -228,6 +228,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportOutboundFiscalDraftDossier(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-preparacao-fiscal-saida.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/outbound/drafts/:id/comparison', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => inspectOutboundFiscalDraft(client, actor, request.params.id), { consistentSnapshot: true });
+    reply.header('Cache-Control', 'private, no-store');
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-preparacao-fiscal-saida.json"');
+    return reply.send(report);
   });
   app.post('/api/fiscal/outbound/drafts', async (request, reply) => {
     const actor = requireActor(request);

@@ -190,12 +190,47 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
     ]) } },
   ], "O registro fica em simulação e não é transmitido à SEFAZ.")));
   const states = { DRAFT: "Em preparação", READY: "Revisado para simulação", CANCELLED: "Cancelado" };
+  const originIssues = {
+    FISCAL_OUT_SALE_NOT_FOUND: "Venda indisponível na filial",
+    FISCAL_OUT_INVOICE_NOT_FOUND: "Fatura indisponível na venda",
+    FISCAL_OUT_INVOICE_UNAVAILABLE: "Fatura com devolução registrada ou moeda diferente da usada no piloto",
+    FISCAL_OUT_CUSTOMER_REQUIRED: "Venda sem cliente vinculado ao cadastro",
+    FISCAL_OUT_CUSTOMER_STALE: "Cadastro do cliente indisponível ou divergente da venda",
+    FISCAL_OUT_INVOICE_TOTAL_MISMATCH: "Linhas e valores da origem inconsistentes",
+  };
+  const sections = { CUSTOMER: "Cliente", TOTAL: "Valores", LINES: "Itens" };
+  function renderComparison(path) {
+    const details = element("details");
+    const status = element("p");
+    status.setAttribute("role", "status");
+    const download = element("a", "Baixar pré-conferência em JSON", "secondary");
+    download.href = `${path}/comparison?download=1`;
+    download.hidden = true;
+    details.append(element("summary", "Comparar com a origem atual"), status, download);
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.dataset.loading) return;
+      details.dataset.loading = "true";
+      download.hidden = true;
+      status.textContent = "Comparando a origem…";
+      try {
+        const report = await api(`${path}/comparison`);
+        status.textContent = {
+          MATCHED: "A origem corresponde ao registro da preparação.",
+          CHANGED: `Dados alterados na origem. ${report.changedSections.map(section => sections[section]).join(", ")}.`,
+          UNAVAILABLE: originIssues[report.originIssue],
+        }[report.comparisonStatus];
+        download.hidden = false;
+      } catch (error) { status.textContent = error.message; }
+      finally { delete details.dataset.loading; }
+    });
+    return details;
+  }
   const renderRow = draft => {
     const actions = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(draft.id)}`;
     const dossier = element("a", "Baixar dossiê da preparação em JSON", "secondary");
     dossier.href = `${path}/export`;
-    actions.append(dossier);
+    actions.append(dossier, renderComparison(path));
     if (actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
       for (const [action, title] of [["ready", "Revisar prontidão"], ["cancel", "Cancelar preparação"]]) {
         if (action === "ready" && draft.status !== "DRAFT") continue;

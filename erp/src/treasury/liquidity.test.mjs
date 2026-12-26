@@ -5,7 +5,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
-  exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan,
+  exportLiquidityPlanExclusions, exportLiquidityPlanScenario, getLiquidityPlanDay, getLiquidityPlanExclusions, listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
 const treasury = { id: 'treasury-sp', role: 'treasury', companyId: 'comp1', branchId: 'sp' };
@@ -39,7 +39,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
     const purchase = { currency: 'BRL', invoices: [
       { id: 'VENCIDO', status: 'OPEN', totalMinor: 100, dueDate: '2026-12-19' },
-      { id: 'BLOQUEADO', status: 'BLOCKED', totalMinor: 30, dueDate: '2026-12-20' },
+      { id: 'BLOQUEADO', status: 'BLOCKED', totalMinor: 30 },
       { id: 'SEM-DATA', status: 'OPEN', totalMinor: 7 },
       { id: 'FUTURO', status: 'OPEN', totalMinor: 15, dueDate: '2026-12-23' },
     ] };
@@ -63,6 +63,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     await assert.rejects(create({ ...scenario, reference: 'tes-dez' }), { code: 'LIQUIDITY_PLAN_DUPLICATE_REFERENCE' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     await assert.rejects(exportLiquidityPlanProjection(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
+    await assert.rejects(getLiquidityPlanExclusions(pool, treasury, plan.id, { reason: 'BLOCKED' }), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     await assert.rejects(compareLiquidityPlanScenario(pool, treasury, plan.id, alternative), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     await assert.rejects(exportLiquidityPlanScenario(pool, treasury, plan.id, alternative), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     const review = actor => transaction(pool, client => reviewLiquidityPlan(client, actor, plan.id, { decision: 'approve', reason: 'Conferido' }));
@@ -84,6 +85,24 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(projection.undatedInflowMinor, '9');
     assert.equal(projection.undatedOutflowMinor, '7');
     assert.equal(projection.beyondHorizonOutflowMinor, '15');
+    const undatedSelection = { reason: 'UNDATED', limit: 1 };
+    const undated = await getLiquidityPlanExclusions(pool, controller, plan.id, undatedSelection);
+    assert.deepEqual(undated.totals, { inflowMinor: '9', outflowMinor: '7' });
+    assert.deepEqual(undated.pagination, { limit: 1, offset: 0, total: 2, nextOffset: 1 });
+    assert.deepEqual(undated.documents.map(row => [row.invoiceId, row.direction]), [['SEM-DATA', 'outflow']]);
+    const nextSelection = { ...undatedSelection, offset: undated.pagination.nextOffset };
+    const next = await getLiquidityPlanExclusions(pool, controller, plan.id, nextSelection);
+    assert.deepEqual(next.documents.map(row => [row.invoiceId, row.direction]), [['INDEFINIDO', 'inflow']]);
+    assert.deepEqual(next.totals, undated.totals);
+    assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, nextSelection), { schemaVersion: 1, ...next });
+    for (const [reason, invoice, outflowMinor] of [['BLOCKED', 'BLOQUEADO', '30'], ['AFTER_HORIZON', 'FUTURO', '15']]) {
+      const excluded = await getLiquidityPlanExclusions(pool, controller, plan.id, { reason });
+      assert.deepEqual(excluded.documents.map(row => row.invoiceId), [invoice]);
+      assert.deepEqual(excluded.totals, { inflowMinor: '0', outflowMinor });
+    }
+    await assert.rejects(getLiquidityPlanExclusions(pool, controller, plan.id, { reason: 'INVALID' }), { code: 'INVALID_LIQUIDITY_EXCLUSION_REASON' });
+    await assert.rejects(getLiquidityPlanExclusions(pool, { ...controller, branchId: 'mg' }, plan.id, undatedSelection),
+      { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
     const detail = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { limit: '1' });
     assert.deepEqual(detail.day, projection.days[0]);
     assert.deepEqual(detail.documents.map(({ invoiceId, direction, carriedForward, amountMinor }) => ({ invoiceId, direction, carriedForward, amountMinor })),

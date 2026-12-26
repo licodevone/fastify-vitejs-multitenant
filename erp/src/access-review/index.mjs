@@ -37,6 +37,10 @@ function snapshot(persona) {
   return { personaId: persona.id, role: persona.role, approvalLimitMinor: persona.approvalLimitMinor ?? null };
 }
 
+function findPersona(actor, personaId) {
+  return personas.find(persona => persona.id === personaId && persona.companyId === actor.companyId && persona.branchId === actor.branchId);
+}
+
 function withStatus(record) {
   return { ...record, status: record.decision === null ? 'PENDING' : 'REVIEWED' };
 }
@@ -100,12 +104,25 @@ export async function exportAccessReview(db, actor, id) {
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(row) };
 }
 
+export async function compareAccessReview(db, actor, id) {
+  const { schemaVersion, companyId, branchId, review } = await exportAccessReview(db, actor, id);
+  const recordedGrant = review.grant;
+  const persona = findPersona(actor, recordedGrant.personaId);
+  const currentGrant = persona ? snapshot(persona) : null;
+  const changedFields = currentGrant
+    ? ['role', 'approvalLimitMinor'].filter(key => recordedGrant[key] !== currentGrant[key])
+    : [];
+  const comparisonStatus = !currentGrant ? 'UNAVAILABLE' : changedFields.length ? 'CHANGED' : 'MATCHED';
+  return { schemaVersion, companyId, branchId, reviewId: review.id, reviewStatus: review.status, comparisonStatus,
+    recordedGrant, currentGrant, changedFields };
+}
+
 export async function createAccessReview(client, actor, input) {
   authorize(actor, [requester]);
   if (Object.keys(input).some(key => !['personaId', 'reference', 'reason'].includes(key))) {
     fail(400, 'Informe somente concessão, referência e justificativa.', 'INVALID_ACCESS_REVIEW_INPUT');
   }
-  const selected = personas.find(persona => persona.id === input.personaId && persona.companyId === actor.companyId && persona.branchId === actor.branchId);
+  const selected = findPersona(actor, input.personaId);
   if (!selected) fail(404, 'Concessão não encontrada na filial atual.', 'ACCESS_GRANT_NOT_FOUND');
   const grant = snapshot(selected);
   const reference = text(input.reference, 'a referência', 120);

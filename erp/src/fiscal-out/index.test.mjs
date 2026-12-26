@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry, inspectOutboundFiscalDraft,
   listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -68,6 +68,20 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   assert.deepEqual(await listOutboundFiscalDrafts(db, external), []);
   await assert.rejects(act(remote, draft.id, 'ready'), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
   await assert.rejects(act({ ...reviewer, id: biller.id }, draft.id, 'ready'), { code: 'FISCAL_OUT_SEGREGATION' });
+  const inspect = (actor, id = draft.id) => transaction(db, client => inspectOutboundFiscalDraft(client, actor, id), { consistentSnapshot: true });
+  const matching = await inspect(reviewer);
+  assert.deepEqual(matching, { schemaVersion: 1, draftId: draft.id, status: 'DRAFT', environment: 'sandbox', verification: 'unverified',
+    comparisonStatus: 'MATCHED', originIssue: null, changedSections: [], canReview: true });
+  assert.deepEqual(await inspect(biller), { ...matching, canReview: false });
+  assert.deepEqual(await inspect({ ...reviewer, id: biller.id }), { ...matching, canReview: false });
+  await assert.rejects(inspect(remote), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(inspect(external), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(inspect({ ...biller, role: 'requester' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
+  const revisedInvoice = { ...firstInvoice, totalMinor: 350, items: [{ ...firstInvoice.items[0], quantity: 1, totalMinor: 350 }] };
+  await save({ ...sale, invoices: [revisedInvoice, ...sale.invoices.slice(1)] });
+  assert.deepEqual(await inspect(reviewer), { ...matching, comparisonStatus: 'CHANGED', changedSections: ['TOTAL', 'LINES'], canReview: false });
+  await assert.rejects(act(reviewer, draft.id, 'ready'), { code: 'FISCAL_OUT_ORIGIN_CHANGED' });
+  await save(sale);
   const ready = await act(reviewer, draft.id, 'ready');
   assert.equal(ready.status, 'READY');
   assert.equal(ready.verification, 'unverified');
@@ -83,6 +97,8 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
 
   const later = await create(biller, { invoiceId: 'FAT-2' });
   await save({ ...sale, returns: [{ invoiceId: 'FAT-2' }] });
+  assert.deepEqual(await inspect(reviewer, later.id), { ...matching, draftId: later.id, comparisonStatus: 'UNAVAILABLE',
+    originIssue: 'FISCAL_OUT_INVOICE_UNAVAILABLE', canReview: false });
   await assert.rejects(act(reviewer, later.id, 'ready'), { code: 'FISCAL_OUT_INVOICE_UNAVAILABLE' });
   await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [partner.id]);
   await assert.rejects(create(biller, { invoiceId: 'FAT-3' }), { code: 'FISCAL_OUT_CUSTOMER_STALE' });

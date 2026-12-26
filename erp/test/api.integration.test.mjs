@@ -829,6 +829,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityDayDownload.headers['content-disposition'], 'attachment; filename="liquidez-documentos-do-dia.json"');
   assert.deepEqual(liquidityDayDownload.json(), { schemaVersion: 1, ...liquidityDay });
   await get(liquidityDayPath, requester, 403);
+  const liquidityExclusionsPath = `${liquidityRecordPath}/exclusions`;
+  const liquidityExclusionQuery = '?reason=BLOCKED&limit=1';
+  const liquidityExclusions = await get(`${liquidityExclusionsPath}${liquidityExclusionQuery}`, treasury);
+  assert.deepEqual(liquidityExclusions.totals, { inflowMinor: '0', outflowMinor: cashProjection.blockedMinor });
+  assert.deepEqual(await get(`${liquidityExclusionsPath}/export${liquidityExclusionQuery}`, controller),
+    { schemaVersion: 1, ...liquidityExclusions });
+  await get(`${liquidityExclusionsPath}${liquidityExclusionQuery}`, requester, 403);
   const scenarioComparison = await get(scenarioPath, treasury);
   const { plan: scenarioPlan, projection: scenarioBaseline, scenario: liquidityScenario } = scenarioComparison;
   assert.equal(scenarioPlan.openingMinor, '7000');
@@ -3814,6 +3821,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(outboundDossierFile.headers['content-disposition'], 'attachment; filename="dossie-preparacao-fiscal-saida.json"');
   assert.equal(outboundDossierFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(outboundDossierFile.json(), { schemaVersion: 1, draft: reviewedDraft.json().draft });
+  const outboundComparisonPath = `${fiscalListPath}/${reviewedDraft.json().draft.id}/comparison`;
+  const outboundComparison = await get(outboundComparisonPath, fiscalReviewer);
+  assert.deepEqual(outboundComparison, { schemaVersion: 1, draftId: reviewedDraft.json().draft.id,
+    status: 'READY', environment: 'sandbox', verification: 'unverified',
+    comparisonStatus: 'MATCHED', originIssue: null, changedSections: [], canReview: false });
+  await get(outboundComparisonPath, requester, 403);
+  const outboundComparisonFile = await app.inject({ url: `${outboundComparisonPath}?download=1`, headers: { cookie: fiscalReviewer } });
+  assert.equal(outboundComparisonFile.statusCode, 200, outboundComparisonFile.payload);
+  assert.equal(outboundComparisonFile.headers['content-disposition'], 'attachment; filename="conferencia-preparacao-fiscal-saida.json"');
+  assert.equal(outboundComparisonFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(outboundComparisonFile.json(), outboundComparison);
   await get(outboundDossierPath, requester, 403);
   await get(`${fiscalListPath}/${randomUUID()}/export`, fiscalReviewer, 404);
 
@@ -4660,6 +4678,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(sourceEntryReconciliation.filters, { status: 'MISSING', sourceEntryId: 'ID-LANCAMENTO-INEXISTENTE' });
   assert.deepEqual(await get(`${branchReconciliationPath}/export${sourceEntryFilter}`, localAccountingManager),
     { schemaVersion: 1, ...sourceEntryReconciliation });
+  const ledgerAccountQuery = `${branchFilter}&account=conta-inexistente&currency=brl`;
+  const ledgerAccountReconciliation = await get(`${branchReconciliationPath}${ledgerAccountQuery}`, localAccountingManager);
+  assert.deepEqual(ledgerAccountReconciliation.summary, branchReconciliation.summary);
+  assert.equal(ledgerAccountReconciliation.filteredCount, 0);
+  assert.deepEqual(ledgerAccountReconciliation.filters, { status: 'MISSING', account: 'CONTA-INEXISTENTE', currency: 'BRL' });
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${ledgerAccountQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...ledgerAccountReconciliation });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });
@@ -5126,6 +5151,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(accessDossier.json(), {
     schemaVersion: 1, companyId: 'horizonte', branchId: 'horizonte-sp', review: decision.json().review,
   });
+  const accessComparisonPath = `${accessUrl}/${review.id}/comparison`;
+  const accessComparison = await get(accessComparisonPath, accessReviewer);
+  assert.equal(accessComparison.reviewStatus, 'REVIEWED');
+  assert.equal(accessComparison.comparisonStatus, 'MATCHED');
+  assert.deepEqual(accessComparison.recordedGrant, approverGrant);
+  assert.deepEqual(accessComparison.currentGrant, approverGrant);
+  await get(accessComparisonPath, controller, 403);
+  await get(`${accessComparisonPath}/export`, controller, 403);
+  const accessComparisonDownload = await app.inject({ url: `${accessComparisonPath}/export`, headers: { cookie: accessReviewer } });
+  assert.equal(accessComparisonDownload.statusCode, 200, accessComparisonDownload.payload);
+  assert.equal(accessComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-concessao-acesso.json"');
+  assert.equal(accessComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accessComparisonDownload.json(), accessComparison);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 

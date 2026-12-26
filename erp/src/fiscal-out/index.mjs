@@ -6,6 +6,8 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const draftStatuses = new Set(['DRAFT', 'READY', 'CANCELLED']);
 const draftReaders = ['billing', 'fiscal_reviewer'];
+const originIssues = new Set(['FISCAL_OUT_SALE_NOT_FOUND', 'FISCAL_OUT_INVOICE_NOT_FOUND', 'FISCAL_OUT_INVOICE_UNAVAILABLE',
+  'FISCAL_OUT_CUSTOMER_REQUIRED', 'FISCAL_OUT_CUSTOMER_STALE', 'FISCAL_OUT_INVOICE_TOTAL_MISMATCH']);
 const draftRegistryLimit = 100;
 const draftRegistryColumns = `id, sale_id AS "saleId", status, environment, created_at AS "createdAt",
   reviewed_at AS "reviewedAt", cancelled_at AS "cancelledAt"`;
@@ -45,9 +47,10 @@ function expose(row) {
 
 function positive(value) { return Number.isSafeInteger(value) && value > 0; }
 
-async function readOrigin(client, actor, saleId, invoiceId) {
+async function readOrigin(client, actor, saleId, invoiceId, { lock = true } = {}) {
+  const lockClause = lock ? ' FOR SHARE' : '';
   const { rows: [origin] } = await client.query(
-    'SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE',
+    `SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3${lockClause}`,
     [actor.companyId, actor.branchId, saleId],
   );
   if (!origin) fail(404, 'Venda não encontrada na filial.', 'FISCAL_OUT_SALE_NOT_FOUND');
@@ -62,7 +65,7 @@ async function readOrigin(client, actor, saleId, invoiceId) {
   }
   const { rows: [customer] } = await client.query(
     `SELECT id, name, version, tax_id FROM erp_partner WHERE company_id = $1 AND id = $2
-     AND active AND kind IN ('customer', 'both') FOR SHARE`, [actor.companyId, sale.customerPartner.id],
+     AND active AND kind IN ('customer', 'both')${lockClause}`, [actor.companyId, sale.customerPartner.id],
   );
   if (!customer || customer.version !== sale.customerPartner.version || customer.name !== sale.customerPartner.name
     || !isValidBrazilianCnpj(customer.tax_id)) {
@@ -109,13 +112,41 @@ export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
 }
 
 export async function exportOutboundFiscalDraftDossier(db, actor, id) {
+  const draft = await readDraft(db, actor, id);
+  return { schemaVersion: 1, draft: expose(draft) };
+}
+
+async function readDraft(db, actor, id) {
   authorize(actor, draftReaders);
   const { rows: [draft] } = await db.query(
     'SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $3',
     [actor.companyId, actor.branchId, identifier(id, 'FISCAL_OUT_DRAFT_NOT_FOUND')],
   );
   if (!draft) fail(404, 'Preparação fiscal não encontrada na filial.', 'FISCAL_OUT_DRAFT_NOT_FOUND');
-  return { schemaVersion: 1, draft: expose(draft) };
+  return draft;
+}
+
+function changedSections(draft, origin) {
+  const changes = [];
+  if (!isDeepStrictEqual(origin.customer, draft.customer_snapshot)) changes.push('CUSTOMER');
+  if (origin.currency !== draft.currency || origin.invoiceTotalMinor !== Number(draft.invoice_total_minor)) changes.push('TOTAL');
+  if (!isDeepStrictEqual(origin.lines, draft.line_snapshot)) changes.push('LINES');
+  return changes;
+}
+
+export async function inspectOutboundFiscalDraft(db, actor, id) {
+  const draft = await readDraft(db, actor, id);
+  const report = { schemaVersion: 1, draftId: draft.id, status: draft.status, environment: draft.environment, verification: draft.verification };
+  let origin;
+  try {
+    origin = await readOrigin(db, actor, draft.sale_id, draft.invoice_id, { lock: false });
+  } catch (error) {
+    if (!originIssues.has(error.code)) throw error;
+    return { ...report, comparisonStatus: 'UNAVAILABLE', originIssue: error.code, changedSections: [], canReview: false };
+  }
+  const changes = changedSections(draft, origin);
+  return { ...report, comparisonStatus: changes.length ? 'CHANGED' : 'MATCHED', originIssue: null, changedSections: changes,
+    canReview: !changes.length && draft.status === 'DRAFT' && actor.role === 'fiscal_reviewer' && actor.id !== draft.created_by };
 }
 
 export async function listEligibleOutboundInvoices(db, actor) {
@@ -180,8 +211,7 @@ export async function actOnOutboundFiscalDraft(client, actor, id, action, payloa
   }
   if (draft.status !== 'DRAFT') fail(409, 'Apenas o rascunho pode passar por conferência.', 'FISCAL_OUT_INVALID_STATE');
   const origin = await readOrigin(client, actor, draft.sale_id, draft.invoice_id);
-  if (origin.currency !== draft.currency || origin.invoiceTotalMinor !== Number(draft.invoice_total_minor)
-      || !isDeepStrictEqual(origin.customer, draft.customer_snapshot) || !isDeepStrictEqual(origin.lines, draft.line_snapshot)) {
+  if (changedSections(draft, origin).length) {
     fail(409, 'A origem mudou após a preparação. Arquive o rascunho.', 'FISCAL_OUT_ORIGIN_CHANGED');
   }
   const { rows: [reviewed] } = await client.query(

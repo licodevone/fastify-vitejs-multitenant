@@ -1326,9 +1326,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const branchClosingReconciliation = '/api/accounting/period-closing-readiness/branches/:branchId/reconciliation';
   const loadBranchClosingReconciliation = request => {
     const actor = requireActor(request);
-    const { period, offset, status, documentId, sourceEntryId } = request.query;
     return transaction(pool, client => inspectBranchClosingReconciliation(client, actor,
-      { period, offset, status, documentId, sourceEntryId, branchId: request.params.branchId }), { consistentSnapshot: true });
+      { ...request.query, branchId: request.params.branchId }), { consistentSnapshot: true });
   };
   app.get(branchClosingReconciliation, async (request, reply) =>
     reply.header('Cache-Control', 'private, no-store').send(await loadBranchClosingReconciliation(request)));

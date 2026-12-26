@@ -117,4 +117,16 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(mismatches.filteredCount, 2);
   assert.equal(mismatches.truncated, false);
   assert.deepEqual(mismatches.differences, reported.differences.filter(item => item.status === 'MISMATCH'));
+  const selected = await reconcileLedger(db, actor, { period: '2026-04', account: ' c ', currency: 'brl' });
+  assert.deepEqual(selected.summary, limited.summary);
+  assert.equal(selected.filteredCount, 1);
+  assert.deepEqual(selected.differences, [diffs.get(drift)]);
+  const postedOnly = await reconcileLedger(db, actor, { period: '2026-04', account: 'D' });
+  assert.deepEqual(postedOnly.differences, [diffs.get(drift)]);
+  const crossed = await seed({ source: [entry('J-CROSS', [
+    { account: 'C', debitMinor: 20, creditMinor: 0 }, { account: 'B', debitMinor: 0, creditMinor: 20 },
+  ])], posted: [{ ...entry('J-CROSS'), currency: 'EUR' }] });
+  assert.deepEqual((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'C', currency: 'EUR' })).differences, []);
+  assert.equal((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'A', currency: 'EUR' })).filteredCount, 1);
+  await assert.rejects(reconcileLedger(null, actor, { period: '2026-04', currency: 'EURO' }), { code: 'INVALID_LEDGER_DIFFERENCE_ACCOUNT_FILTER' });
 });

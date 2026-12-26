@@ -4,7 +4,7 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
-import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
+import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
@@ -974,6 +974,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request, { accessReview: true });
     const report = await exportAccessReview(pool, actor, request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-revisao-acesso.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/access-review/reviews/:id/comparison', async (request, reply) => {
+    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/access-review/reviews/:id/comparison/export', async (request, reply) => {
+    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-concessao-acesso.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/access-review/reviews', async (request, reply) => {

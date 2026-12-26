@@ -10,4 +10,6 @@ O perfil solicitante abre a revisão. Os perfis revisores podem recomendar mante
 
 Cada revisão tem um dossiê JSON em `GET /api/access-review/reviews/:id/export`. O relatório informa a empresa, a filial e a revisão registrada, com versão do formato, concessão preservada, autoria, datas e parecer quando disponível. A consulta usa as permissões da lista e lê apenas a revisão da filial ativa.
 
+O painel compara o papel e a alçada preservados na revisão com o catálogo atual da filial. `GET /api/access-review/reviews/:id/comparison` retorna `MATCHED`, `CHANGED` ou `UNAVAILABLE` e identifica os campos alterados quando a concessão está disponível. O caminho `/comparison/export` baixa a mesma consulta em JSON, respeitando o acesso à revisão e o escopo da filial.
+
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

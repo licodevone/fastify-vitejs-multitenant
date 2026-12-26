@@ -750,25 +750,28 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const evidence = element("section");
       evidence.setAttribute("aria-live", "polite");
       let evidenceVersion = 0;
-      async function loadDay(date, offset = 0) {
+      const reasonLabels = { BLOCKED: "Bloqueados", UNDATED: "Sem vencimento", AFTER_HORIZON: "Após o horizonte" };
+      async function loadDocuments(selection, offset = 0) {
         const request = ++evidenceVersion;
-        const dayPath = `${path}/${encodeURIComponent(id)}/days/${encodeURIComponent(date)}`;
+        const { date, reason } = selection;
+        const evidencePath = `${path}/${encodeURIComponent(id)}${reason ? "/exclusions" : `/days/${encodeURIComponent(date)}`}`;
         const query = new URLSearchParams({ limit: "50", offset: String(offset) });
-        evidence.textContent = `Consultando documentos de ${date}…`;
+        if (reason) query.set("reason", reason);
+        evidence.textContent = "Consultando documentos…";
         try {
-          const { day, documents, pagination } = await api(`${dayPath}?${query}`);
+          const { day, totals = day, documents, pagination } = await api(`${evidencePath}?${query}`);
           if (version !== current || request !== evidenceVersion) return;
-          const file = element("a", "Baixar documentos do dia em JSON", "secondary");
-          file.href = `${dayPath}/export?${query}`;
-          const labels = { payableMinor: "Pagamento", collectibleMinor: "Recebimento", refundableMinor: "Reembolso" };
+          const file = element("a", "Baixar documentos em JSON", "secondary");
+          file.href = `${evidencePath}/export?${query}`;
+          const labels = { payableMinor: "Pagamento", blockedPayableMinor: "Pagamento bloqueado", collectibleMinor: "Recebimento", refundableMinor: "Reembolso" };
           const breakdown = documents.length ? makeTable(["Pedido", "Nota ou fatura", "Contraparte", "Vencimento", "Tipo", "Valor"],
             documents.map(row => [row.documentId, row.invoiceId, row.counterparty ?? "—",
-              row.carriedForward ? `${row.dueDate} · vencido na abertura` : row.dueDate, labels[row.field], amount(row.amountMinor)]))
-            : element("p", "Nenhum documento projetado nesta página.");
-          evidence.replaceChildren(element("h5", `Documentos de ${date}`),
-            element("p", `Carteira vigente · Entradas ${amount(day.inflowMinor)} · Saídas ${amount(day.outflowMinor)} · ${pagination.total} documentos`), breakdown, file);
-          if (offset) evidence.append(button("Página anterior de documentos", () => loadDay(date, Math.max(0, offset - pagination.limit))));
-          if (pagination.nextOffset !== null) evidence.append(button("Próxima página de documentos", () => loadDay(date, pagination.nextOffset)));
+              row.carriedForward ? `${row.dueDate} · vencido na abertura` : row.dueDate ?? "—", labels[row.field], amount(row.amountMinor)]))
+            : element("p", "Nenhum documento nesta página.");
+          evidence.replaceChildren(element("h5", reason ? `Fora da projeção · ${reasonLabels[reason]}` : `Documentos de ${date}`),
+            element("p", `Carteira vigente · Entradas ${amount(totals.inflowMinor)} · Saídas ${amount(totals.outflowMinor)} · ${pagination.total} documentos`), breakdown, file);
+          if (offset) evidence.append(button("Página anterior de documentos", () => loadDocuments(selection, Math.max(0, offset - pagination.limit))));
+          if (pagination.nextOffset !== null) evidence.append(button("Próxima página de documentos", () => loadDocuments(selection, pagination.nextOffset)));
         } catch (error) { if (version === current && request === evidenceVersion) evidence.textContent = error.message; }
       }
       const download = element("a", "Baixar projeção de liquidez em JSON", "secondary");
@@ -778,13 +781,14 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
       makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo", "Documentos"], projection.days.map(day => [day.date,
         ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),
-        button(`Ver documentos de ${day.date}`, () => loadDay(day.date)),
-      ])), evidence);
-      projectionOutput.append(makeTable(["Valores fora da projeção", "Entradas", "Saídas"], [
-        ["Bloqueados", "—", amount(projection.blockedMinor)],
-        ["Sem vencimento", amount(projection.undatedInflowMinor), amount(projection.undatedOutflowMinor)],
-        ["Após o horizonte", amount(projection.beyondHorizonInflowMinor), amount(projection.beyondHorizonOutflowMinor)],
-      ]), download, scenarioForm(plan, current));
+        button(`Ver documentos de ${day.date}`, () => loadDocuments({ date: day.date })),
+      ])), makeTable(["Valores fora da projeção", "Entradas", "Saídas", "Documentos"], [
+        ["BLOCKED", "0", projection.blockedMinor],
+        ["UNDATED", projection.undatedInflowMinor, projection.undatedOutflowMinor],
+        ["AFTER_HORIZON", projection.beyondHorizonInflowMinor, projection.beyondHorizonOutflowMinor],
+      ].map(([reason, inflow, outflow]) => [reasonLabels[reason], amount(inflow), amount(outflow),
+        button(`Ver documentos · ${reasonLabels[reason]}`, () => loadDocuments({ reason }))])),
+      evidence, download, scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
   async function loadPlans() {

@@ -13,6 +13,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       { name: "reference", label: "Referência" }, { name: "reason", label: "Motivo da solicitação" },
     ])));
   const decisionLabels = { retain: "Manter acesso", remove: "Remover acesso", investigate: "Investigar acesso" };
+  const comparisonLabels = { MATCHED: "A concessão corresponde ao catálogo atual", CHANGED: "A concessão difere do catálogo atual",
+    UNAVAILABLE: "Concessão ausente no catálogo atual da filial" };
   const reviewRow = review => {
     const controls = element("div", undefined, "filter");
     if (["access_review_reviewer", "risk_reviewer"].includes(actor.role) && review.status === "PENDING" &&
@@ -27,6 +29,28 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     download.download = "dossie-revisao-acesso.json";
     download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON`);
     controls.append(download);
+    const comparison = element("details");
+    const comparisonOutput = element("div");
+    comparisonOutput.setAttribute("aria-live", "polite");
+    comparison.append(element("summary", "Comparar concessão"), comparisonOutput);
+    comparison.addEventListener("toggle", async () => {
+      if (!comparison.open || comparison.dataset.loading) return;
+      comparison.dataset.loading = "true";
+      comparisonOutput.textContent = "Consultando catálogo atual…";
+      const path = `${base}/${encodeURIComponent(review.id)}/comparison`;
+      try {
+        const { comparisonStatus, recordedGrant, currentGrant } = await api(path);
+        const grantRow = (label, grant) => [label, grant ? roleLabel(grant.role) : "—",
+          grant?.approvalLimitMinor == null ? "—" : money(grant.approvalLimitMinor)];
+        const report = element("a", "Baixar comparação em JSON", "secondary");
+        report.href = `${path}/export`;
+        comparisonOutput.replaceChildren(element("p", comparisonLabels[comparisonStatus]),
+          makeTable(["Concessão", "Papel", "Alçada de aprovação"], [grantRow("Registrada", recordedGrant), grantRow("Atual", currentGrant)]),
+          report);
+      } catch (error) { comparisonOutput.textContent = error.message; }
+      finally { delete comparison.dataset.loading; }
+    });
+    controls.append(comparison);
     const decision = review.decision ? `${decisionLabels[review.decision] ?? review.decision} · ${personLabel(review.decidedBy)} · ${review.decisionReason}` : "Pendente";
     return [review.reference, personLabel(review.grant.personaId), roleLabel(review.grant.role), personLabel(review.createdBy), review.reason, decision, controls];
   };

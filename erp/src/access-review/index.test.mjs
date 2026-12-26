@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from './index.mjs';
+import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
+  listAccessGrants, listAccessReviews } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -127,4 +128,26 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(await listAccessReviews(db, { ...reviewer, companyId: 'vertice' }, { status: 'PENDING' }), { reviews: [], truncated: false });
   await assert.rejects(listAccessReviews(db, reviewer, { status: 'INVALID' }), { code: 'INVALID_ACCESS_REVIEW_STATUS' });
   await assert.rejects(listAccessReviews(db, { ...requester, role: 'approver' }, { status: 'PENDING' }), { code: 'ACCESS_REVIEW_DENIED' });
+
+  const matched = await compareAccessReview(db, reviewer, pending.id);
+  assert.deepEqual(matched, {
+    schemaVersion: 1, companyId: requester.companyId, branchId: requester.branchId, reviewId: pending.id,
+    reviewStatus: 'REVIEWED', comparisonStatus: 'MATCHED', recordedGrant: pending.grant, currentGrant: pending.grant, changedFields: [],
+  });
+  const [changedId, unavailableId] = [randomUUID(), randomUUID()];
+  await db.query(`INSERT INTO erp_access_review
+    (id, company_id, branch_id, persona_id, grant_role, approval_limit_minor, reference, reason, created_by)
+    VALUES ($1, $3, $4, $5, 'controller', NULL, 'PILOTO-ACESSO-ALTERADO', 'Concessão anterior', $6),
+      ($2, $3, $4, 'horizonte-mg-approver', 'approver', 1000, 'PILOTO-ACESSO-INDISPONÍVEL', 'Concessão anterior', $6)`,
+  [changedId, unavailableId, requester.companyId, requester.branchId, input.personaId, requester.id]);
+  const changed = await compareAccessReview(db, requester, changedId);
+  assert.equal(changed.comparisonStatus, 'CHANGED');
+  assert.deepEqual(changed.changedFields, ['role', 'approvalLimitMinor']);
+  assert.equal(changed.recordedGrant.role, 'controller');
+  assert.deepEqual(changed.currentGrant, pending.grant);
+  const unavailable = await compareAccessReview(db, reviewer, unavailableId);
+  assert.equal(unavailable.comparisonStatus, 'UNAVAILABLE');
+  assert.equal(unavailable.currentGrant, null);
+  await assert.rejects(compareAccessReview(db, remote, unavailableId), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(compareAccessReview(db, { ...reviewer, role: 'controller' }, changedId), { code: 'ACCESS_REVIEW_DENIED' });
 });

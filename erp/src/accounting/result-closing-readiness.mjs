@@ -98,18 +98,20 @@ export async function exportCompanyPeriodClosing(db, actor, { period } = {}) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function inspectBranchClosingReconciliation(db, actor, { period, branchId, offset = 0, status, documentId, sourceEntryId } = {}) {
+export async function inspectBranchClosingReconciliation(db, actor, { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency } = {}) {
   requireCompanyClosingPeriod(actor, period);
   const { rows: [branch] } = await db.query(`
     SELECT id AS "branchId", name AS "branchName"
     FROM erp_branch WHERE company_id = $1 AND id = $2`, [actor.companyId, branchId]);
   if (!branch) fail(404, 'Filial não encontrada na empresa.', 'ACCOUNTING_BRANCH_NOT_FOUND');
 
-  const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period, offset, status, documentId, sourceEntryId });
+  const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period, offset, status, documentId, sourceEntryId, account, currency });
   const position = Number(offset);
   const { missing, extra, mismatched } = report.summary;
   const filters = { ...(status === undefined ? {} : { status }), ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
-    ...(sourceEntryId === undefined ? {} : { sourceEntryId: sourceEntryId.trim() }) };
+    ...(sourceEntryId === undefined ? {} : { sourceEntryId: sourceEntryId.trim() }),
+    ...(account === undefined ? {} : { account: account.trim().toUpperCase() }),
+    ...(currency === undefined ? {} : { currency: currency.trim().toUpperCase() }) };
   return { ...branch, ...report, offset: position, nextOffset: report.truncated ? position + report.differences.length : null,
     filteredCount: report.filteredCount ?? missing + extra + mismatched, ...(Object.keys(filters).length ? { filters } : {}) };
 }
