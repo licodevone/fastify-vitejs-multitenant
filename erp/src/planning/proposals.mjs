@@ -283,22 +283,30 @@ export async function replaceSelectedReplenishmentProposal(client, actor, id, pa
   return replacement;
 }
 
-export async function recheckSelectedReplenishmentProposal(client, actor, id) {
+export async function recheckSelectedReplenishmentProposal(client, actor, id, { differenceStatus } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  if (differenceStatus !== undefined && !['ADDED', 'REMOVED', 'CHANGED'].includes(differenceStatus)) {
+    fail(400, 'Informe um tipo válido de diferença nas sugestões.', 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS');
+  }
   const { rows: [proposal] } = await client.query(
-    'SELECT id, scenario, plan FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+    `SELECT id, scenario, plan, statement_timestamp() AS "checkedAt"
+     FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
     [actor.companyId, actor.branchId, id],
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   const report = await evaluateProposalSelection(client, actor, proposal);
   const current = report.recalculated?.suggestions;
-  return { ...report, suggestionDiff: current ? summarizeSuggestionDiff(report.recorded.suggestions, current) : null };
+  return {
+    ...report, checkedAt: proposal.checkedAt.toISOString(), filters: { differenceStatus: differenceStatus ?? null },
+    suggestionDiff: current ? summarizeSuggestionDiff(report.recorded.suggestions, current, differenceStatus) : null,
+  };
 }
 
-function summarizeSuggestionDiff(recorded, recalculated) {
+function summarizeSuggestionDiff(recorded, recalculated, differenceStatus) {
   const limit = 100;
   const summary = { added: 0, removed: 0, changed: 0 };
+  let filteredCount = 0;
   const rows = [];
   const identity = ({ sku, action, dueDate }) => JSON.stringify([sku, action, dueDate]);
   const fields = ['quantity', 'releaseDate', 'late', 'grossDemand', 'availableBeforeDemand', 'safetyStock', 'sources'];
@@ -306,6 +314,8 @@ function summarizeSuggestionDiff(recorded, recalculated) {
   const snapshot = row => row ? { quantity: row.quantity, releaseDate: row.releaseDate, late: row.late } : null;
   function include(status, before, after, changedFields = []) {
     summary[status.toLowerCase()]++;
+    if (differenceStatus !== undefined && differenceStatus !== status) return;
+    filteredCount++;
     if (rows.length >= limit) return;
     const { sku, action, dueDate } = before ?? after;
     rows.push({ status, sku, action, dueDate, before: snapshot(before), after: snapshot(after), changedFields });
@@ -322,7 +332,7 @@ function summarizeSuggestionDiff(recorded, recalculated) {
     if (changedFields.length) include('CHANGED', before, after, changedFields);
   }
   for (const after of pending.values()) include('ADDED', null, after);
-  return { summary, rows, truncated: summary.added + summary.removed + summary.changed > rows.length };
+  return { summary, rows, filteredCount, truncated: filteredCount > rows.length };
 }
 
 export async function getReplenishmentSelectionReviewBatch(client, actor, { proposalIds } = {}) {

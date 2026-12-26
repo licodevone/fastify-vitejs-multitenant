@@ -6,7 +6,8 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  exportBankStatementImportReceipts, exportBankStatementRegistry, importBankStatement, listBankStatementEntries,
+  exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier,
+  importBankStatement, listBankStatementEntries,
   listBankStatementImportReceipts, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementRegistry,
 } from './index.mjs';
@@ -24,7 +25,8 @@ async function bankFixture(t) {
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
-    './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql']) {
+    './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql',
+    './187-bank-statement-import-receipt-lines.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -61,9 +63,18 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     { currency: 'BRL', direction: 'DEBIT', status: 'NEW', count: '2', amountMinor: String(BigInt(base.amountMinor) * 2n) },
     { currency: 'BRL', direction: 'DEBIT', status: 'REPEATED', count: '1', amountMinor: String(base.amountMinor) },
   ]);
+  const firstDossier = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id);
+  assert.deepEqual(firstDossier, { schemaVersion: 1, receipt: first.receipt, lineEvidenceStatus: 'RECORDED',
+    lines: first.entries.map((entry, index) => ({
+      lineNumber: index + 1, statementEntryId: entry.id, currency: 'BRL', direction: 'DEBIT',
+      status: index === 2 ? 'REPEATED' : 'NEW', amountMinor: String(base.amountMinor),
+    })),
+  });
   const repeat = await importEntries(entries);
   assert.equal(repeat.receipt.inserted, 0);
   assert.equal(repeat.receipt.repeated, 3);
+  assert.deepEqual((await getBankStatementImportReceiptDossier(db, treasury, repeat.receipt.id)).lines,
+    firstDossier.lines.map(line => ({ ...line, status: 'REPEATED' })));
   await importEntries([{ ...base, reference: 'B2' }], randomUUID(), { accountCode: 'B02', accountLabel: 'Outra conta' });
   await assert.rejects(importEntries([{ ...base, reference: 'L3' }, { ...base, reference: 'L1', amountMinor: 1 }]),
     { code: 'BANK_STATEMENT_ENTRY_CONFLICT' });
@@ -82,10 +93,25 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     assert.deepEqual(await listBankStatementImportReceipts(db, isolated), { receipts: [], truncated: false, nextCursor: null });
     await assert.rejects(listBankStatementImportReceipts(db, isolated, { cursor: page.nextCursor }),
       { code: 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR' });
+    await assert.rejects(getBankStatementImportReceiptDossier(db, isolated, first.receipt.id),
+      { code: 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND' });
   }
   await assert.rejects(listBankStatementImportReceipts(db, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(getBankStatementImportReceiptDossier(db, { ...controller, role: 'requester' }, first.receipt.id),
+    { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(getBankStatementImportReceiptDossier(db, controller, 'invalido'),
+    { code: 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND' });
   await assert.rejects(db.query('UPDATE erp_bank_statement_import_receipt SET repeated = 4 WHERE id = $1', [repeat.receipt.id]),
     { message: 'The bank statement import receipt is immutable' });
+
+  const legacyId = randomUUID();
+  await db.query(`INSERT INTO erp_bank_statement_import_receipt
+    (id, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary)
+    SELECT $1, company_id, branch_id, account_id, imported_by, imported_at, inserted, repeated, summary
+    FROM erp_bank_statement_import_receipt WHERE id = $2`, [legacyId, first.receipt.id]);
+  assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, legacyId), {
+    schemaVersion: 1, receipt: { ...first.receipt, id: legacyId }, lineEvidenceStatus: 'UNAVAILABLE', lines: [],
+  });
 });
 
 test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {

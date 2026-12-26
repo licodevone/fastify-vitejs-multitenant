@@ -1,4 +1,4 @@
-import { exportBankStatementImportReceipts, exportBankStatementRegistry, importBankStatement, listBankStatementImportReceipts,
+import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier, importBankStatement, listBankStatementImportReceipts,
   previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
@@ -56,6 +56,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportBankStatementImportReceipts(pool, requireActor(request), importReceiptFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="recibos-importacao-extratos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${importReceiptsPath}/:id`, async request =>
+    getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id));
+  app.get(`${importReceiptsPath}/:id/export`, async (request, reply) => {
+    const dossier = await getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-recibo-importacao-extrato.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
   });
   app.get('/api/bank/reconciliation-worklist', async request => {
     const { asOf, currency, direction, source, accountCode, reference, ageBucket, limit } = request.query;

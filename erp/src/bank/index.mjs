@@ -220,6 +220,14 @@ export async function importBankStatement(client, actor, payload) {
 
   const result = { accountCode, inserted: 0, repeated: 0, entries: [] };
   const totals = new Map();
+  const lineEvidence = [];
+  function recordLine(entry, status) {
+    const { id: statementEntryId, currency, direction, amountMinor } = entry;
+    lineEvidence.push({ lineNumber: result.entries.length + 1, statementEntryId, currency, direction,
+      status, amountMinor: String(amountMinor) });
+    result.entries.push(entry);
+    addImportTotal(totals, entry, status);
+  }
   for (const row of input) {
     const entryScope = [actor.companyId, actor.branchId, account.id, row.reference];
     const inserted = await client.query(
@@ -231,8 +239,7 @@ export async function importBankStatement(client, actor, payload) {
     );
     if (inserted.rowCount) {
       result.inserted += 1;
-      result.entries.push(expose({ ...inserted.rows[0], account_code: accountCode, account_label: name }));
-      addImportTotal(totals, row, 'NEW');
+      recordLine(expose({ ...inserted.rows[0], account_code: accountCode, account_label: name }), 'NEW');
       continue;
     }
     const { rows: [existing] } = await client.query(
@@ -243,14 +250,15 @@ export async function importBankStatement(client, actor, payload) {
       fail(409, 'Uma referência do extrato já existe com dados divergentes. O lote completo foi recusado.', 'BANK_STATEMENT_ENTRY_CONFLICT');
     }
     result.repeated += 1;
-    result.entries.push(previous);
-    addImportTotal(totals, row, 'REPEATED');
+    recordLine(previous, 'REPEATED');
   }
   const { rows: [receipt] } = await client.query(
-    `INSERT INTO erp_bank_statement_import_receipt (id, company_id, branch_id, account_id, imported_by, inserted, repeated, summary)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+    `INSERT INTO erp_bank_statement_import_receipt
+       (id, company_id, branch_id, account_id, imported_by, inserted, repeated, summary, line_evidence)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
      RETURNING id, imported_by AS "importedBy", imported_at AS "importedAt", inserted, repeated, summary`,
-    [randomUUID(), actor.companyId, actor.branchId, account.id, actor.id, result.inserted, result.repeated, JSON.stringify(importSummary(totals))],
+    [randomUUID(), actor.companyId, actor.branchId, account.id, actor.id, result.inserted, result.repeated,
+      JSON.stringify(importSummary(totals)), JSON.stringify(lineEvidence)],
   );
   return { ...result, receipt: { ...receipt, accountCode } };
 }
@@ -306,6 +314,27 @@ export async function listBankStatementImportReceipts(db, actor, filters) {
 export async function exportBankStatementImportReceipts(db, actor, filters) {
   const { filters: applied, report } = await statementImportReceiptRegistry(db, actor, filters);
   return { schemaVersion: 1, filters: applied, ...report };
+}
+
+export async function getBankStatementImportReceiptDossier(db, actor, receiptId) {
+  authorize(actor, ['treasury', 'controller']);
+  if (typeof receiptId !== 'string' || !uuid.test(receiptId)) {
+    fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
+  }
+  const { rows: [record] } = await db.query(
+    `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
+       receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
+       receipt.line_evidence AS "lineEvidence"
+     FROM erp_bank_statement_import_receipt receipt
+     JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id
+       AND account.branch_id = receipt.branch_id AND account.id = receipt.account_id
+     WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
+    [actor.companyId, actor.branchId, receiptId],
+  );
+  if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
+  const { lineEvidence, ...receipt } = record;
+  return { schemaVersion: 1, receipt, lineEvidenceStatus: lineEvidence === null ? 'UNAVAILABLE' : 'RECORDED',
+    lines: lineEvidence ?? [] };
 }
 
 export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {

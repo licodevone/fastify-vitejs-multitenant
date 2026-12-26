@@ -193,11 +193,16 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   const invoiceA = { id: 'FAT-1', totalMinor: Number.MAX_SAFE_INTEGER, outstandingMinor: 0, refundableMinor: 99 };
   const invoiceB = { ...invoiceA, id: 'FAT-2', refundableMinor: 12 };
   const invoiceC = { ...invoiceA, id: 'FAT-3', refundableMinor: 0 };
+  const invoiceD = { ...invoiceA, id: 'FAT-4', refundableMinor: null };
   const reconciliationHistory = [{ statementEntryId: bankId, matchedBy: actor.id, unmatchedBy: actor.id,
     unmatchReason: 'Banco informou vÃ­nculo incorreto' }];
-  const dossierOrder = await addSale(actor, 'BRL', [legacyA, legacyB, { ...legacyB, id: 'DEV-C', invoiceId: 'FAT-2', amountMinor: 30 }], [
+  const dossierOrder = await addSale(actor, 'BRL', [
+    legacyA, legacyB, { ...legacyB, id: 'DEV-D', invoiceId: 'FAT-2', amountMinor: 30 },
+    { ...legacyB, id: 'DEV-C', invoiceId: 'FAT-2', amountMinor: 4 },
+    { ...legacyB, id: 'DEV-E', invoiceId: 'FAT-4', amountMinor: 30 },
+  ], [
     { ...refund, returnId: legacyB.id, amountMinor: 5, reconciliationHistory },
-  ], [invoiceA, invoiceB, invoiceC]);
+  ], [invoiceA, invoiceB, invoiceC, invoiceD]);
   const dossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder.toUpperCase(), invoiceA.id, { limit: 1 });
   assert.equal(dossier.schemaVersion, 1);
   assert.equal(dossier.orderId, dossierOrder);
@@ -206,13 +211,24 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(dossier.invoice, { totalMinor: '9007199254740991', outstandingMinor: '0', refundableMinor: '99' });
   assert.deepEqual(dossier.summary, { returnCount: '2', creditMinor: '18014398509481982', residualCreditMinor: '18014398509481977',
     eligibleRefundMinor: '99', pendingRefundMinor: '5', reconciledRefundMinor: '0' });
+  const allocation = { strategy: 'OLDEST_FIRST', scope: 'INVOICE', totalAllocatedMinor: '99', unallocatedCeilingMinor: '0' };
+  assert.deepEqual(dossier.refundAllocation, allocation);
   assert.deepEqual(dossier.returns.map(row => row.returnId), [legacyB.id]);
+  assert.equal(dossier.returns[0].eligibleRefundMinor, '99');
+  assert.equal(dossier.returns[0].allocatedRefundMinor, '0');
   assert.deepEqual(dossier.returns[0].refunds[0].reconciliationHistory, reconciliationHistory);
   assert.equal(dossier.returns[0].refunds[0].status, 'PENDING');
   const dossierNext = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { cursor: dossier.nextCursor, limit: 1 });
   assert.deepEqual(dossierNext.returns.map(row => row.returnId), [legacyA.id]);
   assert.deepEqual(dossierNext.summary, dossier.summary);
+  assert.deepEqual(dossierNext.refundAllocation, allocation);
+  assert.equal(dossierNext.returns[0].allocatedRefundMinor, '99');
   assert.equal(dossierNext.nextCursor, null);
+  const pendingDossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { exception: 'RECONCILIATION_PENDING' });
+  assert.deepEqual(pendingDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[legacyB.id, '0']]);
+  assert.deepEqual(pendingDossier.refundAllocation, allocation);
+  const tiedDossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id);
+  assert.deepEqual(tiedDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [['DEV-C', '4'], ['DEV-D', '8']]);
   await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id, { cursor: dossier.nextCursor }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, dossierOrder, invoiceA.id),
@@ -224,4 +240,8 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(emptyInvoice.returns, []);
   assert.deepEqual(emptyInvoice.refundSummaryByStatus.map(row => [row.refundCount, row.amountMinor]),
     [['0', '0'], ['0', '0'], ['0', '0']]);
+  const unavailableAllocation = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceD.id);
+  assert.equal(unavailableAllocation.refundAllocation.totalAllocatedMinor, null);
+  assert.equal(unavailableAllocation.refundAllocation.unallocatedCeilingMinor, null);
+  assert.equal(unavailableAllocation.returns[0].allocatedRefundMinor, null);
 });

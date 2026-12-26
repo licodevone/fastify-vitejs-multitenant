@@ -141,6 +141,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
           makeTable(["Moeda", "Direção", "Situação", "Linhas", "Valor"], receipt.summary.map(row => [row.currency,
             row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
             row.count, accountingMoney(row.amountMinor, row.currency)])));
+        totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, makeTable, accountingMoney }));
         return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated, totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
@@ -162,6 +163,34 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   });
   details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
   details.append(element("summary", "Recibos de importação de extratos"), form, notice, output, next);
+  return details;
+}
+
+function renderBankImportReceiptDossier(path, { api, element, makeTable, accountingMoney }) {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const download = element("a", "Baixar dossiê em JSON", "secondary");
+  download.href = `${path}/export`;
+  let loaded = false;
+  let loading = false;
+  details.append(element("summary", "Linhas do recibo"), output, download);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loaded || loading) return;
+    loading = true;
+    output.textContent = "Consultando linhas do recibo…";
+    try {
+      const dossier = await api(path);
+      output.replaceChildren(dossier.lineEvidenceStatus === "RECORDED"
+        ? makeTable(["Posição no arquivo", "ID da linha", "Direção", "Situação na importação", "Valor"], dossier.lines.map(line => [
+          line.lineNumber, line.statementEntryId, line.direction === "DEBIT" ? "Saída" : "Entrada",
+          line.status === "NEW" ? "Inserida" : "Repetida", accountingMoney(line.amountMinor, line.currency),
+        ]))
+        : element("p", "Este recibo foi registrado antes da trilha por linha."));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
   return details;
 }
 

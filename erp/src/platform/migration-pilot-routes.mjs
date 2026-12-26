@@ -974,7 +974,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/proposals/:id/selection-review', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
-    const report = await transaction(pool, client => recheckSelectedReplenishmentProposal(client, actor, id), { consistentSnapshot: true });
+    const { differenceStatus } = request.query;
+    const report = await transaction(pool, client => recheckSelectedReplenishmentProposal(client, actor, id, { differenceStatus }),
+      { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/planning/proposals/selection-review', async (request, reply) => {

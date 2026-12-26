@@ -75,17 +75,22 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     if (proposal.plan.selection) {
       const diagnostic = element("div");
       diagnostic.setAttribute("aria-live", "polite");
+      const changes = { ADDED: "Incluída", REMOVED: "Removida", CHANGED: "Alterada" };
+      const filter = field("differenceStatus", "Tipo de diferença", { choices: [["", "Todas"], ...Object.entries(changes)], optional: true });
+      const differenceStatus = filter.querySelector("select");
       const check = button("Conferir seleção com dados atuais", async () => {
         check.disabled = true;
+        differenceStatus.disabled = true;
         diagnostic.textContent = "Recalculando seleção…";
         try {
-          const report = await api(`${base}/${encodeURIComponent(proposal.id)}/selection-review`);
+          const query = differenceStatus.value ? `?${new URLSearchParams({ differenceStatus: differenceStatus.value })}` : "";
+          const report = await api(`${base}/${encodeURIComponent(proposal.id)}/selection-review${query}`);
           const labels = { MATCH: "O vencedor e as sugestões continuam iguais.", CHANGED: "A seleção ou as sugestões mudaram.",
             UNAVAILABLE: "Não foi possível recalcular a seleção." };
           const reasons = { NOT_SELECTED_PROPOSAL: "A proposta não veio de uma seleção.",
             ORIGINAL_INPUTS_UNAVAILABLE: "As premissas originais não estão disponíveis.",
             RECALCULATION_REJECTED: "O cenário foi rejeitado no recálculo." };
-          diagnostic.replaceChildren(element("p", labels[report.status]));
+          diagnostic.replaceChildren(element("p", `${activityDate(report.checkedAt)} · ${labels[report.status]}`));
           if (report.reason) diagnostic.append(element("p", report.recalculationError?.message ?? reasons[report.reason]));
           if (report.recalculated) {
             const outcome = report.recalculated.selectedId ?? (report.recalculated.bestIds.length
@@ -93,18 +98,17 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
             diagnostic.append(element("p", `Vencedor registrado: ${report.recorded.selectedId}. Resultado atual: ${outcome}.`));
             const suggestions = report.recalculated.suggestions;
             const diff = report.suggestionDiff;
-            if (diff?.rows.length) {
-              const changes = { ADDED: "Incluída", REMOVED: "Removida", CHANGED: "Alterada" };
+            if (diff) {
               const fields = { quantity: "Quantidade", releaseDate: "Liberação", late: "Atraso", grossDemand: "Demanda bruta",
                 availableBeforeDemand: "Disponível antes da demanda", safetyStock: "Estoque de segurança", sources: "Origens da demanda" };
-              diagnostic.append(element("p", `${diff.summary.added} incluída(s) · ${diff.summary.removed} removida(s) · ${diff.summary.changed} alterada(s)`),
-                makeTable(["SKU", "Ação", "Necessário em", "Mudança", "Quantidade anterior", "Quantidade atual",
+              diagnostic.append(element("p", `${diff.summary.added} incluída(s) · ${diff.summary.removed} removida(s) · ${diff.summary.changed} alterada(s) no cenário completo`),
+                diff.rows.length ? makeTable(["SKU", "Ação", "Necessário em", "Mudança", "Quantidade anterior", "Quantidade atual",
                   "Liberação anterior", "Liberação atual", "Campos alterados"], diff.rows.map(row => [
                   row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.dueDate, changes[row.status],
                   row.before?.quantity ?? "—", row.after?.quantity ?? "—", row.before?.releaseDate ?? "—", row.after?.releaseDate ?? "—",
                   row.changedFields.map(key => fields[key] ?? key).join(" · ") || "—",
-                ])));
-              if (diff.truncated) diagnostic.append(element("p", "A tabela exibe as primeiras 100 diferenças."));
+                ])) : element("p", "Nenhuma diferença neste recorte."));
+              if (diff.truncated) diagnostic.append(element("p", `Exibindo ${diff.rows.length} de ${diff.filteredCount} diferenças no recorte.`));
             }
             if (!proposal.replacementProposalId && proposal.status !== "REJECTED" && actor.role === "manufacturing_planner"
               && report.status === "CHANGED" && report.recalculated.selectedId && suggestions?.length) {
@@ -115,10 +119,11 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
                 ], "O cenário será recalculado. A nova proposta seguirá para revisão e a proposta de origem ficará no histórico.")));
             }
           }
+          diagnostic.append(button("Baixar conferência em JSON", () => downloadJson(element, report, "conferencia-individual-reposicao.json")));
         } catch (error) { diagnostic.textContent = error.message; }
-        finally { check.disabled = false; }
+        finally { check.disabled = differenceStatus.disabled = false; }
       });
-      evidence.append(check, diagnostic);
+      evidence.append(filter, check, diagnostic);
     }
     const controls = element("div", undefined, "filter");
     if (!proposal.replacementProposalId && proposal.plan.selection?.replay && proposal.status !== "REJECTED") {

@@ -137,7 +137,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
     try {
       const query = params.size ? `?${params}` : '';
       const report = await api(`${path}${query}`);
-      const { invoice, summary, invoiceSummary, refundSummaryByStatus, invoiceRefundSummaryByStatus, currency, returns } = report;
+      const { invoice, summary, invoiceSummary, refundSummaryByStatus, invoiceRefundSummaryByStatus, currency, returns, refundAllocation } = report;
       const amount = value => value === null ? 'Sem evidência' : accountingMoney(value, currency);
       result.replaceChildren(makeTable(['Valor da fatura', 'Saldo em aberto', 'Teto atual da fatura',
         'Crédito residual da fatura', 'Elegível a reembolso na fatura'], [[
@@ -148,8 +148,11 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       result.append(makeTable(['Situação do reembolso', 'Quantidade no recorte', 'Valor no recorte', 'Valor na fatura'],
         refundSummaryByStatus.map(group => [statuses[group.status], group.refundCount, amount(group.amountMinor),
           amount(invoiceRefundSummaryByStatus.find(total => total.status === group.status).amountMinor)])));
-      if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual'], returns.map(record => [
+      result.append(element('p', `Distribuição simulada da fatura, da devolução mais antiga para a mais recente. Valor distribuído: ${amount(refundAllocation.totalAllocatedMinor)}. Teto restante: ${amount(refundAllocation.unallocatedCeilingMinor)}.`));
+      if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual', 'Elegível individual',
+        'Parcela simulada'], returns.map(record => [
         record.returnId, record.returnedOn, amount(record.creditMinor), amount(record.residualCreditMinor),
+        amount(record.eligibleRefundMinor), amount(record.allocatedRefundMinor),
       ])));
       download.href = `${path}/export${query}`;
       nextCursor = report.nextCursor;

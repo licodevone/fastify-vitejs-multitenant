@@ -863,6 +863,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(changedBoxSuggestion.before.quantity, 17);
   assert.equal(changedBoxSuggestion.after.quantity, 27);
   assert.ok(changedBoxSuggestion.changedFields.includes('quantity'));
+  const changedDiffOnly = await get(`${selectionReviewPath}?differenceStatus=CHANGED`, productionManager);
+  assert.equal(changedDiffOnly.filters.differenceStatus, 'CHANGED');
+  assert.equal(new Date(changedDiffOnly.checkedAt).toISOString(), changedDiffOnly.checkedAt);
+  assert.deepEqual(changedDiffOnly.suggestionDiff.summary, changedSelection.suggestionDiff.summary);
+  assert.ok(changedDiffOnly.suggestionDiff.rows.every(row => row.status === 'CHANGED'));
+  assert.equal((await get(`${selectionReviewPath}?differenceStatus=OTHER`, productionManager, 400)).code, 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS');
   const staleProposalPath = `/api/planning/proposals/${selectionProposal.json().proposal.id}/review`;
   const refusedApproval = await post(productionManager, staleProposalPath, {
     decision: 'approve', reason: 'Conferir a proposta depois da alteração de política',
@@ -2640,6 +2646,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const statementReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}`, controller);
   assert.deepEqual(statementReceipts.receipts, [originalImportReceipt]);
   assert.equal(statementReceipts.nextCursor, null);
+  const receiptDossierPath = `${receiptHistoryPath}/${originalImportReceipt.id}`;
+  await get(receiptDossierPath, requester, 403);
+  const receiptDossier = await get(receiptDossierPath, controller);
+  assert.deepEqual(receiptDossier.receipt, originalImportReceipt);
+  assert.equal(receiptDossier.lineEvidenceStatus, 'RECORDED');
+  assert.deepEqual(receiptDossier.lines.map(line => [line.statementEntryId, line.status, line.amountMinor]),
+    bankEntries.map(entry => [entry.id, 'NEW', String(entry.amountMinor)]));
+  assert.deepEqual(await get(`${receiptDossierPath}/export`, controller), receiptDossier);
   const receiptHistoryDownload = await app.inject({ url: `${receiptHistoryPath}/export${receiptHistoryQuery}`, headers: { cookie: controller } });
   assert.equal(receiptHistoryDownload.statusCode, 200, receiptHistoryDownload.payload);
   assert.equal(receiptHistoryDownload.headers['content-disposition'], 'attachment; filename="recibos-importacao-extratos.json"');
@@ -2765,6 +2779,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceExceptions = await get(`${invoiceReturnsPath}?exception=RECONCILIATION_PENDING`, treasury);
   assert.equal(invoiceExceptions.summary.returnCount, '0');
   assert.equal(invoiceExceptions.invoiceSummary.returnCount, invoiceReturns.invoiceSummary.returnCount);
+  assert.deepEqual(invoiceReturns.refundAllocation, {
+    strategy: 'OLDEST_FIRST', scope: 'INVOICE', totalAllocatedMinor: '0', unallocatedCeilingMinor: invoiceReturns.invoice.refundableMinor,
+  });
+  assert.equal(invoiceReturns.returns[0].allocatedRefundMinor, '0');
+  assert.deepEqual(invoiceExceptions.refundAllocation, invoiceReturns.refundAllocation);
   assert.ok(invoiceReturns.returns[0].refunds[0].reconciliationHistory.length > 0);
   const invoiceDossierFile = await app.inject({ url: `${invoiceReturnsPath}/export`, headers: { cookie: treasury } });
   assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);

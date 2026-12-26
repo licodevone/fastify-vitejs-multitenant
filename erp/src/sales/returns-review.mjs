@@ -82,7 +82,7 @@ const query = `WITH scope AS (
     WHERE refund->>'returnId' = document->>'id'
   ) totals
 ), classified AS (
-  SELECT reviewed.*, balance.residual,
+  SELECT reviewed.*, balance.residual, invoice.refundable,
     CASE WHEN invoice.refundable IS NOT NULL THEN least(balance.residual, invoice.refundable) END AS eligible,
     CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
          WHEN balance.residual > 0 THEN 'PARTIAL' ELSE 'FULL' END AS progress,
@@ -96,6 +96,12 @@ const query = `WITH scope AS (
     SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
     WHERE row->>'id' = document->>'invoiceId' LIMIT 1
   ) invoice ON true
+), invoice_allocations AS (
+  SELECT order_id, occurred_at, document->>'id' AS return_id,
+    CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
+      coalesce(sum(residual) OVER (ORDER BY occurred_at, document->>'id'
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0))) END AS allocated
+  FROM classified WHERE $12::text IS NOT NULL
 ), scoped AS MATERIALIZED (
   SELECT *, ($7::text IS NULL
     OR ($7 = 'REFUND_DUE' AND eligible > 0)
@@ -132,21 +138,23 @@ const query = `WITH scope AS (
   FROM (VALUES ('PENDING', 1), ('LINK_UNCONFIRMED', 2), ('RECONCILED', 3)) kind(status, position)
   LEFT JOIN invoice_refunds USING (status)
 ), page AS (
-  SELECT order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
-    occurred_at AS "occurredAt", to_char(occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
-    to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
+  SELECT filtered.order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
+    filtered.occurred_at AS "occurredAt", to_char(filtered.occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
+    to_char(filtered.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
     document->>'amountMinor' AS "creditMinor", document->>'reason' AS reason,
     progress AS "refundProgress", reconciliation_status AS "refundReconciliationStatus", residual::text AS "residualCreditMinor",
-    eligible::text AS "eligibleRefundMinor",
+    eligible::text AS "eligibleRefundMinor", allocation.allocated::text AS "allocatedRefundMinor",
     document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, filtered.rows AS refunds
-  FROM filtered CROSS JOIN LATERAL (
+  FROM filtered LEFT JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
+    AND allocation.occurred_at = filtered.occurred_at AND allocation.return_id = document->>'id'
+  CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(jsonb_build_object('shipmentId', item->>'shipmentId', 'sku', item->>'sku', 'positionId', item->>'positionId',
       'lotCode', item->>'lotCode', 'quantity', item->>'quantity') ORDER BY ordinal), '[]') AS rows
     FROM jsonb_array_elements(document->'items') WITH ORDINALITY AS detail(item, ordinal)
   ) items
-  WHERE $9::timestamptz IS NULL OR occurred_at < $9
-    OR (occurred_at = $9 AND (order_id, document->>'id') > ($10::uuid, $11::text))
-  ORDER BY occurred_at DESC, order_id, document->>'id' LIMIT $6
+  WHERE $9::timestamptz IS NULL OR filtered.occurred_at < $9
+    OR (filtered.occurred_at = $9 AND (filtered.order_id, document->>'id') > ($10::uuid, $11::text))
+  ORDER BY filtered.occurred_at DESC, filtered.order_id, document->>'id' LIMIT $6
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   (SELECT info FROM invoice_dossier) AS "invoiceInfo",
@@ -177,7 +185,8 @@ function pageOf(returns, size, invoiceId, exception) {
     ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId, ...(invoiceId === undefined ? [] : [invoiceId]),
       ...(exception === undefined ? [] : [exception])])).toString('base64url')
     : null;
-  return { returns: page.map(({ cursorAt, ...row }) => row), truncated, nextCursor };
+  return { returns: page.map(({ cursorAt, allocatedRefundMinor, ...row }) =>
+    invoiceId === undefined ? row : { ...row, allocatedRefundMinor }), truncated, nextCursor };
 }
 
 export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, cursor, limit = 50 } = {}) {
@@ -226,10 +235,18 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId, ...position, invoiceId]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
+  const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
+  const totalAllocatedMinor = invoiceSummary.eligibleRefundMinor;
   return {
     schemaVersion: 1, orderId: normalizedOrderId, invoiceId, currency, timeZone: report.timeZone, invoice,
     summary: invoiceTotals(report.summary[0], invoice.refundableMinor),
-    invoiceSummary: invoiceTotals(report.invoiceSummary, invoice.refundableMinor),
+    invoiceSummary,
+    refundAllocation: {
+      strategy: 'OLDEST_FIRST',
+      scope: 'INVOICE',
+      totalAllocatedMinor,
+      unallocatedCeilingMinor: totalAllocatedMinor === null ? null : (BigInt(invoice.refundableMinor) - BigInt(totalAllocatedMinor)).toString(),
+    },
     refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
     ...(exception === undefined ? {} : { exception }),
     ...(cursor === undefined ? {} : { cursor }),

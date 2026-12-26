@@ -373,9 +373,9 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   await assert.rejects(exportMaterialPlan(pool, planner, { ...scenario, demands: [{}] }), { code: 'INVALID_MATERIAL_PLAN' });
 
   await t.test('conferência recalcula vencedor e sugestões sem alterar a proposta registrada', async selectionTest => {
-    const recheck = (actor, id) => transaction(pool, async client => {
+    const recheck = (actor, id, filters) => transaction(pool, async client => {
       await client.query('SET TRANSACTION READ ONLY');
-      return recheckSelectedReplenishmentProposal(client, actor, id);
+      return recheckSelectedReplenishmentProposal(client, actor, id, filters);
     }, { consistentSnapshot: true });
     const recheckBatch = (actor, proposalIds) => transaction(pool, async client => {
       await client.query('SET TRANSACTION READ ONLY');
@@ -396,7 +396,9 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.deepEqual(unchanged.recalculated.suggestions, proposal.plan.suggestions);
     assert.equal(unchanged.winnerChanged, false);
     assert.equal(unchanged.suggestionsChanged, false);
-    assert.deepEqual(unchanged.suggestionDiff, { summary: { added: 0, removed: 0, changed: 0 }, rows: [], truncated: false });
+    assert.deepEqual(unchanged.filters, { differenceStatus: null });
+    assert.equal(new Date(unchanged.checkedAt).toISOString(), unchanged.checkedAt);
+    assert.deepEqual(unchanged.suggestionDiff, { summary: { added: 0, removed: 0, changed: 0 }, rows: [], filteredCount: 0, truncated: false });
     assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
     const unchangedBatch = await recheckBatch(manager, [generatedProposal.id.toUpperCase(), proposal.id]);
     assert.equal(new Date(unchangedBatch.checkedAt).toISOString(), unchangedBatch.checkedAt);
@@ -562,6 +564,17 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(boundedDiff.truncated, true);
     assert.equal(boundedDiff.rows[0].before.quantity, recordedSuggestion.quantity);
     assert.equal(boundedDiff.rows[0].after, null);
+    const addedOnly = await recheck(planner, diffFixtureId, { differenceStatus: 'ADDED' });
+    assert.deepEqual(addedOnly.filters, { differenceStatus: 'ADDED' });
+    assert.deepEqual(addedOnly.suggestionDiff.summary, boundedDiff.summary);
+    assert.equal(addedOnly.suggestionDiff.filteredCount, 1);
+    assert.equal(addedOnly.suggestionDiff.truncated, false);
+    assert.deepEqual(addedOnly.suggestionDiff.rows.map(row => row.status), ['ADDED']);
+    const removedOnly = await recheck(planner, diffFixtureId, { differenceStatus: 'REMOVED' });
+    assert.equal(removedOnly.suggestionDiff.filteredCount, 101);
+    assert.equal(removedOnly.suggestionDiff.truncated, true);
+    await assert.rejects(recheck(planner, diffFixtureId, { differenceStatus: 'UNKNOWN' }),
+      { code: 'INVALID_REPLENISHMENT_DIFFERENCE_STATUS', statusCode: 400 });
     await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
     const pendingOriginal = await createSelected({ ...proposalInput, reference: 'RP-PENDENTE-SUBSTITUIR',
       selection: { ...selectionScenario, demands: [{ ...demands[0], quantity: 3 }] } });
