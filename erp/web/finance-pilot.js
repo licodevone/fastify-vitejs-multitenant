@@ -1417,7 +1417,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
       const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
-      const { plan, projection } = await api(projectionPath);
+      const { plan, projection, summary } = await api(`${projectionPath}?summary=1`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
       const evidence = element("section");
@@ -1467,10 +1467,15 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         } catch (error) { if (version === current && request === evidenceVersion) evidence.textContent = error.message; }
       }
       const download = element("a", "Baixar projeção de liquidez em JSON", "secondary");
-      download.href = `${projectionPath}/export`;
+      download.href = `${projectionPath}/export?summary=1`;
       download.download = "projecao-liquidez.json";
       projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
+      makeTable(["Indicador do horizonte", "Valor"], [["Entradas", amount(summary.inflowMinor)], ["Saídas", amount(summary.outflowMinor)],
+        ["Movimento líquido", amount(summary.netMinor)], ["Saldo ao fim do horizonte", amount(summary.closingMinor)],
+        ["Menor saldo", `${amount(summary.lowestClosingMinor)} · ${summary.lowestClosingDate}`],
+        ["Dias com movimento", summary.activeDays], ["Dias abaixo do mínimo", summary.daysBelowMinimum],
+        ["Reforço inicial necessário", amount(summary.additionalOpeningMinor)]]),
       ...(projection.shortfallPeriods.length ? [shortfallBreakdown("Períodos abaixo do mínimo", projection.shortfallPeriods, amount)] : []),
       makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo", "Documentos"], projection.days.map(day => [day.date,
         ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),

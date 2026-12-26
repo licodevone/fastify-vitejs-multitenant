@@ -289,13 +289,27 @@ function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...
   return { ...totals, days, firstShortfallDate: shortfallPeriods[0]?.from ?? null, shortfallPeriods };
 }
 
-export async function projectLiquidityPlan(db, actor, id) {
+export async function projectLiquidityPlan(db, actor, id, { summary } = {}) {
   const plan = await approvedPlan(db, actor, id);
-  return { plan, projection: projectDays(plan, await projectionFlows(db, actor, plan)) };
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
+  }
+  const projection = projectDays(plan, await projectionFlows(db, actor, plan));
+  if (summary === undefined) return { plan, projection };
+  let inflow = 0n;
+  let outflow = 0n;
+  let activeDays = 0;
+  for (const day of projection.days) {
+    inflow += BigInt(day.inflowMinor);
+    outflow += BigInt(day.outflowMinor);
+    if (day.inflowMinor !== '0' || day.outflowMinor !== '0') activeDays++;
+  }
+  return { plan, projection, summary: { inflowMinor: String(inflow), outflowMinor: String(outflow), netMinor: String(inflow - outflow),
+    closingMinor: projection.days.at(-1).closingMinor, activeDays, ...summarizeShortfall(projection, plan) } };
 }
 
-export async function exportLiquidityPlanProjection(db, actor, id) {
-  const report = await projectLiquidityPlan(db, actor, id);
+export async function exportLiquidityPlanProjection(db, actor, id, selection) {
+  const report = await projectLiquidityPlan(db, actor, id, selection);
   return { schemaVersion: 1, ...report };
 }
 

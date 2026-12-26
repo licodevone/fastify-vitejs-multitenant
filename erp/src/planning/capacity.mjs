@@ -15,16 +15,21 @@ function parseScenario({ orderIds, shifts }) {
   if (!Array.isArray(shifts) || shifts.length < 1 || shifts.length > 366) {
     fail(400, 'Informe a capacidade diária para 1 a 366 datas.', 'INVALID_CAPACITY_SHIFTS');
   }
+  const includeReservations = shifts.some(shift => shift?.reservedMinutes !== undefined);
   const dates = new Set();
   const days = shifts.map(shift => {
-    const { date, minutes } = shift ?? {};
+    const { date, minutes, reservedMinutes = 0 } = shift ?? {};
     if (!isBusinessDate(date) || dates.has(date) || !Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
       fail(400, 'Informe datas únicas e uma capacidade inteira de 0 a 1440 minutos por dia.', 'INVALID_CAPACITY_SHIFT');
     }
+    if (!Number.isInteger(reservedMinutes) || reservedMinutes < 0 || reservedMinutes > minutes) {
+      fail(400, 'Informe minutos já comprometidos entre zero e a capacidade total do dia.', 'INVALID_CAPACITY_RESERVED_MINUTES');
+    }
     dates.add(date);
-    return { date, capacityMinutes: minutes, plannedMinutes: 0, availableMinutes: minutes };
+    return { date, capacityMinutes: minutes, plannedMinutes: 0, availableMinutes: minutes - reservedMinutes,
+      ...(includeReservations ? { reservedMinutes } : {}) };
   }).sort((first, second) => first.date.localeCompare(second.date));
-  return { identifiers, days };
+  return { identifiers, days, includeReservations };
 }
 
 const ordersWithExecution = `
@@ -69,7 +74,7 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso à simulação de capacidade.', 'CAPACITY_ACCESS_DENIED');
   }
-  const { identifiers, days } = parseScenario(input ?? {});
+  const { identifiers, days, includeReservations } = parseScenario(input ?? {});
   const { rows } = await db.query(ordersWithExecution, [actor.companyId, actor.branchId, identifiers]);
   if (rows.length !== identifiers.length) {
     fail(404, 'Uma ou mais ordens não foram encontradas nesta filial.', 'CAPACITY_ORDER_NOT_FOUND');
@@ -105,6 +110,7 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
     allocatedMinutes: orders.reduce((sum, order) => sum + order.scheduledMinutes, 0),
     unscheduledMinutes: orders.reduce((sum, order) => sum + (order.unscheduledMinutes ?? 0), 0),
     ordersWithoutRouting: orders.filter(order => order.issue === 'NO_FROZEN_ROUTING').length,
+    ...(includeReservations ? { reservedMinutes: days.reduce((sum, day) => sum + day.reservedMinutes, 0) } : {}),
   };
   return { orders, shifts: days, total };
 }

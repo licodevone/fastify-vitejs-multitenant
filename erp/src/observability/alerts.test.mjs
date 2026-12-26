@@ -171,6 +171,22 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.equal((await listOperationalAlerts(db, controller, { status: 'ACKNOWLEDGED' })).summary.pendingCount, '1');
   assert.equal((await listOperationalAlerts(db, otherController)).summary.pendingCount, '1');
   assert.equal((await listOperationalAlerts(db, { ...controller, companyId: 'external' })).summary.pendingCount, '1');
+
+  const longOpen = { ...criticalScope, minStageHours: '80' };
+  const stagePage = await listOperationalAlerts(db, controller, longOpen);
+  assert.ok(stagePage.alerts.every(row => row.stageAgeHours === 80));
+  assert.equal(stagePage.summary.pendingCount, '101');
+  const nextStage = await exportOperationalAlerts(db, controller, { ...longOpen, cursor: stagePage.nextCursor });
+  assert.equal(nextStage.filters.minStageHours, 80);
+  assert.equal(nextStage.alerts.length, 1);
+  assert.deepEqual(nextStage.summary, stagePage.summary);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { minStageHours: 81 }), empty);
+  const oldestOpen = stagePage.alerts[0];
+  assert.equal((await act(controller, oldestOpen.id, acknowledge)).stageAgeHours, 0);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'ACKNOWLEDGED', minStageHours: 1 }), empty);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'CLOSED', minStageHours: 0 }), empty);
+  assert.equal(closedOnly.alerts[0].stageAgeHours, null);
+  await assert.rejects(listOperationalAlerts(null, controller, { minStageHours: '-1' }), { code: 'INVALID_OPERATIONAL_ALERT_MIN_STAGE_HOURS' });
 });
 
 test('detector usa somente respostas elegíveis, separa janelas e aguarda após falha de gravação', async () => {

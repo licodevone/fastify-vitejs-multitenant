@@ -966,6 +966,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityDownload.headers['content-disposition'], 'attachment; filename="projecao-liquidez.json"');
   assert.equal(liquidityDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(liquidityDownload.json(), { schemaVersion: 1, ...liquidityReport });
+  const liquidityWithSummary = await get(`${liquidityRecordPath}/projection?summary=1`, treasury);
+  assert.deepEqual(liquidityWithSummary.projection, cashProjection);
+  assert.equal(liquidityWithSummary.summary.closingMinor, cashProjection.days.at(-1).closingMinor);
+  assert.deepEqual(await get(`${liquidityExportPath}?summary=1`, treasury), { schemaVersion: 1, ...liquidityWithSummary });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -1715,6 +1719,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capacityResult.statusCode, 200, capacityResult.payload);
   assert.equal(capacityResult.json().simulation.total.allocatedMinutes, 2);
   assert.equal(capacityResult.json().simulation.total.unscheduledMinutes, 1);
+  const reservedCapacity = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2, reservedMinutes: 1 }],
+  });
+  assert.equal(reservedCapacity.statusCode, 200, reservedCapacity.payload);
+  assert.equal(reservedCapacity.json().simulation.total.reservedMinutes, 1);
+  assert.equal(reservedCapacity.json().simulation.total.allocatedMinutes, 1);
+  assert.equal(reservedCapacity.json().simulation.total.unscheduledMinutes, 2);
   const forecastPath = '/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&months=2';
   assert.equal((await app.inject({ url: forecastPath, headers: { cookie: warehouse } })).statusCode, 403);
   const { forecast } = await get(forecastPath, planner);
@@ -5711,6 +5722,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const positionComparisonFile = await app.inject({ url: `${positionComparisonPath}&download=1`, headers: { cookie: controller } });
   assert.equal(positionComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-posicao-patrimonial.json"');
   assert.deepEqual(positionComparisonFile.json(), positionComparison);
+  const detailedPositionPath = `${positionComparisonPath}&detail=1`;
+  const detailedPosition = await get(detailedPositionPath, controller);
+  const inventoryPositionDetail = detailedPosition.currencies[0].accounts.find(row => row.account === 'INVENTORY');
+  assert.equal(inventoryPositionDetail.type, 'ASSET');
+  assert.equal(inventoryPositionDetail.changeMinor, String(BigInt(inventoryPositionDetail.toMinor) - BigInt(inventoryPositionDetail.fromMinor)));
+  assert.deepEqual(await get(`${detailedPositionPath}&download=1`, controller), detailedPosition);
   const assetMovementsPath = '/api/accounting/asset-account-movements?period=2027-01&accounts=INVENTORY&currency=BRL';
   await get(assetMovementsPath, warehouse, 403);
   const assetMovements = await get(assetMovementsPath, controller);
@@ -7693,6 +7710,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;
   const acknowledgedAlert = await post(controller, `${operationalAlertPath}/acknowledge`, { reason: 'Sintoma conferido na filial' });
   assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);
+  const alertStageQuery = '?status=ACKNOWLEDGED&reference=ops-piloto-01&minStageHours=0';
+  const alertStage = await get(`${operationalAlertsPath}${alertStageQuery}`, technicalActor);
+  assert.equal(alertStage.alerts[0].id, observedAlert.json().alert.id);
+  assert.equal(alertStage.alerts[0].stageAgeHours, 0);
+  assert.deepEqual(await get(`${operationalAlertsPath}/export${alertStageQuery}`, technicalActor), {
+    schemaVersion: 1, ...alertStage, filters: { status: 'ACKNOWLEDGED', reference: 'ops-piloto-01', minStageHours: 0, limit: 100 },
+  });
   const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
   const closedOperationalAlerts = await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor);

@@ -481,11 +481,23 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies };
 }
 
-export async function compareFinancialPositions(db, actor, { from, to, currency } = {}) {
+function comparePositionAccounts(before, after) {
+  const bases = [before, after].map(group => new Map((group?.accounts ?? []).map(row => [row.account, row])));
+  return [...new Set(bases.flatMap(base => [...base.keys()]))].sort().map(account => {
+    const [earlier, later] = bases.map(base => base.get(account));
+    const { type, active } = later ?? earlier;
+    const fromMinor = earlier?.balanceMinor ?? '0';
+    const toMinor = later?.balanceMinor ?? '0';
+    return { account, type, active, fromMinor, toMinor, changeMinor: String(BigInt(toMinor) - BigInt(fromMinor)) };
+  });
+}
+
+export async function compareFinancialPositions(db, actor, { from, to, currency, detail } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
+  if (detail !== undefined && detail !== '1') fail(400, 'Use detail=1 para incluir as contas da posição patrimonial.', 'INVALID_FINANCIAL_POSITION_DETAIL');
   const baseline = await readPeriodFinancialPosition(db, actor, { period: from, currency });
   const current = from === to ? baseline : await readPeriodFinancialPosition(db, actor, { period: to, currency });
   const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
@@ -495,9 +507,11 @@ export async function compareFinancialPositions(db, actor, { from, to, currency 
     ...Object.fromEntries(amounts.map(key => [key, group?.[key] ?? '0'])),
   });
   const currencies = [...new Set(indexes.flatMap(index => [...index.keys()]))].sort().map(code => {
-    const [before, after] = indexes.map(index => position(index.get(code)));
+    const bases = indexes.map(index => index.get(code));
+    const [before, after] = bases.map(position);
     const variation = Object.fromEntries(amounts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))]));
-    return { currency: code, from: before, to: after, variation };
+    return { currency: code, from: before, to: after, variation,
+      ...(detail === '1' ? { accounts: comparePositionAccounts(...bases) } : {}) };
   });
   return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
 }

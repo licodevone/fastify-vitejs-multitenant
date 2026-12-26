@@ -2857,9 +2857,10 @@ function renderOperationalAlerts(container) {
         if (action === "close") fields.push({ name: "evidenceReference", label: "Referência da evidência de encerramento", options: { maxLength: 160 } });
         openOperationalForm(`${actions[action]} alerta`, `${alertPath}/actions/${action}`, fields);
       }) : "—";
-      return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status], history, control];
+      return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status],
+        alert.stageAgeHours ?? "—", history, control];
     });
-    result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Histórico", "Ação"], rows)
+    result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Horas na etapa", "Histórico", "Ação"], rows)
       : element("p", "Nenhum alerta no recorte selecionado."));
     const pending = element("section");
     pending.append(element("h3", "Pendências no recorte"), element("p", `${summary.pendingCount} alertas pendentes.`));
@@ -2889,7 +2890,8 @@ function renderOperationalAlerts(container) {
     field("category", "Categoria", { optional: true, choices: [["", "Todas"], ...Object.entries(categories)] }),
     field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
-    field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }), submit);
+    field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
+    field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -3525,6 +3527,7 @@ function renderFinancialPositionComparison(path, month, statuses) {
   output.setAttribute("aria-live", "polite");
   const fields = { assetsMinor: "Ativo", liabilitiesMinor: "Passivo", equityMinor: "Patrimônio líquido",
     unclosedResultMinor: "Resultado acumulado a encerrar", equityWithResultMinor: "Patrimônio líquido com resultado", differenceMinor: "Diferença" };
+  const types = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
   const label = status => statuses[status] ?? "Sem saldo";
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -3532,13 +3535,14 @@ function renderFinancialPositionComparison(path, month, statuses) {
     submit.disabled = true;
     output.textContent = "Comparando posições patrimoniais…";
     const params = new URLSearchParams(new FormData(form));
+    params.set("detail", "1");
     const currency = params.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     else params.delete("currency");
     try {
       const report = await api(`${endpoint}?${params}`);
       output.replaceChildren();
-      for (const { currency: code, from, to, variation } of report.currencies) {
+      for (const { currency: code, from, to, variation, accounts } of report.currencies) {
         output.append(element("h4", code), makeTable(["Indicador", report.from, report.to, "Variação"], [
           ["Conferência", label(from.status), label(to.status), "—"],
           ...Object.entries(fields).map(([key, title]) =>
@@ -3547,6 +3551,15 @@ function renderFinancialPositionComparison(path, month, statuses) {
         const missing = [[report.from, from], [report.to, to]].flatMap(([period, group]) =>
           group.unclassifiedAccounts.map(row => [period, row.account, accountingMoney(row.closingMinor, code)]));
         if (missing.length) output.append(makeTable(["Competência", "Conta sem classificação", "Saldo devedor líquido"], missing));
+        if (accounts.length) {
+          const breakdown = element("details");
+          breakdown.append(element("summary", "Variação por conta"),
+            makeTable(["Conta", "Tipo atual", "Situação no plano", report.from, report.to, "Variação"], accounts.map(row => [
+              row.account, types[row.type], row.active ? "Ativa" : "Inativa",
+              ...[row.fromMinor, row.toMinor, row.changeMinor].map(value => accountingMoney(value, code)),
+            ])));
+          output.append(breakdown);
+        }
       }
       if (!report.currencies.length) output.append(element("p", "Nenhum saldo no recorte selecionado."));
       const download = element("a", "Baixar comparação em JSON", "secondary");

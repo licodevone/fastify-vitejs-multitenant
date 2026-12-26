@@ -136,6 +136,13 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(projection.undatedInflowMinor, '9');
     assert.equal(projection.undatedOutflowMinor, '7');
     assert.equal(projection.beyondHorizonOutflowMinor, '15');
+    const summarizedProjection = await projectLiquidityPlan(pool, controller, plan.id, { summary: '1' });
+    assert.deepEqual(summarizedProjection, { ...report, summary: { inflowMinor: '50', outflowMinor: '101', netMinor: '-51',
+      closingMinor: '9007199254740948', activeDays: 3, daysBelowMinimum: 1, lowestClosingDate: '2026-12-21',
+      lowestClosingMinor: '9007199254740898', requiredOpeningMinor: '9007199254741000', additionalOpeningMinor: '1' } });
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, treasury, plan.id, { summary: '1' }),
+      { schemaVersion: 1, ...summarizedProjection });
+    await assert.rejects(projectLiquidityPlan(pool, controller, plan.id, { summary: '0' }), { code: 'INVALID_LIQUIDITY_PROJECTION_SUMMARY' });
     const undatedSelection = { reason: 'UNDATED', limit: 1 };
     const undated = await getLiquidityPlanExclusions(pool, controller, plan.id, undatedSelection);
     assert.deepEqual(undated.totals, { inflowMinor: '9', outflowMinor: '7' });

@@ -55,11 +55,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });
+    return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id, request.query), { consistentSnapshot: true });
   });
   app.get(`${liquidityPath}/:id/projection/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportLiquidityPlanProjection(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportLiquidityPlanProjection(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="projecao-liquidez.json"')
       .header('Cache-Control', 'private, no-store').send(report);

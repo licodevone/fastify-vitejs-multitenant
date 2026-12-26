@@ -1752,7 +1752,8 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
   function addShift(initialDate) {
     const row = element("div", undefined, "filter");
     row.append(field("shiftDate", "Data da capacidade", { type: "date", value: initialDate }),
-      field("shiftMinutes", "Minutos disponíveis", { type: "number", min: 0, max: 1440, value: 480 }));
+      field("shiftMinutes", "Capacidade total em minutos", { type: "number", min: 0, max: 1440, value: 480 }),
+      field("shiftReservedMinutes", "Minutos já comprometidos", { type: "number", min: 0, max: 1440, optional: true }));
     if (shifts.children.length) row.append(button("Remover dia", () => row.remove()));
     shifts.append(row);
   }
@@ -1768,26 +1769,29 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     const data = new FormData(form);
     const orderIds = data.getAll("orderIds");
     const minutes = data.getAll("shiftMinutes");
+    const reserved = data.getAll("shiftReservedMinutes");
     if (!orderIds.length) { output.textContent = "Selecione pelo menos uma ordem."; return; }
     calculate.disabled = true;
     output.textContent = "Calculando capacidade…";
     try {
-      const { simulation } = await api("/api/planning/capacity", { orderIds, shifts: data.getAll("shiftDate").map((date, index) => ({
-        date, minutes: Number(minutes[index]),
-      })) });
+      const scenario = { orderIds, shifts: data.getAll("shiftDate").map((date, index) => ({
+        date, minutes: Number(minutes[index]), ...(reserved[index] === "" ? {} : { reservedMinutes: Number(reserved[index]) }),
+      })) };
+      const { simulation } = await api("/api/planning/capacity", scenario);
       const total = simulation.total;
       output.replaceChildren(element("p", `${total.allocatedMinutes} min alocados de ${total.demandMinutes} min de demanda calculada. ${total.unscheduledMinutes} min ficaram sem capacidade.`),
-        makeTable(["Dia", "Capacidade em minutos", "Alocado", "Disponível"], simulation.shifts.map(shift => [
-          shift.date, shift.capacityMinutes, shift.plannedMinutes, shift.availableMinutes,
+        makeTable(["Dia", "Capacidade em minutos", "Já comprometido", "Alocado na simulação", "Disponível"], simulation.shifts.map(shift => [
+          shift.date, shift.capacityMinutes, shift.reservedMinutes ?? 0, shift.plannedMinutes, shift.availableMinutes,
         ])), makeTable(["Ordem", "Produto", "Previsto", "Realizado", "Restante", "Alocado", "Sem capacidade", "Distribuição por dia"],
           simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.plannedMinutes ?? "—",
             order.actualMinutes ?? "—", order.remainingMinutes ?? "—", order.scheduledMinutes ?? "—", order.unscheduledMinutes ?? "—",
             order.allocations.map(allocation => `${allocation.date} · ${allocation.minutes} min`).join(" / ") || "—"])));
       if (total.ordersWithoutRouting) output.append(element("p", `${total.ordersWithoutRouting} ordem(ns) sem roteiro ficaram fora do cálculo de demanda.`));
+      output.append(button("Baixar simulação em JSON", () => downloadJson(element, { schemaVersion: 1, scenario, simulation }, "simulacao-capacidade.json")));
     } catch (error) { output.textContent = error.message; }
     finally { calculate.disabled = false; }
   });
-  section.append(element("p", "Informe os minutos disponíveis por dia. A simulação usa a ordem da lista e os tempos do roteiro de cada ordem."),
+  section.append(element("p", "Informe a capacidade total e, se houver, os minutos já comprometidos por dia. A simulação usa a ordem da lista e os tempos do roteiro de cada ordem."),
     form, output);
   return section;
 }
