@@ -92,9 +92,20 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
               ? `Empate entre ${report.recalculated.bestIds.join(", ")}` : "Nenhum cenário viável");
             diagnostic.append(element("p", `Vencedor registrado: ${report.recorded.selectedId}. Resultado atual: ${outcome}.`));
             const suggestions = report.recalculated.suggestions;
-            if (suggestions?.length) diagnostic.append(makeTable(["SKU", "Sugestão atual", "Quantidade", "Necessário em", "Liberar em"],
-              suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate])));
-            else if (suggestions) diagnostic.append(element("p", "O cenário atual não gera sugestões de reposição."));
+            const diff = report.suggestionDiff;
+            if (diff?.rows.length) {
+              const changes = { ADDED: "Incluída", REMOVED: "Removida", CHANGED: "Alterada" };
+              const fields = { quantity: "Quantidade", releaseDate: "Liberação", late: "Atraso", grossDemand: "Demanda bruta",
+                availableBeforeDemand: "Disponível antes da demanda", safetyStock: "Estoque de segurança", sources: "Origens da demanda" };
+              diagnostic.append(element("p", `${diff.summary.added} incluída(s) · ${diff.summary.removed} removida(s) · ${diff.summary.changed} alterada(s)`),
+                makeTable(["SKU", "Ação", "Necessário em", "Mudança", "Quantidade anterior", "Quantidade atual",
+                  "Liberação anterior", "Liberação atual", "Campos alterados"], diff.rows.map(row => [
+                  row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.dueDate, changes[row.status],
+                  row.before?.quantity ?? "—", row.after?.quantity ?? "—", row.before?.releaseDate ?? "—", row.after?.releaseDate ?? "—",
+                  row.changedFields.map(key => fields[key] ?? key).join(" · ") || "—",
+                ])));
+              if (diff.truncated) diagnostic.append(element("p", "A tabela exibe as primeiras 100 diferenças."));
+            }
             if (!proposal.replacementProposalId && proposal.status !== "REJECTED" && actor.role === "manufacturing_planner"
               && report.status === "CHANGED" && report.recalculated.selectedId && suggestions?.length) {
               diagnostic.append(button("Preparar proposta substituta", () => openOperationalForm("Preparar proposta substituta",

@@ -106,8 +106,63 @@ export function renderBank(container, context) {
     void loadPage(params);
   });
   show(data.statementRegistry);
-  container.replaceChildren(header, form, notice, output, next, renderBankWorklist(context));
+  container.replaceChildren(header, form, notice, output, next, renderBankImportReceipts(base, context), renderBankWorklist(context));
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
+}
+
+function renderBankImportReceipts(base, { api, element, field, button, makeTable, activityDate, accountingMoney }) {
+  const path = `${base}/import-receipts`;
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const output = element("div");
+  const submit = element("button", "Consultar recibos", "secondary");
+  submit.type = "submit";
+  form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }), submit);
+  let current = new URLSearchParams();
+  let cursor;
+  let loaded = false;
+  const next = button("Próxima página", () => {
+    const params = new URLSearchParams(current);
+    params.set("cursor", cursor);
+    void load(params);
+  });
+  next.hidden = true;
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = next.disabled = true;
+    notice.textContent = "Consultando recibos…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const rows = report.receipts.map(receipt => {
+        const totals = element("details");
+        totals.append(element("summary", "Totais por moeda e direção"),
+          makeTable(["Moeda", "Direção", "Situação", "Linhas", "Valor"], receipt.summary.map(row => [row.currency,
+            row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
+            row.count, accountingMoney(row.amountMinor, row.currency)])));
+        return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated, totals];
+      });
+      const download = element("a", "Baixar recibos desta página em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Data", "Responsável", "Inseridas", "Repetidas", "Totais"], rows)
+        : element("p", "Nenhum recibo registrado no recorte."), download);
+      notice.textContent = `${rows.length} recibo(s) nesta página.`;
+      current = params;
+      cursor = report.nextCursor;
+      next.hidden = !cursor;
+      loaded = true;
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = next.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const accountCode = new FormData(form).get("accountCode").trim().toUpperCase();
+    void load(new URLSearchParams(accountCode ? { accountCode } : {}));
+  });
+  details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
+  details.append(element("summary", "Recibos de importação de extratos"), form, notice, output, next);
+  return details;
 }
 
 function renderBankImportPreview(base, { api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {

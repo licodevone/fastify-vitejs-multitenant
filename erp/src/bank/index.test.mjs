@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
-import { createPurchaseStore, transaction } from '../platform/store.mjs';
+import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  exportBankStatementRegistry, importBankStatement, listBankStatementEntries, matchBankStatementEntry,
+  exportBankStatementImportReceipts, exportBankStatementRegistry, importBankStatement, listBankStatementEntries,
+  listBankStatementImportReceipts, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementRegistry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
@@ -23,7 +24,7 @@ async function bankFixture(t) {
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
-    './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql']) {
+    './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -34,6 +35,58 @@ async function bankFixture(t) {
   const external = { ...controller, companyId: 'other' };
   return { db, treasury, controller, remote, external };
 }
+
+test('recibos de importação preservam autoria, precisão, escopo e idempotência', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  const account = { accountCode: 'B01', accountLabel: 'Conta de teste' };
+  const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER };
+  const entries = [{ ...base, reference: 'L1' }, { ...base, reference: 'L2' }, { ...base, reference: 'L1' }];
+  const importEntries = (entries, key = randomUUID(), selected = account) => {
+    const payload = { ...selected, entries };
+    return idempotentMutation(db, treasury, key, { module: 'bank', payload }, client => importBankStatement(client, treasury, payload));
+  };
+
+  assert.deepEqual(await listBankStatementImportReceipts(db, controller), { receipts: [], truncated: false, nextCursor: null });
+  await previewBankStatementImport(db, treasury, { ...account, entries });
+  assert.deepEqual((await listBankStatementImportReceipts(db, controller)).receipts, []);
+  const key = randomUUID();
+  const first = await importEntries(entries, key);
+  const replay = await importEntries(entries, key);
+  assert.equal(replay.receipt.id, first.receipt.id);
+  assert.equal(first.receipt.importedBy, treasury.id);
+  assert.equal(first.receipt.accountCode, account.accountCode);
+  assert.equal(first.receipt.inserted, 2);
+  assert.equal(first.receipt.repeated, 1);
+  assert.deepEqual(first.receipt.summary, [
+    { currency: 'BRL', direction: 'DEBIT', status: 'NEW', count: '2', amountMinor: String(BigInt(base.amountMinor) * 2n) },
+    { currency: 'BRL', direction: 'DEBIT', status: 'REPEATED', count: '1', amountMinor: String(base.amountMinor) },
+  ]);
+  const repeat = await importEntries(entries);
+  assert.equal(repeat.receipt.inserted, 0);
+  assert.equal(repeat.receipt.repeated, 3);
+  await importEntries([{ ...base, reference: 'B2' }], randomUUID(), { accountCode: 'B02', accountLabel: 'Outra conta' });
+  await assert.rejects(importEntries([{ ...base, reference: 'L3' }, { ...base, reference: 'L1', amountMinor: 1 }]),
+    { code: 'BANK_STATEMENT_ENTRY_CONFLICT' });
+  assert.equal((await listBankStatementEntries(db, controller, { reference: 'L3' })).length, 0);
+  assert.equal((await listBankStatementImportReceipts(db, controller)).receipts.length, 3);
+
+  const filters = { accountCode: 'B01', limit: '1' };
+  const page = await listBankStatementImportReceipts(db, controller, filters);
+  assert.deepEqual(page, { receipts: [repeat.receipt], truncated: true, nextCursor: repeat.receipt.id });
+  const next = await listBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor.toUpperCase() });
+  assert.deepEqual(next, { receipts: [first.receipt], truncated: false, nextCursor: null });
+  assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor }), {
+    schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1 }, ...next,
+  });
+  for (const isolated of [remote, external]) {
+    assert.deepEqual(await listBankStatementImportReceipts(db, isolated), { receipts: [], truncated: false, nextCursor: null });
+    await assert.rejects(listBankStatementImportReceipts(db, isolated, { cursor: page.nextCursor }),
+      { code: 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR' });
+  }
+  await assert.rejects(listBankStatementImportReceipts(db, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(db.query('UPDATE erp_bank_statement_import_receipt SET repeated = 4 WHERE id = $1', [repeat.receipt.id]),
+    { message: 'The bank statement import receipt is immutable' });
+});
 
 test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);

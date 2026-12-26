@@ -6,15 +6,16 @@ const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 
-function readCursor(value, invoiceId) {
+function readCursor(value, invoiceId, exception) {
   if (value === undefined) return [null, null, null];
   const maxLength = invoiceId === undefined ? 1200 : 2400;
   if (typeof value === 'string' && value.length <= maxLength && /^[A-Za-z0-9_-]+$/.test(value)) {
     try {
       const bytes = Buffer.from(value, 'base64url');
       const position = JSON.parse(bytes.toString('utf8'));
-      const length = invoiceId === undefined ? 3 : 4;
-      if (Array.isArray(position) && position.length === length && position[3] === invoiceId && bytes.toString('base64url') === value) {
+      const length = invoiceId === undefined ? 3 : exception === undefined ? 4 : 5;
+      if (Array.isArray(position) && position.length === length && position[3] === invoiceId && position[4] === exception
+        && bytes.toString('base64url') === value) {
         const [instant, orderId, returnId] = position;
         const date = typeof instant === 'string' && cursorInstant.exec(instant)?.[1];
         if (date && isBusinessDate(date) && typeof orderId === 'string' && uuid.test(orderId)
@@ -95,11 +96,13 @@ const query = `WITH scope AS (
     SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
     WHERE row->>'id' = document->>'invoiceId' LIMIT 1
   ) invoice ON true
-), filtered AS MATERIALIZED (
-  SELECT * FROM classified
-  WHERE $7::text IS NULL
+), scoped AS MATERIALIZED (
+  SELECT *, ($7::text IS NULL
     OR ($7 = 'REFUND_DUE' AND eligible > 0)
-    OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0)
+    OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0)) AS included
+  FROM classified
+), filtered AS (
+  SELECT * FROM scoped WHERE included
 ), summary AS (
   SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
     sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
@@ -108,6 +111,26 @@ const query = `WITH scope AS (
     count(*) FILTER (WHERE progress = 'PARTIAL')::text AS "partialRefundCount",
     count(*) FILTER (WHERE progress = 'FULL')::text AS "fullRefundCount"
   FROM filtered GROUP BY GROUPING SETS ((currency), (order_id, currency))
+), invoice_summary AS (
+  SELECT count(*)::text AS "returnCount",
+    coalesce(sum((document->>'amountMinor')::numeric), 0)::text AS "creditMinor",
+    coalesce(sum(pending), 0)::text AS "pendingRefundMinor",
+    coalesce(sum(reconciled), 0)::text AS "reconciledRefundMinor",
+    coalesce(sum(residual), 0)::text AS "residualCreditMinor"
+  FROM scoped WHERE $12::text IS NOT NULL
+), invoice_refunds AS (
+  SELECT refund->>'status' AS status, count(*) AS total_count, sum((refund->>'amountMinor')::numeric) AS total_amount,
+    count(*) FILTER (WHERE included) AS filtered_count,
+    sum((refund->>'amountMinor')::numeric) FILTER (WHERE included) AS filtered_amount
+  FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.rows) refund
+  WHERE $12::text IS NOT NULL GROUP BY refund->>'status'
+), invoice_refund_summary AS (
+  SELECT jsonb_agg(jsonb_build_object('status', kind.status, 'refundCount', coalesce(total_count, 0)::text,
+      'amountMinor', coalesce(total_amount, 0)::text) ORDER BY kind.position) AS all_rows,
+    jsonb_agg(jsonb_build_object('status', kind.status, 'refundCount', coalesce(filtered_count, 0)::text,
+      'amountMinor', coalesce(filtered_amount, 0)::text) ORDER BY kind.position) AS filtered_rows
+  FROM (VALUES ('PENDING', 1), ('LINK_UNCONFIRMED', 2), ('RECONCILED', 3)) kind(status, position)
+  LEFT JOIN invoice_refunds USING (status)
 ), page AS (
   SELECT order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
     occurred_at AS "occurredAt", to_char(occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
@@ -127,6 +150,9 @@ const query = `WITH scope AS (
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   (SELECT info FROM invoice_dossier) AS "invoiceInfo",
+  (SELECT to_jsonb(invoice_summary) FROM invoice_summary) AS "invoiceSummary",
+  (SELECT all_rows FROM invoice_refund_summary) AS "invoiceRefundSummaryByStatus",
+  (SELECT filtered_rows FROM invoice_refund_summary) AS "refundSummaryByStatus",
   coalesce((SELECT jsonb_agg(to_jsonb(summary) - 'orderId' ORDER BY currency) FROM summary WHERE "orderId" IS NULL), '[]') AS summary,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "orderId") FROM summary
     WHERE "orderId" IN (SELECT "orderId" FROM page ORDER BY "occurredAt" DESC, "orderId", "returnId" LIMIT ($6 - 1))), '[]') AS "orderSummary",
@@ -143,12 +169,13 @@ function pageLimit(limit) {
   return typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
 }
 
-function pageOf(returns, size, invoiceId) {
+function pageOf(returns, size, invoiceId, exception) {
   const page = returns.slice(0, size);
   const truncated = returns.length > size;
   const last = page.at(-1);
   const nextCursor = truncated
-    ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId, ...(invoiceId === undefined ? [] : [invoiceId])])).toString('base64url')
+    ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId, ...(invoiceId === undefined ? [] : [invoiceId]),
+      ...(exception === undefined ? [] : [exception])])).toString('base64url')
     : null;
   return { returns: page.map(({ cursorAt, ...row }) => row), truncated, nextCursor };
 }
@@ -170,8 +197,8 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
     exception ?? null, normalizedOrderId ?? null, ...position, null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
-  const { invoiceInfo, returns, ...review } = report;
-  return { ...review, ...(exception === undefined ? {} : { exception }),
+  const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
+  return { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
@@ -182,31 +209,36 @@ export async function exportSalesReturnsReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, limit = 50 } = {}) {
+export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, exception, limit = 50 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if (typeof orderId !== 'string' || !uuid.test(orderId) || typeof invoiceId !== 'string' || !invoiceId.trim()
-    || invoiceId.length > 120 || invoiceId.includes('\0') || !Number.isInteger(size) || size < 1 || size > 100) {
-    fail(400, 'Informe pedido, fatura e limite válidos.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+    || invoiceId.length > 120 || invoiceId.includes('\0') || (exception !== undefined && !exceptions.has(exception))
+    || !Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId.toLowerCase();
-  const position = readCursor(cursor, invoiceId);
+  const position = readCursor(cursor, invoiceId, exception);
   if (position[1] !== null && position[1] !== normalizedOrderId) {
     fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const { rows: [report] } = await db.query(query,
-    [actor.companyId, actor.branchId, null, null, null, size + 1, null, normalizedOrderId, ...position, invoiceId]);
+    [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId, ...position, invoiceId]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
-  const { returnCount, creditMinor, residualCreditMinor, pendingRefundMinor, reconciledRefundMinor } = report.summary[0] ?? {};
-  const residual = residualCreditMinor ?? '0';
-  const ceiling = invoice.refundableMinor;
-  const eligible = ceiling === null ? null : BigInt(residual) < BigInt(ceiling) ? residual : ceiling;
   return {
     schemaVersion: 1, orderId: normalizedOrderId, invoiceId, currency, timeZone: report.timeZone, invoice,
-    summary: { returnCount: returnCount ?? '0', creditMinor: creditMinor ?? '0', residualCreditMinor: residual,
-      eligibleRefundMinor: eligible, pendingRefundMinor: pendingRefundMinor ?? '0', reconciledRefundMinor: reconciledRefundMinor ?? '0' },
+    summary: invoiceTotals(report.summary[0], invoice.refundableMinor),
+    invoiceSummary: invoiceTotals(report.invoiceSummary, invoice.refundableMinor),
+    refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
+    ...(exception === undefined ? {} : { exception }),
     ...(cursor === undefined ? {} : { cursor }),
-    ...pageOf(report.returns, size, invoiceId),
+    ...pageOf(report.returns, size, invoiceId, exception),
   };
+}
+
+function invoiceTotals(totals, ceiling) {
+  const { returnCount = '0', creditMinor = '0', residualCreditMinor = '0', pendingRefundMinor = '0', reconciledRefundMinor = '0' } = totals ?? {};
+  const eligibleRefundMinor = ceiling === null ? null : BigInt(residualCreditMinor) < BigInt(ceiling) ? residualCreditMinor : ceiling;
+  return { returnCount, creditMinor, residualCreditMinor, eligibleRefundMinor, pendingRefundMinor, reconciledRefundMinor };
 }

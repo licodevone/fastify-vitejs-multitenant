@@ -858,6 +858,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(updatedPlan.json().plan.policyVersions[0].version, 1);
   const changedSelection = await get(selectionReviewPath, productionManager);
   assert.equal(changedSelection.status, 'CHANGED');
+  const changedBoxSuggestion = changedSelection.suggestionDiff.rows.find(row => row.sku === 'CAIXA' && row.action === 'PURCHASE');
+  assert.equal(changedBoxSuggestion.status, 'CHANGED');
+  assert.equal(changedBoxSuggestion.before.quantity, 17);
+  assert.equal(changedBoxSuggestion.after.quantity, 27);
+  assert.ok(changedBoxSuggestion.changedFields.includes('quantity'));
   const staleProposalPath = `/api/planning/proposals/${selectionProposal.json().proposal.id}/review`;
   const refusedApproval = await post(productionManager, staleProposalPath, {
     decision: 'approve', reason: 'Conferir a proposta depois da alteração de política',
@@ -2620,9 +2625,26 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(preview.json().ready, true);
   assert.deepEqual(preview.json().counts, { new: submittedStatement.entries.length, repeated: 0, conflict: 0 });
   assert.deepEqual((await get(`${bankUrl}?accountCode=TES-01`, controller)).entries, []);
-  const bankImport = await post(treasury, bankUrl, submittedStatement);
+  const receiptHistoryPath = `${bankUrl}/import-receipts`;
+  const receiptHistoryQuery = '?accountCode=TES-01&limit=1';
+  assert.deepEqual((await get(`${receiptHistoryPath}${receiptHistoryQuery}`, controller)).receipts, []);
+  const statementImportKey = randomUUID();
+  const bankImport = await post(treasury, bankUrl, submittedStatement, statementImportKey);
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
   const bankEntries = bankImport.json().imported.entries;
+  const originalImportReceipt = bankImport.json().imported.receipt;
+  assert.equal(originalImportReceipt.accountCode, 'TES-01');
+  assert.equal(originalImportReceipt.inserted, submittedStatement.entries.length);
+  assert.deepEqual((await post(treasury, bankUrl, submittedStatement, statementImportKey)).json().imported.receipt, originalImportReceipt);
+  await get(receiptHistoryPath, requester, 403);
+  const statementReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}`, controller);
+  assert.deepEqual(statementReceipts.receipts, [originalImportReceipt]);
+  assert.equal(statementReceipts.nextCursor, null);
+  const receiptHistoryDownload = await app.inject({ url: `${receiptHistoryPath}/export${receiptHistoryQuery}`, headers: { cookie: controller } });
+  assert.equal(receiptHistoryDownload.statusCode, 200, receiptHistoryDownload.payload);
+  assert.equal(receiptHistoryDownload.headers['content-disposition'], 'attachment; filename="recibos-importacao-extratos.json"');
+  assert.deepEqual(receiptHistoryDownload.json(), { schemaVersion: 1, filters: { accountCode: 'TES-01', cursor: null, limit: 1 },
+    ...statementReceipts });
   const repeatedPreview = await post(treasury, bankPreviewPath, submittedStatement);
   assert.equal(repeatedPreview.statusCode, 200, repeatedPreview.payload);
   assert.deepEqual(repeatedPreview.json().counts, { new: 0, repeated: submittedStatement.entries.length, conflict: 0 });
@@ -2737,6 +2759,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceReturns = await get(invoiceReturnsPath, treasury);
   assert.equal(invoiceReturns.summary.eligibleRefundMinor, '0');
   assert.equal(invoiceReturns.summary.reconciledRefundMinor, String(relinkedRefund.refunds[0].amountMinor));
+  assert.deepEqual(invoiceReturns.invoiceSummary, invoiceReturns.summary);
+  const reconciledInvoiceRefunds = invoiceReturns.invoiceRefundSummaryByStatus.find(row => row.status === 'RECONCILED');
+  assert.equal(reconciledInvoiceRefunds.amountMinor, String(relinkedRefund.refunds[0].amountMinor));
+  const invoiceExceptions = await get(`${invoiceReturnsPath}?exception=RECONCILIATION_PENDING`, treasury);
+  assert.equal(invoiceExceptions.summary.returnCount, '0');
+  assert.equal(invoiceExceptions.invoiceSummary.returnCount, invoiceReturns.invoiceSummary.returnCount);
   assert.ok(invoiceReturns.returns[0].refunds[0].reconciliationHistory.length > 0);
   const invoiceDossierFile = await app.inject({ url: `${invoiceReturnsPath}/export`, headers: { cookie: treasury } });
   assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);

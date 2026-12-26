@@ -1,4 +1,5 @@
-import { exportBankStatementRegistry, importBankStatement, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
+import { exportBankStatementImportReceipts, exportBankStatementRegistry, importBankStatement, listBankStatementImportReceipts,
+  previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
@@ -47,6 +48,14 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const payload = bodyObject(request);
     const report = await transaction(pool, client => previewBankStatementImport(client, actor, payload), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const importReceiptsPath = '/api/bank/statements/import-receipts';
+  const importReceiptFilters = ({ query }) => ({ accountCode: query.accountCode, cursor: query.cursor, limit: query.limit });
+  app.get(importReceiptsPath, async request => listBankStatementImportReceipts(pool, requireActor(request), importReceiptFilters(request)));
+  app.get(`${importReceiptsPath}/export`, async (request, reply) => {
+    const report = await exportBankStatementImportReceipts(pool, requireActor(request), importReceiptFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="recibos-importacao-extratos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/bank/reconciliation-worklist', async request => {
     const { asOf, currency, direction, source, accountCode, reference, ageBucket, limit } = request.query;

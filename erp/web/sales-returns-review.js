@@ -1,3 +1,6 @@
+const exceptionChoices = [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
+  ['RECONCILIATION_PENDING', 'Reembolso a conciliar']];
+
 export function renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }) {
   const path = '/api/sales/returns-review';
   const section = element('details', undefined, 'accounting-section');
@@ -9,8 +12,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   form.append(orderField, field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
-    field('exception', 'Pendência', { choices: [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
-      ['RECONCILIATION_PENDING', 'Reembolso a conciliar']], optional: true }), submit);
+    field('exception', 'Pendência', { choices: exceptionChoices, optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo bancário divergente' };
@@ -66,7 +68,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
             refund.refundId, accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
           ])));
           if (row.invoiceId) evidence.append(renderSalesInvoiceReturnsDossier(row,
-            { api, element, button, makeTable, accountingMoney }));
+            { api, element, field, button, makeTable, accountingMoney }));
           const orderButton = button(row.orderId.slice(0, 8).toUpperCase(), () => {
             orderInput.value = row.orderId;
             orderInput.focus();
@@ -105,45 +107,63 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   return section;
 }
 
-function renderSalesInvoiceReturnsDossier(row, { api, element, button, makeTable, accountingMoney }) {
+function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }) {
   const path = `/api/sales/${encodeURIComponent(row.orderId)}/returns-review/invoices/${encodeURIComponent(row.invoiceId)}`;
   const details = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   const download = element('a', 'Baixar dossiê da fatura em JSON', 'secondary');
   download.href = `${path}/export`;
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar fatura', 'secondary');
+  submit.type = 'submit';
+  filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }), submit);
   let loaded = false;
   let loading = false;
   let nextCursor;
-  const next = button('Próxima página da fatura', () => { void load(nextCursor); });
+  let current = new URLSearchParams();
+  const next = button('Próxima página da fatura', () => {
+    const params = new URLSearchParams(current);
+    params.set('cursor', nextCursor);
+    void load(params);
+  });
   next.hidden = true;
-  details.append(element('summary', 'Conferir fatura e teto compartilhado'), result, download, next);
-  async function load(cursor) {
+  details.append(element('summary', 'Conferir fatura e teto compartilhado'), filters, result, download, next);
+  async function load(params) {
     if (loading) return;
     loading = true;
-    next.disabled = true;
+    next.disabled = submit.disabled = true;
     result.textContent = 'Consultando fatura…';
     try {
-      const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+      const query = params.size ? `?${params}` : '';
       const report = await api(`${path}${query}`);
-      const { invoice, summary, currency, returns } = report;
+      const { invoice, summary, invoiceSummary, refundSummaryByStatus, invoiceRefundSummaryByStatus, currency, returns } = report;
       const amount = value => value === null ? 'Sem evidência' : accountingMoney(value, currency);
       result.replaceChildren(makeTable(['Valor da fatura', 'Saldo em aberto', 'Teto atual da fatura',
-        'Devoluções', 'Crédito residual', 'Elegível a reembolso no conjunto', 'Reembolsos a conciliar', 'Reembolsos conciliados'], [[
-        amount(invoice.totalMinor), amount(invoice.outstandingMinor), amount(invoice.refundableMinor), summary.returnCount,
-        amount(summary.residualCreditMinor), amount(summary.eligibleRefundMinor), amount(summary.pendingRefundMinor),
-        amount(summary.reconciledRefundMinor),
-      ]]));
+        'Crédito residual da fatura', 'Elegível a reembolso na fatura'], [[
+        amount(invoice.totalMinor), amount(invoice.outstandingMinor), amount(invoice.refundableMinor),
+        amount(invoiceSummary.residualCreditMinor), amount(invoiceSummary.eligibleRefundMinor),
+      ]]), element('p', `${summary.returnCount} devolução(ões) no recorte · ${invoiceSummary.returnCount} na fatura.`));
+      const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo não confirmado' };
+      result.append(makeTable(['Situação do reembolso', 'Quantidade no recorte', 'Valor no recorte', 'Valor na fatura'],
+        refundSummaryByStatus.map(group => [statuses[group.status], group.refundCount, amount(group.amountMinor),
+          amount(invoiceRefundSummaryByStatus.find(total => total.status === group.status).amountMinor)])));
       if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual'], returns.map(record => [
         record.returnId, record.returnedOn, amount(record.creditMinor), amount(record.residualCreditMinor),
       ])));
       download.href = `${path}/export${query}`;
       nextCursor = report.nextCursor;
       next.hidden = !nextCursor;
+      current = params;
       loaded = true;
     } catch (error) { result.textContent = error.message; }
-    finally { loading = next.disabled = false; }
+    finally { loading = next.disabled = submit.disabled = false; }
   }
-  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    const exception = new FormData(filters).get('exception');
+    void load(new URLSearchParams(exception ? { exception } : {}));
+  });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(current); });
   return details;
 }

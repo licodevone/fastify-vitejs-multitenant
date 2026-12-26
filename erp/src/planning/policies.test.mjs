@@ -396,6 +396,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.deepEqual(unchanged.recalculated.suggestions, proposal.plan.suggestions);
     assert.equal(unchanged.winnerChanged, false);
     assert.equal(unchanged.suggestionsChanged, false);
+    assert.deepEqual(unchanged.suggestionDiff, { summary: { added: 0, removed: 0, changed: 0 }, rows: [], truncated: false });
     assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
     const unchangedBatch = await recheckBatch(manager, [generatedProposal.id.toUpperCase(), proposal.id]);
     assert.equal(new Date(unchangedBatch.checkedAt).toISOString(), unchangedBatch.checkedAt);
@@ -541,6 +542,26 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(changed.winnerChanged, false);
     assert.equal(changed.suggestionsChanged, true);
     assert.equal(changed.recalculated.suggestions[0].quantity, 1);
+    assert.deepEqual(changed.suggestionDiff.summary, { added: 0, removed: 0, changed: 1 });
+    assert.equal(changed.suggestionDiff.rows[0].status, 'CHANGED');
+    assert.equal(changed.suggestionDiff.rows[0].before.quantity, 2);
+    assert.equal(changed.suggestionDiff.rows[0].after.quantity, 1);
+    assert.ok(changed.suggestionDiff.rows[0].changedFields.includes('quantity'));
+    const recordedSuggestion = proposal.plan.suggestions[0];
+    const diffFixtureId = randomUUID();
+    const withOldDates = Array.from({ length: 101 }, (_, day) => ({
+      ...recordedSuggestion, dueDate: new Date(Date.UTC(2040, 0, 1 + day)).toISOString().slice(0, 10),
+    }));
+    await pool.query(`INSERT INTO erp_replenishment_proposal (id, company_id, branch_id, reference, reason, scenario, plan, created_by)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [diffFixtureId, planner.companyId, planner.branchId, 'RP-DIFF-LIMITE', proposal.reason, proposal.scenario,
+      { ...proposal.plan, suggestions: withOldDates }, planner.id]);
+    const boundedDiff = (await recheck(planner, diffFixtureId)).suggestionDiff;
+    assert.deepEqual(boundedDiff.summary, { added: 1, removed: 101, changed: 0 });
+    assert.equal(boundedDiff.rows.length, 100);
+    assert.equal(boundedDiff.truncated, true);
+    assert.equal(boundedDiff.rows[0].before.quantity, recordedSuggestion.quantity);
+    assert.equal(boundedDiff.rows[0].after, null);
     await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
     const pendingOriginal = await createSelected({ ...proposalInput, reference: 'RP-PENDENTE-SUBSTITUIR',
       selection: { ...selectionScenario, demands: [{ ...demands[0], quantity: 3 }] } });
@@ -552,6 +573,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.deepEqual(tiedNow.recalculated.bestIds, ['SLOW', 'FAST']);
     assert.equal(tiedNow.winnerChanged, true);
     assert.equal(tiedNow.suggestionsChanged, null);
+    assert.equal(tiedNow.suggestionDiff, null);
     await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
     await assert.rejects(replace(planner, proposal.id, 'RP-EMPATADA'), { code: 'REPLENISHMENT_SELECTION_NOT_UNIQUE' });
     const pendingReplacement = await replace(planner, pendingOriginal.id, 'RP-PENDENTE-ATUALIZADA');

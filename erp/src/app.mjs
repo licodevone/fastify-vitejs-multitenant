@@ -866,8 +866,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const invoiceReturnsDossier = async request => {
     const actor = requireActor(request);
     const { id, invoiceId } = request.params;
-    const { cursor, limit } = request.query;
-    return transaction(pool, client => getSalesInvoiceReturnsDossier(client, actor, id, invoiceId, { cursor, limit }), { consistentSnapshot: true });
+    const { cursor, limit, exception } = request.query;
+    return transaction(pool, client => getSalesInvoiceReturnsDossier(client, actor, id, invoiceId, { cursor, limit, exception }),
+      { consistentSnapshot: true });
   };
   app.get(returnsInvoicePath, async (request, reply) => {
     const report = await invoiceReturnsDossier(request);

@@ -291,7 +291,38 @@ export async function recheckSelectedReplenishmentProposal(client, actor, id) {
     [actor.companyId, actor.branchId, id],
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
-  return evaluateProposalSelection(client, actor, proposal);
+  const report = await evaluateProposalSelection(client, actor, proposal);
+  const current = report.recalculated?.suggestions;
+  return { ...report, suggestionDiff: current ? summarizeSuggestionDiff(report.recorded.suggestions, current) : null };
+}
+
+function summarizeSuggestionDiff(recorded, recalculated) {
+  const limit = 100;
+  const summary = { added: 0, removed: 0, changed: 0 };
+  const rows = [];
+  const identity = ({ sku, action, dueDate }) => JSON.stringify([sku, action, dueDate]);
+  const fields = ['quantity', 'releaseDate', 'late', 'grossDemand', 'availableBeforeDemand', 'safetyStock', 'sources'];
+  const pending = new Map(recalculated.map(row => [identity(row), row]));
+  const snapshot = row => row ? { quantity: row.quantity, releaseDate: row.releaseDate, late: row.late } : null;
+  function include(status, before, after, changedFields = []) {
+    summary[status.toLowerCase()]++;
+    if (rows.length >= limit) return;
+    const { sku, action, dueDate } = before ?? after;
+    rows.push({ status, sku, action, dueDate, before: snapshot(before), after: snapshot(after), changedFields });
+  }
+  for (const before of recorded) {
+    const key = identity(before);
+    const after = pending.get(key);
+    pending.delete(key);
+    if (!after) {
+      include('REMOVED', before, null);
+      continue;
+    }
+    const changedFields = fields.filter(field => !isDeepStrictEqual(before[field], after[field]));
+    if (changedFields.length) include('CHANGED', before, after, changedFields);
+  }
+  for (const after of pending.values()) include('ADDED', null, after);
+  return { summary, rows, truncated: summary.added + summary.removed + summary.changed > rows.length };
 }
 
 export async function getReplenishmentSelectionReviewBatch(client, actor, { proposalIds } = {}) {

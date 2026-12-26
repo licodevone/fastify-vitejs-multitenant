@@ -150,6 +150,22 @@ function sameStatementEntry(left, right) {
     && left.direction === right.direction && left.amountMinor === right.amountMinor;
 }
 
+function addImportTotal(totals, row, status) {
+  const { currency, direction, amountMinor } = row;
+  const group = `${currency}:${direction}:${status}`;
+  const total = totals.get(group) ?? { currency, direction, status, count: 0, amountMinor: 0n };
+  total.count += 1;
+  total.amountMinor += BigInt(amountMinor);
+  totals.set(group, total);
+}
+
+function importSummary(totals) {
+  return [...totals.keys()].sort().map(key => {
+    const total = totals.get(key);
+    return { ...total, count: String(total.count), amountMinor: total.amountMinor.toString() };
+  });
+}
+
 export async function previewBankStatementImport(db, actor, payload) {
   authorize(actor, ['treasury']);
   const { accountCode, name, input } = readBankStatementImport(payload);
@@ -181,19 +197,11 @@ export async function previewBankStatementImport(db, actor, payload) {
     const conflict = (earlier && !sameStatementEntry(earlier, row)) || (registered && !sameStatementEntry(registered, row));
     const status = conflict ? 'CONFLICT' : sources.length ? 'REPEATED' : 'NEW';
     counts[status.toLowerCase()] += 1;
-    const group = `${row.currency}:${row.direction}:${status}`;
-    const total = totals.get(group) ?? { currency: row.currency, direction: row.direction, status, count: 0, amountMinor: 0n };
-    total.count += 1;
-    total.amountMinor += BigInt(row.amountMinor);
-    totals.set(group, total);
+    addImportTotal(totals, row, status);
     return { lineNumber: index + 1, reference: row.reference, status, sources };
   });
   if (counts.conflict) blockers.push('BANK_STATEMENT_ENTRY_CONFLICT');
-  const summary = [...totals.keys()].sort().map(key => {
-    const total = totals.get(key);
-    return { ...total, count: String(total.count), amountMinor: total.amountMinor.toString() };
-  });
-  return { schemaVersion: 1, scope, ready: blockers.length === 0, blockers, counts, lines, summary };
+  return { schemaVersion: 1, scope, ready: blockers.length === 0, blockers, counts, lines, summary: importSummary(totals) };
 }
 
 export async function importBankStatement(client, actor, payload) {
@@ -211,6 +219,7 @@ export async function importBankStatement(client, actor, payload) {
   if (account.label !== name) fail(409, 'O código da conta já está cadastrado com outro rótulo.', 'BANK_STATEMENT_ACCOUNT_CONFLICT');
 
   const result = { accountCode, inserted: 0, repeated: 0, entries: [] };
+  const totals = new Map();
   for (const row of input) {
     const entryScope = [actor.companyId, actor.branchId, account.id, row.reference];
     const inserted = await client.query(
@@ -223,6 +232,7 @@ export async function importBankStatement(client, actor, payload) {
     if (inserted.rowCount) {
       result.inserted += 1;
       result.entries.push(expose({ ...inserted.rows[0], account_code: accountCode, account_label: name }));
+      addImportTotal(totals, row, 'NEW');
       continue;
     }
     const { rows: [existing] } = await client.query(
@@ -234,8 +244,68 @@ export async function importBankStatement(client, actor, payload) {
     }
     result.repeated += 1;
     result.entries.push(previous);
+    addImportTotal(totals, row, 'REPEATED');
   }
-  return result;
+  const { rows: [receipt] } = await client.query(
+    `INSERT INTO erp_bank_statement_import_receipt (id, company_id, branch_id, account_id, imported_by, inserted, repeated, summary)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+     RETURNING id, imported_by AS "importedBy", imported_at AS "importedAt", inserted, repeated, summary`,
+    [randomUUID(), actor.companyId, actor.branchId, account.id, actor.id, result.inserted, result.repeated, JSON.stringify(importSummary(totals))],
+  );
+  return { ...result, receipt: { ...receipt, accountCode } };
+}
+
+async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50 } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  const accountFilter = accountCode === undefined ? null : code(accountCode);
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para os recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite entre 1 e 100 recibos.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_LIMIT');
+  }
+  const normalizedCursor = cursor?.toLowerCase() ?? null;
+  const { rows: [registry] } = await db.query(
+    `WITH cursor_position AS (
+       SELECT receipt.sequence FROM erp_bank_statement_import_receipt receipt
+       JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id AND account.branch_id = receipt.branch_id
+         AND account.id = receipt.account_id
+       WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $4::uuid
+         AND ($3::text IS NULL OR account.code = $3)
+     ), page AS (
+       SELECT receipt.id, receipt.sequence, account.code AS "accountCode",
+         receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary
+       FROM erp_bank_statement_import_receipt receipt
+       JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id AND account.branch_id = receipt.branch_id
+         AND account.id = receipt.account_id
+       WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
+         AND ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
+       ORDER BY receipt.sequence DESC LIMIT $5
+     )
+     SELECT ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cursor_position)) AS "validCursor",
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS receipts`,
+    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1],
+  );
+  if (!registry.validCursor) {
+    fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
+  }
+  const truncated = registry.receipts.length > size;
+  const receipts = registry.receipts.slice(0, size).map(row => ({ ...row, importedAt: new Date(row.importedAt) }));
+  return {
+    filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size },
+    report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null },
+  };
+}
+
+export async function listBankStatementImportReceipts(db, actor, filters) {
+  const { report } = await statementImportReceiptRegistry(db, actor, filters);
+  return report;
+}
+
+export async function exportBankStatementImportReceipts(db, actor, filters) {
+  const { filters: applied, report } = await statementImportReceiptRegistry(db, actor, filters);
+  return { schemaVersion: 1, filters: applied, ...report };
 }
 
 export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {

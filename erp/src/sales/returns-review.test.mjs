@@ -81,6 +81,31 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
   assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
+  const invoiceWithRefunds = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { limit: 1 });
+  const byStatus = [
+    { status: 'PENDING', refundCount: '2', amountMinor: '95' },
+    { status: 'LINK_UNCONFIRMED', refundCount: '1', amountMinor: '50' },
+    { status: 'RECONCILED', refundCount: '1', amountMinor: '100' },
+  ];
+  assert.deepEqual(invoiceWithRefunds.refundSummaryByStatus, byStatus);
+  assert.deepEqual(invoiceWithRefunds.invoiceRefundSummaryByStatus, byStatus);
+  const invoiceRefundDue = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { exception: 'REFUND_DUE', limit: 1 });
+  assert.equal(invoiceRefundDue.exception, 'REFUND_DUE');
+  assert.equal(invoiceRefundDue.summary.returnCount, '1');
+  assert.equal(invoiceRefundDue.summary.eligibleRefundMinor, '99');
+  assert.deepEqual(invoiceRefundDue.invoiceSummary, invoiceWithRefunds.summary);
+  assert.deepEqual(invoiceRefundDue.invoiceRefundSummaryByStatus, byStatus);
+  assert.deepEqual(invoiceRefundDue.refundSummaryByStatus, [{ status: 'PENDING', refundCount: '1', amountMinor: '75' }, ...byStatus.slice(1)]);
+  assert.deepEqual(invoiceRefundDue.returns.map(row => row.returnId), [document.id]);
+  assert.equal(invoiceRefundDue.nextCursor, null);
+  const invoicePending = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { exception: 'RECONCILIATION_PENDING', limit: 1 });
+  const invoicePendingNext = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { exception: 'RECONCILIATION_PENDING', cursor: invoicePending.nextCursor, limit: 1 });
+  assert.deepEqual(invoicePendingNext.refundSummaryByStatus, byStatus);
+  assert.deepEqual(invoicePendingNext.returns.map(row => row.returnId), [secondReturn.id]);
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { cursor: invoicePending.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   assert.equal(report.returns[0].refundProgress, 'PARTIAL');
   assert.equal(report.returns[0].refundReconciliationStatus, 'PARTIAL');
   assert.equal(report.returns[0].residualCreditMinor, '9007199254740766');
@@ -197,4 +222,6 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(emptyInvoice.summary.returnCount, '0');
   assert.equal(emptyInvoice.summary.eligibleRefundMinor, '0');
   assert.deepEqual(emptyInvoice.returns, []);
+  assert.deepEqual(emptyInvoice.refundSummaryByStatus.map(row => [row.refundCount, row.amountMinor]),
+    [['0', '0'], ['0', '0'], ['0', '0']]);
 });
