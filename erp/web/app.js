@@ -2317,14 +2317,14 @@ function renderProjectLaborCosts(project) {
     field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
   details.append(element("summary", "Apuração de mão de obra"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  async function load() {
+  const selectedFilters = () => new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+  async function load(params = selectedFilters()) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando apurações…";
     try {
-      const { costs, truncated } = await api(path + query);
+      const { costs, nextCursor } = await api(path + query);
       output.replaceChildren();
       if (state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
         "Apurar custo de mão de obra", path, [
@@ -2342,10 +2342,19 @@ function renderProjectLaborCosts(project) {
       });
       output.append(rows.length ? makeTable(["Competência", "Apontamentos", "Minutos aprovados", "Custo por hora", "Custo apurado", "Situação", "Parecer", "Ações"], rows)
         : element("p", "Nenhuma apuração neste recorte do projeto."));
-      if (truncated) output.append(element("p", "Exibindo as apurações mais recentes."));
       const download = element("a", "Baixar apurações de mão de obra em JSON", "secondary");
       download.href = `${path}/export${query}`;
       output.append(download);
+      if (params.has("cursor")) output.append(button("Voltar ao início", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -2976,7 +2985,8 @@ function renderOperationalMetricsHistory() {
     output.textContent = "Consultando métricas…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks } = await api(`${path}?${query}`);
+      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage } =
+        await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -2989,6 +2999,20 @@ function renderOperationalMetricsHistory() {
         makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
           [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
         ]));
+      const { eligibleCount, recordedCount, missingCount, recent, truncated } = httpAlertCoverage;
+      const alertCoverage = element("details");
+      alertCoverage.append(element("summary", `Cobertura dos alertas automáticos 5xx (${recordedCount} de ${eligibleCount})`),
+        element("p", `${missingCount} intervalos completos atingiram o limiar nas amostras persistidas e estão sem registro de alerta.`));
+      if (recent.length) {
+        if (truncated) alertCoverage.append(element("p", `Exibindo os ${recent.length} intervalos elegíveis mais recentes.`));
+        alertCoverage.append(makeTable(["Início do intervalo", "Instâncias que atingiram o limiar", "Alerta"], recent.map(row => {
+          if (!row.alertId) return [activityDate(row.windowStart), row.eligibleInstances, "Sem registro"];
+          const dossier = element("a", "Baixar dossiê do alerta");
+          dossier.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
+          return [activityDate(row.windowStart), row.eligibleInstances, dossier];
+        })));
+      }
+      output.append(alertCoverage);
       const peaks = [["Maior volume", trafficPeaks.busiest], ["Maior proporção de erros 5xx", trafficPeaks.highestServerErrorRate]]
         .filter(([, row]) => row);
       if (peaks.length) {

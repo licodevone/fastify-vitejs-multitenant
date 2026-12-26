@@ -554,6 +554,40 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
         { code: 'MAINTENANCE_PART_MAPPING_DENIED', statusCode: 403 });
       await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { status: '' }),
         { code: 'MAINTENANCE_PART_MAPPING_INVALID_STATUS', statusCode: 400 });
+      const oldMappings = await listMaintenancePartAccountMappings(probeMappings, controller, { cursor: allMappings.nextCursor, limit: '2' });
+      assert.equal(oldMappings.mappings.at(-1).id, mapping.id);
+      assert.equal(oldMappings.mappings.length, 2);
+      assert.equal(oldMappings.filteredCount, '102');
+      assert.equal(oldMappings.nextCursor, null);
+      assert.equal(oldMappings.truncated, false);
+      const filters = { status: 'APPROVED', currency: ' brl ', limit: '1' };
+      const brlMappings = await listMaintenancePartAccountMappings(probeMappings, controller, filters);
+      assert.deepEqual(brlMappings.mappings.map(row => row.id), [mapping.id]);
+      assert.equal(brlMappings.filteredCount, '1');
+      assert.deepEqual(await exportMaintenancePartAccountMappings(probeMappings, controller, filters),
+        { schemaVersion: 1, filters: { status: 'APPROVED', currency: 'BRL', limit: 1 }, ...brlMappings });
+      const beyond = { status: 'APPROVED', currency: 'BRL', cursor: mapping.id, limit: '1' };
+      assert.deepEqual(await exportMaintenancePartAccountMappings(probeMappings, controller, beyond),
+        { schemaVersion: 1, filters: { ...beyond, limit: 1 }, mappings: [], truncated: false, nextCursor: null, filteredCount: '1' });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { ...beyond, currency: 'EUR' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR', statusCode: 400 });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, { ...controller, branchId: 'mg' }, beyond),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR', statusCode: 400 });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { cursor: 'invalid' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR', statusCode: 400 });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { currency: 'BRA1' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_CURRENCY', statusCode: 400 });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { limit: '101' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_LIMIT', statusCode: 400 });
+      const firstPending = await listMaintenancePartAccountMappings(probeMappings, controller, { status: 'PENDING', limit: '1' });
+      assert.equal(firstPending.filteredCount, '101');
+      await reviewMaintenancePartAccountMapping(probeMappings, controller, firstPending.nextCursor,
+        { decision: 'reject', reason: 'Conferência da âncora após revisão' });
+      const secondPending = await listMaintenancePartAccountMappings(probeMappings, controller, {
+        status: 'PENDING', limit: '1', cursor: firstPending.nextCursor,
+      });
+      assert.deepEqual(secondPending.mappings.map(row => row.id), [pendingMappings.mappings[1].id]);
+      assert.equal(secondPending.filteredCount, '100');
     } finally {
       await probeMappings.query('ROLLBACK');
       probeMappings.release();

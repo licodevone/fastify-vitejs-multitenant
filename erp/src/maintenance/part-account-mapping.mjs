@@ -40,20 +40,59 @@ export async function lockMaintenancePartMappings(client, actor, { shared = fals
   await client.query(`SELECT ${lock}(115180, hashtext($1))`, [key]);
 }
 
-export async function listMaintenancePartAccountMappings(db, actor, { status } = {}) {
+async function readMaintenancePartAccountMappings(db, actor, { status, currency, limit, cursor } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o mapeamento.', 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
   }
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_account_mapping
-    WHERE ${scopeSql} AND ($3::text IS NULL OR status = $3) ORDER BY sequence DESC LIMIT $4`,
-  [...keys, status ?? null, pageSize + 1]);
-  return { mappings: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  const currencyCode = typeof currency === 'string' ? currency.trim().toUpperCase() : null;
+  if (currency !== undefined && !/^[A-Z]{3}$/.test(currencyCode ?? '')) {
+    fail(400, 'Informe uma moeda com três letras.', 'MAINTENANCE_PART_MAPPING_INVALID_CURRENCY');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o mapeamento.', 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 mapeamentos.', 'MAINTENANCE_PART_MAPPING_INVALID_LIMIT');
+  }
+  const paginate = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH anchor AS (
+      SELECT sequence FROM erp_maintenance_part_account_mapping
+      WHERE ${scopeSql} AND id = $5 AND ($4::text IS NULL OR currency = $4)
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_maintenance_part_account_mapping
+      WHERE ${scopeSql} AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR currency = $4)
+    ), page AS (
+      SELECT ${columns}, sequence FROM filtered
+      WHERE ($5::uuid IS NULL OR sequence < (SELECT sequence FROM anchor))
+      ORDER BY sequence DESC LIMIT $6
+    )
+    SELECT page.*, ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
+    FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page.sequence DESC`,
+  [...keys, status ?? null, currencyCode, cursor ?? null, size + 1, paginate]);
+  const { cursorFound, filteredCount } = rows[0];
+  if (!cursorFound) {
+    fail(400, 'Use um cursor da filial e da moeda consultadas.', 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR');
+  }
+  const mappings = rows[0].id ? rows.slice(0, size).map(({ sequence, cursorFound, filteredCount, ...mapping }) => mapping) : [];
+  const truncated = rows.length > size;
+  const filters = { status: status ?? null };
+  if (currencyCode !== null) filters.currency = currencyCode;
+  if (limit !== undefined) filters.limit = size;
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
+  return { filters, report: { mappings, truncated, ...(paginate ? { filteredCount } : {}),
+    ...(truncated || paginate ? { nextCursor: truncated ? mappings.at(-1).id : null } : {}) } };
 }
 
-export async function exportMaintenancePartAccountMappings(db, actor, { status } = {}) {
-  const registry = await listMaintenancePartAccountMappings(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function listMaintenancePartAccountMappings(db, actor, selection) {
+  return (await readMaintenancePartAccountMappings(db, actor, selection)).report;
+}
+
+export async function exportMaintenancePartAccountMappings(db, actor, selection) {
+  const { filters, report } = await readMaintenancePartAccountMappings(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function createMaintenancePartAccountMapping(client, actor, input = {}) {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { operationalErrorAlert } from './detection.mjs';
 
 const bucketMinutes = 5;
 const bucketMs = bucketMinutes * 60 * 1000;
@@ -11,6 +12,7 @@ const defaultRetentionDays = 7;
 const maxRetentionDays = 30;
 const failureStreakLimit = 20;
 const coverageGapLimit = 20;
+const httpAlertCoverageLimit = 20;
 
 export function createOperationalMetricsHistory(pool, { now = Date.now, retentionDays = defaultRetentionDays } = {}) {
   if (typeof retentionDays === 'string' && /^[1-9]\d?$/.test(retentionDays)) retentionDays = Number(retentionDays);
@@ -164,15 +166,25 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   if (!Number.isInteger(hours) || hours < 1 || hours > maxHours) {
     fail(400, `Informe entre 1 e ${maxHours} horas para consultar o histórico.`, 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
   }
+  const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
   const { rows: [report] } = await db.query(`WITH samples AS (
     SELECT window_start, SUM(request_count) AS request_count, SUM(client_error_count) AS client_error_count,
-      SUM(server_error_count) AS server_error_count
+      SUM(server_error_count) AS server_error_count,
+      COUNT(*) FILTER (WHERE request_count - client_error_count >= $4::int AND server_error_count >= $5::int
+        AND server_error_count::numeric * $6::int >= request_count - client_error_count)::int AS eligible_instances
     FROM erp_operational_metric_sample WHERE company_id = $1 AND branch_id = $2
       AND window_start >= date_bin(interval '5 minutes', now() - ($3::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
       AND window_start <= now()
     GROUP BY window_start
   ), current_window AS (
     SELECT date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz) AS start
+  ), eligible_windows AS (
+    SELECT samples.window_start, samples.eligible_instances, alert.id AS alert_id
+    FROM samples CROSS JOIN current_window
+    LEFT JOIN erp_operational_alert alert ON alert.company_id = $1 AND alert.branch_id = $2
+      AND lower(alert.reference) = lower($7 || to_char(samples.window_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+      AND alert.category = 'HTTP' AND alert.created_by = $8
+    WHERE samples.eligible_instances > 0 AND samples.window_start < current_window.start
   ) SELECT now() AS "asOf", current_window.start AS "partialStart",
     COUNT(samples.window_start) FILTER (WHERE samples.window_start < current_window.start)::int AS "observedIntervals",
     COALESCE(bool_or(samples.window_start = current_window.start), false) AS "partialObserved",
@@ -182,14 +194,24 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
       'serverErrorCount', COALESCE(SUM(server_error_count) FILTER (WHERE window_start < current_window.start), 0)::text,
       'intervalsWithServerErrors', COUNT(*) FILTER (WHERE window_start < current_window.start AND server_error_count > 0)::int
     ) AS "completeTotals",
+    (SELECT jsonb_build_object(
+      'eligibleCount', COUNT(*)::int,
+      'recordedCount', COUNT(alert_id)::int,
+      'missingCount', COUNT(*) FILTER (WHERE alert_id IS NULL)::int,
+      'truncated', COUNT(*) > $9,
+      'recent', (SELECT COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'eligibleInstances', eligible_instances,
+        'alertId', alert_id) ORDER BY window_start DESC), '[]'::jsonb)
+        FROM (SELECT * FROM eligible_windows ORDER BY window_start DESC LIMIT $9) recent)
+    ) FROM eligible_windows) AS "httpAlertCoverage",
     COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', request_count::text,
       'clientErrorCount', client_error_count::text, 'serverErrorCount', server_error_count::text) ORDER BY window_start)
       FILTER (WHERE samples.window_start IS NOT NULL), '[]'::jsonb) AS buckets
     FROM current_window LEFT JOIN samples ON true GROUP BY current_window.start`,
-  [actor.companyId, actor.branchId, hours]);
-  const { asOf, buckets, completeTotals, partialStart, observedIntervals, partialObserved } = report;
+  [actor.companyId, actor.branchId, hours, minimumRequests, minimumFailures, failureRateDenominator,
+    referencePrefix, creator, httpAlertCoverageLimit]);
+  const { asOf, buckets, completeTotals, httpAlertCoverage, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
-  return { hours, maxHours, asOf, completeTotals, buckets, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
+  return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
     trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),
     coverageGaps: summarizeCoverageGaps(buckets, partialStart, requestedIntervals), coverage: {
     intervalMinutes: bucketMinutes,

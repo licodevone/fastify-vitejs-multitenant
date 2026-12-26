@@ -76,6 +76,21 @@ test('apuração de trabalho congela horas aprovadas e exige revisão independen
   assert.equal(latest.costs.length, 100);
   assert.ok(latest.costs.every(row => row.status === 'REJECTED'));
   assert.equal(latest.truncated, true);
+  assert.equal(latest.nextCursor, latest.costs.at(-1).id);
+  const remaining = await listProjectLaborCosts(db, reviewer, project.id, { cursor: latest.nextCursor });
+  assert.deepEqual(remaining.costs.map(row => row.id), [replacement.id, cost.id]);
+  assert.equal(remaining.nextCursor, null);
+  const nextRejected = { status: 'REJECTED', cursor: latest.nextCursor };
+  const rejectedPage = await exportProjectLaborCosts(db, reviewer, project.id, nextRejected);
+  assert.deepEqual(rejectedPage.filters, nextRejected);
+  assert.deepEqual(rejectedPage.costs.map(row => row.id), [cost.id]);
+  await assert.rejects(listProjectLaborCosts(db, reviewer, project.id, { cursor: randomUUID() }),
+    { code: 'PROJECT_LABOR_COST_INVALID_CURSOR' });
+  const anotherProject = await transaction(db, client => createProject(client, manager, {
+    name: 'Outra obra', budgetMinor: 120, currency: 'EUR', dueDate: '2027-05-15',
+  }));
+  await assert.rejects(listProjectLaborCosts(db, reviewer, anotherProject.id, { cursor: latest.nextCursor }),
+    { code: 'PROJECT_LABOR_COST_INVALID_CURSOR' });
   const approved = await listProjectLaborCosts(db, manager, project.id, { status: 'APPROVED' });
   assert.deepEqual(approved.costs.map(row => row.id), [replacement.id]);
   assert.equal(approved.truncated, false);

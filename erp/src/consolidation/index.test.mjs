@@ -27,6 +27,11 @@ test('exige papel de grupo e parâmetros válidos antes de consultar o razão', 
     { amountMinor: '0' }, { amountMinor: '9223372036854775808' }]) {
     await assert.rejects(listEliminationLines(null, controller, { ...april, ...filters }), { code: 'INVALID_ELIMINATION_FILTERS' });
   }
+  for (const filters of [{ anchorEntryId: '1' }, { anchorLineNumber: '1' },
+    { anchorEntryId: '9223372036854775808', anchorLineNumber: '1' },
+    { anchorEntryId: '1', anchorLineNumber: '2147483648' }, { anchorEntryId: '1', anchorLineNumber: '0' }]) {
+    await assert.rejects(listEliminationLines(null, controller, { ...april, ...filters }), { code: 'INVALID_ELIMINATION_ANCHOR' });
+  }
   await assert.rejects(previewElimination(null, controller, { ...april, lines: [
     { entryId: '9223372036854775808', lineNumber: 1 }, { entryId: '1', lineNumber: 1 },
   ] }), { code: 'INVALID_ELIMINATION_SELECTION' });
@@ -248,6 +253,38 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     const lhs = lines.find(row => row.companyId === 'horizonte' && row.debitMinor === String(max));
     const rhs = lines.find(row => row.companyId === 'vertice' && row.creditMinor === String(max));
     const key = ({ entryId, lineNumber }) => ({ entryId, lineNumber });
+    await previewTest.test('busca contrapartidas elegíveis fora das primeiras cem linhas', async () => {
+      const anchorFilters = { ...april, anchorEntryId: lhs.entryId, anchorLineNumber: String(lhs.lineNumber) };
+      const rollback = new Error('Descartar os lançamentos sintéticos do teste');
+      await assert.rejects(transaction(db, async client => {
+        await postJournalDelta(client, controller, { module: 'purchase', documentId: randomUUID(),
+          entries: Array.from({ length: 51 }, (_, index) => ({ ...reversible, id: `partida-${index}`, sourceId: 'mais recente',
+            lines: reversible.lines.map(line => ({ ...line, debitMinor: line.debitMinor ? max : 0, creditMinor: line.creditMinor ? max : 0 })),
+          })),
+        });
+        const first = await listEliminationLines(client, reviewer, { ...april, currency: 'BRL', amountMinor: String(max) });
+        assert.equal(first.truncated, true);
+        assert.ok(first.lines.every(line => line.companyId === 'horizonte'));
+        const anchored = await listEliminationLines(client, reviewer, anchorFilters);
+        assert.deepEqual(anchored.anchor, lhs);
+        assert.deepEqual(anchored.lines, [rhs]);
+        assert.equal(anchored.truncated, false);
+        assert.deepEqual(anchored.filters, { anchorEntryId: lhs.entryId, anchorLineNumber: String(lhs.lineNumber) });
+        assert.deepEqual(await exportEliminationLines(client, reviewer, anchorFilters), { schemaVersion: 1, ...anchored });
+        assert.deepEqual((await listEliminationLines(client, reviewer, { ...anchorFilters, currency: 'USD' })).lines, []);
+        assert.deepEqual((await listEliminationLines(client, reviewer, { ...anchorFilters, amountMinor: String(max) })).lines, [rhs]);
+        const creditAnchor = await listEliminationLines(client, reviewer,
+          { ...april, anchorEntryId: rhs.entryId, anchorLineNumber: String(rhs.lineNumber) });
+        assert.ok(creditAnchor.lines.length > 2 && creditAnchor.lines.every(line => line.companyId === 'horizonte' && line.debitMinor === String(max)));
+        await assert.rejects(listEliminationLines(client, reviewer, { ...anchorFilters, anchorLineNumber: '3' }),
+          { code: 'ELIMINATION_ANCHOR_NOT_FOUND' });
+        await assert.rejects(listEliminationLines(client, reviewer, { ...anchorFilters, period: '2026-05' }),
+          { code: 'ELIMINATION_ANCHOR_NOT_FOUND' });
+        await assert.rejects(exportEliminationLines(client, { ...reviewer, branchId: 'horizonte-mg' }, anchorFilters),
+          { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+        throw rollback;
+      }), error => error === rollback);
+    });
     const preview = await previewElimination(db, controller, { ...april, lines: [key(lhs), key(rhs)] });
     assert.equal(preview.amountMinor, String(max));
     assert.equal(preview.currency, 'BRL');

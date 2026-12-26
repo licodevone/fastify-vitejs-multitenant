@@ -1346,9 +1346,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { draft };
   });
   const partAccountMappingPath = '/api/maintenance/part-account-mappings';
-  app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request), { status: request.query.status }));
+  app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request), request.query));
   app.get(`${partAccountMappingPath}/export`, async (request, reply) => {
-    const report = await exportMaintenancePartAccountMappings(pool, requireActor(request), { status: request.query.status });
+    const report = await exportMaintenancePartAccountMappings(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="contas-pecas-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -46,4 +46,8 @@ O campo `coverageGaps` reúne períodos de intervalos completos consecutivos sem
 
 O campo `trafficPeaks` indica o intervalo completo com mais respostas (`busiest`) e o de maior proporção de respostas 5xx (`highestServerErrorRate`). Empates favorecem o intervalo mais recente. Cada resultado é nulo quando não há amostra correspondente no período. O painel e a exportação mostram os contadores exatos do intervalo selecionado.
 
+O campo `httpAlertCoverage` compara os intervalos completos do histórico com os alertas automáticos 5xx da filial. Um intervalo é elegível quando ao menos uma instância tem, em sua amostra persistida, dez respostas 2xx, 3xx ou 5xx, cinco falhas 5xx e proporção de falhas de pelo menos 20%. As contagens `eligibleCount`, `recordedCount` e `missingCount` abrangem todo o recorte. O campo `recent` detalha até 20 intervalos elegíveis, com início, número de instâncias que atingiram o limiar e o UUID do alerta quando encontrado. O painel vincula o dossiê, inclusive para alertas já encerrados. `truncated` indica se há outros intervalos elegíveis.
+
+Para investigar um intervalo sem registro, confira a persistência das métricas da filial, os reinícios do serviço e os registros internos de indisponibilidade no horário indicado. O relatório usa as contagens persistidas da janela. Um alerta registrado durante um pico pode ter sido gerado antes de a proporção final cair abaixo de 20%.
+
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.

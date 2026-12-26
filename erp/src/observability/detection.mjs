@@ -2,8 +2,13 @@ import { randomUUID } from 'node:crypto';
 
 const windowMs = 5 * 60 * 1000;
 const retryMs = 30 * 1000;
-const minimumRequests = 10;
-const minimumFailures = 5;
+export const operationalErrorAlert = Object.freeze({
+  minimumRequests: 10,
+  minimumFailures: 5,
+  failureRateDenominator: 5,
+  referencePrefix: 'AUTO-HTTP-5XX:',
+  creator: 'system:http-5xx',
+});
 
 export function createOperationalErrorDetector(pool, { now = Date.now } = {}) {
   const samples = new Map();
@@ -25,19 +30,20 @@ export function createOperationalErrorDetector(pool, { now = Date.now } = {}) {
     samples.set(key, sample);
     sample.requests += 1;
     if (status >= 500) sample.failures += 1;
+    const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
     if (sample.state !== 'monitoring' || sample.retryAt > instant || sample.requests < minimumRequests
-      || sample.failures < minimumFailures || sample.failures * 5 < sample.requests) return false;
+      || sample.failures < minimumFailures || sample.failures * failureRateDenominator < sample.requests) return false;
 
     sample.state = 'writing';
     const windowStart = new Date(startOfWindow).toISOString();
-    const reference = `AUTO-HTTP-5XX:${windowStart}`;
+    const reference = `${referencePrefix}${windowStart}`;
     const summary = `${sample.failures} respostas 5xx em ${sample.requests} respostas operacionais na janela iniciada em ${windowStart}.`;
     try {
       const { rowCount } = await pool.query(`INSERT INTO erp_operational_alert
         (id, company_id, branch_id, reference, category, severity, summary, evidence_reference, created_by)
-        VALUES ($1, $2, $3, $4, 'HTTP', 'HIGH', $5, $4, 'system:http-5xx')
+        VALUES ($1, $2, $3, $4, 'HTTP', 'HIGH', $5, $4, $6)
         ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING`,
-      [randomUUID(), companyId, branchId, reference, summary]);
+      [randomUUID(), companyId, branchId, reference, summary, creator]);
       sample.state = 'recorded';
       return rowCount === 1;
     } catch {

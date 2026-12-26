@@ -2254,6 +2254,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partMappingFile.headers['content-disposition'], 'attachment; filename="contas-pecas-manutencao.json"');
   assert.equal(partMappingFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(partMappingFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedPartMappings });
+  const mappingPageQuery = 'status=APPROVED&currency=BRL&limit=1';
+  const mappingPage = await get(`${mappingPath}?${mappingPageQuery}`, controller);
+  assert.equal(mappingPage.mappings.length, 1);
+  assert.equal(mappingPage.mappings[0].currency, 'BRL');
+  assert.ok(BigInt(mappingPage.filteredCount) >= 1n);
+  const mappingPageFile = await get(`${mappingPath}/export?${mappingPageQuery}`, controller);
+  assert.equal(mappingPageFile.filters.currency, 'BRL');
+  assert.deepEqual(mappingPageFile.mappings, mappingPage.mappings);
   assert.ok(!(await get(`${mappingPath}?status=PENDING`, localAccountingManager)).mappings.some(row => row.id === mappingId));
   assert.equal((await get(`${mappingPath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
   await get(`${mappingPath}?status=APPROVED`, warehouse, 403);
@@ -2428,6 +2436,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${laborCostExportPath}&period=2026-12`, projectManager),
     { ...(await get(laborCostExportPath, projectManager)), filters: { status: 'APPROVED', period: '2026-12' } });
   assert.equal((await get(`${laborCostPath}?period=2026-13`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_PERIOD');
+  const afterApprovedCost = `status=APPROVED&period=2026-12&cursor=${requestedCost.json().cost.id}`;
+  assert.deepEqual(await get(`${laborCostPath}?${afterApprovedCost}`, controller), { costs: [], truncated: false, nextCursor: null });
+  assert.deepEqual((await get(`${laborCostPath}/export?${afterApprovedCost}`, controller)).filters,
+    { status: 'APPROVED', period: '2026-12', cursor: requestedCost.json().cost.id });
+  assert.equal((await get(`${laborCostPath}/export?cursor=invalid`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_CURSOR');
   const indirectCostPath = `${projectUrl}/indirect-costs`;
   const indirectCost = await post(projectManager, indirectCostPath, { period: '2026-12', currency: 'BRL', amountMinor: '9007199254740993',
     evidenceReference: 'DOC-INDIRETO-01', reason: 'Rateio documentado da infraestrutura' });
@@ -3737,6 +3750,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { schemaVersion: 1, ...filteredElimination });
   const twoLocalLines = groupLines.json().lines.filter(line => line.companyId === 'horizonte').slice(0, 2);
   assert.equal(twoLocalLines.length, 2);
+  const [anchorLine] = twoLocalLines;
+  const anchorQuery = new URLSearchParams({ period: date, anchorEntryId: anchorLine.entryId, anchorLineNumber: anchorLine.lineNumber });
+  const anchoredElimination = await get(`${eliminationUrl}?${anchorQuery}`, groupController);
+  assert.equal(anchoredElimination.anchor.entryId, anchorLine.entryId);
+  assert.ok(anchoredElimination.lines.every(line => line.companyId !== anchorLine.companyId && line.currency === anchorLine.currency));
+  assert.deepEqual(await get(`${eliminationUrl}/export?${anchorQuery}`, groupController), { schemaVersion: 1, ...anchoredElimination });
   const invalidElimination = await post(groupController, eliminationUrl, {
     period: date, lines: twoLocalLines.map(({ entryId, lineNumber }) => ({ entryId, lineNumber })),
   });
@@ -7481,6 +7500,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exportedHistory = historyDownload.json();
   assert.equal(exportedHistory.schemaVersion, 1);
   assert.equal(exportedHistory.hours, 1);
+  const httpAlertCoverage = exportedHistory.httpAlertCoverage;
+  assert.equal(httpAlertCoverage.eligibleCount, httpAlertCoverage.recordedCount + httpAlertCoverage.missingCount);
+  assert.equal(httpAlertCoverage.recent.length, Math.min(httpAlertCoverage.eligibleCount, 20));
+  assert.ok(httpAlertCoverage.recent.every(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart)));
   const completeBuckets = exportedHistory.buckets.filter(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart));
   const { busiest, highestServerErrorRate } = exportedHistory.trafficPeaks;
   assert.equal(busiest === null, !completeBuckets.some(row => BigInt(row.requestCount) > 0n));

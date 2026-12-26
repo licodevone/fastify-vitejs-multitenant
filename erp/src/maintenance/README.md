@@ -114,9 +114,9 @@ Consumos divergentes, bases ausentes ou desatualizadas e custos iguais a zero ap
 
 ## Mapeamento de contas para a prévia de peças
 
-`GET /api/maintenance/part-account-mappings` aceita `status=PENDING`, `APPROVED` ou `REJECTED` antes do limite de 100 registros. A consulta sem filtro mantém o histórico de todas as situações por filial.
+`GET /api/maintenance/part-account-mappings` aceita `status=PENDING`, `APPROVED` ou `REJECTED` e `currency` com o código completo da moeda. A consulta sem filtros inclui todas as situações e moedas da filial. Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` na próxima página. O cursor usa o UUID do mapeamento e a ordenação segue a sequência de registro, dos mais recentes aos mais antigos. Com `limit` ou `cursor`, `filteredCount` informa como texto o total de registros no recorte, incluindo as demais páginas.
 
-`GET /api/maintenance/part-account-mappings/export` exporta o mesmo recorte e respeita as permissões da filial. O JSON versionado inclui `filters.status`, os mapeamentos e a indicação de truncamento.
+`GET /api/maintenance/part-account-mappings/export` exporta a mesma página e respeita as permissões da filial. O JSON versionado inclui os filtros aplicados, os mapeamentos e os dados de paginação.
 
 A gerência contábil propõe os códigos por filial e moeda. O débito exige conta postável e ativa de despesa e o crédito exige conta postável e ativa de ativo. A controladoria revisa a proposta, com identidade distinta de quem a criou. A aprovação mais recente passa a compor a prévia vigente. Se uma conta ficar indisponível, a prévia sinaliza a invalidação e omite partidas até a regularização.
 

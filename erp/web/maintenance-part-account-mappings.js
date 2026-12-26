@@ -5,22 +5,22 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, fiel
   output.setAttribute('aria-live', 'polite');
   const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  const count = new Intl.NumberFormat('pt-BR');
   let loaded = false;
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar mapeamentos', 'secondary');
   submit.type = 'submit';
   const statusField = field('status', 'Situação do mapeamento', { choices: [['', 'Todos'], ...Object.entries(labels)], optional: true });
-  filters.append(statusField, submit);
+  filters.append(statusField, field('currency', 'Moeda', { optional: true, maxLength: 3 }), submit);
   details.append(element('summary', 'Mapeamento contábil de peças de manutenção'), filters, output);
 
-  async function load() {
+  async function load(params = new URLSearchParams({ limit: '50' })) {
     if (submit.disabled) return;
-    const status = new FormData(filters).get('status');
-    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    const query = `?${params}`;
     submit.disabled = true;
     output.textContent = 'Consultando mapeamentos…';
     try {
-      const { mappings, truncated } = await api(path + query);
+      const { mappings, nextCursor, filteredCount } = await api(path + query);
       output.replaceChildren();
       if (actor.role === 'accounting_manager') output.append(button('Propor mapeamento', () => openOperationalForm(
         'Propor mapeamento de peças', path, [
@@ -41,17 +41,31 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, fiel
       });
       output.append(rows.length ? makeTable(['Moeda', 'Débito', 'Crédito', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhum mapeamento neste recorte da filial.'));
-      if (truncated) output.append(element('p', 'Exibindo os mapeamentos mais recentes.'));
-      const download = element('a', 'Baixar mapeamentos do recorte em JSON', 'secondary');
+      output.append(element('p', `${count.format(BigInt(filteredCount))} mapeamentos no recorte.`));
+      const navigation = element('div', undefined, 'filter');
+      if (params.has('cursor')) {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        navigation.append(button('Primeira página', () => load(first)));
+      }
+      if (nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        navigation.append(button('Próximos mapeamentos', () => load(next)));
+      }
+      const download = element('a', 'Baixar página de mapeamentos em JSON', 'secondary');
       download.href = `${path}/export${query}`;
-      output.append(download);
+      navigation.append(download);
+      output.append(navigation);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
   filters.addEventListener('submit', event => {
     event.preventDefault();
-    void load();
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('limit', '50');
+    void load(params);
   });
   details.addEventListener('toggle', () => {
     if (details.open && !loaded) void load();

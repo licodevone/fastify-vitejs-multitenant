@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
+import { createOperationalErrorDetector } from './detection.mjs';
 import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './metrics-history.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -23,7 +24,8 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
     await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
   });
-  for (const file of ['../platform/001-initial.sql', './105-operational-metrics-history.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    './099-operational-alerts.sql', './105-operational-metrics-history.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Outra empresa');
@@ -108,6 +110,7 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   });
   const outsideHistory = await listOperationalMetricsHistory(db, outside);
   assert.deepEqual(outsideHistory.buckets, []);
+  assert.deepEqual(outsideHistory.httpAlertCoverage, { eligibleCount: 0, recordedCount: 0, missingCount: 0, recent: [], truncated: false });
   assert.deepEqual(outsideHistory.failureStreaks, { count: 0, truncated: false, recent: [] });
   assert.deepEqual(outsideHistory.completeTotals, { requestCount: '0', clientErrorCount: '0', serverErrorCount: '0', intervalsWithServerErrors: 0 });
   assert.equal(outsideHistory.coverage.observedIntervals, 0);
@@ -170,6 +173,66 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
       assert.equal(Date.parse(highestServerErrorRate.windowStart), Date.parse(at(3)));
       assert.equal(highestServerErrorRate.requestCount, '3');
       assert.equal(highestServerErrorRate.serverErrorCount, '1');
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  await t.test('confronta os limiares por instância com o registro genuíno do alerta da filial', async () => {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows: [{ start }] } = await client.query(
+        "SELECT date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz) AS start");
+      const at = offset => new Date(start.getTime() - offset * 300000).toISOString();
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT 'outside', 'main', $1::timestamptz - n * interval '5 minutes',
+          CASE second_instance WHEN 0 THEN $2::uuid ELSE $3::uuid END, requests, client_errors, server_errors
+        FROM (VALUES (0,0,10,0,5), (1,0,30,5,5), (1,1,10,0,5), (2,0,10,0,5),
+          (3,0,10,0,4), (4,0,5,0,3), (4,1,5,0,3), (5,0,26,0,5), (6,0,29,0,5))
+          fixtures(n, second_instance, requests, client_errors, server_errors)`, [start, randomUUID(), randomUUID()]);
+      const createHttpAlertAt = async (offset, actor) => {
+        const detector = createOperationalErrorDetector(client, { now: () => Date.parse(at(offset)) });
+        for (const code of [200, 200, 200, 200, 200, 503, 503, 503, 503]) {
+          assert.equal(await detector.observe(actor, '/api/purchases', code), false);
+        }
+        assert.equal(await detector.observe(actor, '/api/purchases', 503), true);
+      };
+      await createHttpAlertAt(1, controller);
+      await createHttpAlertAt(1, other);
+      await createHttpAlertAt(2, outside);
+      await createHttpAlertAt(6, outside);
+      await client.query(`INSERT INTO erp_operational_alert
+        (id, company_id, branch_id, reference, category, severity, summary, evidence_reference, created_by)
+        VALUES ($1, 'outside', 'main', $2, 'HTTP', 'HIGH', 'Teste manual', 'EVID-001', 'tech')`,
+      [randomUUID(), `AUTO-HTTP-5XX:${at(1)}`]);
+      const { rows: [{ id }] } = await client.query(
+        "SELECT id FROM erp_operational_alert WHERE company_id = 'outside' AND reference = $1", [`AUTO-HTTP-5XX:${at(2)}`]);
+      await client.query(`INSERT INTO erp_operational_alert_event
+        (alert_id, alert_created_by, action, actor_id, reason, evidence_reference)
+        VALUES ($1, 'system:http-5xx', 'acknowledge', 'reviewer', 'Analisado', null),
+          ($1, 'system:http-5xx', 'close', 'reviewer', 'Resolvido', 'EVID-002')`, [id]);
+      const { httpAlertCoverage } = await listOperationalMetricsHistory(client, outside, { hours: 1 });
+      const recent = httpAlertCoverage.recent.map(row => ({ ...row, windowStart: new Date(row.windowStart).toISOString() }));
+      assert.deepEqual({ ...httpAlertCoverage, recent }, {
+        eligibleCount: 2, recordedCount: 1, missingCount: 1, truncated: false,
+        recent: [
+          { windowStart: at(1), eligibleInstances: 2, alertId: null },
+          { windowStart: at(2), eligibleInstances: 1, alertId: id },
+        ],
+      });
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT 'outside', 'main', $1::timestamptz - n * interval '5 minutes', $2::uuid, 10, 0, 5
+        FROM generate_series(13, 33) n`, [start, randomUUID()]);
+      const extendedReport = await listOperationalMetricsHistory(client, outside, { hours: 3 });
+      const coverage = extendedReport.httpAlertCoverage;
+      assert.equal(coverage.eligibleCount, 23);
+      assert.equal(coverage.recordedCount, 1);
+      assert.equal(coverage.missingCount, 22);
+      assert.equal(coverage.truncated, true);
+      assert.equal(coverage.recent.length, 20);
+      assert.equal(Date.parse(coverage.recent.at(-1).windowStart), Date.parse(at(30)));
     } finally {
       await client.query('ROLLBACK');
       client.release();

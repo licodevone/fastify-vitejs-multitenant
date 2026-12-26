@@ -823,7 +823,9 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
   const search = element("button", "Consultar lançamentos", "secondary");
   search.type = "submit";
   filters.append(field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("amountMinor", "Valor exato em unidades mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }), search);
+    field("amountMinor", "Valor exato em unidades mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
+    field("anchorEntryId", "Lançamento de referência", { optional: true, maxLength: 19, inputMode: "numeric" }),
+    field("anchorLineNumber", "Número da partida de referência", { optional: true, maxLength: 10, inputMode: "numeric" }), search);
   const body = element("div");
   body.setAttribute("aria-live", "polite");
   details.append(element("summary", "Prévia de eliminação entre empresas"), filters, body);
@@ -836,19 +838,41 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
     }
     body.textContent = "Consultando lançamentos do grupo…";
     try {
-      const { lines, truncated } = await api(`${path}?${query}`);
+      const { lines, anchor, truncated } = await api(`${path}?${query}`);
       const download = element("a", "Baixar lançamentos para eliminação em JSON", "secondary");
       download.href = `${path}/export?${query}`;
       const identifier = line => JSON.stringify({ entryId: line.entryId, lineNumber: line.lineNumber });
       const label = line => {
         const debit = BigInt(line.debitMinor) > 0n;
-        return `${line.companyName} · ${line.groupAccount} · ${debit ? "Débito" : "Crédito"} ${accountingMoney(debit ? line.debitMinor : line.creditMinor, line.currency)} · ${line.sourceReference ?? line.entryId}`;
+        const reference = line.sourceReference ? ` · ${line.sourceReference}` : "";
+        return `${line.companyName} · ${line.groupAccount} · ${debit ? "Débito" : "Crédito"} ${accountingMoney(debit ? line.debitMinor : line.creditMinor, line.currency)} · ${line.entryId} / ${line.lineNumber}${reference}`;
       };
-      const debits = lines.filter(line => BigInt(line.debitMinor) > 0n);
-      const credits = lines.filter(line => BigInt(line.creditMinor) > 0n);
+      const context = [];
+      if (anchor) context.push(element("p", `Partida de referência · ${label(anchor)}`));
+      if (!anchor && lines.length) {
+        const lookup = element("form", undefined, "filter");
+        const match = element("button", "Buscar contrapartidas", "secondary");
+        match.type = "submit";
+        lookup.append(field("anchor", "Partida para localizar contrapartidas", {
+          choices: lines.map(line => [identifier(line), label(line)]),
+        }), match);
+        lookup.addEventListener("submit", event => {
+          event.preventDefault();
+          const { entryId, lineNumber } = JSON.parse(new FormData(lookup).get("anchor"));
+          filters.elements.namedItem("anchorEntryId").value = entryId;
+          filters.elements.namedItem("anchorLineNumber").value = lineNumber;
+          void load();
+        });
+        context.push(lookup);
+      }
+      const available = anchor ? [anchor, ...lines] : lines;
+      const debits = available.filter(line => BigInt(line.debitMinor) > 0n);
+      const credits = available.filter(line => BigInt(line.creditMinor) > 0n);
+      if (truncated) context.push(element("p", "A lista de lançamentos está limitada às primeiras 100 partidas do recorte."));
       if (!debits.length || !credits.length) {
-        body.replaceChildren(element("p", "O recorte não tem débitos e créditos mapeados para esta conferência."), download);
-        if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
+        const empty = anchor ? "Nenhuma contrapartida elegível para a partida de referência."
+          : "O recorte não tem débitos e créditos mapeados para esta conferência.";
+        body.replaceChildren(...context, element("p", empty), download);
         details.dataset.loaded = "true";
         return;
       }
@@ -901,9 +925,8 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
         } catch (error) { output.textContent = error.message; }
         finally { submit.disabled = false; }
       });
-      body.replaceChildren(element("p", "Selecione lançamentos de empresas diferentes referentes à mesma operação. A consulta calcula as contrapartidas para revisão."),
+      body.replaceChildren(...context, element("p", "Selecione lançamentos de empresas diferentes referentes à mesma operação. A consulta calcula as contrapartidas para revisão."),
         form, output, download);
-      if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
       details.dataset.loaded = "true";
     } catch (error) { body.textContent = error.message; }
     finally { search.disabled = false; }

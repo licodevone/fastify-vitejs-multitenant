@@ -48,25 +48,43 @@ async function getProject(db, keys) {
   return project;
 }
 
-export async function listProjectLaborCosts(db, actor, projectId, { status, period } = {}) {
+export async function listProjectLaborCosts(db, actor, projectId, { status, period, cursor } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a apuração de custo do projeto.', 'PROJECT_LABOR_COST_INVALID_STATUS');
   }
   const date = period === undefined ? null : periodStart(period);
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as apurações.', 'PROJECT_LABOR_COST_INVALID_CURSOR');
+  }
   await getProject(db, keys);
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_project_labor_cost
+  const { rows } = await db.query(`WITH anchor AS (
+    SELECT period, created_at, id FROM erp_project_labor_cost
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $6::uuid
+  )
+  SELECT EXISTS (SELECT 1 FROM anchor) AS "anchorExists", page.* FROM (SELECT 1) AS scope
+  LEFT JOIN LATERAL (
+    SELECT ${columns} FROM erp_project_labor_cost AS cost
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3
       AND ($4::text IS NULL OR status = $4)
-      AND ($5::date IS NULL OR period = $5)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $6`, [...keys, status ?? null, date, pageSize + 1]);
-  return { costs: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+      AND ($5::date IS NULL OR cost.period = $5)
+      AND ($6::uuid IS NULL OR (cost.period, cost.created_at, cost.id) < (SELECT period, created_at, id FROM anchor))
+    ORDER BY cost.period DESC, cost.created_at DESC, cost.id DESC LIMIT $7
+  ) AS page ON TRUE ORDER BY page.period DESC, page."createdAt" DESC, page.id DESC`,
+  [...keys, status ?? null, date, cursor ?? null, pageSize + 1]);
+  if (cursor !== undefined && !rows[0].anchorExists) {
+    fail(400, 'Informe um cursor válido para as apurações.', 'PROJECT_LABOR_COST_INVALID_CURSOR');
+  }
+  const costs = rows.filter(row => row.id !== null).slice(0, pageSize).map(({ anchorExists, ...cost }) => cost);
+  const truncated = rows.length > pageSize;
+  return { costs, truncated, ...(truncated || cursor !== undefined ? { nextCursor: truncated ? costs.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectLaborCosts(db, actor, projectId, { status, period } = {}) {
-  const report = await listProjectLaborCosts(db, actor, projectId, { status, period });
+export async function exportProjectLaborCosts(db, actor, projectId, { status, period, cursor } = {}) {
+  const report = await listProjectLaborCosts(db, actor, projectId, { status, period, cursor });
   const filters = { status: status ?? null };
   if (period !== undefined) filters.period = period;
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters, ...report };
 }
 

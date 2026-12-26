@@ -263,11 +263,11 @@ export async function readConsolidationMappingGaps(db, actor, { groupId, period,
 const eliminationLines = `
 WITH allowed AS (
   ${authorizedGroups} AND groups.id = $4
-), selected_lines AS (
-  SELECT ledger.id::text AS "entryId", line.line_number AS "lineNumber",
+), eligible_lines AS NOT MATERIALIZED (
+  SELECT ledger.id AS "entryId", line.line_number AS "lineNumber",
          ledger.company_id AS "companyId", company.name AS "companyName", ledger.branch_id AS "branchId",
          line.account, mapping.group_account AS "groupAccount", ledger.currency,
-         ledger.source_reference AS "sourceReference", line.debit_minor::text AS "debitMinor", line.credit_minor::text AS "creditMinor"
+         ledger.source_reference AS "sourceReference", line.debit_minor AS "debitMinor", line.credit_minor AS "creditMinor"
   FROM allowed
   JOIN erp_consolidation_member member ON member.group_id = allowed.id
   JOIN erp_company company ON company.id = member.company_id
@@ -283,37 +283,63 @@ WITH allowed AS (
         AND reversal.document_id = ledger.document_id AND reversal.reversal_of = ledger.source_entry_id AND reversal.period <= $5
     )
     AND ($6::bigint[] IS NULL OR (ledger.id, line.line_number) IN (SELECT * FROM unnest($6::bigint[], $7::integer[])))
-    AND ($8::text IS NULL OR ledger.currency = $8)
-    AND ($9::bigint IS NULL OR line.debit_minor = $9 OR line.credit_minor = $9)
-  ORDER BY ledger.id DESC, line.line_number
+), anchor_line AS (
+  SELECT * FROM eligible_lines WHERE "entryId" = $10 AND "lineNumber" = $11
+), selected_lines AS (
+  SELECT candidate.* FROM eligible_lines candidate LEFT JOIN anchor_line anchor ON true
+  WHERE ($8::text IS NULL OR candidate.currency = $8)
+    AND ($9::bigint IS NULL OR candidate."debitMinor" = $9 OR candidate."creditMinor" = $9)
+    AND ($10::bigint IS NULL OR (
+      candidate."companyId" <> anchor."companyId" AND candidate.currency = anchor.currency
+      AND candidate."debitMinor" = anchor."creditMinor" AND candidate."creditMinor" = anchor."debitMinor"
+    ))
+  ORDER BY candidate."entryId" DESC, candidate."lineNumber"
   LIMIT 101
 )
 SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
-       coalesce((SELECT jsonb_agg(to_jsonb(selected_lines) ORDER BY "entryId"::bigint DESC, "lineNumber") FROM selected_lines), '[]') AS lines
+       (SELECT to_jsonb(anchor_line) || jsonb_build_object('entryId', "entryId"::text,
+         'debitMinor', "debitMinor"::text, 'creditMinor', "creditMinor"::text) FROM anchor_line) AS anchor,
+       coalesce((SELECT jsonb_agg(to_jsonb(selected_lines) || jsonb_build_object('entryId', "entryId"::text,
+         'debitMinor', "debitMinor"::text, 'creditMinor', "creditMinor"::text) ORDER BY "entryId" DESC, "lineNumber")
+         FROM selected_lines), '[]') AS lines
 FROM allowed
 `;
 
-async function findEliminationLines(db, actor, groupId, period, { lines, currency, amountMinor } = {}) {
+function validEliminationEntryId(value) {
+  return typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
+async function findEliminationLines(db, actor, groupId, period, { lines, currency, amountMinor, anchorEntryId, anchorLineNumber } = {}) {
   const { rows: [snapshot] } = await db.query(eliminationLines, [
     actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`,
     lines?.map(line => line.entryId) ?? null, lines?.map(line => line.lineNumber) ?? null,
-    currency ?? null, amountMinor ?? null,
+    currency ?? null, amountMinor ?? null, anchorEntryId ?? null, anchorLineNumber ?? null,
   ]);
   if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+  if (anchorEntryId !== undefined && snapshot.anchor === null) {
+    fail(404, 'Partida de referência indisponível para eliminação nesta competência.', 'ELIMINATION_ANCHOR_NOT_FOUND');
+  }
   return snapshot;
 }
 
-export async function listEliminationLines(db, actor, { groupId, period, currency, amountMinor } = {}) {
+export async function listEliminationLines(db, actor, { groupId, period, currency, amountMinor, anchorEntryId, anchorLineNumber } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if ((currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))
     || (amountMinor !== undefined && (typeof amountMinor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(amountMinor)
       || BigInt(amountMinor) > 9223372036854775807n || amountMinor.trim() !== amountMinor))) {
     fail(400, 'Informe uma moeda válida ou um valor inteiro positivo em unidades monetárias mínimas.', 'INVALID_ELIMINATION_FILTERS');
   }
-  const snapshot = await findEliminationLines(db, actor, groupId, period, { currency, amountMinor });
+  const anchored = anchorEntryId !== undefined || anchorLineNumber !== undefined;
+  if (anchored && (!validEliminationEntryId(anchorEntryId) || typeof anchorLineNumber !== 'string'
+    || !/^[1-9][0-9]{0,9}$/.test(anchorLineNumber) || Number(anchorLineNumber) > 2147483647)) {
+    fail(400, 'Informe o identificador do lançamento e o número da partida de referência.', 'INVALID_ELIMINATION_ANCHOR');
+  }
+  const snapshot = await findEliminationLines(db, actor, groupId, period, { currency, amountMinor, anchorEntryId, anchorLineNumber });
   return { group: snapshot.group, period, lines: snapshot.lines.slice(0, 100), truncated: snapshot.lines.length > 100,
-    ...(currency === undefined && amountMinor === undefined ? {} : { filters: {
+    ...(anchored ? { anchor: snapshot.anchor } : {}),
+    ...(currency === undefined && amountMinor === undefined && !anchored ? {} : { filters: {
       ...(currency === undefined ? {} : { currency }), ...(amountMinor === undefined ? {} : { amountMinor }),
+      ...(anchored ? { anchorEntryId, anchorLineNumber } : {}),
     } }) };
 }
 
@@ -324,7 +350,7 @@ export async function exportEliminationLines(db, actor, filters) {
 export async function previewElimination(db, actor, { groupId, period, lines } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (!Array.isArray(lines) || lines.length !== 2 || lines.some(line =>
-    !/^[1-9][0-9]{0,18}$/.test(typeof line?.entryId === 'string' ? line.entryId : '') || BigInt(line.entryId) > 9223372036854775807n ||
+    !validEliminationEntryId(line?.entryId) ||
     !Number.isInteger(line.lineNumber) || line.lineNumber < 1 || line.lineNumber > 2147483647 ||
     Object.keys(line).some(key => !['entryId', 'lineNumber'].includes(key)))) {
     fail(400, 'Informe duas linhas do razão pelos identificadores da consulta.', 'INVALID_ELIMINATION_SELECTION');

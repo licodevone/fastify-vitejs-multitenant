@@ -26,6 +26,8 @@ A prévia devolve as duas linhas de origem e o par balanceado de ajustes propost
 
 A consulta e o download aceitam os filtros combináveis `currency` (código de três letras) e `amountMinor` (valor exato como inteiro positivo em unidades monetárias mínimas). O valor localiza o mesmo débito ou crédito antes do limite. A seleção do par reaplica as regras da prévia após a consulta.
 
+Em **Buscar contrapartidas**, selecione uma partida da consulta ou informe o identificador do lançamento e o número da partida de referência. A consulta e o JSON recebem `anchorEntryId` e `anchorLineNumber` juntos, devolvem a referência em `anchor` e aplicam os filtros às contrapartidas de outras empresas, na mesma moeda e com débitos e créditos invertidos. A busca percorre as partidas elegíveis da competência antes do limite de 100 resultados e permite localizar contrapartidas mais antigas. Uma referência fora do recorte autorizado ou inelegível para eliminação retorna `404`.
+
 ## Evidência de conciliação bilateral
 
 A lista de conciliações aceita o filtro opcional `status` em `GET /api/consolidation/groups/:id/reconciliations?period=AAAA-MM`. Os valores são `DRAFT` (em revisão), `APPROVED` e `REJECTED`. O filtro é aplicado ao grupo e à competência consultados antes do limite de 100 registros.
