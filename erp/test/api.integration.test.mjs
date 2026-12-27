@@ -137,6 +137,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceReadiness = await get(invoiceReadinessPath, accounts);
   assert.equal(invoiceReadiness.status, 'INSUFFICIENT_RECEIPTS');
   assert.deepEqual(invoiceReadiness.currentIssues, [{ code: 'QUANTITY', sku: 'CAIXA', expected: '80', actual: '100' }]);
+  const detailedInvoiceReadiness = await get(`${invoiceReadinessPath}&detail=1`, accounts);
+  assert.deepEqual(detailedInvoiceReadiness.items, [{ sku: 'CAIXA', receivedQuantity: '80', invoicedQuantity: '0',
+    availableQuantity: '80', invoiceQuantity: '100', shortageQuantity: '20' }]);
+  assert.deepEqual(await get(`${invoiceReadinessPath}&detail=1&download=1`, accounts), detailedInvoiceReadiness);
   const invoiceReadinessFile = await app.inject({ url: `${invoiceReadinessPath}&download=1`, headers: { cookie: accounts } });
   assert.equal(invoiceReadinessFile.headers['content-disposition'], 'attachment; filename="conferencia-liberacao-nota-compra.json"');
   assert.deepEqual(invoiceReadinessFile.json(), invoiceReadiness);
@@ -6237,6 +6241,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(worklist.lines.some(line => line.statementEntryId === wrongEntry.id && line.ageDays === 1));
   assert.ok(!worklist.lines.some(line => line.statementEntryId === correctEntry.id));
   assert.ok(worklist.summary.some(row => row.source === 'STATEMENT' && row.amountMinor === '2001'));
+  const amountWorklistQuery = '&source=STATEMENT&minAmountMinor=2001&maxAmountMinor=2001';
+  const amountWorklist = await get(`${worklistUrl}${amountWorklistQuery}`, controller);
+  assert.ok(amountWorklist.lines.some(row => row.statementEntryId === wrongEntry.id));
+  assert.ok(amountWorklist.lines.every(row => row.amountMinor === '2001'));
+  const amountWorklistFile = await get(`${worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?')}${amountWorklistQuery}`, controller);
+  assert.deepEqual(amountWorklistFile.lines, amountWorklist.lines);
+  assert.equal(amountWorklistFile.filters.minAmountMinor, '2001');
   assert.ok(worklist.agingBuckets.some(row => row.source === 'STATEMENT' && row.direction === 'DEBIT' && row.currency === 'BRL'
     && row.bucket === 'DAYS_0_7' && row.amountMinor === '2001' && row.count === '1'));
   await get(worklistUrl, planner, 403);
@@ -6799,6 +6810,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exactTicketQuery = new URLSearchParams(exactTicketFilters);
   const exactTicketRegistry = await get(`${ticketsUrl}?${exactTicketQuery}`, crmAgent);
   assert.deepEqual(exactTicketRegistry.tickets.map(row => row.id), [ticket.id]);
+  const pagedTicketQuery = `${exactTicketQuery}&limit=1`;
+  const pagedTicketRegistry = await get(`${ticketsUrl}?${pagedTicketQuery}`, crmAgent);
+  assert.equal(pagedTicketRegistry.total, '1');
+  assert.equal(pagedTicketRegistry.nextCursor, null);
+  assert.deepEqual(pagedTicketRegistry.tickets, exactTicketRegistry.tickets);
+  assert.equal((await get(`${ticketsUrl}/export?${pagedTicketQuery}`, crmAgent)).total, pagedTicketRegistry.total);
   assert.deepEqual(await get(`${ticketsUrl}/export?${exactTicketQuery}`, crmAgent), {
     schemaVersion: 1, filters: exactTicketFilters, ...exactTicketRegistry,
   });
@@ -7899,6 +7916,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(firstCustodyPage.filteredCount, '1');
   assert.equal(firstCustodyPage.nextCursor, null);
   assert.deepEqual(firstCustodyPage.rows, [reconciledCustody]);
+  const summarizedCustody = await get(`${custodyReconciliationPath}&pagination=1&summary=1&limit=1`, receivingWarehouse);
+  assert.equal(BigInt(summarizedCustody.summary.matched) + BigInt(summarizedCustody.summary.divergent), BigInt(summarizedCustody.filteredCount));
+  assert.deepEqual((await get(`${custodyReconciliationExportPath}&pagination=1&summary=1&limit=1`, receivingWarehouse)).summary,
+    summarizedCustody.summary);
   assert.deepEqual(await get(`${custodyReconciliationPath}&status=MATCHED`, receivingWarehouse), custodyReconciliation);
   assert.deepEqual(await get(`${custodyReconciliationExportPath}&status=MATCHED`, receivingWarehouse), {
     schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50, status: 'MATCHED' },

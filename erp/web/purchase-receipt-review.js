@@ -54,15 +54,18 @@ function renderReleaseReadiness({ purchasePath, invoiceId, api, element, makeTab
     if (!section.open || loading) return;
     loading = true;
     output.textContent = 'Recalculando divergências…';
-    const query = new URLSearchParams({ invoiceId });
+    const query = new URLSearchParams({ invoiceId, detail: '1' });
     try {
-      const { status, currency, currentIssues } = await api(`${path}?${query}`);
+      const { status, currency, currentIssues, items } = await api(`${path}?${query}`);
       output.replaceChildren(element('p', labels[status]));
       if (currentIssues.length) {
         output.append(makeTable(['SKU', 'Divergência atual', 'Esperado', 'Na nota'], currentIssues.map(({ sku, code, expected, actual }) =>
           code === 'PRICE' ? [sku, 'Preço unitário', accountingMoney(expected, currency), accountingMoney(actual, currency)]
             : [sku, 'Quantidade', expected, actual])));
       }
+      if (items.length) output.append(makeTable(['SKU', 'Recebido', 'Já faturado', 'Disponível', 'Na nota', 'Falta receber'], items.map(row => [
+        row.sku, row.receivedQuantity, row.invoicedQuantity, row.availableQuantity, row.invoiceQuantity, row.shortageQuantity,
+      ])));
       const download = element('a', 'Baixar conferência da liberação em JSON', 'secondary');
       download.href = `${path}?${query}&download=1`;
       output.append(download);

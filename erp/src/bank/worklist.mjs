@@ -7,6 +7,14 @@ const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
 
+function amountBound(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.trim() !== value || !/^(?:0|[1-9]\d{0,18})$/.test(value)) {
+    fail(400, 'Informe valores inteiros em unidades monetárias mínimas.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
+  }
+  return value;
+}
+
 function readCursor(cursor) {
   if (cursor === undefined) return null;
   const invalid = () => fail(400, 'Informe um cursor válido para a fila de conciliação.', 'INVALID_BANK_WORKLIST_CURSOR');
@@ -87,6 +95,8 @@ WITH receipt_scope AS (
     AND ($6::text IS NULL OR source = $6)
     AND ($7::text IS NULL OR account_code = $7)
     AND ($10::text IS NULL OR (source = 'STATEMENT' AND strpos(lower(reference), lower($10)) > 0))
+    AND ($19::numeric IS NULL OR amount >= $19)
+    AND ($20::numeric IS NULL OR amount <= $20)
 ), pending AS MATERIALIZED (
   SELECT *, CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
                  WHEN age_days <= 30 THEN 'DAYS_8_30'
@@ -121,7 +131,8 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
-  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, cursor, limit = defaultLimit,
+  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId,
+  minAmountMinor, maxAmountMinor, cursor, limit = defaultLimit,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -145,10 +156,15 @@ async function readBankReconciliationWorklist(db, actor, {
   const position = readCursor(cursor);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
   const normalizedDocumentId = documentId?.toLowerCase() ?? null;
+  const minimumAmount = amountBound(minAmountMinor);
+  const maximumAmount = amountBound(maxAmountMinor);
+  if (minimumAmount !== null && maximumAmount !== null && BigInt(minimumAmount) > BigInt(maximumAmount)) {
+    fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
+  }
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
-      ...(position ?? [null, null, null, null])]);
+      ...(position ?? [null, null, null, null]), minimumAmount, maximumAmount]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -165,6 +181,8 @@ async function readBankReconciliationWorklist(db, actor, {
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
+      ...(minimumAmount === null ? {} : { minAmountMinor: minimumAmount }),
+      ...(maximumAmount === null ? {} : { maxAmountMinor: maximumAmount }),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),

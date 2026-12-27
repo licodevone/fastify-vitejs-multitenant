@@ -189,18 +189,25 @@ function receive(purchase, payload, occurredAt) {
   return { targetId: id };
 }
 
-function matchInvoice(purchase, invoice) {
+function invoiceReceiptBasis(purchase, invoice) {
   const receipts = activeReceipts(purchase);
   const invoices = postedInvoices(purchase);
-  return invoice.items.flatMap((item) => {
-    const ordered = purchaseItem(purchase, item.sku);
-    const available = quantityFor(receipts, item.sku) - quantityFor(invoices, item.sku);
+  return invoice.items.map(({ sku, quantity, unitPriceMinor }) => {
+    const ordered = purchaseItem(purchase, sku);
+    const received = quantityFor(receipts, sku);
+    const invoiced = quantityFor(invoices, sku);
+    return { sku, received, invoiced, available: received - invoiced, quantity, unitPriceMinor, orderedPriceMinor: ordered.unitPriceMinor };
+  });
+}
+
+function matchInvoice(basis) {
+  return basis.flatMap(({ sku, quantity, available, unitPriceMinor, orderedPriceMinor }) => {
     const issues = [];
-    if (item.quantity > available) {
-      issues.push({ code: 'QUANTITY', sku: item.sku, expected: available, actual: item.quantity });
+    if (quantity > available) {
+      issues.push({ code: 'QUANTITY', sku, expected: available, actual: quantity });
     }
-    if (item.unitPriceMinor !== ordered.unitPriceMinor) {
-      issues.push({ code: 'PRICE', sku: item.sku, expected: ordered.unitPriceMinor, actual: item.unitPriceMinor });
+    if (unitPriceMinor !== orderedPriceMinor) {
+      issues.push({ code: 'PRICE', sku, expected: orderedPriceMinor, actual: unitPriceMinor });
     }
     return issues;
   });
@@ -225,7 +232,7 @@ function invoicePurchase(purchase, payload, occurredAt) {
   const dueDate = readDueDate(payload.dueDate);
   const invoice = { id, items, totalMinor: sum(items.map((item) => item.totalMinor)), paidMinor: 0, occurredAt,
     status: 'BLOCKED', ...(dueDate ? { dueDate } : {}) };
-  invoice.issues = matchInvoice(purchase, invoice);
+  invoice.issues = matchInvoice(invoiceReceiptBasis(purchase, invoice));
   if (invoice.issues.length === 0) {
     postInvoice(purchase, invoice, occurredAt);
   }
@@ -238,7 +245,7 @@ function resolveInvoice(purchase, payload, actor, occurredAt) {
   const invoice = entryById(purchase.invoices, payload.invoiceId, 'Nota');
   const reason = label(payload.reason, 'Justificativa', 400);
   requireThat(invoice.status === 'BLOCKED', 'A nota não tem divergência pendente.', 409);
-  const issues = matchInvoice(purchase, invoice);
+  const issues = matchInvoice(invoiceReceiptBasis(purchase, invoice));
   requireThat(!issues.some(({ code }) => code === 'QUANTITY'), 'Saldo físico insuficiente para liberar a nota.', 409);
   invoice.resolution = { reason, actorId: actor.id, occurredAt, acceptedIssues: issues };
   postInvoice(purchase, invoice, occurredAt);
@@ -514,11 +521,13 @@ export function readPurchaseInvoicePaymentCoverage(purchase, id) {
     invoiceStatus: invoice.status, coverage: summarizePaymentCoverage(invoice, payments) };
 }
 
-export function readPurchaseInvoiceReleaseReadiness(purchase, id) {
+export function readPurchaseInvoiceReleaseReadiness(purchase, id, { detail } = {}) {
+  if (detail !== undefined && detail !== '1') fail(400, 'Use detail=1 para incluir o saldo físico por SKU.', 'INVALID_PURCHASE_RELEASE_READINESS_DETAIL');
   const invoice = purchaseInvoice(purchase, id);
   const blocked = invoice.status === 'BLOCKED';
   const approved = isApprovedForReceiving(purchase);
-  const currentIssues = blocked && approved ? matchInvoice(purchase, invoice) : [];
+  const basis = blocked && approved ? invoiceReceiptBasis(purchase, invoice) : [];
+  const currentIssues = matchInvoice(basis);
   let status = 'AWAITING_CONTROLLER';
   if (!blocked) status = 'NOT_BLOCKED';
   else if (!approved) status = 'PURCHASE_APPROVAL_REQUIRED';
@@ -528,7 +537,10 @@ export function readPurchaseInvoiceReleaseReadiness(purchase, id) {
     ({ code, sku, expected: String(expected), actual: String(actual) }));
   return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     purchaseStatus: purchase.status, invoiceStatus: invoice.status, status, recordedIssues: exactIssues(invoice.issues ?? []),
-    currentIssues: exactIssues(currentIssues) };
+    currentIssues: exactIssues(currentIssues), ...(detail === '1' ? { items: basis.map(({ sku, received, invoiced, available, quantity }) => ({
+      sku, receivedQuantity: String(received), invoicedQuantity: String(invoiced), availableQuantity: String(available),
+      invoiceQuantity: String(quantity), shortageQuantity: String(Math.max(0, quantity - available)),
+    })) } : {}) };
 }
 
 export function exportPurchaseInvoiceDossier(purchase, id) {

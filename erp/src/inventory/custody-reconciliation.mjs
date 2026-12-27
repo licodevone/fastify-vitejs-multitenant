@@ -6,7 +6,7 @@ const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const issueCodes = new Set(['RECEIPT_MISMATCH', 'RECEIPT_OVERDRAWN', 'ALLOCATION_MISMATCH', 'MOVEMENT_MISMATCH',
   'CUSTODY_BALANCE_MISMATCH', 'INSUFFICIENT_PHYSICAL']);
 
-async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit, details, pagination, cursor } = {}) {
+async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit, details, pagination, cursor, summary } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
   }
@@ -23,6 +23,9 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
   }
   if (pagination !== undefined && pagination !== '1') {
     fail(400, 'Use pagination=1 para consultar a conciliação por página.', 'INVALID_CUSTODY_RECONCILIATION_PAGINATION');
+  }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar o resumo da conciliação de custódia.', 'INVALID_CUSTODY_RECONCILIATION_SUMMARY');
   }
   const [priority, afterSku, extra] = typeof cursor === 'string' && cursor.length <= 82 ? cursor.split('|') : [];
   if (cursor !== undefined && (!['0', '1'].includes(priority) || !skuPattern.test(afterSku ?? '')
@@ -114,7 +117,7 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
   ), page AS (
     SELECT * FROM filtered WHERE $7::int IS NULL OR (sku <> $8 AND (priority, sku) > ($7::int, $8::text))
     ORDER BY priority, sku LIMIT $4
-  ) SELECT page.*, meta."filteredCount"${details ? `, jsonb_build_object(
+  ) SELECT page.*, meta."filteredCount", meta.summary${details ? `, jsonb_build_object(
       'receipts', ARRAY(SELECT jsonb_build_object('receiptId', receipt_id::text, 'lotCode', lot_code, 'expectedQuantity', expected::text,
           'recordedQuantity', recorded::text, 'availableQuantity', available::text, 'quantityMismatch', conflict)
         FROM receipt_checks WHERE conflict OR available < 0 ORDER BY receipt_id, lot_code LIMIT 51),
@@ -125,19 +128,26 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
           'recordedDelta', recorded::text, 'entryCount', coalesce(entries, 0)::text, 'stockOnly', stock_only)
         FROM movement_checks WHERE conflict ORDER BY source_type, source_id LIMIT 51)
     ) AS evidence` : ''}
-    FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
+    FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+      CASE WHEN $10::boolean THEN (SELECT jsonb_build_object(
+        'matched', count(*) FILTER (WHERE priority = 1)::text,
+        'divergent', count(*) FILTER (WHERE priority = 0)::text,
+        'byIssue', ARRAY(SELECT jsonb_build_object('issue', code, 'count', count(*)::text)
+          FROM filtered CROSS JOIN LATERAL unnest(issues) AS issue(code) GROUP BY code ORDER BY code)
+      ) FROM filtered) END AS summary) meta
     LEFT JOIN page ON true ORDER BY page.priority, page.sku`,
   [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null,
-    priority ?? null, afterSku ?? null, paged]);
+    priority ?? null, afterSku ?? null, paged, summary === '1']);
   const filters = { sku: product || null, limit: size,
     ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }),
     ...(details === undefined ? {} : { details }), ...(pagination === undefined ? {} : { pagination }),
-    ...(cursor === undefined ? {} : { cursor }) };
+    ...(cursor === undefined ? {} : { cursor }), ...(summary === undefined ? {} : { summary }) };
   const page = rows[0].sku === null ? [] : rows.slice(0, size);
   const truncated = rows.length > size;
   const last = page.at(-1);
-  const report = { rows: page.map(({ priority, filteredCount, evidence, ...row }) => row), truncated,
-    ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? `${last.priority}|${last.sku}` : null } : {}) };
+  const report = { rows: page.map(({ priority, filteredCount, evidence, summary, ...row }) => row), truncated,
+    ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? `${last.priority}|${last.sku}` : null } : {}),
+    ...(summary === '1' ? { summary: rows[0].summary } : {}) };
   if (details && page.length) {
     const { evidence } = page[0];
     report.evidence = Object.fromEntries(Object.entries(evidence).map(([kind, entries]) =>

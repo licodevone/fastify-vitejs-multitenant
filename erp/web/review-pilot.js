@@ -499,6 +499,8 @@ function renderBankWorklist(context) {
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
     field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), receiptField,
     field("documentId", "ID do pedido de compra ou venda", { optional: true, maxLength: 36 }),
+    field("minAmountMinor", "Valor mínimo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
+    field("maxAmountMinor", "Valor máximo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -535,6 +537,10 @@ function renderBankWorklist(context) {
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
+    for (const bound of ["minAmountMinor", "maxAmountMinor"]) {
+      const value = fields.get(bound).trim();
+      if (value) params.set(bound, value);
+    }
     return params;
   }
   async function load(params = worklistParams()) {

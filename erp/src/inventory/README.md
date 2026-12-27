@@ -90,6 +90,8 @@ As quantidades são inteiros textuais. A baixa reportada é líquida de estornos
 
 Com `pagination=1`, os SKUs são consultados por situação e código, com divergências primeiro. `filteredCount` informa o total de SKUs de todo o recorte, e `nextCursor` alimenta o parâmetro `cursor` da próxima página. O painel conserva os filtros ao avançar e baixa o JSON da página exibida. Mudanças de situação entre consultas podem alterar a posição de um SKU na fila.
 
+Com `summary=1`, o painel e o JSON apresentam as contagens exatas de SKUs conferidos e divergentes e a contagem por tipo de divergência. Os totais consideram todo o recorte filtrado, inclusive SKUs fora da página. Um SKU que apresente várias divergências entra na contagem de cada tipo correspondente.
+
 Com `sku` e `details=1`, a consulta e seu JSON detalham os comprovantes, as alocações aprovadas e os movimentos divergentes do SKU na filial de destino. Cada grupo traz até 50 evidências e indica truncamento. Valores ausentes aparecem como `null`. O painel abre as evidências do SKU e mostra os valores esperados e registrados.
 
 A consulta e o JSON também aceitam `status=MATCHED|DIVERGENT` e `issue` com um código da lista de divergências, como `MOVEMENT_MISMATCH`. Os filtros são combináveis, aplicados ao resultado da conferência antes do limite e mantêm todos os códigos encontrados em cada SKU selecionado. Cada linha no painel oferece o download individual da conferência do SKU.

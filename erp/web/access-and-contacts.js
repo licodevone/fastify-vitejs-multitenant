@@ -509,29 +509,43 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");
-  function show({ tickets, truncated }, query = "") {
+  const firstPage = () => new URLSearchParams({ limit: "50" });
+  function show({ tickets, total, nextCursor }, params = firstPage()) {
     const rows = tickets.map(ticketRow);
     results.replaceChildren(rows.length ? makeTable(columns, rows) : element("p", "Nenhum chamado neste recorte da filial."));
-    if (truncated) results.append(element("p", "Exibindo os chamados mais recentes."));
+    results.append(element("p", `${total} chamados no recorte.`));
     const download = element("a", "Baixar este recorte de chamados em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+    download.href = `${base}/export?${params}`;
     results.append(download);
+    if (params.has("cursor")) results.append(button("Primeira página", () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      void loadTickets(first);
+    }));
+    if (nextCursor) results.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void loadTickets(next);
+    }));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadTickets(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando chamados…";
     try {
-      show(await api(`${base}${query}`), query);
+      show(await api(`${base}?${params}`), params);
       notice.textContent = "";
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = firstPage();
+    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    void loadTickets(params);
   });
   show(registry);
   section.append(header, renderSlaQueue(), form, notice, results);

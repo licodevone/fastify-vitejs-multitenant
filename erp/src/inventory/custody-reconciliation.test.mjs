@@ -85,6 +85,14 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
   const filtered = await listCustodyReconciliation(db, destination,
     { ...selection, issue: 'MOVEMENT_MISMATCH', cursor: second.nextCursor });
   assert.deepEqual(filtered, { rows: [], truncated: false, filteredCount: '101', nextCursor: null });
+  const summarized = await listCustodyReconciliation(db, destination, { ...selection, summary: '1' });
+  assert.deepEqual(summarized.summary, { matched: '1', divergent: '101', byIssue: [{ issue: 'MOVEMENT_MISMATCH', count: '101' }] });
+  const tailSelection = { ...selection, issue: 'MOVEMENT_MISMATCH', cursor: second.nextCursor, summary: '1' };
+  const summarizedTail = await exportCustodyReconciliation(db, destination, tailSelection);
+  assert.deepEqual(summarizedTail.rows, []);
+  assert.deepEqual(summarizedTail.summary, { matched: '0', divergent: '101', byIssue: [{ issue: 'MOVEMENT_MISMATCH', count: '101' }] });
+  assert.equal(summarizedTail.filters.summary, '1');
+  await assert.rejects(listCustodyReconciliation(null, destination, { summary: '0' }), { code: 'INVALID_CUSTODY_RECONCILIATION_SUMMARY' });
   const otherBranch = await listCustodyReconciliation(db, origin, selection);
   assert.equal(otherBranch.filteredCount, '1');
   assert.deepEqual(otherBranch.rows.map(row => row.sku), ['SKU-FORA']);

@@ -97,6 +97,9 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   assert.deepEqual(blockedReadiness.currentIssues, [{ code: 'QUANTITY', sku: 'BLOCO', expected: '80', actual: '100' },
     { code: 'PRICE', sku: 'BLOCO', expected: '1000', actual: '1100' }]);
   assert.deepEqual(blockedReadiness.recordedIssues, blockedReadiness.currentIssues);
+  const detailedReadiness = readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1', { detail: '1' });
+  assert.deepEqual(detailedReadiness.items, [{ sku: 'BLOCO', receivedQuantity: '80', invoicedQuantity: '0',
+    availableQuantity: '80', invoiceQuantity: '100', shortageQuantity: '20' }]);
   assert.deepEqual(exportPurchaseInvoiceDossier(purchase, 'NF-1'), {
     schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice: purchase.invoices[0], payments: [],
     timeline: [purchase.timeline.at(-1)], journal: [],
@@ -113,6 +116,7 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   assert.equal(priceReadiness.status, 'PRICE_REVIEW_REQUIRED');
   assert.deepEqual(priceReadiness.currentIssues, [blockedReadiness.currentIssues[1]]);
   assert.deepEqual(priceReadiness.recordedIssues, blockedReadiness.recordedIssues);
+  assert.equal(readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1', { detail: '1' }).items[0].shortageQuantity, '0');
   purchase = apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' });
   assert.equal(purchase.invoices[0].status, 'OPEN');
   assert.equal(purchase.invoices[0].resolution.acceptedIssues[0].code, 'PRICE');

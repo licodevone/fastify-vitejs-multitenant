@@ -51,7 +51,7 @@ async function writeEvent(client, actor, ticket, action, reason = null) {
     [...scope(actor), ticket.id, ticket.version, action, ticket.status, actor.id, reason]);
 }
 
-async function readServiceTicketRegistry(db, actor, { status, partnerId, ticketId, salesOrderId, subject } = {}) {
+async function readServiceTicketRegistry(db, actor, { status, partnerId, ticketId, salesOrderId, subject, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe um estado válido para filtrar os atendimentos.', 'CRM_SERVICE_INVALID_STATUS');
@@ -63,21 +63,42 @@ async function readServiceTicketRegistry(db, actor, { status, partnerId, ticketI
     fail(400, 'Informe um trecho válido do assunto.', 'CRM_SERVICE_INVALID_INPUT');
   }
   const term = subject === undefined ? undefined : text(subject, 'o trecho do assunto', 160);
-  const { rows } = await db.query(`SELECT ${fields}
-    FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 chamados.', 'CRM_SERVICE_INVALID_REGISTRY_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !identifierPattern.test(cursor))) {
+    fail(400, 'Informe um cursor válido para os chamados.', 'CRM_SERVICE_INVALID_REGISTRY_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH anchor AS (
+      SELECT id, created_at FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+    ), filtered AS NOT MATERIALIZED (
+    SELECT * FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2
       AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR partner_id = $4)
       AND ($6::uuid IS NULL OR id = $6) AND ($7::uuid IS NULL OR sales_order_id = $7)
       AND ($8::text IS NULL OR strpos(lower(subject), lower($8)) > 0)
-    ORDER BY updated_at DESC, id DESC LIMIT $5`,
-  [...scope(actor), status ?? null, partner, pageSize + 1, ticket ?? null, sale ?? null, term ?? null]);
+    ), page AS (
+      SELECT ${fields}, CASE WHEN $10::boolean THEN created_at ELSE updated_at END AS paging_at
+      FROM filtered WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY paging_at DESC, id DESC LIMIT $5
+    ) SELECT page.*, meta.total, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
+    FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+    LEFT JOIN page ON true ORDER BY page.paging_at DESC, page.id DESC`,
+  [...scope(actor), status ?? null, partner, size + 1, ticket ?? null, sale ?? null, term ?? null, cursor ?? null, paged]);
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'CRM_SERVICE_INVALID_REGISTRY_CURSOR');
   const filters = { status: status ?? null, partnerId: partner,
-    ...Object.fromEntries(Object.entries({ ticketId: ticket, salesOrderId: sale, subject: term }).filter(([, value]) => value !== undefined)) };
-  return { filters, tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    ...Object.fromEntries(Object.entries({ ticketId: ticket, salesOrderId: sale, subject: term }).filter(([, value]) => value !== undefined)),
+    ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  const tickets = rows[0].id === null ? [] : rows.slice(0, size).map(({ paging_at, total, cursor_found, ...row }) => row);
+  const truncated = rows.length > size;
+  return { filters, tickets, truncated,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? tickets.at(-1).id : null } : {}) };
 }
 
 export async function listServiceTickets(db, actor, selection) {
-  const { tickets, truncated } = await readServiceTicketRegistry(db, actor, selection);
-  return { tickets, truncated };
+  const { filters, ...registry } = await readServiceTicketRegistry(db, actor, selection);
+  return registry;
 }
 
 export async function exportServiceTicketRegistry(db, actor, selection) {

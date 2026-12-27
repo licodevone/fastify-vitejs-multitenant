@@ -330,7 +330,7 @@ async function loadView() {
     state.projects = projects;
   } else if (view === "crm") {
     const [opportunityRegistry, contacts, quotations, serviceTickets, serviceLevels, portalGrant] = await Promise.all([
-      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"), api("/api/crm/service-levels"),
+      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets?limit=50"), api("/api/crm/service-levels"),
       state.actor.role === "crm_manager" ? api("/api/crm/customer-portal/grant") : null,
     ]);
     if (version !== state.selectionVersion) return;

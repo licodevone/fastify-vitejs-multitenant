@@ -358,6 +358,25 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.equal(cappedRegistry.tickets.length, 100);
     assert.equal(cappedRegistry.truncated, true);
     assert.deepEqual(cappedRegistry, { schemaVersion: 1, filters: openSelection, ...await listServiceTickets(db, manager, openSelection) });
+    const pageSelection = { ...openSelection, limit: '100' };
+    const firstRegistryPage = await listServiceTickets(db, manager, pageSelection);
+    assert.equal(firstRegistryPage.tickets.length, 100);
+    assert.equal(firstRegistryPage.nextCursor, firstRegistryPage.tickets.at(-1).id);
+    const registryContinuation = { ...pageSelection, cursor: firstRegistryPage.nextCursor };
+    const secondRegistryPage = await listServiceTickets(db, manager, registryContinuation);
+    assert.ok(secondRegistryPage.tickets.length > 0);
+    assert.equal(secondRegistryPage.nextCursor, null);
+    const allIds = [...firstRegistryPage.tickets, ...secondRegistryPage.tickets].map(row => row.id);
+    assert.equal(firstRegistryPage.total, String(allIds.length));
+    assert.equal(secondRegistryPage.total, firstRegistryPage.total);
+    assert.equal(new Set(allIds).size, allIds.length);
+    assert.deepEqual(await exportServiceTicketRegistry(db, manager, registryContinuation),
+      { schemaVersion: 1, filters: { ...registryContinuation, limit: 100 }, ...secondRegistryPage });
+    await assert.rejects(listServiceTickets(db, { ...manager, branchId: 'other' }, registryContinuation),
+      { code: 'CRM_SERVICE_INVALID_REGISTRY_CURSOR' });
+    await actOnServiceTicket(db, agent, firstRegistryPage.nextCursor, 'start',
+      { version: firstRegistryPage.tickets.at(-1).version, reason: 'Chamado em andamento' });
+    assert.deepEqual((await listServiceTickets(db, manager, registryContinuation)).tickets, secondRegistryPage.tickets);
     const capped = await listServiceEscalationQueue(db, manager, { status: 'ALL' });
     assert.equal(capped.escalations.length, 100);
     assert.equal(capped.truncated, true);

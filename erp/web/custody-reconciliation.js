@@ -56,6 +56,7 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
   function selection() {
     const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     params.set('pagination', '1');
+    params.set('summary', '1');
     return params;
   }
   async function load(params = selection()) {
@@ -64,7 +65,7 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     output.textContent = 'Conferindo custódia…';
     const query = `?${params}`;
     try {
-      const { rows, filteredCount, nextCursor } = await api(path + query);
+      const { rows, filteredCount, nextCursor, summary } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
         'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
         return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
@@ -72,7 +73,9 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
           row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku, row.issues.length > 0)];
       }))
         : element('p', 'Nenhum registro de custódia no recorte.'));
-      output.prepend(element('p', `${filteredCount} SKU(s) no recorte completo.`));
+      output.prepend(element('p', `${filteredCount} SKU(s) no recorte completo · ${summary.matched} conferidos · ${summary.divergent} com divergências.`));
+      if (summary.byIssue.length) output.prepend(makeTable(['Tipo de divergência', 'SKUs no recorte completo'],
+        summary.byIssue.map(row => [labels[row.issue], row.count])));
       if (params.has('cursor')) output.append(pageControl('Primeira página', params));
       if (nextCursor) output.append(pageControl('Próxima página', params, nextCursor));
       const download = element('a', 'Baixar página da conciliação em JSON', 'secondary');

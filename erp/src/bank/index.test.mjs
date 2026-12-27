@@ -776,6 +776,22 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     { currency: 'USD', direction: 'CREDIT', source: 'STATEMENT', count: '1', amountMinor: '500' },
   ]);
   assert.deepEqual(agingBuckets, summary.map(row => ({ ...row, bucket: 'DAYS_0_7' })));
+  const range = { asOf, currency: 'BRL', minAmountMinor: '9007199254740991', maxAmountMinor: '9007199254740991', limit: 1 };
+  const ranged = await listBankReconciliationWorklist(db, treasury, range);
+  assert.deepEqual(ranged.lines.map(row => row.reference), ['D-01']);
+  assert.deepEqual(ranged.summary, [summary[0]]);
+  assert.deepEqual(ranged.agingBuckets, [agingBuckets[0]]);
+  const rangedNext = await exportBankReconciliationWorklist(db, treasury, { ...range, cursor: ranged.nextCursor });
+  assert.deepEqual(rangedNext.lines.map(row => row.reference), ['D-02']);
+  assert.equal(rangedNext.filters.minAmountMinor, range.minAmountMinor);
+  assert.equal(rangedNext.filters.maxAmountMinor, range.maxAmountMinor);
+  assert.deepEqual(rangedNext.summary, ranged.summary);
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, minAmountMinor: '9007199254740992' })).lines, []);
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, maxAmountMinor: '50' })).lines.map(row => row.reference), ['P-01']);
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, minAmountMinor: '51', maxAmountMinor: '50' }),
+    { code: 'INVALID_BANK_WORKLIST_AMOUNT_RANGE' });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, maxAmountMinor: '50.1' }),
+    { code: 'INVALID_BANK_WORKLIST_AMOUNT_RANGE' });
   const whole = await listBankReconciliationWorklist(db, treasury, { asOf });
   const collected = [];
   let cursor;
