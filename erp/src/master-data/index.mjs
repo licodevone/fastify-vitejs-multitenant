@@ -73,23 +73,39 @@ function catalogActive(value) {
   fail(400, 'Informe uma situação válida para o cadastro.', 'INVALID_CATALOG_ACTIVE');
 }
 
-function partnerRegistryFilters(cursor, { id, kind: partnerKind, taxCountry, active }) {
+function partnerRegistryFilters(cursor, { id, kind: partnerKind, taxCountry, active, name, limit }) {
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   if (id !== undefined && (typeof id !== 'string' || !uuid.test(id))) fail(400, 'Informe um UUID de parceiro válido.', 'INVALID_CATALOG_PARTNER_ID');
   if (taxCountry !== undefined && !['BR', 'PT'].includes(taxCountry)) fail(400, 'Informe um país fiscal válido.', 'INVALID_TAX_COUNTRY');
+  if (typeof name === 'string' && name.includes('\0')) fail(400, 'Informe um trecho de nome válido.', 'INVALID_MASTER_DATA');
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (limit !== undefined && (!Number.isInteger(size) || size < 1 || size > 100)) {
+    fail(400, 'Informe um limite de 1 a 100 parceiros.', 'INVALID_CATALOG_PARTNER_LIMIT');
+  }
   return { cursor: cursor?.toLowerCase() ?? null, ...(id === undefined ? {} : { id: id.toLowerCase() }),
     ...(partnerKind === undefined ? {} : { kind: kind(partnerKind) }), ...(taxCountry === undefined ? {} : { taxCountry }),
-    ...(active === undefined ? {} : { active: catalogActive(active) }) };
+    ...(active === undefined ? {} : { active: catalogActive(active) }),
+    ...(name === undefined ? {} : { name: text(name, 'um trecho do nome', 160) }), ...(limit === undefined ? {} : { limit: size }) };
 }
 
-async function readPartnerPage(pool, actor, { cursor, id, kind: partnerKind, taxCountry, active }, columns) {
+async function readPartnerPage(pool, actor, { cursor, id, kind: partnerKind, taxCountry, active, name, limit }, columns) {
+  const size = limit ?? 100;
   const { rows } = await pool.query(
-    `SELECT ${columns} FROM erp_partner WHERE company_id = $1 AND ($2::uuid IS NULL OR id > $2)
-     AND ($3::uuid IS NULL OR id = $3) AND ($4::text IS NULL OR kind = $4)
-     AND ($5::text IS NULL OR tax_country = $5) AND ($6::boolean IS NULL OR active = $6)
-     ORDER BY id LIMIT 101`, [actor.companyId, cursor, id ?? null, partnerKind ?? null, taxCountry ?? null, active ?? null],
+    `WITH filtered AS NOT MATERIALIZED (
+       SELECT ${columns} FROM erp_partner WHERE company_id = $1
+         AND ($3::uuid IS NULL OR id = $3) AND ($4::text IS NULL OR kind = $4)
+         AND ($5::text IS NULL OR tax_country = $5) AND ($6::boolean IS NULL OR active = $6)
+         AND ($7::text IS NULL OR strpos(lower(name), lower($7)) > 0)
+     ), page AS (
+       SELECT * FROM filtered WHERE $2::uuid IS NULL OR id > $2 ORDER BY id LIMIT $8
+     ) SELECT page.*, counts.total FROM (
+       SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+     ) counts LEFT JOIN page ON true ORDER BY id`,
+    [actor.companyId, cursor, id ?? null, partnerKind ?? null, taxCountry ?? null, active ?? null, name ?? null, size + 1, limit !== undefined],
   );
-  return { partners: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].id : null };
+  const partners = rows[0].id ? rows.slice(0, size).map(({ total, ...partner }) => partner) : [];
+  const nextCursor = rows.length > size ? partners.at(-1).id : null;
+  return { partners, nextCursor, ...(limit === undefined ? {} : { total: rows[0].total }) };
 }
 
 export async function listPartners(pool, actor, cursor = null, selection = {}) {
@@ -99,7 +115,8 @@ export async function listPartners(pool, actor, cursor = null, selection = {}) {
 export async function exportPartnerRegistry(pool, actor, { cursor = null, ...selection } = {}) {
   const filters = partnerRegistryFilters(cursor, selection);
   const page = await readPartnerPage(pool, actor, filters, partnerMetadataFields);
-  return { schemaVersion: 1, filters, ...page };
+  const { name, ...metadataFilters } = filters;
+  return { schemaVersion: 1, filters: { ...metadataFilters, ...(name === undefined ? {} : { nameSearchApplied: true }) }, ...page };
 }
 
 function productRegistryFilters(cursor, { sku, name, active }) {

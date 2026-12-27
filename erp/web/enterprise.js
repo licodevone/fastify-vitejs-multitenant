@@ -171,35 +171,47 @@ export function renderTransport(container, { data, actor, api, element, field, b
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar transportes", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação do transporte", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  form.append(field("status", "Situação do transporte", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("carrierId", "UUID da transportadora", { optional: true, maxLength: 36 }),
+    field("saleId", "UUID do pedido de venda", { optional: true, maxLength: 36 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
-  function show(records, query = "") {
+  function show({ records, total, nextCursor }, params) {
     const download = element("a", "Baixar registros de transporte em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+    download.href = `${base}/export?${params}`;
     output.replaceChildren(records.length
       ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], records.map(toRow))
       : element("p", "Nenhum transporte neste recorte da filial.", "empty"), download);
+    status.textContent = `${total} transportes no recorte.`;
+    const visit = cursor => {
+      const target = new URLSearchParams(params);
+      if (cursor) target.set("cursor", cursor);
+      else target.delete("cursor");
+      void load(target);
+    };
+    if (params.has("cursor")) output.append(button("Primeira página", () => visit()));
+    if (nextCursor) output.append(button("Próxima página", () => visit(nextCursor)));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const filter = new FormData(form).get("status");
-    const query = filter ? `?${new URLSearchParams({ status: filter })}` : "";
     submit.disabled = true;
     status.textContent = "Consultando transportes…";
     try {
-      const { records } = await api(`${base}${query}`);
-      show(records, query);
-      status.textContent = records.length === 100 ? "Exibindo até 100 transportes." : "";
+      show(await api(`${base}?${params}`), params);
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams({ limit: "50" });
+    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    void load(params);
   });
-  show(data.records);
+  show(data, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(heading, form, status, output);
   if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
   container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }));

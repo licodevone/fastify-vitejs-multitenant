@@ -548,6 +548,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const partnerFilterQuery = new URLSearchParams({ id: partner.id.toUpperCase(), taxCountry: 'BR', kind: 'supplier', active: 'true' });
   const selectedPartners = await get(`/api/catalog/partners?${partnerFilterQuery}`, otherBranch);
   assert.deepEqual(selectedPartners.partners.map(row => row.id), [partner.id]);
+  const namedPartnerQuery = new URLSearchParams({ id: partner.id, name: 'FORNECEDOR ALTERADO', limit: '1' });
+  const namedPartnerPage = await get(`/api/catalog/partners?${namedPartnerQuery}`, otherBranch);
+  assert.deepEqual(namedPartnerPage, { ...selectedPartners, total: '1' });
+  assert.deepEqual(await get(`/api/catalog/partners/export?${namedPartnerQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, id: partner.id, nameSearchApplied: true, limit: 1 },
+    partners: partnerMetadata.filter(row => row.id === partner.id), nextCursor: null, total: '1',
+  });
   assert.deepEqual(await get(`/api/catalog/partners/export?${partnerFilterQuery}`, otherBranch), {
     schemaVersion: 1, filters: { cursor: null, id: partner.id, taxCountry: 'BR', kind: 'supplier', active: true },
     partners: partnerMetadata.filter(row => row.id === partner.id), nextCursor: null,
@@ -2053,6 +2060,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(resolvedInspectionListFile.filters.inspectedFrom, inspectionDayUtc);
   assert.equal(resolvedInspectionListFile.filters.inspectedTo, inspectionDayUtc);
   assert.deepEqual(resolvedInspectionListFile.inspections, resolvedInspections.inspections);
+  const assignedTreatmentDay = resolved.json().inspection.treatment.assignedAt.slice(0, 10);
+  const assignedTreatmentQuery = `${resolvedInspectionQuery}&assignedFrom=${assignedTreatmentDay}&assignedTo=${assignedTreatmentDay}`;
+  const assignedTreatmentReport = await get(`${qualityUrl}?${assignedTreatmentQuery}`, inspector);
+  assert.deepEqual(assignedTreatmentReport, resolvedInspections);
+  const assignedTreatmentFile = await get(`${qualityUrl}/export?${assignedTreatmentQuery}`, inspector);
+  assert.deepEqual(assignedTreatmentFile, { ...resolvedInspectionListFile,
+    filters: { ...resolvedInspectionListFile.filters, assignedFrom: assignedTreatmentDay, assignedTo: assignedTreatmentDay } });
   const resolutionDay = resolved.json().inspection.treatment.resolvedAt.slice(0, 10);
   const resolutionQuery = new URLSearchParams({ inspectionId: inspected.id, resolvedFrom: resolutionDay, resolvedTo: resolutionDay });
   const resolutionList = await get(`${qualityUrl}?${resolutionQuery}`, inspector);
@@ -5656,6 +5670,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${openingReviewQueue}/export?${openingQueueQuery}`, localAccountingManager), {
     schemaVersion: 1, filters: openingQueueFilters, reconciliations: summarizedOpeningReviews.filter(row => row.id === openingEvidenceId), truncated: false,
   });
+  const cutoffDate = confirmedOpeningEvidence.cutoffDate;
+  const cutoffQueueQuery = `${openingQueueQuery}&cutoffFrom=${cutoffDate}&cutoffTo=${cutoffDate}&limit=1`;
+  const cutoffQueuePage = await get(`${openingReviewQueue}?${cutoffQueueQuery}`, localAccountingManager);
+  assert.deepEqual(cutoffQueuePage, { ...openingQueueFiltered, total: '1', nextCursor: null });
+  const cutoffQueueFile = await get(`${openingReviewQueue}/export?${cutoffQueueQuery}`, localAccountingManager);
+  assert.deepEqual(cutoffQueueFile.filters, { ...openingQueueFilters, cutoffFrom: cutoffDate, cutoffTo: cutoffDate, limit: 1 });
+  assert.deepEqual(cutoffQueueFile.reconciliations.map(row => row.id), [openingEvidenceId]);
+  assert.equal(cutoffQueueFile.total, cutoffQueuePage.total);
   const openingExportPath = `${stockReconciliationPath}/export`;
   await get(openingExportPath, requester, 403);
   const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);
@@ -6923,6 +6945,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(transportDownload.headers['content-disposition'], 'attachment; filename="registros-transporte.json"');
   assert.equal(transportDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(transportDownload.json(), { schemaVersion: 1, filters: { status: 'READY' }, ...readyTransports, truncated: false });
+  const transportPageFilters = { status: 'READY', carrierId: partner.id, saleId: saleForLoad.id };
+  const transportPageQuery = new URLSearchParams({ ...transportPageFilters, limit: '1' });
+  const scopedTransportPage = await get(`${transportListPath}?${transportPageQuery}`, dispatcher);
+  assert.equal(scopedTransportPage.records.length, 1);
+  assert.ok(transportIds.includes(scopedTransportPage.records[0].id));
+  assert.ok(BigInt(scopedTransportPage.total) >= 1n);
+  assert.deepEqual(await get(`${transportListPath}/export?${transportPageQuery}`, dispatcher),
+    { schemaVersion: 1, filters: { ...transportPageFilters, limit: 1 }, ...scopedTransportPage });
   const loadDeadlinesPath = '/api/transport/load-deadlines';
   await get(loadDeadlinesPath, requester, 403);
   await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);

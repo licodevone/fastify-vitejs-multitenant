@@ -10,6 +10,8 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 `GET /api/transport/records/export` usa as mesmas permissões, o mesmo filtro e os mesmos campos da listagem. O download JSON versionado contém a situação selecionada em `filters.status`, os registros e o indicador `truncated` quando o recorte ultrapassa 100 resultados.
 
+A consulta e o JSON aceitam `carrierId` e `saleId` como UUIDs exatos da transportadora e da venda. Com `limit` de 1 a 100, mostram `total` antes da paginação e `nextCursor` para prosseguir com os mesmos filtros. A ordem usa a atualização mais recente e o UUID. O painel exibe até 50 transportes por página e baixa o recorte exibido.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte

@@ -44,6 +44,8 @@ O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment
 
 Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolvedTo` selecionam pela data de resolução do tratamento, com limites inclusivos em UTC. A consulta aplica os limites antes do resumo e da paginação e preserva o mesmo recorte no JSON.
 
+`assignedFrom` e `assignedTo` selecionam a data da atribuição mais recente, também com limites inclusivos em UTC. O filtro inclui tratamentos já resolvidos que tenham sido atribuídos dentro do intervalo. Use `treatmentStatus=ASSIGNED` para selecionar somente tratamentos em andamento. A fila e o JSON calculam o resumo antes da paginação.
+
 `GET /api/quality/inspections/specification-usage` agrupa as inspeções pelo SKU e pela revisão registrada, incluindo o critério padrão. `inspectedFrom` e `inspectedTo` são obrigatórios, inclusivos, em UTC e limitados a 366 dias. `sku` é opcional e exato. A consulta mostra inspeções, reprovações, unidades inspecionadas, unidades com defeito e tratamentos atualmente pendentes. Os totais de todo o recorte são exatos em texto. A página tem até 100 grupos. Use `nextOffset` como `offset` para avançar e `download=1` para baixar a mesma página.
 
 ## Bloqueio físico de lote contado

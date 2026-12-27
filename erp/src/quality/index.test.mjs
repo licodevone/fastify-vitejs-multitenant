@@ -145,9 +145,19 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     schemaVersion: 1, filters: { productionOrderId: null, result: null, assignedDays: 1, treatmentOwnerId: owner.id, limit: 1 }, ...agedPage,
   });
   assert.deepEqual(await listInspections(db, other, agedAssignment), []);
+  const oldAssignmentDay = agedPage.inspections[0].treatment.assignedAt.toISOString().slice(0, 10);
+  const assignedWindow = { assignedFrom: oldAssignmentDay, assignedTo: oldAssignmentDay, limit: '1' };
+  const assignedPage = await listInspectionPage(db, inspector, assignedWindow);
+  assert.deepEqual(assignedPage.inspections.map(row => row.id), [tested.id]);
+  assert.deepEqual(assignedPage.summary, agedPage.summary);
+  assert.deepEqual(await exportQualityInspections(db, inspector, assignedWindow), {
+    schemaVersion: 1, filters: { ...assignedWindow, productionOrderId: null, result: null, limit: 1 }, ...assignedPage,
+  });
+  assert.deepEqual(await listInspections(db, other, assignedWindow), []);
   const reassigned = await assign(manager, alternate);
   assert.equal(reassigned.treatment.assignedDays, 0);
   assert.equal(reassigned.treatment.pendingDays, 1);
+  assert.deepEqual(await listInspections(db, inspector, assignedWindow), []);
   assert.deepEqual(await listInspections(db, inspector, { assignedDays: '1', treatmentOwnerId: alternate.id }), []);
   assert.deepEqual(await listInspections(db, inspector, { treatmentOwnerId: owner.id }), []);
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
@@ -159,6 +169,11 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.deepEqual(await listInspections(db, inspector, { assignedDays: '0' }), []);
   assert.equal(resolved.treatment.resolvedBy, alternate.id);
   assert.equal(resolved.result, 'FAIL');
+  const lastAssignmentDay = resolved.treatment.assignedAt.toISOString().slice(0, 10);
+  assert.deepEqual((await listInspections(db, inspector, { assignedFrom: lastAssignmentDay, assignedTo: lastAssignmentDay,
+    treatmentStatus: 'RESOLVED' })).map(row => row.id), [tested.id]);
+  await assert.rejects(listInspections(null, inspector, { assignedFrom: lastAssignmentDay, assignedTo: oldAssignmentDay }),
+    { code: 'INVALID_QUALITY_ASSIGNMENT_WINDOW' });
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
   const resolvedDay = resolved.treatment.resolvedAt.toISOString().slice(0, 10);
   const nextDay = new Date(Date.parse(resolvedDay) + 86_400_000).toISOString().slice(0, 10);

@@ -6,6 +6,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'controller', 'accounting_manager'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const reconciliationPageSize = 100;
 const evidenceCauses = new Set(['MISSING_MOVEMENT', 'UNEXPECTED_MOVEMENT', 'MULTIPLE_MOVEMENTS', 'QUANTITY_MISMATCH', 'RESERVATION_MISMATCH']);
 const queueFields = `record.id, record.batch_id AS "batchId",
   to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.difference_count AS "differenceCount",
@@ -172,7 +173,9 @@ export async function compareOpeningStockReconciliation(db, actor, batchId, id) 
     ...(completeComparison ? { completeComparison: true } : {}) };
 }
 
-async function readOpeningStockReconciliations(db, actor, batchId, { status, batchId: selectedBatch, differences } = {}, columns) {
+async function readOpeningStockReconciliations(db, actor, batchId, {
+  status, batchId: selectedBatch, differences, cutoffFrom, cutoffTo, limit, cursor,
+} = {}, columns) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
   if (batchId === undefined && status !== undefined && !statuses.has(status)) {
@@ -181,16 +184,43 @@ async function readOpeningStockReconciliations(db, actor, batchId, { status, bat
   if (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences)) {
     fail(400, 'Informe um filtro válido de divergências.', 'INVALID_OPENING_STOCK_RECONCILIATION_DIFFERENCES');
   }
+  if ((cutoffFrom !== undefined && !isBusinessDate(cutoffFrom)) || (cutoffTo !== undefined && !isBusinessDate(cutoffTo))
+      || (cutoffFrom && cutoffTo && cutoffFrom > cutoffTo)) {
+    fail(400, 'Informe um intervalo válido de datas de corte.', 'INVALID_OPENING_STOCK_RECONCILIATION_CUTOFF');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? reconciliationPageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > reconciliationPageSize) {
+    fail(400, 'Informe um limite de 1 a 100 conferências.', 'INVALID_OPENING_STOCK_RECONCILIATION_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Use um cursor de conferência desta filial.', 'INVALID_OPENING_STOCK_RECONCILIATION_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const selectedId = selectedBatch === undefined ? undefined : identifier(selectedBatch).toLowerCase();
   const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
-  const { rows } = await db.query(`SELECT ${columns} ${scopedRecords} AND ($3::uuid IS NULL OR record.batch_id = $3)
-    AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
-    AND ($5::boolean IS NULL OR (record.difference_count > 0) = $5)
-    ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`,
-  [...params, batchId ?? selectedId ?? null, batchId === undefined ? status ?? null : null, hasDifferences]);
-  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ batchId: selectedId, differences })
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+      SELECT ${columns} ${scopedRecords} AND ($3::uuid IS NULL OR record.batch_id = $3)
+        AND ($4::text IS NULL OR coalesce(review.status, 'PENDING') = $4)
+        AND ($5::boolean IS NULL OR (record.difference_count > 0) = $5)
+        AND ($6::date IS NULL OR record.cutoff_date >= $6) AND ($7::date IS NULL OR record.cutoff_date <= $7)
+    ), anchor AS (
+      SELECT id, created_at FROM erp_opening_stock_reconciliation WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+    ), page AS (
+      SELECT * FROM filtered WHERE $9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY (NOT $10::boolean AND status = 'PENDING') DESC, "createdAt" DESC, id DESC LIMIT $8
+    ) SELECT page.*, meta.total, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+      FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta LEFT JOIN page ON true
+      ORDER BY (NOT $10::boolean AND status = 'PENDING') DESC, "createdAt" DESC, id DESC`,
+  [...params, batchId ?? selectedId ?? null, batchId === undefined ? status ?? null : null, hasDifferences,
+    cutoffFrom ?? null, cutoffTo ?? null, size + 1, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de conferência desta filial.', 'INVALID_OPENING_STOCK_RECONCILIATION_CURSOR');
+  const reconciliations = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
+  const truncated = rows.length > size;
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ batchId: selectedId, differences, cutoffFrom, cutoffTo,
+    limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() })
     .filter(([, value]) => value !== undefined)) };
-  return { filters, report: { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 } };
+  return { filters, report: { reconciliations, truncated, ...(paged ? { total: rows[0].total,
+    nextCursor: truncated ? reconciliations.at(-1).id : null } : {}) } };
 }
 
 export async function listOpeningStockReconciliations(db, actor, batchId, selection) {

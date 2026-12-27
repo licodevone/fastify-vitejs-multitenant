@@ -97,6 +97,17 @@ test('exporta apenas metadados da página de parceiros no escopo da empresa', { 
   assert.deepEqual((await listPartners(db, actor, id, filters)).partners, []);
   assert.deepEqual((await listPartners(db, actor, null, { ...filters, kind: 'customer' })).partners, []);
   assert.deepEqual((await listPartners(db, { companyId: 'other' }, null, filters)).partners, []);
+  const nameFilters = { name: ' PARCEIRO 1 ', taxCountry: 'PT', limit: '2' };
+  const named = await listPartners(db, actor, null, nameFilters);
+  assert.deepEqual(named.partners.map(row => row.name), ['Parceiro 1', 'Parceiro 10']);
+  assert.equal(named.total, '13');
+  const namedExport = await exportPartnerRegistry(db, actor, { ...nameFilters, cursor: named.nextCursor });
+  assert.deepEqual(namedExport.filters, { cursor: named.nextCursor, taxCountry: 'PT', limit: 2, nameSearchApplied: true });
+  assert.equal(namedExport.total, named.total);
+  assert.equal(namedExport.partners.length, 2);
+  assert.ok(namedExport.partners.every(row => !Object.hasOwn(row, 'name') && !Object.hasOwn(row, 'taxId')));
+  assert.deepEqual(await listPartners(db, actor, null, { name: '%', limit: '1' }), { partners: [], nextCursor: null, total: '0' });
+  await assert.rejects(listPartners(null, actor, null, { limit: '101' }), { code: 'INVALID_CATALOG_PARTNER_LIMIT' });
   await assert.rejects(exportPartnerRegistry(db, actor, { id: 'inválido' }), { code: 'INVALID_CATALOG_PARTNER_ID' });
   await assert.rejects(exportPartnerRegistry(db, actor, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
 });

@@ -258,12 +258,13 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     });
     return comparison;
   }
-  async function load(query = '') {
+  async function load(params = new URLSearchParams(batch ? {} : { limit: '25' })) {
     if (details.dataset.loading) return;
     details.dataset.loading = 'true';
     output.textContent = 'Consultando conferências do estoque…';
     try {
-      const { reconciliations, truncated } = await api(path + query);
+      const query = params.size ? `?${params}` : '';
+      const { reconciliations, truncated, total, nextCursor } = await api(path + query);
       output.replaceChildren();
       if (batch) output.append(showCurrentEvidence(batch.id), downloadReport(batch));
       else {
@@ -301,7 +302,16 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       });
       output.append(rows.length ? makeTable(['Lote', 'Corte', 'Situação', 'Divergências', 'Evidência', 'Parecer', 'Itens', 'Ações'], rows)
         : element('p', 'Nenhuma conferência registrada neste recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as conferências mais recentes.'));
+      if (total !== undefined) output.append(element('p', `${total} conferências no recorte.`));
+      else if (truncated) output.append(element('p', 'Exibindo as conferências mais recentes.'));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void load(page);
+      };
+      if (params.has('cursor')) output.append(button('Primeira página', () => visit()));
+      if (nextCursor) output.append(button('Próxima página', () => visit(nextCursor)));
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
@@ -312,6 +322,8 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     submit.type = 'submit';
     form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
       field('batchId', 'UUID do lote', { optional: true, maxLength: 36 }),
+      field('cutoffFrom', 'Data de corte inicial', { optional: true, type: 'date' }),
+      field('cutoffTo', 'Data de corte final', { optional: true, type: 'date' }),
       field('differences', 'Resultado do confronto', { optional: true, choices: [
         ['', 'Todos'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
       ] }), submit);
@@ -319,8 +331,9 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       event.preventDefault();
       if (details.dataset.loading) return;
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      params.set('limit', '25');
       submit.disabled = true;
-      try { await load(params.size ? `?${params}` : ''); }
+      try { await load(params); }
       finally { submit.disabled = false; }
     });
     details.append(form);

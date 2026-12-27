@@ -264,6 +264,20 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(queue.reconciliations.length, 100);
     assert.ok(queue.reconciliations.every(row => row.status === 'PENDING'));
     assert.deepEqual(await listOpeningStockReconciliations(db, checker, undefined, { status: 'PENDING' }), queue);
+    const datedQueue = { status: 'PENDING', cutoffFrom: '2026-12-20', cutoffTo: '2026-12-20', limit: '1' };
+    const firstDatedQueue = await listOpeningStockReconciliations(db, checker, undefined, datedQueue);
+    assert.equal(firstDatedQueue.total, String(recentIds.length));
+    assert.equal(firstDatedQueue.reconciliations.length, 1);
+    assert.equal(firstDatedQueue.nextCursor, firstDatedQueue.reconciliations[0].id);
+    const secondDatedQueue = await exportOpeningStockReconciliationQueue(db, checker, { ...datedQueue, cursor: firstDatedQueue.nextCursor });
+    assert.equal(secondDatedQueue.total, firstDatedQueue.total);
+    assert.equal(secondDatedQueue.filters.cutoffFrom, datedQueue.cutoffFrom);
+    assert.equal(secondDatedQueue.reconciliations[0].cutoffDate, datedQueue.cutoffFrom);
+    assert.notEqual(secondDatedQueue.reconciliations[0].id, firstDatedQueue.nextCursor);
+    await assert.rejects(exportOpeningStockReconciliationQueue(db, { ...checker, branchId: 'other' }, { ...datedQueue, cursor: firstDatedQueue.nextCursor }),
+      { code: 'INVALID_OPENING_STOCK_RECONCILIATION_CURSOR' });
+    await assert.rejects(listOpeningStockReconciliations(null, checker, undefined, { cutoffTo: '2026-02-30' }),
+      { code: 'INVALID_OPENING_STOCK_RECONCILIATION_CUTOFF' });
     const approved = await listOpeningStockReconciliations(db, checker, undefined, { status: 'APPROVED' });
     assert.deepEqual(approved.reconciliations.map(row => row.id), [captured.id]);
     assert.equal(approved.truncated, false);

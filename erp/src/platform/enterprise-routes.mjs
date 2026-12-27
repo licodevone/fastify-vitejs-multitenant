@@ -8,7 +8,7 @@ import { applyRiskAction, createRisk, exportRisk, exportRisks, getRisk, listRisk
 import { changeHrAssignment, compareHrStaffing, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary,
   getHrStaffingSummary, listHrPositions, listHrRegistry, listHrStaffingHistory, listHrStaffingMovements } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
-  listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
+  listTransportCarriers, listTransportRecordPage } from '../transport/index.mjs';
 import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from '../transport/carrier-performance.mjs';
 import { exportTransportLoadDeadlines, getTransportLoadDeadlineEvidence, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -74,11 +74,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/transport/carriers', async request => ({
     carriers: await listTransportCarriers(pool, requireActor(request), { search: request.query.search }),
   }));
-  app.get('/api/transport/records', async request => ({
-    records: await listTransportRecords(pool, requireActor(request), { status: request.query.status }),
-  }));
+  app.get('/api/transport/records', async request => listTransportRecordPage(pool, requireActor(request), request.query));
   app.get('/api/transport/records/export', async (request, reply) => {
-    const report = await exportTransportRecordRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportTransportRecordRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registros-transporte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

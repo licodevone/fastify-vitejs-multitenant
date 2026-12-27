@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord,
-  listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
+  listEligibleShipments, listTransportCarriers, listTransportRecordPage, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { compareFreightEstimates, createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from './freight-contracts.mjs';
@@ -582,6 +582,22 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       { schemaVersion: 1, filters: { status: 'DELIVERED' }, records: deliveries, truncated: false });
     assert.deepEqual(await exportTransportRecordRegistry(db, receiver),
       { schemaVersion: 1, filters: { status: null }, records: all, truncated: true });
+    const registryScope = { status: 'READY', carrierId: carrier.toUpperCase(), saleId: first.id, limit: '1' };
+    const firstPage = await listTransportRecordPage(db, receiver, registryScope);
+    assert.ok(BigInt(firstPage.total) >= 100n);
+    assert.equal(firstPage.nextCursor, firstPage.records[0].id);
+    const secondScope = { ...registryScope, cursor: firstPage.nextCursor };
+    const secondPage = await listTransportRecordPage(db, receiver, secondScope);
+    assert.equal(secondPage.total, firstPage.total);
+    assert.equal(secondPage.records.length, 1);
+    assert.notEqual(secondPage.records[0].id, firstPage.records[0].id);
+    assert.equal(secondPage.records[0].carrierId, carrier);
+    assert.equal(secondPage.records[0].saleId, first.id);
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver, secondScope), {
+      schemaVersion: 1, filters: { ...secondScope, carrierId: carrier, limit: 1 }, ...secondPage,
+    });
+    await assert.rejects(listTransportRecordPage(db, other, secondScope), { code: 'INVALID_TRANSPORT_RECORD_CURSOR' });
+    await assert.rejects(listTransportRecordPage(null, receiver, { limit: '101' }), { code: 'INVALID_TRANSPORT_RECORD_LIMIT' });
     for (const outside of [other, external]) {
       assert.deepEqual(await exportTransportRecordRegistry(db, outside, { status: 'DELIVERED' }),
         { schemaVersion: 1, filters: { status: 'DELIVERED' }, records: [], truncated: false });

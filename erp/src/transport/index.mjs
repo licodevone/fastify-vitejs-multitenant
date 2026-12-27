@@ -27,7 +27,7 @@ function text(value, field, max) {
 }
 
 function identifier(value, field) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(400, `Informe ${field} válido.`, 'INVALID_TRANSPORT_IDENTIFIER');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(400, `Informe ${field} válido.`, 'INVALID_TRANSPORT_IDENTIFIER');
   return value;
 }
 
@@ -91,28 +91,55 @@ export async function listEligibleShipments(db, actor) {
   return rows.map(row => ({ saleId: row.sale_id, shipmentId: row.shipment_id, itemCount: row.item_count, shippedAt: row.shipped_at }));
 }
 
-async function readTransportRecordRegistry(db, actor, { status } = {}) {
+async function readTransportRecordRegistry(db, actor, { status, carrierId, saleId, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !recordStatuses.has(status)) {
     fail(400, 'Informe uma situação de transporte válida.', 'INVALID_TRANSPORT_RECORD_STATUS');
   }
-  const { rows } = await db.query(
-    `SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day
-     FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
-       AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT $4`, [...scoped(actor), status ?? null, recordLimit + 1],
-  );
-  return { records: rows.slice(0, recordLimit).map(record), truncated: rows.length > recordLimit };
+  const carrier = carrierId === undefined ? undefined : identifier(carrierId, 'um transportador').toLowerCase();
+  const sale = saleId === undefined ? undefined : identifier(saleId, 'um pedido de venda').toLowerCase();
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? recordLimit : limit;
+  if (!Number.isInteger(size) || size < 1 || size > recordLimit) {
+    fail(400, 'Informe um limite de 1 a 100 transportes.', 'INVALID_TRANSPORT_RECORD_LIMIT');
+  }
+  const after = cursor === undefined ? undefined : identifier(cursor, 'um cursor de transporte').toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
+        AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
+        AND ($5::uuid IS NULL OR sale_id = $5)
+    ), anchor AS (
+      SELECT updated_at, id FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
+    ), page AS (
+      SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day FROM filtered
+      WHERE $7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor)
+      ORDER BY updated_at DESC, id DESC LIMIT $6
+    ) SELECT page.*, meta.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+    LEFT JOIN page ON true ORDER BY updated_at DESC, id DESC`,
+  [...scoped(actor), status ?? null, carrier ?? null, sale ?? null, size + 1, after ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de transporte desta filial.', 'INVALID_TRANSPORT_RECORD_CURSOR');
+  const records = rows[0].id ? rows.slice(0, size).map(record) : [];
+  const truncated = rows.length > size;
+  const filters = { status: status ?? null, ...(carrier === undefined ? {} : { carrierId: carrier }),
+    ...(sale === undefined ? {} : { saleId: sale }), ...(limit === undefined ? {} : { limit: size }),
+    ...(after === undefined ? {} : { cursor: after }) };
+  return { filters, report: { records, truncated, ...(paged ? { total: rows[0].total,
+    nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }
 
 export async function listTransportRecords(db, actor, filters) {
-  const { records } = await readTransportRecordRegistry(db, actor, filters);
-  return records;
+  return (await readTransportRecordRegistry(db, actor, filters)).report.records;
 }
 
-export async function exportTransportRecordRegistry(db, actor, { status } = {}) {
-  const registry = await readTransportRecordRegistry(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function listTransportRecordPage(db, actor, filters) {
+  const { report } = await readTransportRecordRegistry(db, actor, filters);
+  return report.total === undefined ? { records: report.records } : report;
+}
+
+export async function exportTransportRecordRegistry(db, actor, selection) {
+  const { filters, report } = await readTransportRecordRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function getTransportRecord(db, actor, id) {

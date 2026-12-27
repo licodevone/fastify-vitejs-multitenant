@@ -366,14 +366,14 @@ async function loadView() {
     state.hr = registry;
   } else if (view === "transporte") {
     const dispatcher = state.actor.role === "transport_dispatcher";
-    const [{ records }, { shipments }, { carriers }, loads, loadRecords] = await Promise.all([api("/api/transport/records"),
+    const [registry, { shipments }, { carriers }, loads, loadRecords] = await Promise.all([api("/api/transport/records?limit=50"),
       dispatcher ? api("/api/transport/eligible-shipments") : { shipments: [] },
       dispatcher ? api("/api/transport/carriers") : { carriers: [] },
       api("/api/transport/loads"),
       dispatcher ? api("/api/transport/loads/eligible-records") : { records: [] },
     ]);
     if (version !== state.selectionVersion) return;
-    state.transport = { records, shipments, carriers, loads, loadRecords };
+    state.transport = { ...registry, shipments, carriers, loads, loadRecords };
   } else if (view === "riscos") {
     const risks = await api("/api/governance/risks");
     if (version !== state.selectionVersion) return;
@@ -1628,6 +1628,8 @@ function renderQuality(container) {
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
+  field("assignedFrom", "Última atribuição a partir de (UTC)", { type: "date", optional: true }),
+  field("assignedTo", "Última atribuição até (UTC)", { type: "date", optional: true }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
   async function loadInspections(params) {
@@ -4366,7 +4368,10 @@ const catalogTypes = {
 const partnerKinds = { supplier: "Fornecedor", customer: "Cliente", both: "Fornecedor e cliente" };
 
 async function loadCatalog(version) {
-  const result = await Promise.all(Object.keys(catalogTypes).map(async (type) => [type, await api(`/api/catalog/${type}`)]));
+  const result = await Promise.all(Object.keys(catalogTypes).map(async type => {
+    const filters = type === "partners" ? { limit: "50" } : {};
+    return [type, { ...await api(`/api/catalog/${type}${catalogPageQuery(filters)}`), filters }];
+  }));
   if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
 }
 
@@ -4399,6 +4404,7 @@ function renderCatalogSection(type) {
   const form = element("form", undefined, "filter");
   if (partner) {
     form.append(field("id", "UUID do parceiro", { optional: true, maxLength: 36, value: filters.id ?? "" }),
+      field("name", "Trecho da razão social", { optional: true, maxLength: 160, value: filters.name ?? "" }),
       field("kind", "Tipo de parceiro", { optional: true, choices: [["", "Todos"], ...Object.entries(partnerKinds)], value: filters.kind ?? "" }),
       field("taxCountry", "País fiscal", { optional: true, choices: [["", "Todos"], ["BR", "Brasil"], ["PT", "Portugal"]], value: filters.taxCountry ?? "" }));
   } else {
@@ -4432,6 +4438,7 @@ function renderCatalogSection(type) {
     event.preventDefault();
     const selection = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (selection.sku) selection.sku = selection.sku.toUpperCase();
+    if (partner) selection.limit = "50";
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
@@ -4447,6 +4454,7 @@ function renderCatalogSection(type) {
   });
   section.append(heading, form, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
+  if (data.total !== undefined) section.append(element("p", `${data.total} parceiros no recorte.`));
   const downloads = element("div", undefined, "filter");
   const exportLabel = partner ? "metadados de parceiros" : "produtos";
   for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {
