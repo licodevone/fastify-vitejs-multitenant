@@ -53,7 +53,9 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
   return { schemaVersion: 1, ...report };
 }
 
-export async function inspectCompanyPeriodClosing(db, actor, { period, branchStatus, proposalCoverage, resultCoverage } = {}) {
+export async function inspectCompanyPeriodClosing(db, actor, {
+  period, branchStatus, proposalCoverage, resultCoverage, ledgerModuleCoverage,
+} = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (branchStatus !== undefined && !['ALL', 'BLOCKED', 'CLEAR'].includes(branchStatus)) {
     fail(400, 'Selecione todas as filiais, filiais com bloqueios ou filiais sem bloqueios.', 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS');
@@ -63,6 +65,9 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
   }
   if (resultCoverage !== undefined && resultCoverage !== '1') {
     fail(400, 'Use resultCoverage=1 para consultar os saldos das filiais sem efetivação registrada.', 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE');
+  }
+  if (ledgerModuleCoverage !== undefined && ledgerModuleCoverage !== '1') {
+    fail(400, 'Use ledgerModuleCoverage=1 para consultar as divergências por módulo.', 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE');
   }
   const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
   const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
@@ -91,9 +96,19 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
     ) latest ON true` : ''}
     WHERE branch.company_id = $1 ORDER BY branch.id`, proposalCoverage ? [actor.companyId, `${period}-01`] : [actor.companyId]);
   const branches = [];
+  const ledgerByModule = new Map();
   for (const branch of companyBranches) {
     const closing = byBranch.get(branch.branchId);
-    const ledger = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period });
+    const ledger = await reconcileLedger(db, { ...actor, branchId: branch.branchId },
+      { period, includeModuleSummary: ledgerModuleCoverage === '1' });
+    for (const { module, missing, extra, mismatched } of ledger.moduleSummary ?? []) {
+      const totals = ledgerByModule.get(module) ?? { module, branches: 0, missing: 0, extra: 0, mismatched: 0 };
+      totals.branches += 1;
+      totals.missing += missing;
+      totals.extra += extra;
+      totals.mismatched += mismatched;
+      ledgerByModule.set(module, totals);
+    }
     const blockers = [];
     if (!ledger.balanced) blockers.push('LEDGER_RECONCILIATION_REQUIRED');
     if (closing?.status === 'POSTING_REQUIRED') blockers.push('RESULT_CLOSING_POSTING_REQUIRED');
@@ -116,6 +131,7 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
       blockers,
       ledgerDifferences: ledger.differences,
       ledgerDifferencesTruncated: ledger.truncated,
+      ...(ledgerModuleCoverage ? { ledgerModuleSummary: ledger.moduleSummary } : {}),
       ...(resultCoverage ? { unpostedResult: unpostedResult ?? null } : {}),
     });
   }
@@ -131,7 +147,11 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
     proposalSummary = { total: branches.length, byStage };
   }
   const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(proposalCoverage ? { proposalCoverage } : {}),
-    ...(resultCoverage ? { resultCoverage } : {}) };
+    ...(resultCoverage ? { resultCoverage } : {}), ...(ledgerModuleCoverage ? { ledgerModuleCoverage } : {}) };
+  if (ledgerModuleCoverage) {
+    report.ledgerModuleSummary = Array.from(ledgerByModule.values()).sort((left, right) => left.module.localeCompare(right.module));
+    report.filters = filters;
+  }
   if (proposalCoverage) Object.assign(report, { proposalSummary, filters });
   if (resultCoverage) {
     const unposted = branches.filter(branch => branch.unpostedResult);

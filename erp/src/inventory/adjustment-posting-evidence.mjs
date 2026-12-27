@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
-import { readInventoryAdjustment, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
+import { projectInventoryAdjustmentPosting, readInventoryAdjustment, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
 import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
 export async function inspectInventoryAdjustmentPostingEvidence(client, actor, countId) {
@@ -27,7 +27,9 @@ export async function inspectInventoryAdjustmentPostingEvidence(client, actor, c
   }
   const pendingWithdrawalId = dossier?.withdrawals?.find(withdrawal => withdrawal.status === 'PENDING')?.id ?? null;
   if (pendingWithdrawalId) blockers.push('BASIS_WITHDRAWAL_PENDING');
+  const postingDraft = blockers.length ? null : projectInventoryAdjustmentPosting(adjustment.postingReadiness);
   return { ...common, status: blockers.length ? 'BLOCKED' : 'DOCUMENTARY_READY', blockers,
+    ...(postingDraft ? { postingDraft } : {}),
     officialValuation: 'PENDING', rule, basis, reconciliation: valuationReconciliation, ledgerAmount: ledgerAmount ?? null, pendingWithdrawalId };
 }
 
@@ -84,6 +86,7 @@ export async function compareInventoryAdjustmentPostingEvidenceRecord(client, ac
   const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, current.countId, evidenceId);
   const normalized = JSON.parse(JSON.stringify(current));
   const changedFields = [...new Set([...Object.keys(record.report), ...Object.keys(normalized)])].sort()
+    .filter(key => key !== 'postingDraft' || Object.hasOwn(record.report, key))
     .filter(key => !isDeepStrictEqual(record.report[key], normalized[key]));
   return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields, recorded: record, current };
 }

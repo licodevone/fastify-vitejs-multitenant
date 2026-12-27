@@ -74,6 +74,9 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     return section;
   }
 
+  const postingLinesTable = lines => makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
+    lines.map(line => [line.account, line.debitMinor, line.creditMinor]));
+
   function postingScenario(countId) {
     const section = element('div');
     const result = element('div');
@@ -88,8 +91,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (status === 'OUT_OF_RANGE') {
           result.append(element('p', `O valor de ${report.amountMinor} excede o limite de ${maxLineAmountMinor} unidades monetárias mínimas por partida do razão.`));
         }
-        result.append(report.lines.length ? makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
-            report.lines.map(line => [line.account, line.debitMinor, line.creditMinor]))
+        result.append(report.lines.length ? postingLinesTable(report.lines)
             : element('p', 'A base aprovada resulta em valor zero.'),
           button('Baixar prévia em JSON', () => downloadJson(element, report, 'previa-partidas-ajuste.json')));
       } catch (error) { result.textContent = error.message; }
@@ -124,6 +126,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           result.append(list);
         }
         if (report.officialValuation === 'PENDING') result.append(element('p', 'Valoração oficial pendente.'));
+        if (report.postingDraft) {
+          result.append(element('p', `Minuta de partidas · ${report.postingDraft.period} · ${report.postingDraft.currency}`),
+            postingLinesTable(report.postingDraft.lines));
+        }
         result.append(download);
         if (report.status === 'DOCUMENTARY_READY' && actor.role === 'controller') {
           result.append(button('Registrar prontidão documental', () => openOperationalForm('Registrar evidência do ajuste',
@@ -161,7 +167,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               download.href = `${endpoint}?download=1`;
               const labels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
                 basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
-                pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência' };
+                pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência',
+                postingDraft: 'Minuta de partidas' };
               output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
                 : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`), download);
             } catch (error) { output.textContent = error.message; }

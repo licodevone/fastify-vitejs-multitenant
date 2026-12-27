@@ -3056,7 +3056,8 @@ function renderIntegrationAlertCoverage() {
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
     PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto",
-    TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário" };
+    TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário",
+    NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -4201,7 +4202,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       const filters = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
       void loadPage(0, filters, submit);
     });
-    renderPage(row.ledgerDifferences, 0, row.ledgerDifferencesTruncated ? row.ledgerDifferences.length : null);
+    renderPage(row.ledgerDifferences, 0, row.ledgerDifferencesTruncated ? row.ledgerDifferences.length : null, {}, row.ledgerModuleSummary);
     details.append(element("summary", "Ver divergências do razão"), form, notice, content);
     return details;
   }
@@ -4209,7 +4210,10 @@ function renderCompanyPeriodClosingReadiness(month) {
   const consult = element("button", "Consultar prontidão das filiais", "secondary");
   consult.type = "submit";
   const download = element("a", "Baixar diagnóstico em JSON", "secondary");
-  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL", proposalCoverage: "1", resultCoverage: "1" })}`;
+  const closingQuery = branchStatus => new URLSearchParams({
+    period: month, branchStatus, proposalCoverage: "1", resultCoverage: "1", ledgerModuleCoverage: "1",
+  });
+  download.href = `${path}/export?${closingQuery("ALL")}`;
   download.download = `prontidao-fechamento-${month}.json`;
   controls.append(field("branchStatus", "Situação das filiais", {
     choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
@@ -4218,7 +4222,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     event.preventDefault();
     if (consult.disabled) return;
     const branchStatus = new FormData(controls).get("branchStatus");
-    const query = new URLSearchParams({ period: month, branchStatus, proposalCoverage: "1", resultCoverage: "1" });
+    const query = closingQuery(branchStatus);
     consult.disabled = true;
     download.hidden = true;
     result.replaceChildren();
@@ -4236,6 +4240,12 @@ function renderCompanyPeriodClosingReadiness(month) {
       result.append(element("p", `${report.filteredCount} de ${total} filiais no recorte. Na empresa, ${blocked} com bloqueios e ${clear} sem bloqueios.`));
       if (blocked) result.append(makeTable(["Bloqueio", "Filiais na empresa"],
         Object.entries(byBlocker).filter(([, count]) => count > 0).map(([blocker, count]) => [blockerLabels[blocker], count])));
+      if (report.ledgerModuleSummary.length) {
+        const totals = makeTable(["Módulo de origem", "Filiais afetadas", "Ausentes", "Sem origem", "Divergentes"],
+          report.ledgerModuleSummary.map(({ module, branches, missing, extra, mismatched }) => [module, branches, missing, extra, mismatched]));
+        totals.firstElementChild.prepend(element("caption", "Divergências do razão na empresa"));
+        result.append(totals);
+      }
       const proposalStages = { NO_PROPOSAL: "Sem proposta", PENDING: "Aguardando parecer", REJECTED: "Rejeitada",
         AWAITING_POSTING: "Aprovada, aguardando contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
       result.append(makeTable(["Situação da última proposta", "Filiais na empresa"],

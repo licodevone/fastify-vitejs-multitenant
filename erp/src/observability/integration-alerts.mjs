@@ -8,9 +8,9 @@ const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
-  'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE'];
+  'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW|BANK-BALANCE-EVIDENCE):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW|BANK-BALANCE-EVIDENCE|NFE-INTERNAL-TEST):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -90,6 +90,15 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     CROSS JOIN bounds
     WHERE ${when('review.reviewed_at')}
       AND review.decision = 'reject' ${scope('bank')}
+    UNION ALL
+    SELECT 'NFE_INTERNAL_TEST', document.company_id, document.branch_id,
+      'AUTO-INTEGRATION:NFE-INTERNAL-TEST:' || test.id, 'NFE-INTERNAL-TEST:' || test.id, test.recorded_at,
+      'Um ensaio interno de pré-entrada de NF-e foi registrado como reprovado.'
+    FROM erp_incoming_nfe_internal_test test
+    JOIN erp_incoming_nfe document ON document.id = test.document_id
+    CROSS JOIN bounds
+    WHERE ${when('test.recorded_at')}
+      AND test.outcome = 'FAILED' ${scope('document')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

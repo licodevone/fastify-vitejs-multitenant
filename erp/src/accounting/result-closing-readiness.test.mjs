@@ -21,6 +21,8 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, resultCoverage: '0' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, ledgerModuleCoverage: '0' }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE' });
 });
 
 test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
@@ -128,6 +130,21 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(limited.ledgerDifferences.length, 100);
   assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
   assert.equal(limited.ledgerDifferencesTruncated, true);
+  const additionalDocument = randomUUID();
+  await db.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+    VALUES ($1, 'horizonte', 'horizonte-sp', $2)`, [additionalDocument, { journal }]);
+  const ledgerCoverage = branchStatus => transaction(db,
+    client => inspectCompanyPeriodClosing(client, manager, { period, branchStatus, ledgerModuleCoverage: '1' }),
+    { consistentSnapshot: true });
+  const companyModuleTotals = [{ module: 'purchase', branches: 2, missing: 102, extra: 0, mismatched: 0 }];
+  const covered = await ledgerCoverage('ALL');
+  assert.deepEqual(covered.ledgerModuleSummary, companyModuleTotals);
+  assert.deepEqual(covered.branches[0].ledgerModuleSummary, [{ module: 'purchase', missing: 101, extra: 0, mismatched: 0 }]);
+  assert.deepEqual(covered.branches[1].ledgerModuleSummary, [{ module: 'purchase', missing: 1, extra: 0, mismatched: 0 }]);
+  const clearWithModules = await ledgerCoverage('CLEAR');
+  assert.deepEqual(clearWithModules.branches, []);
+  assert.deepEqual(clearWithModules.ledgerModuleSummary, companyModuleTotals);
+  await db.query('DELETE FROM erp_purchase WHERE id = $1', [additionalDocument]);
   const branchReport = (branchId, offset, status, documentId, sourceEntryId) => transaction(db,
     client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status, documentId, sourceEntryId }), { consistentSnapshot: true });
   const first = await branchReport(branch.branchId);

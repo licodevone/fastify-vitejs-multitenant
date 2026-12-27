@@ -71,3 +71,5 @@ Para investigar um intervalo sem registro, confira a persistência das métricas
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.
 
 O parecer de rejeição de uma evidência de saldo de extrato entra na cobertura e na varredura como `BANK_BALANCE_EVIDENCE`. A data do parecer delimita o recorte. O painel, a API e o JSON expõem somente a referência interna da evidência no alerta. Saldos, referência do extrato e justificativa permanecem no dossiê bancário.
+
+Cada ensaio interno reprovado de pré-entrada de NF-e entra na cobertura e na varredura como `NFE_INTERNAL_TEST`, pela data em que foi registrado. Uma aprovação posterior preserva o alerta histórico da reprovação. A referência operacional usa o UUID do ensaio. A referência informada pelo operador, a chave da NF-e e a prontidão congelada permanecem no dossiê fiscal.

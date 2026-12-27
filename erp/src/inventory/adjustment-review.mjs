@@ -316,11 +316,16 @@ export async function previewInventoryAdjustmentPosting(db, actor, countId) {
       'INVENTORY_ADJUSTMENT_POSTING_BASIS_REQUIRED');
   }
 
+  return { schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED',
+    ...projectInventoryAdjustmentPosting({ period, rule, valuationBasis, ledgerAmount }), adjustment };
+}
+
+export function projectInventoryAdjustmentPosting({ period, rule, valuationBasis, ledgerAmount }) {
   const { currency } = valuationBasis;
   const { amountMinor } = ledgerAmount;
   const lines = amountMinor === '0' ? [] : [
     { account: rule.debitAccount, debitMinor: amountMinor, creditMinor: '0' },
     { account: rule.creditAccount, debitMinor: '0', creditMinor: amountMinor },
   ];
-  return { schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', period, currency, amountMinor, lines, adjustment };
+  return { period, currency, amountMinor, lines };
 }

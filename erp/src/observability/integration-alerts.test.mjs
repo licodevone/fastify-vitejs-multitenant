@@ -48,22 +48,23 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../transport/017-transport.sql', '../transport-fiscal/032-transport-fiscal.sql',
     './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql',
     './210-transport-fiscal-preview-alert-index.sql', '../bank/219-bank-balance-evidence.sql',
-    './223-bank-balance-evidence-alert-index.sql']) {
+    './223-bank-balance-evidence-alert-index.sql', '../fiscal/220-incoming-nfe-internal-tests.sql',
+    './226-nfe-internal-test-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','PT'),
       ('external','main','Externa','BR-SP');`);
   const actor = { id: 'ops', role: 'operations', companyId: 'co', branchId: 'main' };
-  const addPreview = async ({ status, age, accessKey }) => {
+  const addPreview = async ({ status, age, accessKey, companyId = 'co', branchId = 'main' }) => {
     const id = randomUUID();
     const purchaseId = randomUUID();
-    await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, 'co', 'main', '{}')", [purchaseId]);
+    await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, '{}')", [purchaseId, companyId, branchId]);
     await db.query(`INSERT INTO erp_incoming_nfe
       (id, company_id, branch_id, purchase_id, access_key, preview, comparison, xml_bytes, source, imported_by, imported_at)
-      VALUES ($1, 'co', 'main', $2, $3, '{"verification":"unverified"}', jsonb_build_object('status', $4::text),
+      VALUES ($1, $6, $7, $2, $3, '{"verification":"unverified"}', jsonb_build_object('status', $4::text),
         100, 'manual-homologation-upload', 'operator', now() - ($5::integer * interval '1 day'))`,
-    [id, purchaseId, accessKey, status, age]);
+    [id, purchaseId, accessKey, status, age, companyId, branchId]);
     return id;
   };
   const accessKey = '7'.repeat(44);
@@ -116,6 +117,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -145,6 +147,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
       evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
       evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
+      evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -192,6 +195,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -201,6 +205,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -385,4 +390,36 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const bankAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === bankReference);
   assert.equal(coveredBank.detail.entries[0].alertId, bankAlert.id);
   assert.doesNotMatch(JSON.stringify({ coveredBank, bankAlert }), /EXTRATO-RESERVADO|PARECER-BANCARIO-RESERVADO|983279/);
+
+  const addTest = async (documentId, reference, outcome, recordedAt = new Date()) => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_incoming_nfe_internal_test
+      (id, document_id, reference, outcome, readiness, recorded_by, recorded_at)
+      VALUES ($1, $2, $3, $4, jsonb_build_object('documentId', $2::uuid, 'verification', 'unverified',
+        'status', 'READY_FOR_INTERNAL_TEST'), 'operator', $5)`, [id, documentId, reference, outcome, recordedAt]);
+    return id;
+  };
+  const otherDocument = await addPreview({ status: 'MATCHES_ORDER_FIELDS', age: 1, accessKey: '6'.repeat(44), branchId: 'other' });
+  const failedTest = await addTest(preview, 'ENSAIO-RESERVADO', 'FAILED', new Date(Date.now() - 60_000));
+  await addTest(preview, 'RETESTE-RESERVADO', 'PASSED');
+  const historicalTest = await addTest(preview, 'ENSAIO-HISTORICO', 'FAILED', '2020-03-29T03:00:00Z');
+  const otherTest = await addTest(otherDocument, 'ENSAIO-FILIAL', 'FAILED');
+  const testSource = 'NFE_INTERNAL_TEST';
+  const testReference = `NFE-INTERNAL-TEST:${failedTest}`;
+  const testSelection = { detailSource: testSource, detailReference: testReference.toLowerCase() };
+  const testHistory = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: testSource });
+  assert.deepEqual(testHistory.detail.entries.map(row => row.evidenceReference), [`NFE-INTERNAL-TEST:${historicalTest}`]);
+  const pendingTest = await getIntegrationAlertCoverage(db, actor, testSelection);
+  assert.deepEqual(pendingTest.sources.find(row => row.source === testSource), evidenceCounts(testSource, '1', '0', '1'));
+  assert.deepEqual(pendingTest.detail.entries.map(row => row.evidenceReference), [testReference]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, testSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredTest = await getIntegrationAlertCoverage(db, actor, testSelection);
+  const testAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === testReference);
+  assert.equal(coveredTest.detail.entries[0].alertId, testAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredTest, testAlert }), /ENSAIO-RESERVADO|RETESTE-RESERVADO|7777777|READY_FOR_INTERNAL_TEST/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === `NFE-INTERNAL-TEST:${otherTest}`));
 });

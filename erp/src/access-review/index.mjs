@@ -10,7 +10,7 @@ const grantRoles = new Set(personas.map(persona => persona.role));
 const grantComparisonFields = ['role', 'approvalLimitMinor'];
 const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
   'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
-const removalFollowUpFilters = ['ALL', 'PENDING', 'RECORDED', 'OVERDUE'];
+const removalFollowUpFilters = ['ALL', 'PENDING', 'RECORDED', 'OVERDUE', 'AWAITING_VERIFICATION', 'VERIFIED'];
 const millisecondsPerDay = 86_400_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pageSize = 100;
@@ -67,7 +67,7 @@ async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvi
     `SELECT subject.persona_id AS "personaId", completed.id AS "reviewId", completed.decision,
        completed.decided_at AS "decidedAt", completed.grant_role AS "recordedRole",
        completed.approval_limit_minor AS "recordedLimit", pending.id AS "pendingReviewId", pending.created_at AS "pendingOpenedAt"
-       ${includeRemovalEvidence ? ', removal.recorded_at AS "removalRecordedAt"' : ''}
+       ${includeRemovalEvidence ? ', removal.recorded_at AS "removalRecordedAt", verification.verified_at AS "removalVerifiedAt"' : ''}
      FROM unnest($3::text[]) AS subject(persona_id)
      LEFT JOIN LATERAL (
        SELECT id, decision, decided_at, grant_role, approval_limit_minor FROM erp_access_review
@@ -76,13 +76,14 @@ async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvi
      ) completed ON true
      LEFT JOIN erp_access_review pending ON pending.company_id = $1 AND pending.branch_id = $2
        AND pending.persona_id = subject.persona_id AND pending.decision IS NULL
-     ${includeRemovalEvidence ? 'LEFT JOIN erp_access_removal_evidence removal ON removal.review_id = completed.id' : ''}`,
+     ${includeRemovalEvidence ? `LEFT JOIN erp_access_removal_evidence removal ON removal.review_id = completed.id
+       LEFT JOIN erp_access_removal_verification verification ON verification.review_id = removal.review_id` : ''}`,
     [...scope(actor), grants.map(grant => grant.personaId)]);
   const byPersona = new Map(rows.map(row => [row.personaId, row]));
   const totals = { withoutDecision: 0, matchingDecision: 0, changedGrant: 0, pending: 0 };
   const coverage = grants.map(grant => {
     const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId, pendingOpenedAt,
-      removalRecordedAt } = byPersona.get(grant.personaId);
+      removalRecordedAt, removalVerifiedAt } = byPersona.get(grant.personaId);
     const recordedGrant = reviewId ? { role: recordedRole, approvalLimitMinor: recordedLimit === null ? null : Number(recordedLimit) } : null;
     const latestDecision = reviewId ? { reviewId, decision, decidedAt } : null;
     const changedFields = recordedGrant ? grantDifferences(recordedGrant, grant) : [];
@@ -91,7 +92,7 @@ async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvi
     else if (changedFields.length) totals.changedGrant += 1;
     else totals.matchingDecision += 1;
     return { grant, latestDecision, pendingReviewId, changedFields, ...(includePendingOpenedAt ? { pendingOpenedAt } : {}),
-      ...(includeRemovalEvidence ? { removalRecordedAt } : {}) };
+      ...(includeRemovalEvidence ? { removalRecordedAt, removalVerifiedAt } : {}) };
   });
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, totals, coverage };
 }
@@ -147,7 +148,7 @@ export async function readAccessReviewFollowUp(db, actor, {
   const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
   const byChangedField = Object.fromEntries(grantComparisonFields.map(field => [field, 0]));
   const pending = [];
-  for (const { removalRecordedAt, ...row } of coverage) {
+  for (const { removalRecordedAt, removalVerifiedAt, ...row } of coverage) {
     const { latestDecision, changedFields, pendingReviewId, pendingOpenedAt } = row;
     const decisionAgeDays = ageDays(latestDecision?.decidedAt ?? null);
     const pendingAgeDays = ageDays(pendingOpenedAt);
@@ -169,6 +170,9 @@ export async function readAccessReviewFollowUp(db, actor, {
         ? Math.max(0, Math.floor((removalRecordedAt.getTime() - latestDecision.decidedAt.getTime()) / millisecondsPerDay))
         : decisionAgeDays,
       overdue: !removalRecordedAt && removalDeadline !== null && decisionAgeDays >= removalDeadline,
+      ...(removalRecordedAt ? {
+        verificationStatus: removalVerifiedAt ? 'VERIFIED' : 'AWAITING_VERIFICATION', verifiedAt: removalVerifiedAt,
+      } : {}),
     } : null;
     pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons, ...(removal ? { removalFollowUp } : {}) });
   }
@@ -177,14 +181,16 @@ export async function readAccessReviewFollowUp(db, actor, {
     && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
     && (changedField === undefined || row.changedFields.includes(changedField))
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit)));
-  const removalSummary = { pending: 0, recorded: 0, overdue: 0 };
+  const removalSummary = { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 };
   const matching = removalFilter === undefined ? baseMatches : baseMatches.filter(({ removalFollowUp }) => {
     if (!removalFollowUp) return false;
     if (removalFollowUp.status === 'RECORDED') removalSummary.recorded += 1;
     else removalSummary.pending += 1;
     if (removalFollowUp.overdue) removalSummary.overdue += 1;
+    if (removalFollowUp.verificationStatus === 'AWAITING_VERIFICATION') removalSummary.awaitingVerification += 1;
+    if (removalFollowUp.verificationStatus === 'VERIFIED') removalSummary.verified += 1;
     return removalFilter === 'ALL' || removalFilter === removalFollowUp.status
-      || (removalFilter === 'OVERDUE' && removalFollowUp.overdue);
+      || removalFilter === removalFollowUp.verificationStatus || (removalFilter === 'OVERDUE' && removalFollowUp.overdue);
   });
   matching.sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])

@@ -370,8 +370,16 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(allRemovalEvidence.entries.find(row => row.grant.personaId === requester.id).removalFollowUp,
     { status: 'PENDING', recordedAt: null, elapsedDays: 0, overdue: true });
   assert.deepEqual(allRemovalEvidence.entries.find(row => row.grant.personaId === backup.id).removalFollowUp,
-    { status: 'RECORDED', recordedAt: recorded.recordedAt, elapsedDays: 0, overdue: false });
-  assert.doesNotMatch(JSON.stringify(allRemovalEvidence), /IAM-EXT|recordedBy/);
+    { status: 'RECORDED', recordedAt: recorded.recordedAt, elapsedDays: 0, overdue: false,
+      verificationStatus: 'AWAITING_VERIFICATION', verifiedAt: null });
+  const verifiedFollowUp = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, latestRemovalEvidence: 'VERIFIED' });
+  assert.deepEqual(verifiedFollowUp.entries.map(row => row.latestDecision.reviewId), [verificationTarget.id]);
+  assert.deepEqual(verifiedFollowUp.entries[0].removalFollowUp.verifiedAt, verification.verifiedAt);
+  assert.deepEqual(verifiedFollowUp.summary.removalSummary, { pending: 1, recorded: 2, overdue: 1, awaitingVerification: 1, verified: 1 });
+  const unverifiedFollowUp = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, latestRemovalEvidence: 'AWAITING_VERIFICATION' });
+  assert.deepEqual(unverifiedFollowUp.entries.map(row => row.latestDecision.reviewId), [withdrawal.id]);
+  assert.deepEqual(unverifiedFollowUp.summary, verifiedFollowUp.summary);
+  assert.doesNotMatch(JSON.stringify(allRemovalEvidence), /IAM-EXT|recordedBy|verifiedBy/);
   const firstRemovalPage = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, limit: '1' });
   assert.ok(firstRemovalPage.nextCursor);
   const secondRemovalPage = await readAccessReviewFollowUp(db, reviewer,
@@ -380,13 +388,13 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const overdueRemoval = await readAccessReviewFollowUp(db, reviewer,
     { ...latestRemovals, latestRemovalEvidence: 'OVERDUE', grantRole: requester.role });
   assert.deepEqual(overdueRemoval.entries.map(row => row.grant.personaId), [requester.id]);
-  assert.deepEqual(overdueRemoval.summary.removalSummary, { pending: 1, recorded: 0, overdue: 1 });
+  assert.deepEqual(overdueRemoval.summary.removalSummary, { pending: 1, recorded: 0, overdue: 1, awaitingVerification: 0, verified: 0 });
   const withinDeadline = await readAccessReviewFollowUp(db, reviewer,
     { ...latestRemovals, latestRemovalEvidence: 'OVERDUE', removalDeadlineDays: '3650', grantRole: requester.role });
   assert.deepEqual(withinDeadline.entries, []);
-  assert.deepEqual(withinDeadline.summary.removalSummary, { pending: 1, recorded: 0, overdue: 0 });
+  assert.deepEqual(withinDeadline.summary.removalSummary, { pending: 1, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 });
   assert.deepEqual((await readAccessReviewFollowUp(db, remote, latestRemovals)).summary.removalSummary,
-    { pending: 0, recorded: 0, overdue: 0 });
+    { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 });
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { latestRemovalEvidence: 'OVERDUE' }),
     { code: 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_FILTER' });
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { removalDeadlineDays: '3651' }),
@@ -396,7 +404,7 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   await decide(reviewer, renewed.id, 'retain');
   const afterRetain = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, grantRole: backup.role });
   assert.deepEqual(afterRetain.entries, []);
-  assert.deepEqual(afterRetain.summary.removalSummary, { pending: 0, recorded: 0, overdue: 0 });
+  assert.deepEqual(afterRetain.summary.removalSummary, { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 });
   const newWithdrawal = await create(requester, { ...input, personaId: backup.id, reference: 'NOVA-RETIRADA-EXTERNA' });
   await decide(reviewer, newWithdrawal.id, 'remove');
   const afterNewWithdrawal = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, grantRole: backup.role });
