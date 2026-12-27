@@ -17,6 +17,10 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, branchStatus: 'UNKNOWN' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, blocker: 'UNKNOWN' }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_BLOCKER' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, proposalStage: ['POSTED'] }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_STAGE' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, proposalCoverage: '0' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, resultCoverage: '0' }),
@@ -87,6 +91,19 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual(await inspect('ALL'), { ...withBlocked, branches: pending.branches, filters: { branchStatus: 'ALL' }, filteredCount: 2 });
   assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period, branchStatus: 'BLOCKED' }),
     { consistentSnapshot: true }), { schemaVersion: 1, ...withBlocked });
+  const triage = selection => transaction(db, client => inspectCompanyPeriodClosing(client, manager, { period, ...selection }),
+    { consistentSnapshot: true });
+  const blocker = 'LEDGER_RECONCILIATION_REQUIRED';
+  assert.deepEqual(await triage({ blocker }), { ...withBlocked, filters: { blocker } });
+  const stageSelection = { blocker, proposalStage: 'NO_PROPOSAL' };
+  const noProposal = await triage(stageSelection);
+  assert.deepEqual(noProposal.filters, stageSelection);
+  assert.deepEqual(noProposal.branches, [{ ...pending.branches[0], latestProposal: null }]);
+  assert.deepEqual(noProposal.branchSummary, branchSummary);
+  assert.equal(noProposal.proposalSummary.byStage.NO_PROPOSAL, 2);
+  assert.deepEqual(await triage({ ...stageSelection, branchStatus: 'CLEAR' }), {
+    ...noProposal, branches: [], filteredCount: 0, filters: { ...stageSelection, branchStatus: 'CLEAR' },
+  });
 
   await db.query("INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES ($1, 'B', 'Receita sintética', 'REVENUE', true)", [manager.companyId]);
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));

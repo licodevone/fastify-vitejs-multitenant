@@ -199,8 +199,10 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     field("latestRemovalEvidence", "Evidência do último parecer de retirada", { optional: true,
       choices: [["", "Qualquer parecer"], ["ALL", "Todas as retiradas recomendadas"], ["PENDING", "Sem evidência"],
         ["RECORDED", "Com evidência"], ["OVERDUE", "Sem evidência no prazo"],
-        ["AWAITING_VERIFICATION", "Aguardando conferência"], ["VERIFIED", "Evidência conferida"]] }),
-    field("removalDeadlineDays", "Prazo da evidência em dias completos", { type: "number", min: 0, max: 3650, optional: true }), submit);
+        ["AWAITING_VERIFICATION", "Aguardando conferência"], ["VERIFIED", "Evidência conferida"],
+        ["VERIFICATION_OVERDUE", "Conferência em atraso"]] }),
+    field("removalDeadlineDays", "Prazo da evidência em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
+    field("verificationDeadlineDays", "Prazo da conferência em dias completos", { type: "number", min: 0, max: 3650, optional: true }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
@@ -219,6 +221,8 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
       const { summary, entries, nextCursor, filters } = await api(`${path}?${params}`);
       notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
       const evidenceColumns = summary.removalSummary ? ["Evidência de retirada", "Dias decorridos", "Conferência"] : [];
+      const showVerificationTime = filters.verificationDeadlineDays !== undefined;
+      if (showVerificationTime) evidenceColumns.push("Dias para conferência");
       const download = element("a", "Baixar acompanhamento em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren(makeTable(["Motivo", "Concessões na filial"],
@@ -233,14 +237,17 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
           ...(removalFollowUp ? [removalFollowUp.status === "RECORDED" ? "Registrada" : removalFollowUp.overdue ? "Em atraso" : "Pendente",
             removalFollowUp.elapsedDays, removalFollowUp.verifiedAt
               ? new Date(removalFollowUp.verifiedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })
-              : removalFollowUp.verificationStatus === "AWAITING_VERIFICATION" ? "Pendente" : "—"] : []),
+              : removalFollowUp.verificationOverdue ? "Em atraso" : removalFollowUp.verificationStatus === "AWAITING_VERIFICATION" ? "Pendente" : "—",
+            ...(showVerificationTime ? [removalFollowUp.verificationElapsedDays ?? "—"] : [])] : []),
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
       if (summary.removalSummary) {
         const { pending, recorded, overdue, awaitingVerification, verified } = summary.removalSummary;
         const deadline = filters.removalDeadlineDays;
         output.prepend(makeTable(["Evidência pendente", "Evidência registrada", "Aguardando conferência", "Evidência conferida",
-          ...(deadline === null ? [] : [`Pendentes há pelo menos ${deadline} dias`])],
-          [[pending, recorded, awaitingVerification, verified, ...(deadline === null ? [] : [overdue])]]));
+          ...(deadline === null ? [] : [`Evidências pendentes há pelo menos ${deadline} dias`]),
+          ...(showVerificationTime ? [`Conferências pendentes há pelo menos ${filters.verificationDeadlineDays} dias`] : [])],
+          [[pending, recorded, awaitingVerification, verified, ...(deadline === null ? [] : [overdue]),
+            ...(showVerificationTime ? [summary.removalSummary.verificationOverdue] : [])]]));
       }
       if (summary.byChangedField) {
         output.prepend(makeTable(["Campo alterado", "Concessões na filial"],

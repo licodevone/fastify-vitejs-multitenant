@@ -53,12 +53,21 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
   return { schemaVersion: 1, ...report };
 }
 
+const closingBlockers = ['LEDGER_RECONCILIATION_REQUIRED', 'RESULT_CLOSING_POSTING_REQUIRED', 'RESULT_CLOSING_RESIDUAL_BALANCES'];
+const closingProposalStages = ['NO_PROPOSAL', 'PENDING', 'REJECTED', 'AWAITING_POSTING', 'POSTED', 'REVERSED'];
+
 export async function inspectCompanyPeriodClosing(db, actor, {
-  period, branchStatus, proposalCoverage, resultCoverage, ledgerModuleCoverage,
+  period, branchStatus, blocker, proposalStage, proposalCoverage, resultCoverage, ledgerModuleCoverage,
 } = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (branchStatus !== undefined && !['ALL', 'BLOCKED', 'CLEAR'].includes(branchStatus)) {
     fail(400, 'Selecione todas as filiais, filiais com bloqueios ou filiais sem bloqueios.', 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS');
+  }
+  if (blocker !== undefined && !closingBlockers.includes(blocker)) {
+    fail(400, 'Selecione um motivo de bloqueio do fechamento.', 'INVALID_ACCOUNTING_CLOSING_BLOCKER');
+  }
+  if (proposalStage !== undefined && !closingProposalStages.includes(proposalStage)) {
+    fail(400, 'Selecione uma etapa da última proposta de encerramento.', 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_STAGE');
   }
   if (proposalCoverage !== undefined && proposalCoverage !== '1') {
     fail(400, 'Use proposalCoverage=1 para consultar a última proposta de cada filial.', 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE');
@@ -78,10 +87,11 @@ export async function inspectCompanyPeriodClosing(db, actor, {
     WHERE policy.company_id = $1`, [actor.companyId, `${period}-01`]);
   if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
 
+  const includeProposals = proposalCoverage === '1' || proposalStage !== undefined;
   const { rows: companyBranches } = await db.query(`
-    SELECT branch.id AS "branchId", branch.name AS "branchName"${proposalCoverage ? ', to_jsonb(latest) AS "latestProposal"' : ''}
+    SELECT branch.id AS "branchId", branch.name AS "branchName"${includeProposals ? ', to_jsonb(latest) AS "latestProposal"' : ''}
     FROM erp_branch branch
-    ${proposalCoverage ? `LEFT JOIN LATERAL (
+    ${includeProposals ? `LEFT JOIN LATERAL (
       SELECT proposal.id, proposal.status, proposal.created_at AS "createdAt", proposal.reviewed_at AS "reviewedAt",
         posting.id AS "postingId", CASE
           WHEN reversal.id IS NOT NULL THEN 'REVERSED'
@@ -94,7 +104,7 @@ export async function inspectCompanyPeriodClosing(db, actor, {
       WHERE proposal.company_id = branch.company_id AND proposal.branch_id = branch.id AND proposal.period = $2
       ORDER BY proposal.created_at DESC, proposal.id DESC LIMIT 1
     ) latest ON true` : ''}
-    WHERE branch.company_id = $1 ORDER BY branch.id`, proposalCoverage ? [actor.companyId, `${period}-01`] : [actor.companyId]);
+    WHERE branch.company_id = $1 ORDER BY branch.id`, includeProposals ? [actor.companyId, `${period}-01`] : [actor.companyId]);
   const branches = [];
   const ledgerByModule = new Map();
   for (const branch of companyBranches) {
@@ -141,18 +151,19 @@ export async function inspectCompanyPeriodClosing(db, actor, {
   const report = { period, periodStatus, ready: periodStatus !== 'CLOSED' && resultClosing.ready && ledgerBalanced,
     resultClosingReady: resultClosing.ready, ledgerBalanced, branches };
   let proposalSummary;
-  if (proposalCoverage) {
-    const byStage = { NO_PROPOSAL: 0, PENDING: 0, REJECTED: 0, AWAITING_POSTING: 0, POSTED: 0, REVERSED: 0 };
+  if (includeProposals) {
+    const byStage = Object.fromEntries(closingProposalStages.map(stage => [stage, 0]));
     for (const { latestProposal } of branches) byStage[latestProposal?.stage ?? 'NO_PROPOSAL']++;
     proposalSummary = { total: branches.length, byStage };
   }
-  const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(proposalCoverage ? { proposalCoverage } : {}),
+  const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(blocker === undefined ? {} : { blocker }),
+    ...(proposalStage === undefined ? {} : { proposalStage }), ...(proposalCoverage ? { proposalCoverage } : {}),
     ...(resultCoverage ? { resultCoverage } : {}), ...(ledgerModuleCoverage ? { ledgerModuleCoverage } : {}) };
   if (ledgerModuleCoverage) {
     report.ledgerModuleSummary = Array.from(ledgerByModule.values()).sort((left, right) => left.module.localeCompare(right.module));
     report.filters = filters;
   }
-  if (proposalCoverage) Object.assign(report, { proposalSummary, filters });
+  if (includeProposals) Object.assign(report, { proposalSummary, filters });
   if (resultCoverage) {
     const unposted = branches.filter(branch => branch.unpostedResult);
     report.resultCoverageSummary = {
@@ -162,15 +173,17 @@ export async function inspectCompanyPeriodClosing(db, actor, {
     };
     report.filters = filters;
   }
-  if (branchStatus === undefined) return report;
+  if (branchStatus === undefined && blocker === undefined && proposalStage === undefined) return report;
 
-  const blockers = { LEDGER_RECONCILIATION_REQUIRED: 0, RESULT_CLOSING_POSTING_REQUIRED: 0, RESULT_CLOSING_RESIDUAL_BALANCES: 0 };
+  const blockers = Object.fromEntries(closingBlockers.map(code => [code, 0]));
   const blocked = branches.filter(branch => branch.blockers.length > 0);
   for (const branch of blocked) {
-    for (const blocker of branch.blockers) blockers[blocker] += 1;
+    for (const code of branch.blockers) blockers[code] += 1;
   }
-  const filteredBranches = branchStatus === 'BLOCKED' ? blocked
+  const branchesByStatus = branchStatus === 'BLOCKED' ? blocked
     : branchStatus === 'CLEAR' ? branches.filter(branch => branch.blockers.length === 0) : branches;
+  const filteredBranches = branchesByStatus.filter(branch => (blocker === undefined || branch.blockers.includes(blocker))
+    && (proposalStage === undefined || (branch.latestProposal?.stage ?? 'NO_PROPOSAL') === proposalStage));
   return { ...report, branches: filteredBranches, filters, filteredCount: filteredBranches.length,
     branchSummary: { total: branches.length, blocked: blocked.length, clear: branches.length - blocked.length, byBlocker: blockers } };
 }

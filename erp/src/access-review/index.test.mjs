@@ -379,6 +379,21 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const unverifiedFollowUp = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, latestRemovalEvidence: 'AWAITING_VERIFICATION' });
   assert.deepEqual(unverifiedFollowUp.entries.map(row => row.latestDecision.reviewId), [withdrawal.id]);
   assert.deepEqual(unverifiedFollowUp.summary, verifiedFollowUp.summary);
+  const verificationDeadline = { latestRemovalEvidence: 'VERIFICATION_OVERDUE', verificationDeadlineDays: '0' };
+  const lateVerification = await readAccessReviewFollowUp(db, reviewer, verificationDeadline);
+  assert.deepEqual(lateVerification.entries.map(row => row.latestDecision.reviewId), [withdrawal.id]);
+  assert.equal(lateVerification.entries[0].removalFollowUp.verificationElapsedDays, 0);
+  assert.equal(lateVerification.entries[0].removalFollowUp.verificationOverdue, true);
+  assert.equal(lateVerification.summary.removalSummary.verificationOverdue, 1);
+  assert.equal(lateVerification.summary.removalSummary.overdue, 0);
+  const longerDeadline = await readAccessReviewFollowUp(db, reviewer, { ...verificationDeadline, verificationDeadlineDays: '1' });
+  assert.deepEqual(longerDeadline.entries, []);
+  assert.equal(longerDeadline.summary.removalSummary.verificationOverdue, 0);
+  assert.deepEqual((await readAccessReviewFollowUp(db, remote, verificationDeadline)).entries, []);
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { latestRemovalEvidence: 'VERIFICATION_OVERDUE' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_VERIFICATION_DEADLINE' });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { verificationDeadlineDays: '3651' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_VERIFICATION_DEADLINE' });
   assert.doesNotMatch(JSON.stringify(allRemovalEvidence), /IAM-EXT|recordedBy|verifiedBy/);
   const firstRemovalPage = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, limit: '1' });
   assert.ok(firstRemovalPage.nextCursor);

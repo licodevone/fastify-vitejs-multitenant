@@ -6,6 +6,11 @@ import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-
 
 export async function inspectInventoryAdjustmentPostingEvidence(client, actor, countId) {
   const adjustment = await readInventoryAdjustment(client, actor, countId);
+  return inspectAdjustmentEvidence(client, actor, adjustment);
+}
+
+async function inspectAdjustmentEvidence(client, actor, adjustment) {
+  const countId = adjustment.countId;
   const { blockers: postingBlockers, period, periodStatus, rule, valuationBasis, valuationReconciliation, ledgerAmount } = adjustment.postingReadiness;
   const common = {
     schemaVersion: 1, countId: adjustment.countId, sku: adjustment.sku, traceStatus: adjustment.status,
@@ -50,23 +55,36 @@ export async function recordInventoryAdjustmentPostingEvidence(client, actor, co
   return { ...record, report };
 }
 
-export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, countId, { cursor } = {}) {
+export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, countId, { cursor, validity } = {}) {
   const adjustment = await readInventoryAdjustment(db, actor, countId);
+  if (validity !== undefined && validity !== '1') {
+    fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o histórico documental.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
   }
   const { rows } = await db.query(`WITH anchor AS (
       SELECT recorded_at, id FROM erp_inventory_posting_evidence_record WHERE count_id = $1 AND id = $2
     ), page AS (
-      SELECT ${fields} FROM erp_inventory_posting_evidence_record WHERE count_id = $1
+      SELECT ${fields}${validity ? ', report' : ''} FROM erp_inventory_posting_evidence_record WHERE count_id = $1
         AND ($2::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT 51
     )
     SELECT page.*, ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT 1) AS meta LEFT JOIN page ON true ORDER BY "recordedAt" DESC, id DESC`, [adjustment.countId, cursor ?? null]);
   if (!rows[0].cursorFound) fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
-  const records = rows[0].id ? rows.slice(0, 50).map(({ cursorFound, ...record }) => record) : [];
-  return { schemaVersion: 1, records, nextCursor: rows.length > 50 ? records.at(-1).id : null };
+  const page = rows[0].id ? rows.slice(0, 50) : [];
+  const current = validity && page.length
+    ? JSON.parse(JSON.stringify(await inspectAdjustmentEvidence(db, actor, adjustment))) : null;
+  const validitySummary = { current: 0, outdated: 0 };
+  const records = page.map(({ cursorFound, report, ...record }) => {
+    if (!current) return record;
+    const validityStatus = changedEvidenceFields(report, current).length ? 'OUTDATED' : 'CURRENT';
+    validitySummary[validityStatus === 'CURRENT' ? 'current' : 'outdated'] += 1;
+    return { ...record, validity: validityStatus, hasPostingDraft: Object.hasOwn(report, 'postingDraft') };
+  });
+  return { schemaVersion: 1, records, nextCursor: rows.length > 50 ? records.at(-1).id : null,
+    ...(validity ? { validitySummary } : {}) };
 }
 
 export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, countId, evidenceId) {
@@ -84,9 +102,12 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
 export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
   const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, current.countId, evidenceId);
-  const normalized = JSON.parse(JSON.stringify(current));
-  const changedFields = [...new Set([...Object.keys(record.report), ...Object.keys(normalized)])].sort()
-    .filter(key => key !== 'postingDraft' || Object.hasOwn(record.report, key))
-    .filter(key => !isDeepStrictEqual(record.report[key], normalized[key]));
+  const changedFields = changedEvidenceFields(record.report, JSON.parse(JSON.stringify(current)));
   return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields, recorded: record, current };
+}
+
+function changedEvidenceFields(recorded, current) {
+  return [...new Set([...Object.keys(recorded), ...Object.keys(current)])].sort()
+    .filter(key => key !== 'postingDraft' || Object.hasOwn(recorded, key))
+    .filter(key => !isDeepStrictEqual(recorded[key], current[key]));
 }

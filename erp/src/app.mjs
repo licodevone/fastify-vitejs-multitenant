@@ -19,7 +19,7 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
   listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
-  readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -972,7 +972,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const postingEvidenceRecordsPath = '/api/stock/inventory-adjustments/:id/posting-evidence/records';
   app.get(postingEvidenceRecordsPath, async (request, reply) => {
-    const report = await listInventoryAdjustmentPostingEvidenceRecords(pool, requireActor(request), request.params.id, request.query);
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const report = request.query.validity === '1'
+      ? await transaction(pool, client => listInventoryAdjustmentPostingEvidenceRecords(client, actor, id, request.query),
+        { consistentSnapshot: true })
+      : await listInventoryAdjustmentPostingEvidenceRecords(pool, actor, id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="historico-documental-ajuste.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(postingEvidenceRecordsPath, async (request, reply) => {
@@ -1238,6 +1244,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/fiscal/nfe/incoming/internal-test-coverage', async (request, reply) => {
     const report = await readIncomingNfeInternalTestCoverage(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-ensaios-internos-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/internal-test-validity', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readIncomingNfeInternalTestValidityPage(client, actor, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="vigencia-ensaios-nfe-filial.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/:id', async request => ({

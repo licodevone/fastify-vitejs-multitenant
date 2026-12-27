@@ -268,7 +268,7 @@ async function loadView() {
   proposalPanel.hidden = !purchases || state.actor.role !== "requester";
   const testCoveragePanel = select("nfe-internal-test-coverage");
   testCoveragePanel.hidden = !purchases || !["accounts", "controller"].includes(state.actor.role);
-  testCoveragePanel.replaceChildren(...(testCoveragePanel.hidden ? [] : [incomingNfeInternalTestCoverage()]));
+  testCoveragePanel.replaceChildren(...(testCoveragePanel.hidden ? [] : [incomingNfeInternalTestCoverage(), incomingNfeInternalTestValidityPage()]));
   select("purchase-list").hidden = !purchases;
   select("summary").hidden = !purchases;
   select("alternate-view").hidden = purchases;
@@ -4210,19 +4210,25 @@ function renderCompanyPeriodClosingReadiness(month) {
   const consult = element("button", "Consultar prontidão das filiais", "secondary");
   consult.type = "submit";
   const download = element("a", "Baixar diagnóstico em JSON", "secondary");
-  const closingQuery = branchStatus => new URLSearchParams({
-    period: month, branchStatus, proposalCoverage: "1", resultCoverage: "1", ledgerModuleCoverage: "1",
+  const proposalStages = { NO_PROPOSAL: "Sem proposta", PENDING: "Aguardando parecer", REJECTED: "Rejeitada",
+    AWAITING_POSTING: "Aprovada, aguardando contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
+  const closingQuery = () => new URLSearchParams({
+    period: month, proposalCoverage: "1", resultCoverage: "1", ledgerModuleCoverage: "1",
+    ...Object.fromEntries(Array.from(new FormData(controls)).filter(([, value]) => value)),
   });
-  download.href = `${path}/export?${closingQuery("ALL")}`;
   download.download = `prontidao-fechamento-${month}.json`;
   controls.append(field("branchStatus", "Situação das filiais", {
     choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
+  }), field("blocker", "Motivo do bloqueio", {
+    optional: true, choices: [["", "Todos"], ...Object.entries(blockerLabels)],
+  }), field("proposalStage", "Etapa da última proposta", {
+    optional: true, choices: [["", "Todas"], ...Object.entries(proposalStages)],
   }), consult, download);
+  download.href = `${path}/export?${closingQuery()}`;
   controls.addEventListener("submit", async event => {
     event.preventDefault();
     if (consult.disabled) return;
-    const branchStatus = new FormData(controls).get("branchStatus");
-    const query = closingQuery(branchStatus);
+    const query = closingQuery();
     consult.disabled = true;
     download.hidden = true;
     result.replaceChildren();
@@ -4246,8 +4252,6 @@ function renderCompanyPeriodClosingReadiness(month) {
         totals.firstElementChild.prepend(element("caption", "Divergências do razão na empresa"));
         result.append(totals);
       }
-      const proposalStages = { NO_PROPOSAL: "Sem proposta", PENDING: "Aguardando parecer", REJECTED: "Rejeitada",
-        AWAITING_POSTING: "Aprovada, aguardando contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
       result.append(makeTable(["Situação da última proposta", "Filiais na empresa"],
         Object.entries(report.proposalSummary.byStage).filter(([, count]) => count > 0)
           .map(([stage, count]) => [proposalStages[stage], count])));
@@ -4262,7 +4266,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       download.href = `${path}/export?${query}`;
       download.hidden = false;
       if (!report.branches.length) {
-        result.append(element("p", "Nenhuma filial na situação selecionada."));
+        result.append(element("p", "Nenhuma filial corresponde aos filtros."));
         return;
       }
       const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais",
@@ -6602,6 +6606,11 @@ function renderIncomingNfeCoverage(purchaseId) {
   return panel;
 }
 
+const incomingNfeTestStatuses = { NO_TEST: "Sem ensaio registrado", CURRENT_PASSED: "Último ensaio vigente e aprovado",
+  CURRENT_FAILED: "Último ensaio vigente e reprovado", OUTDATED: "Último ensaio desatualizado" };
+const incomingNfeTestFields = { purchaseRevision: "Revisão da compra", purchaseStatus: "Situação da compra",
+  status: "Prontidão", checks: "Verificações", units: "Unidades comerciais" };
+
 function incomingNfeInternalTestCoverage() {
   const details = element("details");
   const output = element("div");
@@ -6640,6 +6649,54 @@ function incomingNfeInternalTestCoverage() {
   });
   details.append(element("summary", "Cobertura dos ensaios internos de NF-e na filial"),
     element("p", "O resumo usa o último ensaio registrado de cada pré-entrada. Consulte a vigência na pré-entrada correspondente."), form, output);
+  return details;
+}
+
+function incomingNfeInternalTestValidityPage() {
+  const endpoint = "/api/fiscal/nfe/incoming/internal-test-validity";
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar vigência", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Importadas a partir de (UTC)", { type: "date", optional: true }),
+    field("to", "Importadas até (UTC)", { type: "date", optional: true }), submit);
+  async function load(filters, cursor) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams(filters);
+    if (cursor) query.set("cursor", cursor);
+    output.textContent = "Conferindo a vigência dos ensaios…";
+    try {
+      const { entries, pageSummary, filteredCount, nextCursor } = await api(`${endpoint}?${query}`);
+      const download = element("a", "Baixar vigência desta página em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${endpoint}?${query}`;
+      output.replaceChildren(element("p", `${filteredCount} pré-entrada(s) no recorte.`));
+      if (entries.length) {
+        output.append(makeTable(["Vigência", "Pré-entradas nesta página"],
+          Object.entries(incomingNfeTestStatuses).map(([code, label]) => [label, pageSummary[code]])),
+        makeTable(["Pré-entrada", "Importação", "Vigência", "Prontidão atual", "Campos alterados"], entries.map(row => {
+          const link = element("a", row.documentId);
+          link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
+          link.setAttribute("aria-label", `Baixar vigência da pré-entrada ${row.documentId}`);
+          return [link, activityDate(row.importedAt), incomingNfeTestStatuses[row.status],
+            row.readinessStatus === "READY_FOR_INTERNAL_TEST" ? "Pronta para ensaio" : "Revisão necessária",
+            row.changedFields.map(field => incomingNfeTestFields[field]).join(", ") || "—"];
+        })));
+      }
+      output.append(download);
+      if (cursor) output.append(button("Primeira página", () => void load(filters)));
+      if (nextCursor) output.append(button("Próxima página", () => void load(filters, nextCursor)));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load([...new FormData(form)].filter(([, value]) => value));
+  });
+  details.append(element("summary", "Vigência atual dos ensaios por filial"), form, output);
   return details;
 }
 
@@ -6833,21 +6890,17 @@ function renderIncomingNfeInternalTests(path) {
       const download = element("a", "Baixar ensaios em JSON", "secondary");
       query.set("download", "1");
       download.href = `${path}?${query}`;
-      const status = { NO_TEST: "Sem ensaio registrado", CURRENT_PASSED: "Último ensaio vigente e aprovado",
-        CURRENT_FAILED: "Último ensaio vigente e reprovado", OUTDATED: "Último ensaio desatualizado" };
-      const labels = { purchaseRevision: "Revisão da compra", purchaseStatus: "Situação da compra",
-        status: "Prontidão", checks: "Verificações", units: "Unidades comerciais" };
       const validityDownload = element("a", "Baixar vigência em JSON", "secondary");
       validityDownload.href = `${path}/validity?download=1`;
       output.replaceChildren(element("p", validity.latest
-        ? `${status[validity.status]} · ${validity.latest.reference}` : status[validity.status]),
+        ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status]),
         validityDownload, page.records.length
         ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data"], page.records.map(record =>
           [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
             record.recordedBy, activityDate(record.recordedAt)]))
         : element("p", "Nenhum ensaio interno registrado."), download);
       if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
-        validity.changedFields.map(field => [labels[field] ?? field])));
+        validity.changedFields.map(field => [incomingNfeTestFields[field] ?? field])));
       if (cursor) output.append(button("Primeira página", () => void load()));
       if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
     } catch (error) { output.textContent = error.message; }

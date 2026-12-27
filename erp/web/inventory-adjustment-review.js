@@ -147,7 +147,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       if (loading) return;
       loading = true;
       try {
-        const report = await api(`${url}/records${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+        const params = new URLSearchParams({ validity: '1' });
+        if (cursor) params.set('cursor', cursor);
+        const endpoint = `${url}/records`;
+        const report = await api(`${endpoint}?${params}`);
         const rows = report.records.map(record => {
           const recordEndpoint = `${url}/records/${encodeURIComponent(record.id)}`;
           const endpoint = `${recordEndpoint}/comparison`;
@@ -174,10 +177,17 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             } catch (error) { output.textContent = error.message; }
             finally { delete details.dataset.loading; }
           });
-          return [activityDate(record.recordedAt), record.recordedBy, record.reason, recordDownload, details];
+          return [activityDate(record.recordedAt), record.recordedBy, record.reason,
+            record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizado',
+            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', recordDownload, details];
         });
-        entries.replaceChildren(rows.length ? makeTable(['Data', 'Responsável', 'Justificativa', 'Registro', 'Comparação'], rows)
+        const { current, outdated } = report.validitySummary;
+        const download = element('a', 'Baixar página do histórico em JSON', 'secondary');
+        download.href = `${endpoint}?${params}&download=1`;
+        entries.replaceChildren(rows.length ? element('p', `Nesta página: ${current} vigente(s) e ${outdated} desatualizado(s).`)
           : element('p', 'Nenhum registro documental para este ajuste.'));
+        if (rows.length) entries.append(makeTable(['Data', 'Responsável', 'Justificativa', 'Vigência', 'Minuta', 'Registro', 'Comparação'], rows));
+        entries.append(download);
         if (cursor) entries.append(button('Primeira página', () => void loadHistory()));
         if (report.nextCursor) entries.append(button('Próxima página', () => void loadHistory(report.nextCursor)));
       } catch (error) { entries.textContent = error.message; }

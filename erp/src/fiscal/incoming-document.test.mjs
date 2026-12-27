@@ -5,7 +5,8 @@ import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
   listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
-  readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
+  readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage,
+  recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -293,12 +294,20 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(firstRun.readiness, readiness);
     assert.equal(verification, 'unverified');
     assert.equal((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).status, 'CURRENT_PASSED');
+    const passedPage = await readIncomingNfeInternalTestValidityPage(db, actor, { limit: '1' });
+    assert.deepEqual(passedPage.pageSummary, { NO_TEST: 0, CURRENT_PASSED: 1, CURRENT_FAILED: 0, OUTDATED: 0 });
+    assert.equal(passedPage.nextCursor, declared.id);
+    const nextValidityPage = await readIncomingNfeInternalTestValidityPage(db, actor, { limit: '1', cursor: passedPage.nextCursor });
+    assert.deepEqual(nextValidityPage.pageSummary, { NO_TEST: 1, CURRENT_PASSED: 0, CURRENT_FAILED: 0, OUTDATED: 0 });
+    assert.equal(nextValidityPage.filteredCount, passedPage.filteredCount);
+    assert.doesNotMatch(JSON.stringify(passedPage), /ENS-001|recordedBy|accessKey|preview/);
     assert.equal((await readIncomingNfeInternalTestCoverage(db, actor)).passedCount, '1');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
     const failedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(failedValidity.status, 'CURRENT_FAILED');
     assert.equal(failedValidity.latest.id, failedRun.id);
+    assert.equal((await readIncomingNfeInternalTestValidityPage(db, actor)).entries[0].status, 'CURRENT_FAILED');
     await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test WHERE id = $1', [firstRun.id]), { code: '55000' });
     await assert.rejects(recordIncomingNfeInternalTest(db, other, declared.id, runInput), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(listIncomingNfeInternalTests(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
@@ -331,6 +340,13 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const earlyCutoff = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2000-01-01' });
     assert.deepEqual(earlyCutoff, { ...emptyBranch, branchId: actor.branchId, asOf: '2000-01-01' });
     assert.deepEqual(changedValidity.changedFields, ['purchaseRevision', 'status', 'checks', 'units']);
+    const driftPage = await readIncomingNfeInternalTestValidityPage(db, actor, { limit: '1' });
+    assert.deepEqual(driftPage.entries[0], { documentId: declared.id, purchaseId, importedAt: declared.provenance.importedAt,
+      status: 'OUTDATED', changedFields: changedValidity.changedFields, readinessStatus: 'REVIEW_REQUIRED',
+      latest: { outcome: 'FAILED', recordedAt: failedRun.recordedAt } });
+    assert.equal((await readIncomingNfeInternalTestValidityPage(db, other)).filteredCount, '0');
+    await assert.rejects(readIncomingNfeInternalTestValidityPage(db, other, { cursor: declared.id }),
+      { code: 'INVALID_NFE_REGISTRY_CURSOR' });
     assert.doesNotMatch(JSON.stringify(changedValidity), /accessKey|preview|ZZZZZZZZZZZZ00|000000000000000/);
     await assert.rejects(readIncomingNfeInternalTestValidity(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-003', outcome: 'PASSED' }),
