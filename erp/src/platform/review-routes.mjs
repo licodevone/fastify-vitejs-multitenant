@@ -1,4 +1,4 @@
-import { compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
+import { compareBankBalanceEvidence, compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
@@ -73,6 +73,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const evidence = await getBankBalanceEvidence(pool, requireActor(request), request.params.id);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-saldo-extrato.json"');
     return reply.header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  app.get(`${bankEvidencePath}/:id/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const comparison = await transaction(pool, client => compareBankBalanceEvidence(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-evidencia-saldo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(comparison);
   });
   app.post(`${bankEvidencePath}/:id/review`, async (request, reply) => {
     const actor = requireActor(request);

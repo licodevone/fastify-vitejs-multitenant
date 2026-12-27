@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { readInventoryAdjustmentCostSources } from './adjustment-cost-sources.mjs';
+import { inspectInventoryAdjustmentPostingEvidence } from './adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -216,6 +217,12 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(dossier.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
       await assert.rejects(decideDeclaration('approve'), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
       const withdrawal = await requestWithdrawal();
+      const staleEvidence = await inspectInventoryAdjustmentPostingEvidence(client, reviewer, trace);
+      assert.equal(staleEvidence.status, 'BLOCKED');
+      assert.equal(staleEvidence.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
+      assert.equal(staleEvidence.pendingWithdrawalId, withdrawal.id);
+      assert.ok(staleEvidence.blockers.includes('RECEIPT_SOURCE_UNCONFIRMED'));
+      assert.ok(staleEvidence.blockers.includes('BASIS_WITHDRAWAL_PENDING'));
       const decideWithdrawal = (request = withdrawal, decision = 'approve', by = reviewer) =>
         reviewInventoryAdjustmentBasisWithdrawal(client, by, trace, approved.id, request.id, { decision, reason: 'Origem reavaliada' });
       await assert.rejects(requestWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_EXISTS' });
@@ -255,6 +262,12 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     }), error => error === rollbackFixture);
   });
   const noDifference = await count('2026-12-20T08:00:00Z', 10);
+  const noAdjustmentEvidence = await inspectInventoryAdjustmentPostingEvidence(db, actor, noDifference);
+  assert.equal(noAdjustmentEvidence.status, 'NOT_REQUIRED');
+  assert.equal(noAdjustmentEvidence.officialValuation, 'NOT_REQUIRED');
+  const missingEvidence = await inspectInventoryAdjustmentPostingEvidence(db, actor, trace);
+  assert.equal(missingEvidence.status, 'BLOCKED');
+  assert.ok(missingEvidence.blockers.includes('DOCUMENTARY_BASIS_REQUIRED'));
   const missing = await count('2026-12-20T09:00:00Z', 12);
   const diverging = await count('2026-12-20T10:00:00Z', 11, [['9007199254740998', 1, 0, 'XYZ-02']]);
   await count('2026-12-21T03:00:00Z', 10);
@@ -805,6 +818,10 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       { code: 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN' });
     await db.query(`UPDATE erp_chart_account SET active = true WHERE company_id = 'test' AND code = 'LOSS2'`);
     const posting = await previewInventoryAdjustmentPosting(db, reviewer, trace);
+    const postingEvidence = await inspectInventoryAdjustmentPostingEvidence(db, reviewer, trace);
+    assert.equal(postingEvidence.status, 'BLOCKED');
+    assert.ok(postingEvidence.blockers.includes('LEDGER_AMOUNT_OUT_OF_RANGE'));
+    assert.equal(postingEvidence.officialValuation, 'PENDING');
     assert.equal(posting.adjustment.reviewStep, 'REVIEW_POSTING_AMOUNT');
     assert.deepEqual(posting.adjustment.postingReadiness.ledgerAmount, {
       status: 'OUT_OF_RANGE', amountMinor: '18014398509481986', maxLineAmountMinor: '9007199254740991',
@@ -825,6 +842,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       { ...input, unitCostMinor: '0' }));
     await transaction(db, client => reviewInventoryAdjustmentValuationBasis(client, reviewer, surplusTrace, zero.id, approve));
     const zeroPosting = await previewInventoryAdjustmentPosting(db, manager, surplusTrace);
+    assert.ok((await inspectInventoryAdjustmentPostingEvidence(db, manager, surplusTrace)).blockers.includes('ZERO_DOCUMENTED_AMOUNT'));
     assert.equal(zeroPosting.adjustment.reviewStep, 'RECONCILE_VALUATION');
     assert.equal(zeroPosting.amountMinor, '0');
     assert.equal(zeroPosting.adjustment.postingReadiness.ledgerAmount.status, 'ZERO_VALUE');

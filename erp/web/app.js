@@ -3425,6 +3425,36 @@ function renderResultClosingComparison(id) {
   return details;
 }
 
+function renderResultClosingPostingAudit(proposalId) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const path = `${resultClosingProposalsPath}/${encodeURIComponent(proposalId)}/posting-audit`;
+  const statusLabels = { MATCHED: "Confere", MISSING: "Ausente", EXTRA: "Excedente", MISMATCHED: "Divergente" };
+  const fieldLabels = { period: "Competência", currency: "Moeda", sourceType: "Tipo", sourceReference: "Referência",
+    reversalOf: "Vínculo do estorno", occurredAt: "Horário contábil", lines: "Partidas" };
+  panel.append(element("summary", "Conferir encerramento e estorno no razão"), output);
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || panel.dataset.loading) return;
+    panel.dataset.loading = "true";
+    output.textContent = "Conferindo os lançamentos do razão…";
+    try {
+      const report = await api(path);
+      const { matched, missing, extra, mismatched } = report.summary;
+      const download = element("a", "Baixar conferência do razão em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      output.replaceChildren(element("p", `${matched} conferidos, ${missing} ausentes, ${extra} excedentes e ${mismatched} divergentes.`),
+        makeTable(["Identificador de origem", "ID no razão", "Moeda", "Situação", "Diferenças"],
+          report.entries.map(({ expected, actual, status, changedFields }) => [
+            (expected ?? actual).id, actual?.ledgerId ?? "—", (expected ?? actual).currency, statusLabels[status],
+            changedFields.map(key => fieldLabels[key] ?? key).join(", ") || "—",
+          ])), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { delete panel.dataset.loading; }
+  });
+  return panel;
+}
+
 function renderResultClosingProposals(month) {
   const panel = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -3471,7 +3501,7 @@ function renderResultClosingProposals(month) {
           const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
           if (proposal.posting.supersedesPostingId) evidence.append(element("p", `Substitui a efetivação estornada ${proposal.posting.supersedesPostingId}.`));
-          evidence.append(renderClosingLaterMovements(proposal.id));
+          evidence.append(renderResultClosingPostingAudit(proposal.id), renderClosingLaterMovements(proposal.id));
           if (reversal) evidence.append(element("p", `Estorno em ${reversal.accountingDate} · ${reversal.reversedBy} · ${activityDate(reversal.reversedAt)} · ${reversal.reason}`));
           else if (state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {
             actions.append(button("Estornar encerramento", () => openOperationalForm("Estornar encerramento do resultado",
@@ -6681,8 +6711,40 @@ function renderIncomingNfe(document) {
     } catch (error) { reviewOutput.textContent = error.message; }
     finally { delete review.dataset.loading; }
   });
-  result.append(download, review);
+  result.append(download, review, incomingNfeHomologationReadiness(document.id));
   return result;
+}
+
+function incomingNfeHomologationReadiness(id) {
+  const details = element("details");
+  const output = element("div");
+  const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
+  const checks = { TEST_ENVIRONMENT: "Ambiente de teste declarado", PURCHASE_APPROVED: "Compra aprovada",
+    PURCHASE_FIELDS: "Itens conferidos com a compra", ISSUER_MASTER: "Emitente confere com o fornecedor cadastrado",
+    RECIPIENT_DECLARATION: "Destinatário confere com a declaração registrada",
+    COMMERCIAL_UNITS: "Unidades comerciais conferem com o cadastro", DECLARED_PROTOCOL_NUMBER: "Número do protocolo declarado" };
+  const unitStates = { UNMAPPED_PRODUCT_CODE: "Código sem SKU no pedido", PRODUCT_UNAVAILABLE: "SKU sem cadastro",
+    PRODUCT_INACTIVE: "SKU inativo", UNIT_MISMATCH: "Unidade divergente", MATCHES_CATALOG: "Unidade correspondente" };
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Prontidão para ensaio da pré-entrada"), output);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Conferindo evidências do ensaio…";
+    try {
+      const report = await api(endpoint);
+      const download = element("a", "Baixar prontidão em JSON", "secondary");
+      download.href = `${endpoint}?download=1`;
+      output.replaceChildren(
+        element("p", report.status === "READY_FOR_INTERNAL_TEST" ? "Pronto para o ensaio interno com a compra vigente."
+          : "Há pendências antes do ensaio interno com a compra vigente."),
+        makeTable(["Verificação interna", "Resultado"], report.checks.map(row => [checks[row.code], row.passed ? "Conferido" : "Pendente"])),
+        makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
+          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 async function openPurchase(id) {

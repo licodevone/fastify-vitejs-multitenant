@@ -159,7 +159,7 @@ function checkCurrentIssuer(preview, purchase, recordedIssuer) {
   }
 }
 
-export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
+async function readIncomingNfePurchaseContext(db, actor, id) {
   requireRole(actor);
   checkId(id);
   const { rows: [row] } = await db.query(`SELECT incoming.id, incoming.purchase_id, incoming.preview, incoming.comparison,
@@ -167,6 +167,10 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
         ON (purchase.company_id, purchase.branch_id, purchase.id) = (incoming.company_id, incoming.branch_id, incoming.purchase_id)
       WHERE incoming.company_id = $1 AND incoming.branch_id = $2 AND incoming.id = $3`, [actor.companyId, actor.branchId, id]);
   if (!row) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
+  return row;
+}
+
+function purchaseComparison(row) {
   const { preview, comparison, snapshot } = row;
   const report = { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
     recorded: { revision: comparison.purchaseRevision ?? null, status: comparison.status, issuerStatus: comparison.issuer?.status ?? null } };
@@ -177,6 +181,42 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
   return { ...report, current: { revision: purchaseRevision, status: issuerStatus.startsWith('NFE_') || issuerStatus === 'INVALID_PARTNER_CNPJ'
     ? 'REVIEW_REQUIRED' : status, issuerStatus, currency: snapshot.currency },
     lines: evidence.map(line => ({ ...line, recordedIssues: recordedIssues.get(line.number) ?? [] })), quantities };
+}
+
+export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
+  return purchaseComparison(await readIncomingNfePurchaseContext(db, actor, id));
+}
+
+export async function readIncomingNfeHomologationReadiness(db, actor, id) {
+  const row = await readIncomingNfePurchaseContext(db, actor, id);
+  const report = purchaseComparison(row);
+  const { preview, comparison, snapshot } = row;
+  const { rows: products } = await db.query(`SELECT sku, unit, active FROM erp_product
+    WHERE company_id = $1 AND sku = ANY($2::text[])`, [actor.companyId, report.lines.map(line => line.purchaseSku).filter(Boolean)]);
+  const catalogBySku = new Map(products.map(product => [product.sku, product]));
+  const comparedByNumber = new Map(report.lines.map(line => [line.number, line]));
+  const units = preview.items.map(({ number, unit }) => {
+    const sku = comparedByNumber.get(number)?.purchaseSku ?? null;
+    const product = catalogBySku.get(sku);
+    const status = !sku ? 'UNMAPPED_PRODUCT_CODE' : !product ? 'PRODUCT_UNAVAILABLE'
+      : !product.active ? 'PRODUCT_INACTIVE' : product.unit !== unit ? 'UNIT_MISMATCH' : 'MATCHES_CATALOG';
+    return { number, sku, declaredUnit: unit, catalogUnit: product?.unit ?? null, status };
+  });
+  const checks = [
+    { code: 'TEST_ENVIRONMENT', passed: preview.environment === '2' },
+    { code: 'PURCHASE_APPROVED', passed: ['APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(snapshot?.status) },
+    { code: 'PURCHASE_FIELDS', passed: Boolean(report.current) && report.lines.every(line => !line.issues.length)
+      && report.quantities.every(line => line.status !== 'EXCEEDS_ORDER') },
+    { code: 'ISSUER_MASTER', passed: report.current?.issuerStatus === 'MATCHES_PARTNER_MASTER' },
+    { code: 'RECIPIENT_DECLARATION', passed: comparison.recipient?.status === 'MATCHES_OPERATOR_DECLARATION' },
+    { code: 'COMMERCIAL_UNITS', passed: units.every(line => line.status === 'MATCHES_CATALOG') },
+    { code: 'DECLARED_PROTOCOL_NUMBER', passed: Boolean(preview.protocol?.number) },
+  ];
+  return {
+    schemaVersion: 1, verification: 'unverified', documentId: report.documentId, purchaseId: report.purchaseId,
+    purchaseRevision: report.current?.revision ?? null, purchaseStatus: snapshot?.status ?? null,
+    status: checks.every(check => check.passed) ? 'READY_FOR_INTERNAL_TEST' : 'REVIEW_REQUIRED', checks, units,
+  };
 }
 
 export async function readIncomingNfeCoverage(db, actor, purchaseId, { asOf } = {}) {

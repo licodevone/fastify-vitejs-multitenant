@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, lockBranchLedger, postJournalDelta } from './index.mjs';
-import { compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
+import { auditResultClosingPosting, compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
   reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
 import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './result-closing-readiness.mjs';
 
@@ -135,6 +135,29 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal((await compare(postedProposal.id)).status, 'POSTED');
   assert.equal(postedProposal?.posting.id, posting.id);
   assert.equal(postedProposal.posting.reversal, null);
+  const audit = (id = postedProposal.id, actor = controller) => transaction(db,
+    client => auditResultClosingPosting(client, actor, id), { consistentSnapshot: true });
+  await assert.rejects(audit(first.id), { code: 'RESULT_CLOSING_NOT_POSTED' });
+  await assert.rejects(audit(postedProposal.id, { ...controller, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await assert.rejects(audit(postedProposal.id, { ...controller, role: 'warehouse' }), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  const checkedPosting = await audit();
+  assert.equal(checkedPosting.status, 'CONSISTENT');
+  assert.deepEqual(checkedPosting.summary, { matched: 1, missing: 0, extra: 0, mismatched: 0 });
+  assert.equal(checkedPosting.entries[0].actual.lines.length, 4);
+  const forceRollback = new Error('rollback synthetic journal difference');
+  await assert.rejects(transaction(db, async client => {
+    await client.query('ALTER TABLE erp_ledger_entry DISABLE TRIGGER erp_ledger_entry_append_only');
+    await client.query("UPDATE erp_ledger_entry SET source_entry_id = 'EXTRA' WHERE document_id = $1", [posting.id]);
+    const changed = await auditResultClosingPosting(client, controller, postedProposal.id);
+    assert.equal(changed.status, 'DIVERGENT');
+    assert.deepEqual(changed.summary, { matched: 0, missing: 1, extra: 1, mismatched: 0 });
+    await client.query('UPDATE erp_ledger_entry SET source_entry_id = $2, source_reference = $3 WHERE document_id = $1',
+      [posting.id, checkedPosting.entries[0].expected.id, 'OUTRA-REFERENCIA']);
+    const mismatch = await auditResultClosingPosting(client, controller, postedProposal.id);
+    assert.deepEqual(mismatch.summary, { matched: 0, missing: 0, extra: 0, mismatched: 1 });
+    assert.deepEqual(mismatch.entries[0].changedFields, ['sourceReference']);
+    throw forceRollback;
+  }), error => error === forceRollback);
   assert.deepEqual((await listResultClosingProposals(db, manager, { period, postingStatus: 'POSTED' })).proposals, [postedProposal]);
   assert.deepEqual((await listResultClosingProposals(db, manager, { period, postingStatus: 'REVERSED' })).proposals, []);
   const readLater = (id = postedProposal.id, actor = controller, options) => transaction(db,
@@ -167,6 +190,10 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(reversals.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_ALREADY_REVERSED');
   assert.equal(reversal.accountingDate, posting.accountingDate);
   assert.equal(reversal.reversedBy, manager.id);
+  const checkedReversal = await audit();
+  assert.equal(checkedReversal.reversalId, reversal.id);
+  assert.deepEqual(checkedReversal.summary, { matched: 2, missing: 0, extra: 0, mismatched: 0 });
+  assert.equal(checkedReversal.entries[1].actual.reversalOf, checkedReversal.entries[0].expected.id);
   const { rows: [originalLine, inverseLine] } = await db.query(`SELECT source_entry_id, reversal_of, debit_minor::text, credit_minor::text
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE document_id = $1 AND line_number = 1 ORDER BY reversal_of NULLS FIRST`, [posting.id]);

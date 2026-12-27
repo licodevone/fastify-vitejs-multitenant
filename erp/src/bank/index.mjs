@@ -448,6 +448,38 @@ function balanceEvidenceReady(report) {
     && report.dailyBalances.every(row => datesCovered.has(row.postedOn));
 }
 
+async function compareRecordedBankBalance(client, actor, report) {
+  const { accountCode, currency, from, to, openingMinor, declaredClosingMinor, checkpoints } = report;
+  const current = await compareBankStatementClosingBalances(client, actor, { accountCode, currency, from, to, openingMinor,
+    declaredClosingMinor, checkpoints: checkpoints.map(({ date, declaredClosingMinor: closingMinor, movements }) => ({
+      date, closingMinor, ...(movements ? { creditMinor: movements.declaredCreditMinor, debitMinor: movements.declaredDebitMinor } : {}),
+    })),
+  });
+  const recordedByDate = new Map(report.dailyBalances.map(row => [row.postedOn, row]));
+  const currentByDate = new Map(current.dailyBalances.map(row => [row.postedOn, row]));
+  const changes = [];
+  const dates = [...new Set([...recordedByDate.keys(), ...currentByDate.keys()])].sort();
+  for (const date of dates) {
+    const recorded = recordedByDate.get(date) ?? null;
+    const live = currentByDate.get(date) ?? null;
+    const movementsChanged = ['entryCount', 'creditMinor', 'debitMinor']
+      .some(field => (recorded?.[field] ?? '0') !== (live?.[field] ?? '0'));
+    const reconciliationChanged = ['unmatchedCount', 'unmatchedCreditMinor', 'unmatchedDebitMinor']
+      .some(field => (recorded?.[field] ?? '0') !== (live?.[field] ?? '0'));
+    if (movementsChanged || reconciliationChanged) changes.push({ date, movementsChanged, reconciliationChanged, recorded, current: live });
+  }
+  const movementsChanged = changes.some(row => row.movementsChanged);
+  return { status: movementsChanged ? 'OUTDATED' : 'CURRENT', changes,
+    recordedClosingMinor: report.calculatedClosingMinor, currentClosingMinor: current.calculatedClosingMinor,
+    recordedReady: balanceEvidenceReady(report), currentReady: balanceEvidenceReady(current) };
+}
+
+export async function compareBankBalanceEvidence(client, actor, id) {
+  const evidence = await getBankBalanceEvidence(client, actor, id);
+  return { schemaVersion: 1, evidenceId: evidence.id, accountCode: evidence.accountCode, currency: evidence.currency,
+    from: evidence.from, to: evidence.to, ...await compareRecordedBankBalance(client, actor, evidence.report) };
+}
+
 export async function reviewBankBalanceEvidence(client, actor, id, { decision, reason } = {}) {
   authorize(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_BANK_BALANCE_EVIDENCE_DECISION');
@@ -456,20 +488,12 @@ export async function reviewBankBalanceEvidence(client, actor, id, { decision, r
   if (evidence.createdBy === actor.id) fail(403, 'A evidência exige outro responsável pela revisão.', 'BANK_BALANCE_EVIDENCE_SEGREGATION');
   if (evidence.decision) fail(409, 'A evidência já recebeu um parecer.', 'BANK_BALANCE_EVIDENCE_REVIEWED');
   if (decision === 'approve') {
-    const { accountCode, currency, from, to, openingMinor, declaredClosingMinor, checkpoints } = evidence.report;
     if (!balanceEvidenceReady(evidence.report)) {
       fail(409, 'A aprovação exige saldos consistentes e créditos e débitos conferidos para todos os dias com lançamentos.',
         'BANK_BALANCE_EVIDENCE_NOT_READY');
     }
-    const current = await compareBankStatementClosingBalances(client, actor, { accountCode, currency, from, to, openingMinor,
-      declaredClosingMinor, checkpoints: checkpoints.map(({ date, declaredClosingMinor: closingMinor, movements }) => ({
-        date, closingMinor, ...(movements ? { creditMinor: movements.declaredCreditMinor, debitMinor: movements.declaredDebitMinor } : {}),
-      })),
-    });
-    const sameCounts = current.dailyBalances.length === evidence.report.dailyBalances.length
-      && current.dailyBalances.every((row, index) => row.postedOn === evidence.report.dailyBalances[index].postedOn
-        && row.entryCount === evidence.report.dailyBalances[index].entryCount);
-    if (!balanceEvidenceReady(current) || !sameCounts) {
+    const comparison = await compareRecordedBankBalance(client, actor, evidence.report);
+    if (comparison.status === 'OUTDATED' || !comparison.currentReady) {
       fail(409, 'Os lançamentos do período mudaram desde o registro da evidência.', 'BANK_BALANCE_EVIDENCE_OUTDATED');
     }
   }

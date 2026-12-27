@@ -248,6 +248,54 @@ export async function reviewResultClosingLaterMovements(db, actor, proposalId, {
   return { ...report, entries, truncated, ...(truncated ? { nextCursor: entries.at(-1).id } : {}) };
 }
 
+export async function auditResultClosingPosting(db, actor, proposalId) {
+  const keys = scope(actor, ['controller', 'accounting_manager']);
+  if (typeof proposalId !== 'string' || proposalId.length !== 36 || !uuid.test(proposalId)) {
+    fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  const { rows: [proposal] } = await db.query(`SELECT to_char(proposal.period, 'YYYY-MM') AS period,
+    posting.id AS "postingId", posting.journal AS "postingJournal",
+    reversal.id AS "reversalId", reversal.journal AS "reversalJournal"
+    FROM erp_result_closing_proposal proposal
+    LEFT JOIN erp_result_closing_posting posting ON posting.proposal_id = proposal.id
+    LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+    WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.id = $3`, [...keys, proposalId]);
+  if (!proposal) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  const { period, postingId, reversalId, postingJournal, reversalJournal } = proposal;
+  if (!postingId) fail(409, 'Efetive o encerramento para conferir as partidas no razão.', 'RESULT_CLOSING_NOT_POSTED');
+  const { rows: actualRows } = await db.query(`SELECT entry.id::text AS "ledgerId", entry.source_entry_id AS id,
+    to_char(entry.period, 'YYYY-MM') AS period, entry.currency, entry.source_type AS "sourceType",
+    entry.source_reference AS "sourceReference", entry.reversal_of AS "reversalOf", entry.occurred_at AS "occurredAt",
+    coalesce((SELECT jsonb_agg(jsonb_build_object('lineNumber', line_number, 'account', account,
+      'debitMinor', debit_minor::text, 'creditMinor', credit_minor::text) ORDER BY line_number)
+      FROM erp_ledger_line WHERE entry_id = entry.id), '[]') AS lines
+    FROM erp_ledger_entry entry WHERE ${scopeSql} AND module = 'result_closing' AND document_id = $3
+    ORDER BY entry.id`, [...keys, postingId]);
+  const expectedRows = [...postingJournal, ...(reversalJournal ?? [])].map(entry => ({
+    id: entry.id, period, currency: entry.currency, sourceType: entry.sourceType, sourceReference: entry.sourceId,
+    reversalOf: entry.reversalOf ?? null, occurredAt: entry.occurredAt,
+    lines: entry.lines.map(({ account, debitMinor, creditMinor }, index) => ({
+      lineNumber: index + 1, account, debitMinor: String(debitMinor), creditMinor: String(creditMinor),
+    })),
+  }));
+  const actualById = new Map(actualRows.map(({ occurredAt, ...row }) => [row.id, { ...row, occurredAt: occurredAt.toISOString() }]));
+  const summary = { matched: 0, missing: 0, extra: 0, mismatched: 0 };
+  const entries = expectedRows.map(expected => {
+    const actual = actualById.get(expected.id) ?? null;
+    actualById.delete(expected.id);
+    const changedFields = actual ? Object.keys(expected).filter(key => key !== 'id' && !isDeepStrictEqual(expected[key], actual[key])) : [];
+    const status = !actual ? 'MISSING' : changedFields.length ? 'MISMATCHED' : 'MATCHED';
+    summary[status.toLowerCase()]++;
+    return { status, changedFields, expected, actual };
+  });
+  for (const actual of actualById.values()) {
+    summary.extra++;
+    entries.push({ status: 'EXTRA', changedFields: [], expected: null, actual });
+  }
+  return { schemaVersion: 1, proposalId: proposalId.toLowerCase(), period, postingId, reversalId,
+    status: summary.missing || summary.extra || summary.mismatched ? 'DIVERGENT' : 'CONSISTENT', summary, entries };
+}
+
 export async function createResultClosingProposal(client, actor, { period, equityAccount, reason } = {}) {
   const keys = scope(actor, ['controller']);
   const date = dateFor(period);

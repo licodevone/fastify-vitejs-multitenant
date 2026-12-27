@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
-  listIncomingNfe, listIncomingNfePage, readIncomingNfeCoverage, registerIncomingNfe } from './incoming-document.mjs';
+  listIncomingNfe, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -257,6 +257,39 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(incomplete.items[0].receipts, { status: 'RECEIPT_HISTORY_INCOMPLETE', receivedScaled4: '10000',
       reversedScaled4: '0', undatedScaled4: '40000', differenceScaled4: null });
     await assert.rejects(readIncomingNfeCoverage(null, actor, purchaseId, { asOf: '2026-02-30' }), { code: 'INVALID_NFE_COVERAGE_CUTOFF' });
+
+    await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
+      { ...purchase, revision: 4, status: 'APPROVED', supplierPartner: { taxId: issuer } }]);
+    const declared = await registerIncomingNfe(db, actor, { ...upload(xmlLine(1), '3'), recipientCnpj: recipient });
+    const readiness = await readIncomingNfeHomologationReadiness(db, actor, declared.id);
+    assert.equal(readiness.status, 'READY_FOR_INTERNAL_TEST');
+    assert.equal(readiness.verification, 'unverified');
+    assert.equal(readiness.purchaseRevision, 4);
+    assert.ok(readiness.checks.every(check => check.passed));
+    assert.deepEqual(readiness.units, [{ number: 1, sku: 'VALVE', declaredUnit: 'UN', catalogUnit: 'UN', status: 'MATCHES_CATALOG' }]);
+    assert.doesNotMatch(JSON.stringify(readiness), /accessKey|preview|\bissuer\b|\brecipient\b|000000000000000|ZZZZZZZZZZZZ00|AAAAAAAAAAAA00|<nfeProc/);
+
+    await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
+      { ...purchase, revision: 5, status: 'APPROVED', supplierPartner: { taxId: recipient } }]);
+    const wrongIssuer = await readIncomingNfeHomologationReadiness(db, actor, declared.id);
+    assert.deepEqual(wrongIssuer.checks.filter(check => !check.passed).map(check => check.code), ['ISSUER_MASTER']);
+    await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
+      { ...purchase, revision: 6, status: 'APPROVED', supplierPartner: { taxId: issuer } }]);
+
+    await db.query("UPDATE erp_product SET unit = 'CX' WHERE company_id = 'a' AND sku = 'VALVE'");
+    const changed = await readIncomingNfeHomologationReadiness(db, actor, declared.id);
+    assert.equal(changed.status, 'REVIEW_REQUIRED');
+    assert.deepEqual(changed.checks.filter(check => !check.passed).map(check => check.code), ['COMMERCIAL_UNITS']);
+    assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
+
+    const noProtocol = await registerIncomingNfe(db, actor, { purchaseId,
+      xml: upload(xmlLine(1), '4').xml.replace('<nProt>000000000000000</nProt>', '') });
+    const pending = await readIncomingNfeHomologationReadiness(db, actor, noProtocol.id);
+    assert.deepEqual(pending.checks.filter(check => !check.passed).map(check => check.code),
+      ['RECIPIENT_DECLARATION', 'COMMERCIAL_UNITS', 'DECLARED_PROTOCOL_NUMBER']);
+    await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
+      { code: 'FISCAL_ACCESS_DENIED' });
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

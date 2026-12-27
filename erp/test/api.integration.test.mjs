@@ -956,6 +956,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-pre-entrada-nfe.json"');
   assert.equal(fiscalComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fiscalComparisonDownload.json(), fiscalComparison);
+  const nfeHomologationPath = `${fiscalUrl}/${incoming.id}/homologation-readiness`;
+  const nfeHomologation = await get(nfeHomologationPath, accounts);
+  assert.equal(nfeHomologation.verification, 'unverified');
+  assert.equal(nfeHomologation.status, 'REVIEW_REQUIRED');
+  assert.equal(nfeHomologation.checks.find(check => check.code === 'ISSUER_MASTER').passed, true);
+  assert.equal(nfeHomologation.checks.find(check => check.code === 'RECIPIENT_DECLARATION').passed, false);
+  assert.doesNotMatch(JSON.stringify(nfeHomologation), /accessKey|preview|000000000000000|<nfeProc/);
+  const nfeHomologationFile = await app.inject({ url: `${nfeHomologationPath}?download=1`, headers: { cookie: controller } });
+  assert.equal(nfeHomologationFile.headers['content-disposition'], 'attachment; filename="prontidao-ensaio-nfe.json"');
+  assert.equal(nfeHomologationFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(nfeHomologationFile.json(), nfeHomologation);
+  await get(nfeHomologationPath, remoteController, 404);
+  await get(nfeHomologationPath, warehouse, 403);
   const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
   const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
   const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
@@ -2643,6 +2656,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(reconciledPostingPreview.adjustment.postingReadiness.ledgerAmount,
     { status: 'WITHIN_LIMIT', amountMinor: '2400', maxLineAmountMinor: '9007199254740991' });
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
+  const inventoryPostingEvidencePath = `/api/stock/inventory-adjustments/${count.id}/posting-evidence`;
+  const documentedPostingEvidence = await get(inventoryPostingEvidencePath, controller);
+  assert.equal(documentedPostingEvidence.status, 'DOCUMENTARY_READY');
+  assert.equal(documentedPostingEvidence.officialValuation, 'PENDING');
+  assert.deepEqual(documentedPostingEvidence.blockers, []);
+  assert.equal(documentedPostingEvidence.basis.receiptSourceStatus, 'CONFIRMED_REFERENCE');
+  assert.equal(documentedPostingEvidence.reconciliation.id, valuationReconciliationId);
+  const inventoryPostingEvidenceFile = await app.inject({ url: `${inventoryPostingEvidencePath}?download=1`, headers: { cookie: controller } });
+  assert.equal(inventoryPostingEvidenceFile.headers['content-disposition'], 'attachment; filename="prontidao-documental-ajuste.json"');
+  assert.deepEqual(inventoryPostingEvidenceFile.json(), documentedPostingEvidence);
+  await get(inventoryPostingEvidencePath, warehouse, 403);
+  await get(inventoryPostingEvidencePath, remoteController, 404);
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
   assert.deepEqual(adjustmentStep.adjustments.map(({ countId, reviewStep }) => [countId, reviewStep]), [[count.id, 'AWAIT_OFFICIAL_VALUATION']]);
@@ -4560,6 +4585,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidenceFile = await app.inject({ url: `${bankEvidenceDetail}?download=1`, headers: { cookie: controller } });
   assert.equal(bankEvidenceFile.headers['content-disposition'], 'attachment; filename="evidencia-saldo-extrato.json"');
   assert.deepEqual(bankEvidenceFile.json(), bankEvidenceReview.json());
+  const bankEvidenceComparisonPath = `${bankEvidenceDetail}/comparison`;
+  const balanceEvidenceComparison = await get(bankEvidenceComparisonPath, treasury);
+  assert.equal(balanceEvidenceComparison.status, 'CURRENT');
+  assert.deepEqual(balanceEvidenceComparison.changes, []);
+  assert.deepEqual(await get(`${bankEvidenceComparisonPath}?download=1`, controller), balanceEvidenceComparison);
+  await get(bankEvidenceComparisonPath, remoteController, 404);
   assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
@@ -7129,6 +7160,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postedReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(postedReversal.statusCode, 200, postedReversal.payload);
   assert.equal(postedReversal.json().reversal.period, '2027-01');
+  const closingAuditPath = `${closingProposalsPath}/${closingDraftId}/posting-audit`;
+  await get(closingAuditPath, warehouse, 403);
+  const closingAudit = await get(closingAuditPath, controller);
+  assert.equal(closingAudit.status, 'CONSISTENT');
+  assert.equal(closingAudit.reversalId, postedReversal.json().reversal.id);
+  assert.equal(closingAudit.summary.matched, resultEntries.length * 2);
+  assert.deepEqual(await get(`${closingAuditPath}?download=1`, controller), closingAudit);
   const reversalLedgerQuery = new URLSearchParams({ period: '2027-01', module: 'result_closing',
     documentId: resultEntries[0].documentId, entryKind: 'REVERSAL', limit: '1' });
   const scopedReversalLedger = await get(`/api/accounting/ledger?${reversalLedgerQuery}`, controller);

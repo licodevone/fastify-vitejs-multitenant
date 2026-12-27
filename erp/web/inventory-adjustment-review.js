@@ -99,6 +99,39 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     return section;
   }
 
+  function postingEvidence(countId) {
+    const section = element('div');
+    const result = element('div');
+    result.setAttribute('aria-live', 'polite');
+    const url = `${path}/${encodeURIComponent(countId)}/posting-evidence`;
+    const inspect = button('Consultar prontidão documental do ajuste', async () => {
+      inspect.disabled = true;
+      result.textContent = 'Conferindo a documentação…';
+      try {
+        const report = await api(url);
+        const states = { NOT_REQUIRED: 'Sem ajuste a preparar', DOCUMENTARY_READY: 'Documentação interna conferida',
+          BLOCKED: 'Documentação interna com pendências' };
+        const names = { ...postingBlockers, DOCUMENTARY_BASIS_REQUIRED: 'Base documental aprovada pendente',
+          VALUATION_RECONCILIATION_REQUIRED: 'Conferência da declaração pendente',
+          ZERO_DOCUMENTED_AMOUNT: 'Base documental com valor zero',
+          RECEIPT_SOURCE_UNCONFIRMED: 'Recebimento de origem sem confirmação atual', BASIS_WITHDRAWAL_PENDING: 'Retirada da base aguardando parecer' };
+        const download = element('a', 'Baixar prontidão documental em JSON', 'secondary');
+        download.href = `${url}?download=1`;
+        result.replaceChildren(element('p', states[report.status]));
+        if (report.blockers.length) {
+          const list = element('ul');
+          list.append(...report.blockers.map(code => element('li', names[code] ?? code)));
+          result.append(list);
+        }
+        if (report.officialValuation === 'PENDING') result.append(element('p', 'Valoração oficial pendente.'));
+        result.append(download);
+      } catch (error) { result.textContent = error.message; }
+      finally { inspect.disabled = false; }
+    });
+    section.append(inspect, result);
+    return section;
+  }
+
   function loadFirstPage() {
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     return load(params);
@@ -120,7 +153,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         const dossier = element('a', 'Baixar dossiê da contagem em JSON', 'secondary');
         dossier.href = `${path}/${encodeURIComponent(row.countId)}/export`;
         details.append(element('summary', `Contagem ${row.countId.slice(0, 8).toUpperCase()}`),
-          element('p', `Decisão por ${row.approvedBy} · ${activityDate(row.approvedAt)} · ${row.reason}`), dossier);
+          element('p', `Decisão por ${row.approvedBy} · ${activityDate(row.approvedAt)} · ${row.reason}`), dossier, postingEvidence(row.countId));
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));

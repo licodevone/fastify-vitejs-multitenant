@@ -7,7 +7,7 @@ import { postJournalDelta } from '../accounting/index.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry,
+  compareBankBalanceEvidence, compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry,
   getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, listBankBalanceEvidence,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
@@ -1407,6 +1407,20 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   const approved = await approve(ready.id);
   assert.equal(approved.decision, 'approve');
   assert.deepEqual(approved.report, ready.report);
+  assert.deepEqual((await compareBankBalanceEvidence(db, controller, ready.id)).changes, []);
+  await assert.rejects(compareBankBalanceEvidence(db, remote, ready.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  const awaitingLink = await create(payload);
+  const saleId = randomUUID();
+  await db.query("INSERT INTO erp_sales_order (company_id, branch_id, id, snapshot) VALUES ('co', 'main', $1, '{}')", [saleId]);
+  await db.query(`UPDATE erp_bank_statement_entry SET matched_sale_id = $1, matched_receipt_id = 'R-01',
+      sale_matched_by = 'controller', sale_matched_at = now() WHERE reference = 'C-01'`, [saleId]);
+  const reconciled = await compareBankBalanceEvidence(db, controller, ready.id);
+  assert.equal(reconciled.status, 'CURRENT');
+  assert.equal(reconciled.changes[0].movementsChanged, false);
+  assert.equal(reconciled.changes[0].reconciliationChanged, true);
+  assert.equal(reconciled.changes[0].recorded.unmatchedCount, '1');
+  assert.equal(reconciled.changes[0].current.unmatchedCount, '0');
+  assert.equal((await approve(awaitingLink.id)).decision, 'approve');
   await assert.rejects(approve(ready.id), { code: 'BANK_BALANCE_EVIDENCE_REVIEWED' });
   await assert.rejects(db.query('DELETE FROM erp_bank_balance_evidence_review WHERE evidence_id = $1', [ready.id]), { code: '55000' });
 
@@ -1418,6 +1432,11 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   const outdated = await create(payload);
   await importEntries([{ ...credit, reference: 'C-02', amountMinor: 20 },
     { ...credit, reference: 'D-01', direction: 'DEBIT', amountMinor: 20 }]);
+  const changed = await compareBankBalanceEvidence(db, controller, outdated.id);
+  assert.equal(changed.status, 'OUTDATED');
+  assert.equal(changed.recordedClosingMinor, changed.currentClosingMinor);
+  assert.equal(changed.changes[0].current.creditMinor, '120');
+  assert.equal(changed.changes[0].current.debitMinor, '20');
   await assert.rejects(approve(outdated.id), { code: 'BANK_BALANCE_EVIDENCE_OUTDATED' });
   assert.deepEqual((await getBankBalanceEvidence(db, controller, outdated.id)).report, outdated.report);
 });

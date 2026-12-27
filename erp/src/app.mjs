@@ -10,7 +10,7 @@ import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconc
 import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
 import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
   reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
-import { compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
+import { auditResultClosingPosting, compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
   inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
@@ -18,7 +18,7 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  readIncomingNfeCoverage, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -54,6 +54,7 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
+import { inspectInventoryAdjustmentPostingEvidence } from './inventory/adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
   listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
@@ -948,6 +949,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await previewInventoryAdjustmentPosting(pool, requireActor(request), request.params.id);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/stock/inventory-adjustments/:id/posting-evidence', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool,
+      client => inspectInventoryAdjustmentPostingEvidence(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="prontidao-documental-ajuste.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/inventory-adjustments/:id/cost-sources', async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool,
@@ -1207,6 +1217,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-pre-entrada-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/fiscal/nfe/incoming/:id/homologation-readiness', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readIncomingNfeHomologationReadiness(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-ensaio-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);
     const { purchaseId, issuerCnpj, recipientCnpj, xml } = bodyObject(request);
@@ -1241,6 +1258,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => compareResultClosingProposal(client, actor, request.params.id), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-proposta-encerramento.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${closingProposalsPath}/:id/posting-audit`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => auditResultClosingPosting(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-encerramento-razao.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const closingMovementsPath = `${closingProposalsPath}/:id/later-movements`;

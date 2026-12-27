@@ -327,7 +327,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
   return section;
 }
 
-function renderBankBalanceEvidence(path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderBankBalanceEvidence(path, { actor, api, element, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const section = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -344,7 +344,33 @@ function renderBankBalanceEvidence(path, { actor, api, element, button, makeTabl
           const endpoint = `${path}/${encodeURIComponent(row.id)}`;
           const download = element("a", "Baixar dossiê em JSON", "secondary");
           download.href = `${endpoint}?download=1`;
-          controls.append(download);
+          const comparison = element("details");
+          const comparisonOutput = element("div");
+          comparisonOutput.setAttribute("aria-live", "polite");
+          comparison.append(element("summary", "Comparar com o extrato atual"), comparisonOutput);
+          comparison.addEventListener("toggle", async () => {
+            if (!comparison.open || comparison.dataset.loading) return;
+            comparison.dataset.loading = "true";
+            comparisonOutput.textContent = "Conferindo a evidência…";
+            try {
+              const report = await api(`${endpoint}/comparison`);
+              const comparisonDownload = element("a", "Baixar comparação em JSON", "secondary");
+              comparisonDownload.href = `${endpoint}/comparison?download=1`;
+              const amount = value => accountingMoney(value ?? "0", report.currency);
+              const pair = (change, key) => `${amount(change.recorded?.[key])} → ${amount(change.current?.[key])}`;
+              comparisonOutput.replaceChildren(element("p", report.status === "CURRENT"
+                ? "Os lançamentos mantêm os totais registrados." : "Os lançamentos mudaram após o registro."),
+              element("p", `Saldo registrado ${amount(report.recordedClosingMinor)} · Saldo atual ${amount(report.currentClosingMinor)}`),
+              comparisonDownload);
+              if (report.changes.length) comparisonDownload.before(makeTable(
+                ["Data", "Lançamentos", "Créditos", "Débitos", "Pendências de conciliação"],
+                report.changes.map(change => [change.date, `${change.recorded?.entryCount ?? "0"} → ${change.current?.entryCount ?? "0"}`,
+                  pair(change, "creditMinor"), pair(change, "debitMinor"),
+                  `${change.recorded?.unmatchedCount ?? "0"} → ${change.current?.unmatchedCount ?? "0"}`])));
+            } catch (error) { comparisonOutput.textContent = error.message; }
+            finally { delete comparison.dataset.loading; }
+          });
+          controls.append(download, comparison);
           if (!row.decision && actor.role === "controller") {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
               controls.append(button(label, () => openOperationalForm(`${label} a evidência de saldo`, `${endpoint}/review`,
