@@ -723,7 +723,8 @@ function renderRolloutSupportTrend(path, { api, element, field, makeTable, categ
   form.append(field('from', 'Data inicial (UTC)', { type: 'date', value: new Date(now - 13 * 86400000).toISOString().slice(0, 10) }),
     field('to', 'Data final (UTC)', { type: 'date', value: new Date(now).toISOString().slice(0, 10) }),
     field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
-    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }), submit);
+    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }),
+    field('targetHours', 'Meta de encerramento em horas', { optional: true, type: 'number', min: 1, max: 87600 }), submit);
   const notice = element('p');
   notice.setAttribute('role', 'status');
   const output = element('div');
@@ -732,6 +733,7 @@ function renderRolloutSupportTrend(path, { api, element, field, makeTable, categ
     if (submit.disabled) return;
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     params.set('stageBreakdown', '1');
+    params.set('completionTiming', '1');
     submit.disabled = true;
     notice.textContent = 'Consultando evolução das ocorrências…';
     try {
@@ -740,13 +742,20 @@ function renderRolloutSupportTrend(path, { api, element, field, makeTable, categ
       params.set('download', '1');
       download.href = `${path}/trend?${params}`;
       const stages = report.stagesAtStart;
+      const target = report.filters.targetHours;
       output.replaceChildren(element('h5', 'Pendências no início do período'),
         makeTable(['Total', 'Em aberto', 'Em atendimento', 'Em validação'],
           [[report.backlogAtStart, stages.open, stages.inProgress, stages.resolved]]),
         makeTable(['Data (UTC)', 'Aberturas', 'Reaberturas', 'Resoluções', 'Encerramentos', 'Total ao fim do dia',
           'Em aberto ao fim do dia', 'Em atendimento ao fim do dia', 'Em validação ao fim do dia'],
         report.days.map(day => [day.day, day.opened, day.reopened, day.resolved, day.closed, day.backlogAtEnd,
-          day.stagesAtEnd.open, day.stagesAtEnd.inProgress, day.stagesAtEnd.resolved])), download);
+          day.stagesAtEnd.open, day.stagesAtEnd.inProgress, day.stagesAtEnd.resolved])),
+        element('h5', 'Tempo da abertura até o encerramento'),
+        makeTable(['Data (UTC)', 'Medições', 'Datas inconsistentes', 'Mínimo (min)', 'Média (min)', 'Máximo (min)',
+          ...(target === undefined ? [] : [`Acima da meta de ${target} h`])],
+        report.days.map(({ day, completionTiming: timing }) => [day, timing.measuredCount, timing.invalidChronologyCount,
+          timing.minimumMinutes ?? '—', timing.averageMinutes ?? '—', timing.maximumMinutes ?? '—',
+          ...(target === undefined ? [] : [timing.overTargetCount])])), download);
       notice.textContent = '';
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }

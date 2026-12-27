@@ -52,3 +52,7 @@ Com `cutoffDate=AAAA-MM-DD`, a conferência usa o último evento de cada cadastr
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.
 
 O filtro `changedField` seleciona ocorrências pelo campo alterado (atividade, tipo, nome, país fiscal, identificador fiscal ou unidade). Com esse filtro ou `fieldSummary=1`, o relatório inclui os nomes dos campos na página e conta, em `fieldSummary`, as linhas alteradas, sem alteração ou sem evidência suficiente, além da frequência de cada campo. Essas contagens respeitam os demais filtros, antes de aplicar o campo selecionado ou a paginação. A consulta e o download mostram somente os nomes dos campos.
+
+## Comparar duas datas de corte
+
+`GET /api/catalog/imports/batches/:id/cutover-comparison` compara as ocorrências do lote no fim de duas datas inclusivas em UTC, informadas em `from` e `to`. A consulta mostra a situação da revisão em cada data e as ocorrências adicionadas, resolvidas ou mantidas por cadastro. Uma linha pode aparecer em mais de uma contagem. `collection` restringe a coleção e `movement=added|resolved|persisting` filtra o detalhe, mantendo as contagens antes desse filtro e da paginação. Use `limit` de 1 a 100 e o valor de `nextCursor` como `cursor` para avançar. O painel e `download=1` usam a mesma consulta e mostram apenas metadados cadastrados.

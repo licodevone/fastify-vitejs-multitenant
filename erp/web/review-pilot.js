@@ -228,6 +228,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("documentId", "Referência completa do documento", { optional: true, maxLength: 120 }),
     field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }),
     field("minimumUnmatches", "Mínimo de desconciliações por linha no intervalo", { optional: true, type: "number", min: 1, max: 1000 }),
+    field("minimumFirstMatchMinutes", "Mínimo de minutos até a primeira conciliação", { optional: true, type: "number", min: 0, max: 5256000 }),
     submit);
 
   async function load(params) {
@@ -255,7 +256,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
         "Soma dos valores por ação"], report.summary.map(row => [actions[row.action], documents[row.documentType], row.currency,
         row.eventCount, row.statementEntryCount, accountingMoney(row.amountMinor, row.currency)])));
       if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Direção", "Valor da linha",
-        "Desconciliações da linha no intervalo", "Responsável", "Linha do extrato"],
+        "Desconciliações da linha no intervalo", "Minutos até a primeira conciliação", "Responsável", "Linha do extrato"],
         report.events.map(row => {
           const controls = element("div", undefined, "filter");
           controls.append(bankEntryDossierLink(element, row.statementEntryId, row.reference));
@@ -270,7 +271,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
           }));
           return [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
             `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency),
-            row.entryUnmatchedEventCount, row.actorId, controls];
+            row.entryUnmatchedEventCount, row.isFirstMatch ? row.firstMatchMinutes ?? "Data inconsistente" : "—", row.actorId, controls];
         })));
       else output.append(element("p", "Nenhuma ação registrada nesta página."));
       const download = element("a", "Baixar trilha em JSON", "secondary");

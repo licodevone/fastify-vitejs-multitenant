@@ -63,7 +63,9 @@ async function getIssue(db, cutoverId, issueId) {
   return issue;
 }
 
-export async function readRolloutSupportTrend(db, actor, waveId, { from, to, category, severity, stageBreakdown } = {}) {
+export async function readRolloutSupportTrend(db, actor, waveId, {
+  from, to, category, severity, stageBreakdown, completionTiming, targetHours,
+} = {}) {
   const keys = scope(actor, waveId);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to
       || Date.parse(to) - Date.parse(from) >= trendDayLimit * 86400000) {
@@ -75,7 +77,14 @@ export async function readRolloutSupportTrend(db, actor, waveId, { from, to, cat
   if (stageBreakdown !== undefined && stageBreakdown !== '1') {
     fail(400, 'Use stageBreakdown=1 para detalhar as pendências por etapa.', 'INVALID_ROLLOUT_SUPPORT_TREND_STAGES');
   }
+  if ((completionTiming !== undefined && completionTiming !== '1')
+      || (targetHours !== undefined && (typeof targetHours !== 'string' || !/^[1-9][0-9]{0,4}$/.test(targetHours)
+        || Number(targetHours) > 87600))) {
+    fail(400, 'Use completionTiming=1 ou informe uma meta inteira de 1 a 87600 horas.',
+      'INVALID_ROLLOUT_SUPPORT_TREND_COMPLETION');
+  }
   const includeStages = stageBreakdown === '1';
+  const includeCompletion = completionTiming === '1' || targetHours !== undefined;
   const { rows: [report] } = await db.query(`WITH scoped_wave AS (
     SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
@@ -89,9 +98,9 @@ export async function readRolloutSupportTrend(db, actor, waveId, { from, to, cat
     WHERE issue.created_at < bounds.end_at
       AND ($6::text IS NULL OR issue.category = $6) AND ($7::text IS NULL OR issue.severity = $7)
   ), relevant AS (
-    SELECT created_at AS occurred_at, 'open' AS action FROM selected
+    SELECT created_at AS occurred_at, 'open' AS action, created_at FROM selected
     UNION ALL
-    SELECT event.occurred_at, event.action FROM selected
+    SELECT event.occurred_at, event.action, selected.created_at FROM selected
     JOIN erp_rollout_support_issue_event event ON event.issue_id = selected.id CROSS JOIN bounds
     WHERE event.occurred_at < bounds.end_at AND ($8::boolean OR event.occurred_at >= bounds.start_at OR event.action = 'close')
   ), stage_changes AS (
@@ -113,6 +122,16 @@ export async function readRolloutSupportTrend(db, actor, waveId, { from, to, cat
       count(*) FILTER (WHERE action = 'resolve') AS resolved,
       count(*) FILTER (WHERE action = 'close') AS closed
     FROM relevant CROSS JOIN bounds WHERE occurred_at >= bounds.start_at GROUP BY 1
+  ), close_durations AS (
+    SELECT (occurred_at AT TIME ZONE 'UTC')::date AS day,
+      CASE WHEN occurred_at >= created_at THEN extract(epoch FROM occurred_at - created_at) END AS seconds
+    FROM relevant CROSS JOIN bounds WHERE $9::boolean AND action = 'close' AND occurred_at >= bounds.start_at
+  ), daily_completion AS (
+    SELECT day, count(seconds)::text AS measured,
+      count(*) FILTER (WHERE seconds IS NULL)::text AS invalid,
+      floor(min(seconds) / 60)::text AS minimum, floor(avg(seconds) / 60)::text AS average, floor(max(seconds) / 60)::text AS maximum,
+      count(*) FILTER (WHERE seconds > $10::numeric * 3600)::text AS overdue
+    FROM close_durations GROUP BY day
   ), daily_stages AS (
     SELECT (occurred_at AT TIME ZONE 'UTC')::date AS day,
       sum(open_delta) AS open_delta, sum(progress_delta) AS progress_delta, sum(review_delta) AS review_delta
@@ -130,7 +149,14 @@ export async function readRolloutSupportTrend(db, actor, waveId, { from, to, cat
         'inProgress', (initial_stages.progress + sum(coalesce(daily_stages.progress_delta, 0)) OVER calendar_to_date)::text,
         'resolved', (initial_stages.review + sum(coalesce(daily_stages.review_delta, 0)) OVER calendar_to_date)::text
       ) AS "stagesAtEnd"` : ''}
+      ${includeCompletion ? `, jsonb_build_object('measuredCount', coalesce(daily_completion.measured, '0'),
+        'invalidChronologyCount', coalesce(daily_completion.invalid, '0'),
+        'minimumMinutes', daily_completion.minimum, 'averageMinutes', daily_completion.average,
+        'maximumMinutes', daily_completion.maximum)
+        || CASE WHEN $10::numeric IS NOT NULL THEN jsonb_build_object('overTargetCount', coalesce(daily_completion.overdue, '0'))
+             ELSE '{}'::jsonb END AS "completionTiming"` : ''}
     FROM calendar LEFT JOIN daily USING (day) CROSS JOIN opening
+    ${includeCompletion ? 'LEFT JOIN daily_completion USING (day)' : ''}
     ${includeStages ? `LEFT JOIN daily_stages USING (day) CROSS JOIN initial_stages
       WINDOW calendar_to_date AS (ORDER BY calendar.day ROWS UNBOUNDED PRECEDING)` : ''}
   )
@@ -138,10 +164,12 @@ export async function readRolloutSupportTrend(db, actor, waveId, { from, to, cat
     (SELECT jsonb_agg(to_jsonb(series) ORDER BY day) FROM series) AS days
     ${includeStages ? `, (SELECT jsonb_build_object('open', open::text, 'inProgress', progress::text, 'resolved', review::text)
       FROM initial_stages) AS "stagesAtStart"` : ''}
-  FROM scoped_wave CROSS JOIN opening`, [...keys, from, to, category ?? null, severity ?? null, includeStages]);
+  FROM scoped_wave CROSS JOIN opening`, [...keys, from, to, category ?? null, severity ?? null, includeStages,
+    includeCompletion, targetHours ?? null]);
   if (!report) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   return { schemaVersion: 1, waveId, filters: { from, to, category: category ?? null, severity: severity ?? null,
-    ...(includeStages ? { stageBreakdown } : {}) }, ...report };
+    ...(includeStages ? { stageBreakdown } : {}), ...(completionTiming ? { completionTiming } : {}),
+    ...(targetHours === undefined ? {} : { targetHours: Number(targetHours) }) }, ...report };
 }
 
 function accumulatedStageMinutes(issue, measuredAt) {

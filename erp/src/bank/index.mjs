@@ -229,13 +229,19 @@ export async function listBankStatementEntries(db, actor, filters) {
 
 export async function listBankReconciliationEvents(db, actor, {
   eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId,
-  documentId, reference, cursor, limit = 50, firstMatchTiming,
+  documentId, reference, cursor, limit = 50, firstMatchTiming, minimumFirstMatchMinutes,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   if (firstMatchTiming !== undefined && firstMatchTiming !== '1') {
     fail(400, 'Use firstMatchTiming=1 para consultar o prazo até a primeira conciliação.', 'INVALID_BANK_EVENT_FIRST_MATCH_TIMING');
   }
+  const minimumMinutes = typeof minimumFirstMatchMinutes === 'string'
+    && /^(0|[1-9][0-9]{0,6})$/.test(minimumFirstMatchMinutes) ? Number(minimumFirstMatchMinutes) : minimumFirstMatchMinutes;
+  if (minimumMinutes !== undefined && (!Number.isInteger(minimumMinutes) || minimumMinutes < 0 || minimumMinutes > 5256000)) {
+    fail(400, 'Informe um mínimo de 0 a 5256000 minutos até a primeira conciliação.', 'INVALID_BANK_EVENT_FIRST_MATCH_MINIMUM');
+  }
+  const includeTiming = firstMatchTiming === '1' || minimumMinutes !== undefined;
   if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
     || (eventFrom && eventTo && eventFrom > eventTo)
     || (action !== undefined && !['MATCHED', 'UNMATCHED'].includes(action))
@@ -288,11 +294,23 @@ export async function listBankReconciliationEvents(db, actor, {
         AND ($7::text IS NULL OR entry.currency = $7) AND ($8::text IS NULL OR entry.direction = $8)
         AND ($12::uuid IS NULL OR entry.id = $12)
         AND ($15::text IS NULL OR strpos(lower(entry.reference), lower($15)) > 0)
-    ), selected AS (
+    ), filtered AS (
       SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
         AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
         AND ($13::text IS NULL OR document_type = $13) AND ($14::uuid IS NULL OR order_id = $14)
         AND ($16::text IS NULL OR document_id = $16)
+    ), first_match_flags AS (
+      SELECT filtered.*, $17::boolean AND action = 'MATCHED' AND NOT EXISTS (
+        SELECT 1 FROM erp_bank_statement_reconciliation_event prior
+        WHERE prior.statement_entry_id = filtered.statement_entry_id AND prior.id < filtered.id AND prior.action = 'MATCHED'
+      ) AS is_first_match
+      FROM filtered
+    ), timed AS (
+      SELECT first_match_flags.*, CASE WHEN is_first_match AND occurred_at >= imported_at
+        THEN floor(extract(epoch FROM occurred_at - imported_at) / 60) END AS elapsed_minutes
+      FROM first_match_flags
+    ), selected AS (
+      SELECT * FROM timed WHERE $18::integer IS NULL OR elapsed_minutes >= $18
     ), groups AS (
       SELECT action, document_type AS "documentType", currency, count(*)::text AS "eventCount",
         count(DISTINCT statement_entry_id)::text AS "statementEntryCount", sum(amount_minor)::text AS "amountMinor"
@@ -304,21 +322,13 @@ export async function listBankReconciliationEvents(db, actor, {
         count(*) FILTER (WHERE action = 'UNMATCHED')::text AS "unmatchedEventCount",
         coalesce(sum(amount_minor) FILTER (WHERE action = 'UNMATCHED'), 0)::text AS "unmatchedAmountMinor"
       FROM selected GROUP BY currency, direction
-    ), first_matches AS (
-      SELECT account_code, currency, direction, CASE WHEN occurred_at >= imported_at
-        THEN floor(extract(epoch FROM occurred_at - imported_at) / 60) END AS elapsed_minutes
-      FROM selected
-      WHERE $17::boolean AND action = 'MATCHED' AND NOT EXISTS (
-        SELECT 1 FROM erp_bank_statement_reconciliation_event prior
-        WHERE prior.statement_entry_id = selected.statement_entry_id AND prior.id < selected.id AND prior.action = 'MATCHED'
-      )
     ), timing_groups AS (
       SELECT account_code AS "accountCode", currency, direction,
         count(elapsed_minutes)::text AS "measuredCount",
         count(*) FILTER (WHERE elapsed_minutes IS NULL)::text AS "invalidChronologyCount",
         min(elapsed_minutes)::text AS "minimumMinutes", max(elapsed_minutes)::text AS "maximumMinutes",
         floor(avg(elapsed_minutes))::text AS "averageMinutes"
-      FROM first_matches GROUP BY account_code, currency, direction
+      FROM selected WHERE is_first_match GROUP BY account_code, currency, direction
     ), page AS (
       SELECT * FROM selected WHERE ($9::bigint IS NULL OR id < $9) ORDER BY id DESC LIMIT $10
     )
@@ -329,10 +339,12 @@ export async function listBankReconciliationEvents(db, actor, {
         'orderId', order_id, 'documentId', document_id, 'actorId', actor_id, 'occurredAt', occurred_at,
         'statementEntryId', statement_entry_id, 'accountCode', account_code, 'reference', reference,
         'currency', currency, 'direction', direction, 'amountMinor', amount_minor::text,
-        'entryUnmatchedEventCount', entry_unmatched_count::text) FROM page ORDER BY id DESC) AS events`,
+        'entryUnmatchedEventCount', entry_unmatched_count::text)
+        || CASE WHEN $17::boolean THEN jsonb_build_object('isFirstMatch', is_first_match, 'firstMatchMinutes', elapsed_minutes::text)
+          ELSE '{}'::jsonb END FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
     currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null,
-    documentType ?? null, orderId ?? null, referenceTerm, selectedDocument ?? null, firstMatchTiming === '1']);
+    documentType ?? null, orderId ?? null, referenceTerm, selectedDocument ?? null, includeTiming, minimumMinutes ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
@@ -342,9 +354,10 @@ export async function listBankReconciliationEvents(db, actor, {
     ...(documentType === undefined ? {} : { documentType }), ...(orderId === undefined ? {} : { orderId: orderId.toLowerCase() }),
     ...(selectedDocument === undefined ? {} : { documentId: selectedDocument }), ...(referenceTerm ? { reference: referenceTerm } : {}),
     ...(firstMatchTiming === undefined ? {} : { firstMatchTiming }),
+    ...(minimumMinutes === undefined ? {} : { minimumFirstMatchMinutes: minimumMinutes }),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
-  ...(firstMatchTiming === '1' ? { firstMatchTiming: report.firstMatchTiming } : {}),
+  ...(includeTiming ? { firstMatchTiming: report.firstMatchTiming } : {}),
   nextCursor: truncated ? events.at(-1).id : null };
 }
 

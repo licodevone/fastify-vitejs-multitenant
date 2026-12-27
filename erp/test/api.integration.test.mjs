@@ -768,6 +768,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importChangedField.filteredCount, '1');
   assert.deepEqual(importChangedField.lines, importEntityCutover.lines);
   assert.deepEqual(await get(`${importChangedFieldPath}&download=1`, controller), importChangedField);
+  const comparisonDate = new Date().toISOString().slice(0, 10);
+  const importCutoverComparisonPath = `${importBatchPath}/cutover-comparison?from=${comparisonDate}&to=${comparisonDate}&movement=persisting`;
+  await get(importCutoverComparisonPath, requester, 403);
+  const importCutoverComparison = await get(importCutoverComparisonPath, controller);
+  assert.deepEqual(importCutoverComparison.counts, { added: 0, resolved: 0, persisting: 1 });
+  assert.deepEqual(importCutoverComparison.lines.map(row => [row.entityId, row.persisting]), [['IMPORT-01', ['RECORD_REVISED']]]);
+  assert.deepEqual(await get(`${importCutoverComparisonPath}&download=1`, masterData), importCutoverComparison);
   const revisedImportComparisonPath = `${importComparisonPath}?status=REVISED&collection=products&active=true&limit=1`;
   const revisedImportComparison = await get(revisedImportComparisonPath, controller);
   assert.deepEqual(revisedImportComparison.counts, { unchanged: 0, revised: 1, missing: 0 });
@@ -4678,6 +4685,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankTiming.firstMatchTiming[0].measuredCount, '1');
   assert.equal(bankTiming.firstMatchTiming[0].invalidChronologyCount, '0');
   assert.deepEqual(await get(`${bankTimingPath}&download=1`, controller), bankTiming);
+  const bankFirstMatchPath = `${bankTimingPath}&minimumFirstMatchMinutes=0`;
+  const bankFirstMatch = await get(bankFirstMatchPath, treasury);
+  assert.deepEqual(bankFirstMatch.events.map(row => [row.action, row.isFirstMatch]), [['MATCHED', true]]);
+  assert.match(bankFirstMatch.events[0].firstMatchMinutes, /^\d+$/);
+  assert.deepEqual(await get(`${bankFirstMatchPath}&download=1`, controller), bankFirstMatch);
   const { documentType, orderId } = bankActivity.events[0];
   const orderActivityPath = `${bankActivityPath}&documentType=${documentType}&orderId=${orderId}`;
   const orderActivity = await get(orderActivityPath, treasury);
@@ -5845,6 +5857,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(supportStageTrend.stagesAtStart, { open: '0', inProgress: '0', resolved: '0' });
   assert.deepEqual(supportStageTrend.days[0].stagesAtEnd, { open: '1', inProgress: '0', resolved: '0' });
   assert.deepEqual(await get(`${supportStageTrendPath}&download=1`, rolloutPlanner), supportStageTrend);
+  const supportCompletionPath = `${supportTrendPath}&completionTiming=1&targetHours=24`;
+  const supportCompletion = await get(supportCompletionPath, rolloutPlanner);
+  assert.equal(supportCompletion.filters.targetHours, 24);
+  assert.deepEqual(supportCompletion.days[0].completionTiming, { measuredCount: '0', invalidChronologyCount: '0',
+    minimumMinutes: null, averageMinutes: null, maximumMinutes: null, overTargetCount: '0' });
+  assert.deepEqual(await get(`${supportCompletionPath}&download=1`, rolloutPlanner), supportCompletion);
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
   const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
@@ -6533,6 +6551,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const salesSimulationRulesPath = '/api/accounting/sales-revenue-rules';
   const simulationRule = await post(localAccountingManager, salesSimulationRulesPath, {
     currency: 'USD', revenueAccount: 'SALES', returnAccount: 'SALES_RETURNS', collectionAccount: 'BANK',
+    refundAccount: 'BANK',
     reason: 'Validar simulação antes da aprovação',
   });
   assert.equal(simulationRule.statusCode, 201, simulationRule.payload);
@@ -6549,6 +6568,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { account: 'BANK', debitMinor: '1250', creditMinor: '0' },
     { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '0', creditMinor: '1250' },
   ]);
+  assert.deepEqual(salesSimulation.selected.refundLines, [
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '1250', creditMinor: '0' },
+    { account: 'BANK', debitMinor: '0', creditMinor: '1250' },
+  ]);
   assert.deepEqual(await get(`${salesSimulationPath}&download=1`, controller), salesSimulation);
   const salesRuleApplicationPath = `/api/accounting/sales/${refunded.id}/rule-applications`;
   await get(salesRuleApplicationPath, warehouse, 403);
@@ -6562,6 +6585,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(historicalSaleCollection.invoiceId, 'FAT-1');
   assert.equal(historicalSaleCollection.status, 'MATCHED');
   assert.deepEqual(historicalSaleCollection.recordedLines, historicalSaleCollection.postedLines);
+  const historicalSaleRefund = salesRuleApplication.entries.find(row => row.kind === 'REFUND' && row.reference === 'REEMB-1');
+  assert.equal(historicalSaleRefund.invoiceId, 'FAT-1');
+  assert.equal(historicalSaleRefund.status, 'MATCHED');
+  assert.deepEqual(historicalSaleRefund.recordedLines, historicalSaleRefund.postedLines);
   assert.deepEqual(await get(`${salesRuleApplicationPath}?download=1`, controller), salesRuleApplication);
   const historicalReturnDiagnosisPath = '/api/accounting/sales-revenue-rules/historical-returns?currency=BRL';
   await get(historicalReturnDiagnosisPath, warehouse, 403);

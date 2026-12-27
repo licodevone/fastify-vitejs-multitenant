@@ -1028,6 +1028,16 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         for (const day of staged.days) {
           assert.equal(Object.values(day.stagesAtEnd).reduce((total, count) => total + BigInt(count), 0n), BigInt(day.backlogAtEnd));
         }
+        const timed = await readRolloutSupportTrend(client, planner, id, { ...range, stageBreakdown: '1', targetHours: '85' });
+        assert.equal(timed.filters.targetHours, 85);
+        assert.deepEqual(timed.days[2].completionTiming, { measuredCount: '1', invalidChronologyCount: '0',
+          minimumMinutes: '5160', averageMinutes: '5160', maximumMinutes: '5160', overTargetCount: '1' });
+        assert.deepEqual(timed.days[3].completionTiming, { measuredCount: '0', invalidChronologyCount: '0',
+          minimumMinutes: null, averageMinutes: null, maximumMinutes: null, overTargetCount: '0' });
+        const exactlyAtTarget = await readRolloutSupportTrend(client, planner, id, { ...range, targetHours: '86' });
+        assert.equal(exactlyAtTarget.days[2].completionTiming.overTargetCount, '0');
+        const noTarget = await readRolloutSupportTrend(client, planner, id, { ...range, completionTiming: '1' });
+        assert.equal(noTarget.days[2].completionTiming.overTargetCount, undefined);
         throw undoTrendFixture;
       }), undoTrendFixture);
       await assert.rejects(readRolloutSupportTrend(db, other, id, range), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
@@ -1037,6 +1047,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'INVALID_ROLLOUT_SUPPORT_TREND_WINDOW' });
       await assert.rejects(readRolloutSupportTrend(null, planner, id, { ...range, stageBreakdown: '0' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_TREND_STAGES' });
+      await assert.rejects(readRolloutSupportTrend(null, planner, id, { ...range, targetHours: '0' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TREND_COMPLETION' });
       await assert.rejects(listRolloutSupport(null, planner, id, { triageSummary: '0' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY' });
       await assert.rejects(listRolloutSupport(null, planner, id, { pendingRole: 'UNKNOWN' }),

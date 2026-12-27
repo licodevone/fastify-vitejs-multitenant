@@ -316,6 +316,52 @@ export async function readMasterImportCutover(db, actor, id, {
     ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
 }
 
+export async function compareMasterImportCutovers(db, actor, id, {
+  from, to, collection, movement, limit, cursor,
+} = {}) {
+  scope(actor);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to) {
+    fail(400, 'Informe as duas datas de corte em ordem, no formato AAAA-MM-DD.', 'INVALID_MASTER_IMPORT_CUTOVER_WINDOW');
+  }
+  const movements = ['added', 'resolved', 'persisting'];
+  if (movement !== undefined && !movements.includes(movement)) {
+    fail(400, 'Informe um movimento válido para as ocorrências.', 'INVALID_MASTER_IMPORT_CUTOVER_MOVEMENT');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  const anchor = typeof cursor === 'string' && /^[1-9]\d{0,2}$/.test(cursor) ? Number(cursor) : cursor;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize
+    || (anchor !== undefined && (!Number.isInteger(anchor) || anchor < 1 || anchor > pageSize))) {
+    fail(400, 'Informe um limite ou cursor válido para a comparação de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_COMPARISON_PAGE');
+  }
+  const first = await readMasterImportCutover(db, actor, id, { collection, cutoffDate: from });
+  const last = await readMasterImportCutover(db, actor, id, { collection, cutoffDate: to });
+  const key = line => `${line.collection}:${line.row}`;
+  const before = new Map(first.lines.map(line => [key(line), line]));
+  const after = new Map(last.lines.map(line => [key(line), line]));
+  const lines = Array.from(new Set([...before.keys(), ...after.keys()]), identifier => {
+    const earlier = before.get(identifier);
+    const later = after.get(identifier);
+    const { collection: type, row, entityId } = later ?? earlier;
+    const earlierIssues = earlier?.issues ?? [];
+    const laterIssues = later?.issues ?? [];
+    return { collection: type, row, entityId, added: laterIssues.filter(issue => !earlierIssues.includes(issue)),
+      resolved: earlierIssues.filter(issue => !laterIssues.includes(issue)),
+      persisting: earlierIssues.filter(issue => laterIssues.includes(issue)) };
+  }).sort((left, right) => left.collection.localeCompare(right.collection) || left.row - right.row);
+  if (anchor !== undefined && anchor > lines.length) {
+    fail(400, 'Use um cursor do recorte da comparação de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_COMPARISON_PAGE');
+  }
+  const counts = Object.fromEntries(movements.map(type => [type, lines.filter(line => line[type].length).length]));
+  const matching = lines.map((line, index) => ({ line, position: index + 1 }))
+    .filter(({ line }) => movement === undefined || line[movement].length);
+  const remaining = matching.filter(({ position }) => position > (anchor ?? 0));
+  const page = remaining.slice(0, size);
+  return { schemaVersion: 1, batchId: first.batchId,
+    filters: { from, to, collection: collection ?? null, movement: movement ?? null, limit: size, cursor: anchor ?? null },
+    review: { from: first.batchStatus, to: last.batchStatus }, counts, filteredCount: String(matching.length),
+    lines: page.map(({ line }) => line), nextCursor: remaining.length > size ? page.at(-1).position : null };
+}
+
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
   const keys = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');

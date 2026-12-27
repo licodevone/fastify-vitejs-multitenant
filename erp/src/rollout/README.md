@@ -89,6 +89,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 Com `stageBreakdown=1`, a série também mostra `stagesAtStart` antes do primeiro dia e `stagesAtEnd` ao fim de cada dia, com contagens de ocorrências em aberto, em atendimento e aguardando validação. Os totais usam as transições registradas, incluindo reaberturas e atividades anteriores ao período. O painel e sua exportação incluem esse detalhamento.
 
+Na série diária, `completionTiming=1` mede o tempo da abertura ao encerramento no dia UTC em que cada ocorrência foi encerrada, inclusive quando ela já estava aberta antes do intervalo ou foi reaberta. O painel e o JSON exibem a quantidade medida, a quantidade com cronologia inválida, o mínimo, a média e o máximo em minutos inteiros. Com `targetHours` de 1 a 87600 horas, acrescentam a quantidade que excedeu a meta. A comparação com a meta usa a duração exata.
+
 Com `triageSummary=1`, a fila e a exportação resumem as pendências filtradas por gravidade, etapa e perfil da próxima ação. Cada grupo inclui a quantidade de ocorrências, o maior tempo em horas completas sem atividade e a referência, o ID e o horário da ocorrência há mais tempo sem atualização. A referência é escolhida pela hora da última transição ou abertura, com desempate pela abertura e pelo ID. O resumo usa o recorte completo antes do cursor e do limite.
 
 ## Interrupção e retomada acompanhadas

@@ -111,6 +111,7 @@ export async function migrate(pool) {
     '../observability/195-tax-publication-alert-index.sql',
     '../accounting/196-sales-return-accounts.sql',
     '../accounting/197-sales-collection-accounts.sql',
+    '../accounting/198-sales-refund-accounts.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

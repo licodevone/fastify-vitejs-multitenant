@@ -4217,7 +4217,8 @@ function renderSalesRevenueRules() {
       { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
       { name: "revenueAccount", label: "Conta de receita", options: { maxLength: 40 } },
       { name: "returnAccount", label: "Conta de devoluções", options: { optional: true, maxLength: 40, placeholder: "SALES_RETURNS" } },
-      { name: "collectionAccount", label: "Conta de recebimentos", options: { optional: true, maxLength: 40, placeholder: "BANK" } }, reason,
+      { name: "collectionAccount", label: "Conta de recebimentos", options: { optional: true, maxLength: 40, placeholder: "BANK" } },
+      { name: "refundAccount", label: "Conta de reembolsos", options: { optional: true, maxLength: 40, placeholder: "BANK" } }, reason,
     ])));
   let loaded = false;
   async function load() {
@@ -4240,12 +4241,13 @@ function renderSalesRevenueRules() {
               `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
           }
         }
-        return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.collectionAccount ?? "BANK",
+        return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.collectionAccount ?? "BANK", rule.refundAccount ?? "BANK",
           rule.current ? "Vigente" : labels[rule.status],
           `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
           rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
       });
-      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Conta de recebimentos", "Situação", "Proposta", "Revisão", "Ações"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Conta de recebimentos",
+        "Conta de reembolsos", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra neste recorte."));
       if (truncated) output.append(element("p", "Há mais regras no recorte. Refine os filtros."));
       query.set("download", "1");
@@ -4256,10 +4258,12 @@ function renderSalesRevenueRules() {
       const diagnosisDownload = element("a", "Baixar diagnóstico em JSON", "secondary");
       diagnosisDownload.href = `${path}/diagnosis?${diagnosisQuery}`;
       output.append(element("h4", "Contas para lançamentos de venda"),
-        makeTable(["Moeda", "Receita", "Devolução", "Recebimento", "Contas a receber", "Faturamento", "Devoluções", "Recebimentos"],
+        makeTable(["Moeda", "Receita", "Devolução", "Recebimento", "Reembolso", "Contas a receber",
+          "Faturamento", "Devoluções", "Recebimentos", "Reembolsos"],
           operations.map(row => [row.currency ?? "Demais moedas", accountCell(row.revenue), accountCell(row.returns),
-            accountCell(row.collection), accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
-            row.returnReady ? "Contas válidas" : "Contas bloqueadas", row.collectionReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
+            accountCell(row.collection), accountCell(row.refund), accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
+            row.returnReady ? "Contas válidas" : "Contas bloqueadas", row.collectionReady ? "Contas válidas" : "Contas bloqueadas",
+            row.refundReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -4281,7 +4285,7 @@ function renderSalesRuleApplications() {
   result.setAttribute("aria-live", "polite");
   form.append(field("orderId", "UUID do pedido", { maxLength: 36 }), submit);
   panel.append(element("h4", "Regras aplicadas em faturas, devoluções e recebimentos"), form, result);
-  const documents = { INVOICE: "Fatura", RETURN: "Devolução", COLLECTION: "Recebimento" };
+  const documents = { INVOICE: "Fatura", RETURN: "Devolução", COLLECTION: "Recebimento", REFUND: "Reembolso" };
   const describeLines = (lines, currency) => {
     if (!lines.length) return "—";
     const list = element("ul");
@@ -4358,15 +4362,18 @@ function renderSalesRevenueSimulation(path, labels, accountCell) {
         ...scenario.collectionLines.map((line, index) => [label, "Recebimento",
           accountCell(index ? scenario.receivable : scenario.collection), accountingMoney(line.debitMinor, report.currency),
           accountingMoney(line.creditMinor, report.currency)]),
+        ...scenario.refundLines.map((line, index) => [label, "Reembolso",
+          accountCell(index ? scenario.refund : scenario.receivable), accountingMoney(line.debitMinor, report.currency),
+          accountingMoney(line.creditMinor, report.currency)]),
       ]);
       const readiness = scenarios.map(([label, scenario]) => [label,
         scenario.invoiceReady ? "Contas válidas" : "Contas bloqueadas", scenario.returnReady ? "Contas válidas" : "Contas bloqueadas",
-        scenario.collectionReady ? "Contas válidas" : "Contas bloqueadas"]);
+        scenario.collectionReady ? "Contas válidas" : "Contas bloqueadas", scenario.refundReady ? "Contas válidas" : "Contas bloqueadas"]);
       query.set("download", "1");
       const download = element("a", "Baixar simulação em JSON", "secondary");
       download.href = `${endpoint}?${query}`;
       result.replaceChildren(makeTable(["Cenário", "Operação", "Conta", "Débito", "Crédito"], rows),
-        makeTable(["Cenário", "Faturamento", "Devolução", "Recebimento"], readiness), download);
+        makeTable(["Cenário", "Faturamento", "Devolução", "Recebimento", "Reembolso"], readiness), download);
     } catch (error) {
       if (version === requestVersion) result.textContent = error.message;
     } finally {
@@ -4716,8 +4723,8 @@ function renderAccountRuleUsage(code) {
       const download = element("a", "Baixar uso da conta em JSON", "secondary");
       download.href = `${path}?download=1`;
       result.replaceChildren(element("p", `${report.total} regra(s) na empresa e ${report.branchTotal} nesta filial.`));
-      if (report.rules.length) result.append(makeTable(["Moeda", "Faturamento", "Devolução", "Recebimento"], report.rules.map(rule => [
-        rule.currency, rule.invoice ? "Sim" : "—", rule.return ? "Sim" : "—", rule.collection ? "Sim" : "—",
+      if (report.rules.length) result.append(makeTable(["Moeda", "Faturamento", "Devolução", "Recebimento", "Reembolso"], report.rules.map(rule => [
+        rule.currency, rule.invoice ? "Sim" : "—", rule.return ? "Sim" : "—", rule.collection ? "Sim" : "—", rule.refund ? "Sim" : "—",
       ])));
       if (report.truncated) result.append(element("p", "Exibindo as primeiras 100 regras da filial."));
       result.append(download);
@@ -5082,7 +5089,8 @@ function renderMasterImportCutover(path) {
     field("entityId", "UUID do parceiro ou SKU completo", { optional: true, maxLength: 80 }),
     field("changedField", "Campo alterado", { optional: true, choices: [["", "Todos"], ...Object.entries(fieldLabels)] }),
     field("cutoffDate", "Data de corte em UTC", { type: "date", optional: true }), submit);
-  details.append(element("summary", "Ocorrências de corte"), form, output);
+  details.append(element("summary", "Ocorrências de corte"), form, output,
+    renderMasterCutoverComparison(`${path}-comparison`, labels));
   function readFilters() {
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     params.set("limit", "50");
@@ -5136,6 +5144,52 @@ function renderMasterImportCutover(path) {
     void load();
   });
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
+  return details;
+}
+
+function renderMasterCutoverComparison(path, issueLabels) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const movements = { added: "Adicionadas", resolved: "Resolvidas", persisting: "Mantidas" };
+  const statuses = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
+  const submit = element("button", "Comparar datas", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Corte anterior em UTC", { type: "date" }),
+    field("to", "Corte posterior em UTC", { type: "date" }),
+    field("movement", "Movimento das ocorrências", { optional: true, choices: [["", "Todos"], ...Object.entries(movements)] }), submit);
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando datas de corte…";
+    try {
+      const { review, counts, lines, filteredCount, nextCursor } = await api(`${path}?${params}`);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(element("p", `Revisão no primeiro corte ${statuses[review.from]} · segundo corte ${statuses[review.to]}`),
+        makeTable(["Cadastros com ocorrências adicionadas", "Cadastros com ocorrências resolvidas", "Cadastros com ocorrências mantidas"],
+          [[counts.added, counts.resolved, counts.persisting]]),
+        element("p", `${filteredCount} linhas no recorte.`),
+        lines.length ? makeTable(["Cadastro", "Linha", "Identificador", ...Object.values(movements)], lines.map(line => [
+          catalogTypes[line.collection]?.label ?? line.collection, line.row, line.entityId,
+          ...Object.keys(movements).map(movement => line[movement].map(issue => issueLabels[issue]).join(" · ") || "—"),
+        ])) : element("p", "Nenhuma ocorrência entre as datas selecionadas."), download);
+      if (nextCursor !== null) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    params.set("limit", "50");
+    void load(params);
+  });
+  details.append(element("summary", "Comparar duas datas de corte"), form, output);
   return details;
 }
 

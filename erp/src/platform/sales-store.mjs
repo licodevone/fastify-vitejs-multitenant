@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
-import { applySalesCollectionRule, applySalesRevenueRule } from '../accounting/sales-revenue-rules.mjs';
+import { applySalesCashRule, applySalesRevenueRule } from '../accounting/sales-revenue-rules.mjs';
 import { matchSaleBankStatementEntry, unmatchSaleBankStatementEntry } from '../bank/index.mjs';
 import { applySalesAction, readSalesLotCode } from '../sales/index.mjs';
 import { matchDispatchPacking } from '../sales/dispatch-packing.mjs';
@@ -104,7 +104,7 @@ export function createSalesStore(pool) {
       }
     }
     if (action === 'invoice') await applySalesRevenueRule(client, actor, order.journal.at(-1));
-    if (action === 'collect') await applySalesCollectionRule(client, actor, order.journal.at(-1));
+    if (action === 'collect' || action === 'refund') await applySalesCashRule(client, actor, order.journal.at(-1));
     if (action === 'return') {
       const { invoiceId } = order.returns.at(-1);
       const invoiceEntry = previous.journal.find(entry => entry.kind === 'INVOICE' && entry.reference === invoiceId);

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
+import { compareMasterImportBatch, compareMasterImportCutovers, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
   reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -238,6 +238,21 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
   const laterField = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', changedField: 'active' });
   assert.equal(laterField.fieldSummary.unchanged, 1);
   assert.deepEqual(laterField.lines, []);
+  const comparison = { from: '2026-04-10', to: '2026-04-11' };
+  const acrossCuts = await compareMasterImportCutovers(db, actor, batchId, comparison);
+  assert.deepEqual(acrossCuts.review, { from: 'PENDING', to: 'APPROVED' });
+  assert.deepEqual(acrossCuts.counts, { added: 0, resolved: 1, persisting: 1 });
+  assert.deepEqual(acrossCuts.lines, [{ collection: 'products', row: 1, entityId: sku,
+    added: [], resolved: ['RECORD_INACTIVE'], persisting: ['RECORD_REVISED'] }]);
+  const introduced = await compareMasterImportCutovers(db, actor, batchId, { ...comparison, from: '2026-04-09', movement: 'added' });
+  assert.deepEqual(introduced.lines[0].added, ['RECORD_REVISED']);
+  const empty = await compareMasterImportCutovers(db, actor, batchId, { ...comparison, movement: 'added' });
+  assert.deepEqual(empty.lines, []);
+  assert.deepEqual(empty.counts, acrossCuts.counts);
+  await assert.rejects(compareMasterImportCutovers(db, { ...reviewer, branchId: 'mg' }, batchId, comparison),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(compareMasterImportCutovers(db, reviewer, batchId, { from: comparison.to, to: comparison.from }),
+    { code: 'INVALID_MASTER_IMPORT_CUTOVER_WINDOW' });
   assert.equal((await readMasterImportCutover(db, actor, batchId, { ...filters, changedField: 'active' })).fieldSummary.byField.active, 1);
   assert.equal((await readMasterImportCutover(db, reviewer, batchId)).lines[0].currentVersion, 3);
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-08' }),

@@ -81,8 +81,8 @@ import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurch
 import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } from './procurement/invoice-bank-coverage.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
-  reviewMasterImportBatch } from './migration/reconciliation.mjs';
+import { compareMasterImportBatch, compareMasterImportCutovers, exportMasterImportBatch, exportMasterImportRegistry,
+  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -832,6 +832,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     if (download === '1') reply.header('Content-Disposition', 'attachment; filename="ocorrencias-corte-cadastral.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${masterImportBatchPath}/:id/cutover-comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareMasterImportCutovers(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-cortes-cadastrais.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
