@@ -397,16 +397,18 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(coveredBank.detail.entries[0].alertId, bankAlert.id);
   assert.doesNotMatch(JSON.stringify({ coveredBank, bankAlert }), /EXTRATO-RESERVADO|PARECER-BANCARIO-RESERVADO|983279/);
 
-  const addTest = async (documentId, reference, outcome, recordedAt = new Date()) => {
+  const { rows: [{ recent }] } = await db.query("SELECT clock_timestamp() - interval '1 minute' AS recent");
+  const addTest = async (documentId, reference, outcome, recordedAt = null) => {
     const id = randomUUID();
     await db.query(`INSERT INTO erp_incoming_nfe_internal_test
       (id, document_id, reference, outcome, readiness, recorded_by, recorded_at)
       VALUES ($1, $2, $3, $4, jsonb_build_object('documentId', $2::uuid, 'verification', 'unverified',
-        'status', 'READY_FOR_INTERNAL_TEST'), 'operator', $5)`, [id, documentId, reference, outcome, recordedAt]);
+        'status', 'READY_FOR_INTERNAL_TEST'), 'operator', coalesce($5::timestamptz, clock_timestamp()))`,
+    [id, documentId, reference, outcome, recordedAt]);
     return id;
   };
   const otherDocument = await addPreview({ status: 'MATCHES_ORDER_FIELDS', age: 1, accessKey: '6'.repeat(44), branchId: 'other' });
-  const failedTest = await addTest(preview, 'ENSAIO-RESERVADO', 'FAILED', new Date(Date.now() - 60_000));
+  const failedTest = await addTest(preview, 'ENSAIO-RESERVADO', 'FAILED', recent);
   await addTest(preview, 'RETESTE-RESERVADO', 'PASSED');
   const historicalTest = await addTest(preview, 'ENSAIO-HISTORICO', 'FAILED', '2020-03-29T03:00:00Z');
   const otherTest = await addTest(otherDocument, 'ENSAIO-FILIAL', 'FAILED');
@@ -450,10 +452,10 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     return id;
   };
   const stockSource = 'INVENTORY_POSTING_EVIDENCE';
-  const rejectedStock = await addStockReview(mainCount, 'REJECTED', new Date());
-  const acceptedStock = await addStockReview(mainCount, 'APPROVED', new Date());
+  const rejectedStock = await addStockReview(mainCount, 'REJECTED', recent);
+  const acceptedStock = await addStockReview(mainCount, 'APPROVED', recent);
   const historicalStock = await addStockReview(mainCount, 'REJECTED', '2020-03-29T03:00:00Z');
-  const otherStock = await addStockReview(otherCount, 'REJECTED', new Date());
+  const otherStock = await addStockReview(otherCount, 'REJECTED', recent);
   const stockReference = `INVENTORY-POSTING-EVIDENCE:${rejectedStock}`;
   const stockSelection = { detailSource: stockSource, detailReference: stockReference.toLowerCase() };
   const stockHistory = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: stockSource });
