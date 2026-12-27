@@ -1,4 +1,4 @@
-import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssetRegistry } from '../assets/index.mjs';
 import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition,
   previewAssetPurchaseAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal,
@@ -296,15 +296,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { budget };
   });
 
-  const assetFilters = ({ query }) => ({ status: query.status, q: query.q });
-  app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request), assetFilters(request)) }));
+  app.get('/api/assets', async request => listAssetRegistry(pool, requireActor(request), request.query));
   app.get('/api/assets/depreciation-coverage', async (request, reply) => {
     const report = await readDepreciationCoverage(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-depreciacao.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/export', async (request, reply) => {
-    const report = await exportAssetRegistry(pool, requireActor(request), assetFilters(request));
+    const report = await exportAssetRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

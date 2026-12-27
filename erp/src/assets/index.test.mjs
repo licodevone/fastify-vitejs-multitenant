@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule,
-  listAssets, projectDepreciation } from './index.mjs';
+  listAssetRegistry, listAssets, projectDepreciation } from './index.mjs';
 
 const pureAsset = {
   id: 'fixture', currency: 'BRL', acquisitionAmountMinor: 130, residualAmountMinor: 30,
@@ -158,4 +158,19 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.deepEqual(await exportAssetRegistry(db, stateManager, { q: '  ' }), await exportAssetRegistry(db, stateManager));
   await assert.rejects(listAssets(db, stateManager, { q: '\0' }), { code: 'INVALID_ASSET_SEARCH' });
   await assert.rejects(exportAssetRegistry(db, stateManager, { q: 'x'.repeat(161) }), { code: 'INVALID_ASSET_SEARCH' });
+
+  const pageFilters = { status: 'DRAFT', q: 'MASSA-', currency: 'BRL', limit: '2' };
+  const page = await listAssetRegistry(db, stateManager, pageFilters);
+  assert.deepEqual(page, { assets: unfiltered.slice(0, 2), total: '101', nextCursor: unfiltered[1].id, truncated: true });
+  const following = { ...pageFilters, cursor: page.nextCursor.toUpperCase() };
+  const next = await listAssetRegistry(db, stateManager, following);
+  assert.deepEqual(next, { assets: unfiltered.slice(2, 4), total: page.total, nextCursor: unfiltered[3].id, truncated: true });
+  assert.deepEqual(await exportAssetRegistry(db, stateManager, following), {
+    schemaVersion: 1, filters: { ...pageFilters, limit: 2, cursor: page.nextCursor }, ...next,
+  });
+  assert.deepEqual(await listAssetRegistry(db, stateManager, { ...pageFilters, currency: 'USD' }),
+    { assets: [], total: '0', nextCursor: null, truncated: false });
+  await assert.rejects(listAssetRegistry(db, outside, following), { code: 'INVALID_ASSET_REGISTRY_CURSOR' });
+  await assert.rejects(listAssetRegistry(db, stateManager, { currency: 'BRL\n' }), { code: 'INVALID_ASSET_CURRENCY' });
+  await assert.rejects(listAssetRegistry(db, stateManager, { limit: 101 }), { code: 'INVALID_ASSET_REGISTRY_LIMIT' });
 });

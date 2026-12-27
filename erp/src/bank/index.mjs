@@ -167,7 +167,8 @@ export async function listBankStatementEntries(db, actor, filters) {
 }
 
 export async function listBankReconciliationEvents(db, actor, {
-  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId, cursor, limit = 50,
+  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId,
+  documentId, reference, cursor, limit = 50,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -200,6 +201,12 @@ export async function listBankReconciliationEvents(db, actor, {
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
     fail(400, 'Informe o UUID completo do pedido.', 'INVALID_BANK_EVENT_ORDER');
   }
+  if (documentId !== undefined && (typeof documentId !== 'string' || !documentId.trim() || documentId.trim().length > 120
+    || /[\u0000-\u001f\u007f]/.test(documentId))) {
+    fail(400, 'Informe a referência completa do documento, com até 120 caracteres.', 'INVALID_BANK_EVENT_DOCUMENT_ID');
+  }
+  const selectedDocument = documentId?.trim();
+  const referenceTerm = statementReferenceTerm(reference);
   const { rows: [report] } = await db.query(`
     WITH scoped_events AS (
       SELECT event.id, event.statement_entry_id, event.action, event.document_type, event.order_id, event.document_id,
@@ -216,10 +223,12 @@ export async function listBankReconciliationEvents(db, actor, {
         AND ($5::text IS NULL OR account.code = $5)
         AND ($7::text IS NULL OR entry.currency = $7) AND ($8::text IS NULL OR entry.direction = $8)
         AND ($12::uuid IS NULL OR entry.id = $12)
+        AND ($15::text IS NULL OR strpos(lower(entry.reference), lower($15)) > 0)
     ), selected AS (
       SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
         AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
         AND ($13::text IS NULL OR document_type = $13) AND ($14::uuid IS NULL OR order_id = $14)
+        AND ($16::text IS NULL OR document_id = $16)
     ), groups AS (
       SELECT action, document_type AS "documentType", currency, count(*)::text AS "eventCount",
         count(DISTINCT statement_entry_id)::text AS "statementEntryCount", sum(amount_minor)::text AS "amountMinor"
@@ -243,7 +252,7 @@ export async function listBankReconciliationEvents(db, actor, {
         'entryUnmatchedEventCount', entry_unmatched_count::text) FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
     currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null,
-    documentType ?? null, orderId ?? null]);
+    documentType ?? null, orderId ?? null, referenceTerm, selectedDocument ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
@@ -251,6 +260,7 @@ export async function listBankReconciliationEvents(db, actor, {
     ...(threshold === undefined ? {} : { minimumUnmatches: threshold }),
     ...(statementEntryId === undefined ? {} : { statementEntryId: statementEntryId.toLowerCase() }),
     ...(documentType === undefined ? {} : { documentType }), ...(orderId === undefined ? {} : { orderId: orderId.toLowerCase() }),
+    ...(selectedDocument === undefined ? {} : { documentId: selectedDocument }), ...(referenceTerm ? { reference: referenceTerm } : {}),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
   nextCursor: truncated ? events.at(-1).id : null };

@@ -42,7 +42,13 @@ function financial(amount, residual, life, currency) {
     fail(400, 'Informe custo positivo e residual entre zero e o custo, em unidades monetárias mínimas inteiras.', 'INVALID_ASSET_AMOUNT');
   }
   if (!Number.isSafeInteger(life) || life < 1 || life > 1200) fail(400, 'Informe a vida útil entre 1 e 1200 meses.', 'INVALID_ASSET_LIFE');
-  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ASSET_CURRENCY');
+  validateCurrency(currency);
+}
+
+function validateCurrency(currency) {
+  if (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ASSET_CURRENCY');
+  }
 }
 
 function monthIndex(value) {
@@ -109,7 +115,7 @@ export function assetPostingStatusFilter(status) {
   return status;
 }
 
-async function readAssetRegistry(db, actor, { status, q = '' } = {}) {
+async function readAssetRegistry(db, actor, { status, q = '', currency, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o cadastro patrimonial.', 'INVALID_ASSET_STATUS');
@@ -118,19 +124,47 @@ async function readAssetRegistry(db, actor, { status, q = '' } = {}) {
     fail(400, 'Informe até 160 caracteres do nome ou da identificação patrimonial.', 'INVALID_ASSET_SEARCH');
   }
   const term = q.trim();
+  if (currency !== undefined) validateCurrency(currency);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? registryLimit : limit;
+  if (!Number.isInteger(size) || size < 1 || size > registryLimit) {
+    fail(400, 'Informe um limite de 1 a 100 ativos.', 'INVALID_ASSET_REGISTRY_LIMIT');
+  }
+  const cursorError = () => fail(400, 'Informe um cursor de ativo desta filial.', 'INVALID_ASSET_REGISTRY_CURSOR');
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuidPattern.test(cursor))) cursorError();
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_fixed_asset a WHERE company_id = $1 AND branch_id = $2
-     AND ($3::text IS NULL OR status = $3)
-     AND ($4 = '' OR strpos(lower(asset_tag), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
-     ORDER BY created_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, status ?? null, term, registryLimit + 1],
+    `WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_fixed_asset WHERE company_id = $1 AND branch_id = $2
+    ), anchor AS (
+      SELECT created_at, id FROM scoped WHERE id = $7::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
+        AND ($4 = '' OR strpos(lower(asset_tag), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
+        AND ($6::text IS NULL OR currency = $6)
+    ), page AS (
+      SELECT * FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY created_at DESC, id DESC LIMIT $5
+    ) SELECT ${columns}, totals.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) totals
+    LEFT JOIN page a ON true ORDER BY a.created_at DESC, a.id DESC`,
+    [actor.companyId, actor.branchId, status ?? null, term, size + 1, currency ?? null, cursor ?? null, paged],
   );
-  return { filters: { status: status ?? null, ...(term ? { q: term } : {}) },
-    assets: rows.slice(0, registryLimit).map(assetData), truncated: rows.length > registryLimit };
+  if (!rows[0].cursorFound) cursorError();
+  const assets = rows[0].id === null ? [] : rows.slice(0, size).map(assetData);
+  const truncated = rows.length > size;
+  const filters = { status: status ?? null, ...(term ? { q: term } : {}), ...(currency === undefined ? {} : { currency }),
+    ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  return { filters, assets, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? assets.at(-1).id : null } : {}) };
 }
 
 export async function listAssets(db, actor, selection) {
   const { assets } = await readAssetRegistry(db, actor, selection);
   return assets;
+}
+
+export async function listAssetRegistry(db, actor, selection) {
+  const { assets, total, nextCursor, truncated } = await readAssetRegistry(db, actor, selection);
+  return total === undefined ? { assets } : { assets, total, nextCursor, truncated };
 }
 
 export async function exportAssetRegistry(db, actor, selection) {

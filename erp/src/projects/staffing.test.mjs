@@ -127,6 +127,21 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   const rangeAllocations = await listProjectStaffing(db, manager, allocation.projectId, { ...plannedRange, status: 'ALLOCATED' });
   assert.equal(rangeAllocations.allocations.length, 100);
   assert.equal(rangeAllocations.truncated, true);
+  const selection = { ...plannedRange, status: 'ALLOCATED', limit: '100' };
+  const firstPage = await listProjectStaffing(db, manager, allocation.projectId, selection);
+  assert.deepEqual(firstPage.allocations, rangeAllocations.allocations);
+  assert.equal(firstPage.total, '101');
+  assert.equal(firstPage.nextCursor, firstPage.allocations.at(-1).id);
+  const lastPage = await listProjectStaffing(db, controller, allocation.projectId, { ...selection, cursor: firstPage.nextCursor });
+  assert.equal(lastPage.total, '101');
+  assert.equal(lastPage.allocations.length, 1);
+  assert.ok(firstPage.allocations.every(row => row.id !== lastPage.allocations[0].id));
+  assert.equal(lastPage.nextCursor, null);
+  assert.equal(lastPage.truncated, false);
+  await assert.rejects(listProjectStaffing(db, manager, alternate.id, { ...selection, cursor: firstPage.nextCursor }),
+    { code: 'INVALID_PROJECT_STAFFING_CURSOR' });
+  await assert.rejects(listProjectStaffing(null, controller, allocation.projectId, { limit: '101' }),
+    { code: 'INVALID_PROJECT_STAFFING_LIMIT' });
   assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedTo: '2027-05-19', plannedFrom: '2027-05-19' })).byPosition, []);
   await assert.rejects(listProjectStaffing(db, manager, allocation.projectId, { ...plannedRange, plannedOn }),
     { code: 'INVALID_PROJECT_STAFFING_PLANNED_WINDOW' });

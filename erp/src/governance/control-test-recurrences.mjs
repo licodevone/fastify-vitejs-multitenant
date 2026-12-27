@@ -58,19 +58,51 @@ async function findRecurrence(db, keys, id, lock = false) {
   return rule;
 }
 
-export async function listControlTestRecurrences(db, actor, { status } = {}) {
+async function readControlTestRecurrences(db, actor, { status, riskId, controlCode, limit, cursor } = {}) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as recorrências.', 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
   }
-  const { rows } = await db.query(`${projection} AND ($3::text IS NULL OR rule.status = $3)
-    ORDER BY rule.created_at DESC, rule.id DESC LIMIT $4`, [...keys, status ?? null, pageSize + 1]);
-  return { recurrences: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (riskId !== undefined && (typeof riskId !== 'string' || riskId.length !== 36 || !uuid.test(riskId))) {
+    fail(400, 'Informe um UUID de risco válido.', 'CONTROL_TEST_RECURRENCE_INVALID_RISK');
+  }
+  const code = controlCode === undefined ? undefined : requiredText(controlCode, 'o código do controle', 60).toUpperCase();
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 recorrências.', 'CONTROL_TEST_RECURRENCE_INVALID_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Use um cursor de recorrência desta filial.', 'CONTROL_TEST_RECURRENCE_INVALID_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+      ${projection} AND ($3::text IS NULL OR rule.status = $3)
+        AND ($5::uuid IS NULL OR rule.risk_id = $5) AND ($6::text IS NULL OR rule.control_code = $6)
+    ), anchor AS (
+      SELECT created_at, id FROM erp_control_test_recurrence WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
+    ), page AS (
+      SELECT * FROM filtered WHERE $7::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $4
+    ) SELECT page.*, meta.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+    LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
+  [...keys, status ?? null, size + 1, riskId ?? null, code ?? null, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de recorrência desta filial.', 'CONTROL_TEST_RECURRENCE_INVALID_CURSOR');
+  const recurrences = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...rule }) => rule) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, riskId: riskId?.toLowerCase(), controlCode: code,
+    limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
+  return { filters, report: { recurrences, truncated, ...(paged ? { total: rows[0].total,
+    nextCursor: truncated ? recurrences.at(-1).id : null } : {}) } };
 }
 
-export async function exportControlTestRecurrences(db, actor, { status } = {}) {
-  const registry = await listControlTestRecurrences(db, actor, { status });
-  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...registry };
+export async function listControlTestRecurrences(db, actor, selection) {
+  return (await readControlTestRecurrences(db, actor, selection)).report;
+}
+
+export async function exportControlTestRecurrences(db, actor, selection) {
+  const { report, filters } = await readControlTestRecurrences(db, actor, selection);
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function createControlTestRecurrence(client, actor, riskId, { scheduleId, intervalMonths, endsIn, reason } = {}) {

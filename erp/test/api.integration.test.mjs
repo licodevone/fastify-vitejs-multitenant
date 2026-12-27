@@ -3221,6 +3221,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const releasedStaffing = await get(`${staffingPath}?status=RELEASED`, controller);
   assert.deepEqual(releasedStaffing.allocations.map(row => row.id), [staffed.id]);
   assert.deepEqual(await get(`${staffingPath}?status=RELEASED&plannedOn=${staffingDates.endsOn}`, controller), releasedStaffing);
+  const staffingPagePath = `${staffingPath}?status=RELEASED&plannedOn=${staffingDates.endsOn}&limit=1`;
+  assert.deepEqual(await get(staffingPagePath, controller), { ...releasedStaffing, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${staffingPagePath}&cursor=${staffed.id}`, controller),
+    { allocations: [], truncated: false, total: '1', nextCursor: null });
   assert.deepEqual(await get(`${staffingPath}?plannedOn=2026-12-25`, controller), { allocations: [], truncated: false });
   assert.deepEqual((await get(`${staffingPath}?status=ALLOCATED`, projectManager)).allocations, []);
   assert.equal((await get(`${staffingPath}?status=INVALID`, controller, 400)).code, 'INVALID_PROJECT_STAFFING_STATUS');
@@ -3422,6 +3426,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedRecurrences = await get(`${recurrenceRegistryPath}?status=APPROVED`, riskReviewer);
   assert.ok(approvedRecurrences.recurrences.some(row => row.id === recurrence.json().recurrence.id));
   assert.ok(approvedRecurrences.recurrences.every(row => row.status === 'APPROVED'));
+  const approvedRule = approvedRecurrences.recurrences.find(row => row.id === recurrence.json().recurrence.id);
+  const recurrencePageFilters = { status: 'APPROVED', riskId: approvedRule.riskId, controlCode: approvedRule.controlCode };
+  const recurrencePageQuery = new URLSearchParams({ ...recurrencePageFilters, limit: '1' });
+  const recurrencePage = await get(`${recurrenceRegistryPath}?${recurrencePageQuery}`, riskReviewer);
+  assert.equal(recurrencePage.total, '1');
+  assert.deepEqual(recurrencePage.recurrences, [approvedRule]);
+  assert.deepEqual(await get(`${recurrenceExportPath}?${recurrencePageQuery}`, riskReviewer),
+    { schemaVersion: 1, filters: { ...recurrencePageFilters, limit: 1 }, ...recurrencePage });
   assert.deepEqual(await get(`${recurrenceExportPath}?status=APPROVED`, riskReviewer),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRecurrences });
   assert.equal((await get(`${recurrenceRegistryPath}?status=INVALID`, riskReviewer, 400)).code, 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
@@ -3778,6 +3790,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(fixedAssetsDownload.json(), { schemaVersion: 1, filters: { status: 'DISPOSED' },
     ...disposedAssets, truncated: false });
   const matchingFixedAssets = await get('/api/assets?status=DISPOSED&q=eq-019', assetManager);
+  const assetPageFilters = { status: 'DISPOSED', q: 'eq-019', currency: matchingFixedAssets.assets[0].currency };
+  const fixedAssetQuery = new URLSearchParams({ ...assetPageFilters, limit: '1' });
+  const fixedAssetPage = await get(`/api/assets?${fixedAssetQuery}`, assetManager);
+  assert.deepEqual(fixedAssetPage, { ...matchingFixedAssets, total: '1', nextCursor: null, truncated: false });
+  assert.deepEqual(await get(`/api/assets/export?${fixedAssetQuery}`, assetManager),
+    { schemaVersion: 1, filters: { ...assetPageFilters, limit: 1 }, ...fixedAssetPage });
   assert.deepEqual(matchingFixedAssets.assets.map(row => row.id), [fixedAssetId]);
   assert.deepEqual(await get(`${fixedAssetsExport}&q=eq-019`, assetManager),
     { schemaVersion: 1, filters: { status: 'DISPOSED', q: 'eq-019' }, ...matchingFixedAssets, truncated: false });
@@ -4354,6 +4372,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(orderActivity.filters.documentType, documentType);
   assert.equal(orderActivity.filters.orderId, orderId);
   assert.equal(orderActivity.events[0].id, bankActivity.events[0].id);
+  const firstBankEvent = bankActivity.events[0];
+  const bankDocumentQuery = new URLSearchParams({ documentId: firstBankEvent.documentId, reference: firstBankEvent.reference.toLowerCase() });
+  const bankDocumentPath = `${bankActivityPath}&${bankDocumentQuery}`;
+  const bankDocumentEvents = await get(bankDocumentPath, treasury);
+  assert.equal(bankDocumentEvents.events[0].id, firstBankEvent.id);
+  assert.equal(bankDocumentEvents.filters.documentId, firstBankEvent.documentId);
+  assert.deepEqual(await get(`${bankDocumentPath}&download=1`, treasury), bankDocumentEvents);
   assert.deepEqual(await get(`${orderActivityPath}&download=1`, treasury), orderActivity);
   const repeatedUnmatches = await get(`${bankActivityPath}&minimumUnmatches=1`, treasury);
   assert.equal(repeatedUnmatches.filters.minimumUnmatches, 1);

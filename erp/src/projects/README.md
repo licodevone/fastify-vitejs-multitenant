@@ -18,6 +18,8 @@ Com `plannedOn`, o JSON restringe a agregação ao planejamento daquela data e i
 
 O painel, a lista e o resumo também aceitam limites inclusivos `plannedFrom` e `plannedTo`. Entram alocações que se sobrepõem ao intervalo, mesmo se começarem antes ou terminarem depois. Informe os dois limites com a mesma data para consultar um único dia. As contagens consideram cada alocação uma vez, e as cargas semanais permanecem nos valores declarados.
 
+Para paginar a lista de alocações, use `limit` de 1 a 100 e envie `nextCursor` como `cursor` com os mesmos filtros. O cursor usa a data de registro e o UUID da alocação dentro do projeto. O campo `total` conta em texto todas as alocações do recorte antes da paginação. O painel usa páginas de 50 registros e o resumo JSON por posição abrange todo o intervalo selecionado.
+
 ## Apuração interna de custo de trabalho
 
 O gestor informa a competência e o custo por hora na moeda do projeto, em unidades monetárias mínimas. A solicitação congela os identificadores e a soma dos minutos dos apontamentos aprovados na competência. A apuração usa a data de trabalho e soma até 10.000 apontamentos. Valores e quantidades são devolvidos como inteiros em formato decimal. O valor final resulta da multiplicação da tarifa pelos minutos dividida por 60, com arredondamento único de metade para cima.

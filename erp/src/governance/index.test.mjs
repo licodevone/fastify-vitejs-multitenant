@@ -266,6 +266,15 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
     assert.ok(approved.recurrences.some(row => row.id === recurrence.id));
     assert.ok(approved.recurrences.every(row => row.status === 'APPROVED'));
+    const pageFilters = { status: 'APPROVED', riskId: risk.id, controlCode: ' rec-test ', limit: '1' };
+    const recurrencePage = await listControlTestRecurrences(db, reviewer, pageFilters);
+    assert.deepEqual(recurrencePage, { recurrences: [recurrencePage.recurrences[0]], total: '1', truncated: false, nextCursor: null });
+    assert.equal(recurrencePage.recurrences[0].id, recurrence.id);
+    const afterRule = { ...pageFilters, cursor: recurrence.id };
+    assert.deepEqual(await exportControlTestRecurrences(db, reviewer, afterRule), {
+      schemaVersion: 1, filters: { ...afterRule, controlCode: 'REC-TEST', limit: 1 }, recurrences: [], total: '1', truncated: false, nextCursor: null,
+    });
+    await assert.rejects(listControlTestRecurrences(db, outsider, afterRule), { code: 'CONTROL_TEST_RECURRENCE_INVALID_CURSOR' });
     assert.ok(!(await listControlTestRecurrences(db, reviewer, { status: 'PENDING' })).recurrences.some(row => row.id === recurrence.id));
     assert.deepEqual(await listControlTestRecurrences(db, outsider, { status: 'APPROVED' }), { recurrences: [], truncated: false });
     await assert.rejects(listControlTestRecurrences(db, reviewer, { status: 'UNKNOWN' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_STATUS' });

@@ -388,6 +388,24 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   await assert.rejects(listBankReconciliationEvents(null, controller, { orderId: 'inválido' }), { code: 'INVALID_BANK_EVENT_ORDER' });
   assert.deepEqual((await listBankReconciliationEvents(db, remote, byStatement)).events, []);
   assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...byStatement, direction: 'CREDIT' })).summary, []);
+  await db.query(`INSERT INTO erp_bank_statement_reconciliation_event
+    (statement_entry_id, action, document_type, order_id, document_id, actor_id)
+    VALUES ($1, 'UNMATCHED', 'PURCHASE_PAYMENT', $2, 'PAY-2', $3)`, [statementEntryId, purchase.id, controller.id]);
+  const referenceScope = { ...byDocument, documentId: ' PAY-1 ', reference: ' l1 ', minimumUnmatches: 3 };
+  const referencePage = await listBankReconciliationEvents(db, treasury, referenceScope);
+  assert.equal(referencePage.filters.reference, 'l1');
+  assert.equal(referencePage.filters.documentId, 'PAY-1');
+  assert.deepEqual(referencePage.summary, documentEvents.summary);
+  assert.deepEqual(referencePage.events, documentEvents.events.map(row => ({ ...row, entryUnmatchedEventCount: '3' })));
+  const referenceNext = await listBankReconciliationEvents(db, controller, { ...referenceScope, cursor: referencePage.nextCursor });
+  assert.deepEqual(referenceNext.summary, referencePage.summary);
+  assert.ok(referenceNext.events.every(row => row.documentId === 'PAY-1' && row.entryUnmatchedEventCount === '3'));
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...referenceScope, documentId: 'pay-1' })).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...referenceScope, reference: '%' })).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, remote, referenceScope)).events, []);
+  await assert.rejects(listBankReconciliationEvents(null, controller, { documentId: 'PAY-1\n' }), { code: 'INVALID_BANK_EVENT_DOCUMENT_ID' });
+  await assert.rejects(listBankReconciliationEvents(null, controller, { reference: 'x'.repeat(121) }),
+    { code: 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { statementEntryId: `${statementEntryId}\n` }),
     { code: 'INVALID_BANK_EVENT_STATEMENT_ENTRY' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { cursor: '9223372036854775808' }), { code: 'INVALID_BANK_EVENT_CURSOR' });

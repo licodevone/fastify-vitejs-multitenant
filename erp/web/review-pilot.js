@@ -168,8 +168,10 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(directions)] }),
     field("statementEntryId", "UUID da linha do extrato", { optional: true, maxLength: 36 }),
+    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }),
     field("orderId", "UUID do pedido", { optional: true, maxLength: 36 }),
     field("documentType", "Tipo de documento", { optional: true, choices: [["", "Todos"], ...Object.entries(documents)] }),
+    field("documentId", "Referência completa do documento", { optional: true, maxLength: 120 }),
     field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }),
     field("minimumUnmatches", "Mínimo de desconciliações por linha no intervalo", { optional: true, type: "number", min: 1, max: 1000 }),
     submit);

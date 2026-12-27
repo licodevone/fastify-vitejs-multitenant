@@ -603,41 +603,55 @@ export function renderFixedAssets(container, {
     }
     return [asset.assetTag, asset.name, asset.acquisitionDate, accountingMoney(asset.acquisitionAmountMinor, asset.currency), states[asset.status], controls];
   };
-  function renderAssets(assets, params = "") {
+  function renderAssets({ assets, total, nextCursor }, query) {
     const download = element("a", "Baixar cadastro patrimonial em JSON", "secondary");
-    download.href = `${base}/export${params}`;
+    download.href = `${base}/export?${query}`;
     result.replaceChildren(assets.length
       ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(assetRow))
       : element("p", "Nenhum ativo nesta consulta.", "empty"), download);
+    notice.textContent = `${total} ativos no recorte. ${assets.length} nesta página.`;
+    const visit = cursor => {
+      const page = new URLSearchParams(query);
+      if (cursor) page.set("cursor", cursor);
+      else page.delete("cursor");
+      void loadAssets(page);
+    };
+    if (query.has("cursor")) result.append(button("Primeira página", () => visit()));
+    if (nextCursor) result.append(button("Próxima página", () => visit(nextCursor)));
   }
   const form = element("form", undefined, "filter");
   const search = element("button", "Consultar ativos", "secondary");
   search.type = "submit";
   form.append(field("q", "Nome ou identificação patrimonial", { optional: true, maxLength: 160 }),
-    field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), search);
+    field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), search);
   const result = element("section");
   const notice = element("p");
   notice.setAttribute("role", "status");
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadAssets(query) {
     if (search.disabled) return;
-    const query = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     search.disabled = true;
     notice.textContent = "Consultando ativos…";
     try {
-      const params = query.size ? `?${query}` : "";
-      const { assets } = await api(`${base}${params}`);
+      const page = await api(`${base}?${query}`);
       selection += 1;
       detail.replaceChildren();
-      renderAssets(assets, params);
-      notice.textContent = assets.length === 100 ? "Até 100 ativos exibidos." : "";
+      renderAssets(page, query);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       search.disabled = false;
     }
+  }
+  const assetPageSize = "50";
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (query.has("currency")) query.set("currency", query.get("currency").toUpperCase());
+    query.set("limit", assetPageSize);
+    void loadAssets(query);
   });
-  renderAssets(data.assets);
+  renderAssets(data, new URLSearchParams({ limit: assetPageSize }));
   container.replaceChildren(heading, renderAssetDepreciationCoverage({ api, element, field, button, makeTable, accountingMoney, initialMonth }),
     form, notice, result, detail);
 }

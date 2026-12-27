@@ -379,7 +379,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.governance = risks;
   } else if (["orcamentos", "patrimonio", "grupo"].includes(view)) {
-    const endpoints = { orcamentos: "/api/budget/registry", patrimonio: "/api/assets", grupo: "/api/consolidation/groups" };
+    const endpoints = { orcamentos: "/api/budget/registry", patrimonio: "/api/assets?limit=50", grupo: "/api/consolidation/groups" };
     const [data, assetLinks] = await Promise.all([api(endpoints[view]),
       view === "patrimonio" && state.actor.role === "asset_manager" ? api("/api/maintenance/asset-links") : null]);
     if (version !== state.selectionVersion) return;
@@ -2464,14 +2464,14 @@ function renderProjectStaffing(project) {
   if (manager) details.append(renderCandidates());
   details.append(filters, result, download);
 
-  async function load() {
+  async function load(selection) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
+    const params = selection ?? new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    params.set("limit", "50");
     result.textContent = "Consultando alocações…";
     try {
-      const { allocations, truncated } = await api(`${path}${query}`);
+      const { allocations, total, nextCursor } = await api(`${path}?${params}`);
       result.replaceChildren();
       const rows = allocations.map(record => [record.collaboratorName, record.collaboratorCode, record.startsOn, record.endsOn,
         record.weeklyMinutes, record.status === "ALLOCATED" ? "Alocado" : "Liberado", record.releaseReason ?? record.reason,
@@ -2480,7 +2480,15 @@ function renderProjectStaffing(project) {
       ]);
       result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
         : element("p", "Nenhuma alocação neste recorte."));
-      if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
+      result.append(element("p", `${total} alocações no recorte. ${allocations.length} nesta página.`));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void load(page);
+      };
+      if (params.has("cursor")) result.append(button("Primeira página", () => visit()));
+      if (nextCursor) result.append(button("Próxima página", () => visit(nextCursor)));
       const summaryParams = new URLSearchParams([...params].filter(([key]) => key === "plannedFrom" || key === "plannedTo"));
       download.href = `${path}/summary/export${summaryParams.size ? `?${summaryParams}` : ""}`;
       download.textContent = summaryParams.size ? "Baixar resumo do período por posição em JSON" : "Baixar resumo completo por posição em JSON";
