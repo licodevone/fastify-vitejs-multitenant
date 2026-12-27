@@ -60,7 +60,7 @@ function requireApprovedDraft(draft) {
   }
 }
 
-export async function listProjectBilling(db, actor, projectId, { status, period } = {}) {
+export async function listProjectBilling(db, actor, projectId, { status, period, limit, cursor } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !billingStatuses.includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação comercial.', 'PROJECT_BILLING_INVALID_STATUS');
@@ -68,27 +68,50 @@ export async function listProjectBilling(db, actor, projectId, { status, period 
   if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
   }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 preparações.', 'PROJECT_BILLING_INVALID_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as preparações.', 'PROJECT_BILLING_INVALID_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const periodStart = period === undefined ? null : `${period}-01`;
   const { rowCount } = await db.query(`SELECT 1 FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, keys);
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   const [drafts, measurements] = await Promise.all([
-    db.query(`${draftsQuery} AND ($4::text IS NULL OR draft.status = $4)
+    db.query(`WITH anchor AS (
+      SELECT created_at, id FROM erp_project_billing WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $7::uuid
+    ), filtered AS NOT MATERIALIZED (
+      ${draftsQuery} AND ($4::text IS NULL OR draft.status = $4)
       AND ($5::date IS NULL OR (measurement.measured_on >= $5::date AND measurement.measured_on < $5::date + interval '1 month'))
-      ORDER BY draft.created_at DESC, draft.id DESC LIMIT $6`, [...keys, status ?? null, periodStart, pageSize + 1]),
+    ), page AS (
+      SELECT * FROM filtered WHERE $7::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $6
+    ) SELECT page.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta."draftCount"
+      FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "draftCount") meta
+      LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+    [...keys, status ?? null, periodStart, size + 1, cursor ?? null, paged]),
     db.query(`SELECT measurement.id, measurement.reference, measurement.amount_minor::text AS "amountMinor", contract.currency
       FROM erp_project_measurement measurement JOIN erp_project_contract contract ON contract.id = measurement.contract_id
       WHERE measurement.company_id = $1 AND measurement.branch_id = $2 AND measurement.project_id = $3 AND measurement.status = 'APPROVED'
         AND NOT EXISTS (SELECT 1 FROM erp_project_billing draft WHERE draft.measurement_id = measurement.id AND draft.status <> 'REJECTED')
       ORDER BY measurement.measured_on DESC, measurement.id DESC LIMIT $4`, [...keys, pageSize + 1]),
   ]);
-  return { drafts: drafts.rows.slice(0, pageSize), eligibleMeasurements: measurements.rows.slice(0, pageSize),
-    truncated: drafts.rowCount > pageSize || measurements.rowCount > pageSize };
+  const { cursorFound, draftCount } = drafts.rows[0];
+  if (!cursorFound) fail(400, 'Use um cursor de preparação deste projeto.', 'PROJECT_BILLING_INVALID_CURSOR');
+  const draftPage = drafts.rows[0].id === null ? [] : drafts.rows.slice(0, size).map(({ cursorFound, draftCount, ...draft }) => draft);
+  const moreDrafts = drafts.rowCount > size;
+  const measurementsTruncated = measurements.rowCount > pageSize;
+  return { drafts: draftPage, eligibleMeasurements: measurements.rows.slice(0, pageSize), truncated: moreDrafts || measurementsTruncated,
+    ...(paged ? { draftCount, nextCursor: moreDrafts ? draftPage.at(-1).id : null, measurementsTruncated } : {}) };
 }
 
-export async function exportProjectBilling(db, actor, projectId, { status, period } = {}) {
-  const report = await listProjectBilling(db, actor, projectId, { status, period });
+export async function exportProjectBilling(db, actor, projectId, { status, period, limit, cursor } = {}) {
+  const report = await listProjectBilling(db, actor, projectId, { status, period, limit, cursor });
   return { schemaVersion: 1, projectId: projectId.toLowerCase(),
-    filters: { status: status ?? null, ...(period === undefined ? {} : { period }) }, ...report };
+    filters: { status: status ?? null, ...(period === undefined ? {} : { period }),
+      ...(limit === undefined ? {} : { limit: Number(limit) }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) }, ...report };
 }
 
 function fiscalBillingBlockers(customerStatus, approvedReference) {

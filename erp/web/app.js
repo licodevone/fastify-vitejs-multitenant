@@ -2116,14 +2116,15 @@ function renderProjectBilling(project) {
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const actor = state.actor;
   let loaded = false;
-  async function load() {
+  const readFilters = () => new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+  async function load(params = readFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
+    params.set("limit", "50");
+    const query = `?${params}`;
     output.textContent = "Consultando preparações…";
     try {
-      const { drafts, eligibleMeasurements, truncated } = await api(path + query);
+      const { drafts, eligibleMeasurements, draftCount, nextCursor, measurementsTruncated } = await api(path + query);
       output.replaceChildren();
       if (actor.role === "project_manager" && eligibleMeasurements.length) output.append(button("Preparar cobrança", () => openOperationalForm(
         "Preparar cobrança interna", path, [
@@ -2166,7 +2167,18 @@ function renderProjectBilling(project) {
       });
       output.append(rows.length ? makeTable(["Referência", "Medição", "Valor", "Situação", "Justificativa", "Ações"], rows)
         : element("p", "Nenhuma preparação de cobrança neste recorte."));
-      if (truncated) output.append(element("p", "Há registros adicionais neste recorte."));
+      output.append(element("p", `${draftCount} preparações no recorte.`));
+      if (actor.role === "project_manager" && measurementsTruncated) output.append(element("p", "A seleção mostra as 100 medições elegíveis mais recentes."));
+      if (params.has("cursor")) output.append(button("Primeira página", () => {
+        const firstPage = new URLSearchParams(params);
+        firstPage.delete("cursor");
+        void load(firstPage);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const nextPage = new URLSearchParams(params);
+        nextPage.set("cursor", nextCursor);
+        void load(nextPage);
+      }));
       const download = element("a", "Baixar preparações de cobrança em JSON", "secondary");
       download.href = `${path}/export${query}`;
       output.append(download);
@@ -3586,14 +3598,15 @@ function renderFinancialPositionComparison(path, month, statuses) {
   return panel;
 }
 
-function renderAssetAccountMovements(month) {
-  const path = "/api/accounting/asset-account-movements";
+function renderBalanceAccountMovements(month, { liability = false } = {}) {
+  const nature = liability ? "passivo" : "ativo";
+  const path = liability ? "/api/accounting/liability-account-movements" : "/api/accounting/asset-account-movements";
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar movimentos", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: month }),
-    field("accounts", "Códigos de contas do ativo, separados por vírgula", { maxLength: 819 }),
+    field("accounts", `Códigos de contas do ${nature}, separados por vírgula`, { maxLength: 819 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -3630,7 +3643,7 @@ function renderAssetAccountMovements(month) {
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  section.append(element("summary", "Movimentos de contas do ativo"), form, output);
+  section.append(element("summary", `Movimentos de contas do ${nature}`), form, output);
   return section;
 }
 
@@ -4006,7 +4019,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
-    renderAssetAccountMovements(month), renderTrialBalanceComparison(month),
+    renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));

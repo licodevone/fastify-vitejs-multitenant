@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readAssetAccountMovements, readEquityMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -465,13 +465,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(billingPath, async request => {
     const actor = requireActor(request);
-    const { status, period } = request.query;
-    return transaction(pool, client => listProjectBilling(client, actor, request.params.id, { status, period }), { consistentSnapshot: true });
+    return transaction(pool, client => listProjectBilling(client, actor, request.params.id, request.query), { consistentSnapshot: true });
   });
   app.get(`${billingPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { status, period } = request.query;
-    const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, { status, period }),
+    const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="preparacoes-cobranca-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
@@ -1230,6 +1228,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => readAssetAccountMovements(client, actor, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-contas-ativo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/liability-account-movements', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readLiabilityAccountMovements(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-contas-passivo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {

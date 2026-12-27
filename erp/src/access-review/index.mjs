@@ -6,6 +6,7 @@ import { personas } from '../platform/organization.mjs';
 const requester = 'access_review_requester';
 const reviewers = ['access_review_reviewer', 'risk_reviewer'];
 const decisions = ['retain', 'remove', 'investigate'];
+const grantRoles = new Set(personas.map(persona => persona.role));
 const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
   'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
 const millisecondsPerDay = 86_400_000;
@@ -100,13 +101,19 @@ function ageFilter(value, message, code) {
   return Number(value);
 }
 
-export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', minimumPendingAge, reason } = {}) {
+export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision } = {}) {
   authorize(actor);
   const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
   const pendingAgeLimit = minimumPendingAge === undefined ? null : ageFilter(minimumPendingAge,
     'Informe uma idade de revisão pendente entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_PENDING_AGE');
   if (reason !== undefined && !followUpReasons.includes(reason)) {
     fail(400, 'Informe um motivo válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_REASON');
+  }
+  if (grantRole !== undefined && !grantRoles.has(grantRole)) {
+    fail(400, 'Informe um papel válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_GRANT_ROLE');
+  }
+  if (latestDecision !== undefined && latestDecision !== 'NONE' && !decisions.includes(latestDecision)) {
+    fail(400, 'Informe uma decisão válida para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_LATEST_DECISION');
   }
   const observedAt = Date.now();
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
@@ -129,12 +136,15 @@ export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', m
     pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons });
   }
   const entries = pending.filter(row => (!reason || row.reasons.includes(reason))
+    && (grantRole === undefined || row.grant.role === grantRole)
+    && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit))).sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
     || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
     || left.grant.personaId.localeCompare(right.grant.personaId));
   return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null,
-    ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }) },
+    ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }),
+    ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }) },
     summary: { grants: coverage.length, followUp: pending.length, matching: entries.length, byReason }, entries };
 }
 

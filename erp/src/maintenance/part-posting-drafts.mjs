@@ -10,6 +10,7 @@ const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
 const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
+const queueValuationStatuses = new Set(['UNDECLARED', ...queueStatuses]);
 const queuePeriod = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const columns = `id, order_id AS "orderId", sku, snapshot, status, reason, created_by AS "createdBy",
   created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
@@ -204,9 +205,12 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
     truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
-async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period, cursor, limit } = {}) {
+async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period, cursor, limit, valuationStatus } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
+  if (valuationStatus !== undefined && !queueValuationStatuses.has(valuationStatus)) {
+    fail(400, 'Informe uma situação válida da declaração de valoração.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_VALUATION_STATUS');
+  }
   if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
       || (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !queuePeriod.test(period)))) {
     fail(400, 'Informe um UUID de ordem e uma competência AAAA-MM válidos.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_QUEUE_FILTER');
@@ -229,23 +233,32 @@ async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDI
     ), anchor AS (
       SELECT created_at, id FROM scoped WHERE id = $8
     ), filtered AS (
-      SELECT * FROM scoped WHERE $3 = 'ALL' OR status = $3
+      SELECT scoped.*, coalesce(declaration."valuationStatus", 'UNDECLARED') AS "valuationStatus"
+      FROM scoped LEFT JOIN LATERAL (
+        SELECT status AS "valuationStatus" FROM erp_maintenance_part_valuation_declaration
+        WHERE draft_id = scoped.id AND $10::text IS NOT NULL
+        ORDER BY created_at DESC, id DESC LIMIT 1
+      ) declaration ON TRUE
+      WHERE ($3 = 'ALL' OR scoped.status = $3)
+        AND ($10::text IS NULL OR $10 = 'ALL' OR coalesce(declaration."valuationStatus", 'UNDECLARED') = $10)
     ), page AS (
-      SELECT ${columns} FROM filtered
+      SELECT ${columns}, "valuationStatus" FROM filtered
       WHERE ($8::uuid IS NULL OR (created_at, id) > (SELECT created_at, id FROM anchor))
       ORDER BY created_at, id LIMIT $4
     )
     SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
     FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
-  [...keys, status, size + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`, cursor ?? null, paginate]);
+  [...keys, status, size + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`, cursor ?? null, paginate,
+    valuationStatus ?? null]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) {
     fail(400, 'Use um cursor da filial, ordem, SKU e competência consultados.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
   }
-  const drafts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...draft }) => draft) : [];
+  const drafts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, valuationStatus: declaredStatus, ...draft }) =>
+    ({ ...draft, ...(valuationStatus === undefined ? {} : { valuationStatus: declaredStatus }) })) : [];
   const truncated = rows.length > size;
-  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period,
+  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period, valuationStatus,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { drafts, truncated, ...(paginate ? { filteredCount } : {}),
     ...(truncated || paginate ? { nextCursor: truncated ? drafts.at(-1).id : null } : {}) } };

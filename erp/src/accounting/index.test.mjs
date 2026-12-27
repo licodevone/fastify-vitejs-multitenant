@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readEquityMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -335,6 +335,14 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
     await assert.rejects(readAssetAccountMovements(null, actor, { ...movementFilters, accounts: 'BANK,bank' }),
       { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
+    const liabilities = await readLiabilityAccountMovements(pool, manager, { ...movementFilters, accounts: 'RECEIPT_CLEARING' });
+    const [liability] = liabilities.currencies;
+    assert.equal(liability.totals.closingMinor, '9007199254741013');
+    assert.equal(liability.totals.netMinor, '13');
+    assert.deepEqual(liability.origins, [{ module: 'purchase', debitMinor: '0', creditMinor: '13', netMinor: '13' }]);
+    assert.deepEqual((await readLiabilityAccountMovements(pool, { ...actor, branchId: 'mg' }, { ...movementFilters, accounts: 'RECEIPT_CLEARING' })).currencies, []);
+    await assert.rejects(readLiabilityAccountMovements(pool, actor, { ...movementFilters, accounts: 'BANK' }),
+      { code: 'INVALID_LIABILITY_MOVEMENT_ACCOUNTS' });
     const report = await exportPeriodBalancesByType(pool, manager, { period: '2026-05' });
     assert.deepEqual(JSON.parse(JSON.stringify(report)), { schemaVersion: 1, ...summary });
     const branch = await summarizePeriodBalancesByType(pool, { ...actor, branchId: 'mg' }, { period: '2026-05' });

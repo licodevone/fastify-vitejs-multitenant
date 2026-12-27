@@ -2446,6 +2446,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const declaredMaintenanceReport = await get(declaredMaintenanceValuationPath, controller);
   assert.deepEqual(declaredMaintenanceReport.declarations, [reviewedMaintenanceValuationResult.json().declaration]);
   assert.equal(declaredMaintenanceReport.declarations[0].status, 'APPROVED');
+  const declaredPostingQueueQuery = `${postingQueueQuery}&valuationStatus=APPROVED&limit=1`;
+  const declaredPostingQueue = await get(`${postingDraftQueuePath}?${declaredPostingQueueQuery}`, controller);
+  assert.equal(declaredPostingQueue.filteredCount, '1');
+  assert.deepEqual(declaredPostingQueue.drafts.map(row => [row.id, row.valuationStatus]), [[draftPartPostingId, 'APPROVED']]);
+  assert.deepEqual(await get(`${postingDraftQueuePath}/export?${declaredPostingQueueQuery}`, controller), {
+    schemaVersion: 1, filters: { ...postingQueueFilters, valuationStatus: 'APPROVED', limit: 1 }, ...declaredPostingQueue,
+  });
   assert.deepEqual(declaredMaintenanceReport.postingReadiness, approvedReadiness);
   assert.deepEqual(await get(`${declaredMaintenanceValuationPath}/export`, maintenancePlanner), declaredMaintenanceReport);
   assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
@@ -2820,6 +2827,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${projectBillingPath}?status=PENDING`, controller)).drafts, []);
   const billingForPeriod = await get(`${projectBillingPath}?status=APPROVED&period=2026-12`, controller);
   assert.deepEqual(billingForPeriod, approvedBilling);
+  const projectBillingPage = await get(`${projectBillingPath}?status=APPROVED&period=2026-12&limit=1`, controller);
+  assert.equal(projectBillingPage.draftCount, '1');
+  assert.equal(projectBillingPage.nextCursor, null);
+  assert.deepEqual(projectBillingPage.drafts, approvedBilling.drafts);
+  assert.deepEqual(await get(`${billingExportPath}&period=2026-12&limit=1`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', period: '2026-12', limit: 1 }, ...projectBillingPage,
+  });
   assert.deepEqual((await get(`${projectBillingPath}?status=APPROVED&period=2026-11`, controller)).drafts, []);
   assert.deepEqual(await get(`${billingExportPath}&period=2026-12`, controller),
     { schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', period: '2026-12' }, ...billingForPeriod });
@@ -5827,6 +5841,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assetMovementsDownload.statusCode, 200, assetMovementsDownload.payload);
   assert.equal(assetMovementsDownload.headers['content-disposition'], 'attachment; filename="movimentos-contas-ativo.json"');
   assert.deepEqual(assetMovementsDownload.json(), assetMovements);
+  const liabilityMovementsPath = '/api/accounting/liability-account-movements?period=2027-01&accounts=ACCOUNTS_PAYABLE&currency=BRL';
+  await get(liabilityMovementsPath, warehouse, 403);
+  const liabilityMovements = await get(liabilityMovementsPath, controller);
+  const payable = january.balances.find(row => row.currency === 'BRL' && row.account === 'ACCOUNTS_PAYABLE');
+  assert.equal(liabilityMovements.currencies[0].totals.closingMinor, String(-BigInt(payable.closingMinor)));
+  assert.deepEqual(await get(`${liabilityMovementsPath}&download=1`, controller), liabilityMovements);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
@@ -6552,6 +6572,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(accessFollowUp.entries.map(row => [row.grant.personaId, row.reasons]),
     [[approverGrant.personaId, ['REMOVAL_RECOMMENDED']]]);
   assert.ok(accessFollowUp.summary.byReason.WITHOUT_DECISION > 0);
+  const accessDecisionQuery = `&grantRole=${encodeURIComponent(accessFollowUp.entries[0].grant.role)}&latestDecision=remove`;
+  const accessDecisionReport = await get(`${accessFollowUpPath}${accessDecisionQuery}`, accessReviewer);
+  assert.deepEqual(accessDecisionReport.entries, accessFollowUp.entries);
+  assert.equal(accessDecisionReport.filters.latestDecision, 'remove');
+  assert.deepEqual(await get(`${accessFollowUpPath}${accessDecisionQuery}&download=1`, accessReviewer), accessDecisionReport);
   const accessFollowUpDownload = await app.inject({ url: `${accessFollowUpPath}&download=1`, headers: { cookie: accessReviewer } });
   assert.equal(accessFollowUpDownload.statusCode, 200, accessFollowUpDownload.payload);
   assert.equal(accessFollowUpDownload.headers['content-disposition'], 'attachment; filename="acompanhamento-revisoes-acesso.json"');

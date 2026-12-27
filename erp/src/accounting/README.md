@@ -113,4 +113,6 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 
 `GET /api/accounting/asset-account-movements` consulta a filial autenticada com `period` no formato AAAA-MM e `accounts` com até 20 códigos distintos de contas lançáveis do ativo, separados por vírgula. O filtro opcional `currency` restringe a moeda. Contas inativas continuam disponíveis para conferência histórica quando permanecem lançáveis no cadastro.
 
+`GET /api/accounting/liability-account-movements` usa os mesmos parâmetros para contas lançáveis do passivo. O saldo anterior, a abertura, os movimentos líquidos e o saldo final usam natureza credora. Os débitos e créditos brutos permanecem em colunas próprias. O painel e `download=1` incluem os movimentos por módulo de origem.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.

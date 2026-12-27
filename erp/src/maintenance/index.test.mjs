@@ -748,14 +748,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       listMaintenancePartValuationDeclarations(client, actor, active.id, draft.id), { consistentSnapshot: true });
     await assert.rejects(declarations({ ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     await assert.rejects(declarations(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
+    const valuationQueue = valuationStatus => listMaintenancePartPostingDraftQueue(db, controller, { status: 'APPROVED', valuationStatus, limit: '1' });
+    assert.deepEqual((await valuationQueue('UNDECLARED')).drafts.map(row => [row.id, row.valuationStatus]), [[draft.id, 'UNDECLARED']]);
+    await assert.rejects(valuationQueue('UNKNOWN'), { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_VALUATION_STATUS' });
     const mismatch = await declare({ costMinor: '0' });
     assert.deepEqual(mismatch.differences, ['costMinor']);
     await assert.rejects(reviewDeclaration(mismatch.id), { code: 'MAINTENANCE_PART_VALUATION_MISMATCH' });
     assert.equal((await reviewDeclaration(mismatch.id, 'reject')).status, 'REJECTED');
+    assert.deepEqual((await valuationQueue('REJECTED')).drafts.map(row => [row.id, row.valuationStatus]), [[draft.id, 'REJECTED']]);
     const declarationsRace = await Promise.allSettled([declare(), declare()]);
     const declared = declarationsRace.find(result => result.status === 'fulfilled').value;
     assert.equal(declarationsRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_VALUATION_CONFLICT');
     assert.equal(declared.valuation.costMinor, '27021597764222979');
+    assert.equal((await valuationQueue('REJECTED')).filteredCount, '0');
+    assert.deepEqual((await valuationQueue('PENDING')).drafts.map(row => [row.id, row.valuationStatus]), [[draft.id, 'PENDING']]);
     await assert.rejects(reviewDeclaration(declared.id, 'approve', { ...controller, id: planner.id }),
       { code: 'MAINTENANCE_PART_VALUATION_SEGREGATION' });
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
@@ -764,6 +770,11 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const reviewAttempts = await Promise.allSettled([reviewDeclaration(declared.id), reviewDeclaration(declared.id)]);
     assert.equal(reviewAttempts.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
     assert.equal(reviewAttempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_VALUATION_REVIEWED');
+    const approvedValuationQueue = await valuationQueue('APPROVED');
+    assert.deepEqual(approvedValuationQueue.drafts.map(row => [row.id, row.valuationStatus]), [[draft.id, 'APPROVED']]);
+    assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, { status: 'APPROVED', valuationStatus: 'APPROVED', limit: '1' }), {
+      schemaVersion: 1, filters: { status: 'APPROVED', valuationStatus: 'APPROVED', limit: 1 }, ...approvedValuationQueue,
+    });
     const reviewedDeclarations = await declarations(planner);
     assert.deepEqual(reviewedDeclarations.declarations.map(row => row.status), ['APPROVED', 'REJECTED']);
     assert.deepEqual(reviewedDeclarations.postingReadiness.blockers, ['NO_INVENTORY_VALUATION_LINK']);

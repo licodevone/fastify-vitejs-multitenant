@@ -156,6 +156,24 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'REJECTED' })).drafts.map(row => row.id), [pending.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-10' })).drafts.map(row => row.id), [replacement.id, pending.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-11' })).drafts, []);
+  const pageSelection = { period: '2027-10', limit: '1' };
+  const firstPage = await listProjectBilling(db, reviewer, project.id, pageSelection);
+  assert.deepEqual(firstPage.drafts.map(row => row.id), [replacement.id]);
+  assert.equal(firstPage.draftCount, '2');
+  assert.equal(firstPage.nextCursor, replacement.id);
+  assert.equal(firstPage.measurementsTruncated, false);
+  const nextSelection = { ...pageSelection, cursor: firstPage.nextCursor.toUpperCase() };
+  const secondPage = await listProjectBilling(db, reviewer, project.id, nextSelection);
+  assert.deepEqual(secondPage.drafts.map(row => row.id), [pending.id]);
+  assert.equal(secondPage.draftCount, '2');
+  assert.equal(secondPage.nextCursor, null);
+  assert.deepEqual(secondPage.eligibleMeasurements, firstPage.eligibleMeasurements);
+  assert.deepEqual(await exportProjectBilling(db, reviewer, project.id, nextSelection), {
+    schemaVersion: 1, projectId: project.id, filters: { status: null, period: '2027-10', limit: 1, cursor: replacement.id }, ...secondPage,
+  });
+  assert.equal((await listProjectBilling(db, reviewer, project.id, { ...nextSelection, status: 'REJECTED' })).draftCount, '1');
+  await assert.rejects(listProjectBilling(db, reviewer, project.id, { cursor: randomUUID() }), { code: 'PROJECT_BILLING_INVALID_CURSOR' });
+  await assert.rejects(listProjectBilling(null, reviewer, project.id, { limit: '101' }), { code: 'PROJECT_BILLING_INVALID_LIMIT' });
   const filters = { status: 'APPROVED', period: '2027-10' };
   const report = await exportProjectBilling(db, reviewer, project.id.toUpperCase(), filters);
   assert.deepEqual(report, {

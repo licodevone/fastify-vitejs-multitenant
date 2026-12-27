@@ -144,10 +144,10 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   });
   show(registry, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(header, form, notice, output,
-    renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base }), coverage, snapshot);
+    renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }), coverage, snapshot);
 }
 
-function renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base }) {
+function renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }) {
   const path = "/api/access-review/coverage/follow-up";
   const labels = { REMOVAL_RECOMMENDED: "Retirada recomendada", INVESTIGATION_RECOMMENDED: "Investigação recomendada",
     GRANT_CHANGED: "Concessão alterada", WITHOUT_DECISION: "Sem decisão", REVIEW_AGE: "Idade mínima atingida",
@@ -156,9 +156,13 @@ function renderAccessFollowUp({ api, element, field, makeTable, personLabel, rol
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar acompanhamento", "secondary");
   submit.type = "submit";
+  const roles = [...new Set(grants.map(grant => grant.role))].map(role => [role, roleLabel(role)])
+    .sort((left, right) => left[1].localeCompare(right[1], "pt-BR"));
   form.append(field("minimumAge", "Idade mínima da decisão em dias completos", { type: "number", min: 0, max: 3650, value: 90 }),
     field("minimumPendingAge", "Idade mínima da revisão pendente em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
-    field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }), submit);
+    field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }),
+    field("grantRole", "Papel vigente", { optional: true, choices: [["", "Todos"], ...roles] }),
+    field("latestDecision", "Última decisão", { optional: true, choices: [["", "Todas"], ["NONE", "Sem decisão"], ...Object.entries(decisionLabels)] }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");

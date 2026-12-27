@@ -1,4 +1,5 @@
 const states = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+const valuationStates = { UNDECLARED: 'Sem declaração', ...states };
 const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
 const number = new Intl.NumberFormat('pt-BR');
 const basePath = '/api/maintenance/part-posting-drafts';
@@ -21,7 +22,8 @@ const valuationFields = { companyId: 'Empresa', branchId: 'Filial', orderId: 'Or
 function renderDraftTable(drafts, options) {
   const { actor, element, button, makeTable, openOperationalForm, activityDate, inspect } = options;
   if (!drafts.length) return element('p', 'Nenhuma proposta contábil de peças neste recorte.');
-  return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação', 'Ações'], drafts.map(draft => {
+  return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação',
+    ...(inspect ? ['Última declaração'] : []), 'Ações'], drafts.map(draft => {
     const { accountingPeriod, row } = draft.snapshot;
     const actions = element('div', undefined, 'filter');
     if (inspect && draft.status !== 'REJECTED') {
@@ -52,7 +54,7 @@ function renderDraftTable(drafts, options) {
       : draft.current === false ? ' · Dados desatualizados' : ' · Vigência a conferir';
     const status = states[draft.status] + (draft.status === 'REJECTED' ? '' : freshness);
     return [draft.orderId.slice(0, 8).toUpperCase(), `${draft.sku} · ${formatQuantity(row.netQuantity)}`,
-      accountingPeriod.date, lines, history, status, actions];
+      accountingPeriod.date, lines, history, status, ...(inspect ? [valuationStates[draft.valuationStatus]] : []), actions];
   }));
 }
 
@@ -245,7 +247,7 @@ function renderPanel(order, options) {
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', order ? 'Propostas contábeis de peças' : 'Fila de propostas contábeis de peças'));
   let loading = false;
-  let selection = new URLSearchParams({ status: 'PENDING', limit: '100' });
+  let selection = new URLSearchParams({ status: 'PENDING', valuationStatus: 'ALL', limit: '100' });
   const lookup = order ? null : renderOrderLookup(options);
 
   async function load(params = selection) {
@@ -292,6 +294,7 @@ function renderPanel(order, options) {
     const submit = element('button', 'Consultar propostas', 'secondary');
     submit.type = 'submit';
     filters.append(field('status', 'Situação da proposta', { choices: [...Object.entries(states), ['ALL', 'Todas']] }),
+      field('valuationStatus', 'Situação da declaração de valoração', { choices: [['ALL', 'Todas'], ...Object.entries(valuationStates)] }),
       field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
       field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
       field('period', 'Competência contábil', { type: 'month', optional: true }), submit);
