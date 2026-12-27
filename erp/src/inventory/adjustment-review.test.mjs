@@ -188,8 +188,16 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       const readApproval = async () => (await listInventoryAdjustmentValuationBases(client, reviewer, trace))
         .bases.find(item => item.id === approved.id);
       assert.equal((await readApproval()).receiptSourceStatus, 'CONFIRMED_REFERENCE');
+      const declare = () => createInventoryAdjustmentValuationReconciliation(client, manager, trace, {
+        valuationReference: 'VAL-CUSTO-VINCULADO', movementId: approved.movementId, currency: approved.currency,
+        quantityDelta: approved.quantityDelta, valueDeltaMinor: approved.valueDeltaMinor, reason: 'Referência verificada',
+      });
+      const declaration = await declare();
+      const decideDeclaration = decision => reviewInventoryAdjustmentValuationReconciliation(client, reviewer, trace, declaration.id,
+        { decision, reason: 'Verificação independente da referência' });
       await setReceipt({ ...confirmed, items: [{ ...line, quantity: 4, unitPriceMinor: 90 }] });
       assert.equal((await readApproval()).receiptSourceStatus, 'CHANGED_REFERENCE');
+      await assert.rejects(decideDeclaration('approve'), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SOURCE_CHANGED' });
       await setReceipt({ ...confirmed, items: [{ ...line, unitPriceMinor: undefined }] });
       assert.equal((await readApproval()).receiptSourceStatus, 'INCOMPLETE_RECEIPT');
       await setReceipt({ ...confirmed, journalId: 'LANCAMENTO-AUSENTE' });
@@ -202,6 +210,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(afterReversal.status, 'APPROVED');
       const dossier = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, approved.id);
       assert.equal(dossier.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
+      await assert.rejects(decideDeclaration('approve'), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      assert.equal((await decideDeclaration('reject')).status, 'REJECTED');
+      await assert.rejects(declare(), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
       throw rollbackFixture;
     }), error => error === rollbackFixture);
   });

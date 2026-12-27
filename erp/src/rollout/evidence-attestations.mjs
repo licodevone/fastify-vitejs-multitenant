@@ -212,6 +212,27 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
   };
 }
 
+// The caller reads cutover controls and attestations in the same repeatable-read transaction.
+export async function readPilotAcceptanceReadiness(client, actor, waveId) {
+  const { attestations: [latest], latestConfirmedId, hasPending } = await listEvidenceAttestations(client, actor, waveId, { limit: 1 });
+  const bundle = await getCutoverEvidenceBundle(client, actor, waveId);
+  const confirmed = latestConfirmedId ? await getEvidenceAttestation(client, actor, waveId, latestConfirmedId) : null;
+  const comparison = confirmed ? compareBundles(confirmed, bundle) : null;
+  const blockers = [...bundle.gaps];
+  if (bundle.wave.status !== 'CONCLUDED') blockers.push('WAVE_NOT_CONCLUDED');
+  if (!comparison) blockers.push('CONFIRMED_ATTESTATION_MISSING');
+  else if (comparison.status === 'OUTDATED') blockers.push('CONFIRMED_ATTESTATION_OUTDATED');
+  else if (comparison.status === 'INDETERMINATE') blockers.push('CONFIRMED_ATTESTATION_INDETERMINATE');
+  if (hasPending) blockers.push('ATTESTATION_REVIEW_PENDING');
+  if (latest?.status === 'RETURNED') blockers.push('LATEST_ATTESTATION_RETURNED');
+  return {
+    schemaVersion: 1, waveId: bundle.wave.id, waveStatus: bundle.wave.status,
+    status: blockers.length ? 'BLOCKED' : 'READY', blockers,
+    latestAttestation: latest ? { id: latest.id, status: latest.status, createdAt: latest.createdAt, reviewedAt: latest.reviewedAt } : null,
+    latestConfirmedId, comparison,
+  };
+}
+
 export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus, reviewStatus, waveId } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);

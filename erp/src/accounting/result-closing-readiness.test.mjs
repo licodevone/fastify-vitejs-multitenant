@@ -17,6 +17,8 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, branchStatus: 'UNKNOWN' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, proposalCoverage: '0' }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE' });
 });
 
 test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
@@ -165,4 +167,27 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal((await branchReport(branch.branchId, 0, 'EXTRA', laterDocumentId)).filteredCount, 0);
   assert.deepEqual((await branchReport('horizonte-sp', 0, undefined, laterDocumentId)).differences, []);
   await assert.rejects(branchReport(branch.branchId, 0, undefined, 'not-a-document'), { code: 'INVALID_LEDGER_DIFFERENCE_DOCUMENT' });
+
+  const [olderProposal, latestProposalId] = [randomUUID(), randomUUID()];
+  const insertProposal = (id, createdAt) => db.query(`
+    INSERT INTO erp_result_closing_proposal (id, company_id, branch_id, period, equity_account, snapshot, created_by, created_at, reason)
+    VALUES ($1, $2, $3, $4, '3', '{}', 'controller', $5, 'Proposta sintética')`,
+  [id, branch.companyId, branch.branchId, `${period}-01`, createdAt]);
+  await insertProposal(olderProposal, '2035-02-04T12:00:00Z');
+  await db.query(`UPDATE erp_result_closing_proposal SET status = 'REJECTED', reviewed_by = 'manager',
+    reviewed_at = '2035-02-04T13:00:00Z', review_reason = 'Revisão sintética' WHERE id = $1`, [olderProposal]);
+  await insertProposal(latestProposalId, '2035-02-05T12:00:00Z');
+  const proposalFilters = { period, proposalCoverage: '1' };
+  const coverage = await transaction(db, client => inspectCompanyPeriodClosing(client, manager, proposalFilters), { consistentSnapshot: true });
+  assert.deepEqual(coverage.filters, { proposalCoverage: '1' });
+  assert.deepEqual(coverage.proposalSummary, {
+    total: 2, byStage: { NO_PROPOSAL: 1, PENDING: 1, REJECTED: 0, AWAITING_POSTING: 0, POSTED: 0, REVERSED: 0 },
+  });
+  assert.deepEqual(coverage.branches.map(row => [row.branchId, row.latestProposal?.id ?? null, row.latestProposal?.stage ?? null]),
+    [[branch.branchId, latestProposalId, 'PENDING'], ['horizonte-sp', null, null]]);
+  assert.deepEqual(coverage.branches.map(({ latestProposal, ...row }) => row), (await inspect()).branches);
+  const clearCoverage = await transaction(db, client => exportCompanyPeriodClosing(client, manager,
+    { ...proposalFilters, branchStatus: 'CLEAR' }), { consistentSnapshot: true });
+  assert.deepEqual(clearCoverage.proposalSummary, coverage.proposalSummary);
+  assert.deepEqual(clearCoverage.branches.map(row => row.branchId), ['horizonte-sp']);
 });

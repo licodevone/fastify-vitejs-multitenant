@@ -4136,7 +4136,7 @@ function renderCompanyPeriodClosingReadiness(month) {
   const consult = element("button", "Consultar prontidão das filiais", "secondary");
   consult.type = "submit";
   const download = element("a", "Baixar diagnóstico em JSON", "secondary");
-  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL" })}`;
+  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL", proposalCoverage: "1" })}`;
   download.download = `prontidao-fechamento-${month}.json`;
   controls.append(field("branchStatus", "Situação das filiais", {
     choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
@@ -4145,7 +4145,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     event.preventDefault();
     if (consult.disabled) return;
     const branchStatus = new FormData(controls).get("branchStatus");
-    const query = new URLSearchParams({ period: month, branchStatus });
+    const query = new URLSearchParams({ period: month, branchStatus, proposalCoverage: "1" });
     consult.disabled = true;
     download.hidden = true;
     result.replaceChildren();
@@ -4163,6 +4163,11 @@ function renderCompanyPeriodClosingReadiness(month) {
       result.append(element("p", `${report.filteredCount} de ${total} filiais no recorte. Na empresa, ${blocked} com bloqueios e ${clear} sem bloqueios.`));
       if (blocked) result.append(makeTable(["Bloqueio", "Filiais na empresa"],
         Object.entries(byBlocker).filter(([, count]) => count > 0).map(([blocker, count]) => [blockerLabels[blocker], count])));
+      const proposalStages = { NO_PROPOSAL: "Sem proposta", PENDING: "Aguardando parecer", REJECTED: "Rejeitada",
+        AWAITING_POSTING: "Aprovada, aguardando contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
+      result.append(makeTable(["Situação da última proposta", "Filiais na empresa"],
+        Object.entries(report.proposalSummary.byStage).filter(([, count]) => count > 0)
+          .map(([stage, count]) => [proposalStages[stage], count])));
       download.href = `${path}/export?${query}`;
       download.hidden = false;
       if (!report.branches.length) {
@@ -4171,9 +4176,10 @@ function renderCompanyPeriodClosingReadiness(month) {
       }
       const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais",
         NOT_PARTICIPATING: "Sem efetivação registrada" };
-      result.append(makeTable(["Filial", "Encerramento do resultado", "Saldos em contas de resultado", "Bloqueios",
+      result.append(makeTable(["Filial", "Última proposta", "Encerramento do resultado", "Saldos em contas de resultado", "Bloqueios",
         "Lançamentos ausentes", "Lançamentos sem origem", "Lançamentos divergentes", "Evidências"],
-        report.branches.map(row => [row.branchName, labels[row.resultClosingStatus] ?? row.resultClosingStatus,
+        report.branches.map(row => [row.branchName, proposalStages[row.latestProposal?.stage ?? "NO_PROPOSAL"],
+          labels[row.resultClosingStatus] ?? row.resultClosingStatus,
           row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—",
           row.blockers.map(blocker => blockerLabels[blocker] ?? blocker).join(" · ") || "—", row.ledgerSummary.missing,
           row.ledgerSummary.extra, row.ledgerSummary.mismatched, renderClosingLedgerDifferences(row)])));

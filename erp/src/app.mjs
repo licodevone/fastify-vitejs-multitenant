@@ -1738,13 +1738,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/period-closing-readiness', async request => {
     const actor = requireActor(request);
-    const { period, branchStatus } = request.query;
-    return transaction(pool, client => inspectCompanyPeriodClosing(client, actor, { period, branchStatus }), { consistentSnapshot: true });
+    const { period, branchStatus, proposalCoverage } = request.query;
+    return transaction(pool, client => inspectCompanyPeriodClosing(client, actor, { period, branchStatus, proposalCoverage }), { consistentSnapshot: true });
   });
   app.get('/api/accounting/period-closing-readiness/export', async (request, reply) => {
     const actor = requireActor(request);
-    const { period, branchStatus } = request.query;
-    const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, { period, branchStatus }), { consistentSnapshot: true });
+    const { period, branchStatus, proposalCoverage } = request.query;
+    const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, { period, branchStatus, proposalCoverage }), { consistentSnapshot: true });
     return reply.header('Content-Disposition', `attachment; filename="prontidao-fechamento-${report.period}.json"`)
       .header('Cache-Control', 'private, no-store').send(report);
   });

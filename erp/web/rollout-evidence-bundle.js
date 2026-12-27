@@ -7,6 +7,50 @@ const gapLabels = {
   INTERRUPTION_IN_EFFECT: 'A última decisão confirmada indica interrupção',
 };
 
+const acceptanceBlockers = {
+  ...gapLabels,
+  WAVE_NOT_CONCLUDED: 'A onda ainda não foi concluída',
+  CONFIRMED_ATTESTATION_MISSING: 'Falta uma conferência confirmada',
+  CONFIRMED_ATTESTATION_OUTDATED: 'As evidências mudaram desde a última conferência confirmada',
+  CONFIRMED_ATTESTATION_INDETERMINATE: 'O retrato ou o histórico atual contém seções parciais',
+  ATTESTATION_REVIEW_PENDING: 'Há uma conferência em revisão',
+  LATEST_ATTESTATION_RETURNED: 'A conferência mais recente foi devolvida',
+};
+
+export function renderPilotAcceptanceReadiness(wavePath, { api, element, makeTable, activityDate }) {
+  const path = `${wavePath}/pilot-acceptance-readiness`;
+  const panel = element('details');
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Prontidão das evidências para o aceite'), result);
+  let loading = false;
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    result.textContent = 'Conferindo evidências para o aceite do piloto…';
+    try {
+      const report = await api(path);
+      const file = element('a', 'Baixar prontidão do aceite em JSON');
+      file.href = `${path}?download=1`;
+      result.replaceChildren(element('p', report.status === 'READY'
+        ? 'Evidências internas prontas para o aceite do piloto.' : 'Há pendências nas evidências do aceite.'), file);
+      if (report.blockers.length) {
+        const findings = element('ul');
+        findings.append(...report.blockers.map(code => element('li', acceptanceBlockers[code] ?? code)));
+        file.before(findings);
+      }
+      if (report.latestAttestation) {
+        const { status, createdAt, reviewedAt } = report.latestAttestation;
+        const labels = { PENDING: 'Pendente', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
+        file.before(makeTable(['Última conferência', 'Registro', 'Parecer'],
+          [[labels[status], activityDate(createdAt), reviewedAt ? activityDate(reviewedAt) : '—']]));
+      }
+    } catch (error) { result.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
+}
+
 export function renderCutoverEvidenceBundle(wavePath, { api, element, makeTable }) {
   const path = `${wavePath}/evidence-bundle`;
   const panel = element('details');

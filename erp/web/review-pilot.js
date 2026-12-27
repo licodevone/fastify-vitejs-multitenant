@@ -253,7 +253,7 @@ function renderBankBalanceCheck(base, { api, element, field, button, makeTable, 
     field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }),
     field("daily", "Detalhamento", { optional: true, choices: [["", "Somente resumo"], ["1", "Incluir evolução diária"]] }),
     field("checkpoints", "Saldos declarados por data em JSON", { optional: true, multiline: true,
-      placeholder: '[{"date":"2026-12-20","closingMinor":"10000"}]' }), submit);
+      placeholder: '[{"date":"2026-12-20","closingMinor":"10000","creditMinor":"1500","debitMinor":"500"}]' }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
@@ -292,6 +292,16 @@ function renderBankBalanceCheck(base, { api, element, field, button, makeTable, 
             report.checkpoints.map(row => [row.date, row.entryCount, ...["declaredClosingMinor", "calculatedClosingMinor", "differenceMinor"]
               .map(key => accountingMoney(row[key], report.currency))])));
       }
+      if (report.movementSummary) {
+        const { consistent, divergent } = report.movementSummary;
+        download.before(element("p", `Créditos e débitos conferem em ${consistent} dia(s) e divergem em ${divergent}.`),
+          makeTable(["Data", "Crédito informado", "Crédito importado", "Diferença de créditos",
+            "Débito informado", "Débito importado", "Diferença de débitos"],
+          report.checkpoints.filter(row => row.movements).map(({ date, movements }) => [date,
+            ...["declaredCreditMinor", "calculatedCreditMinor", "creditDifferenceMinor",
+              "declaredDebitMinor", "calculatedDebitMinor", "debitDifferenceMinor"]
+              .map(key => accountingMoney(movements[key], report.currency))])));
+      }
       if (report.dailyBalances?.length) {
         download.before(makeTable(["Data do lançamento", "Saldo anterior", "Créditos", "Débitos", "Saldo calculado",
           "Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
@@ -306,7 +316,7 @@ function renderBankBalanceCheck(base, { api, element, field, button, makeTable, 
     }
   });
   section.append(element("summary", "Conferir saldo do extrato"),
-    element("p", "Informe os saldos que constam no extrato externo. Use centavos para BRL e sinal negativo para saldos devedores."),
+    element("p", "Use centavos para BRL e sinal negativo para saldos devedores. Para conferir créditos e débitos por dia, informe os dois totais não negativos na mesma data."),
     form, output);
   return section;
 }

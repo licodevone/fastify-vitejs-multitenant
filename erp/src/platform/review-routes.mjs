@@ -19,7 +19,7 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestations, getEvidenceAttestation, listEvidenceAttestations,
-  exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
+  exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, readPilotAcceptanceReadiness, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildCompanyEcdPreflight, buildEcdPreflight } from '../sped-preflight/index.mjs';
@@ -416,6 +416,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const bundle = await transaction(pool, client => getCutoverEvidenceBundle(client, actor, id), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-corte-${bundle.wave.id}.json"`);
     return { bundle };
+  });
+  app.get('/api/rollout/waves/:id/pilot-acceptance-readiness', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readPilotAcceptanceReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-aceite-piloto.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
   app.get(attestationPath, async (request, reply) =>

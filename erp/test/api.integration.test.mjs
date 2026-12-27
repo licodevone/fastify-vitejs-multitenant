@@ -4532,6 +4532,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const checkpointExport = await post(controller, `${statementCheckpointsPath}?download=1`, statementCheckpointsPayload);
   assert.equal(checkpointExport.headers['content-disposition'], 'attachment; filename="conferencia-saldos-por-data.json"');
   assert.deepEqual(checkpointExport.json(), statementCheckpoints.json());
+  const checkpointMovements = await post(treasury, statementCheckpointsPath, { ...statementCheckpointsPayload,
+    checkpoints: [{ ...statementCheckpointsPayload.checkpoints[1], creditMinor: String(BigInt(statementBalance.creditMinor) + 1n),
+      debitMinor: String(BigInt(statementBalance.debitMinor) + 1n) }] });
+  assert.equal(checkpointMovements.statusCode, 200, checkpointMovements.payload);
+  assert.deepEqual(checkpointMovements.json().checkpointSummary, { compared: 1, consistent: 1, divergent: 0 });
+  assert.deepEqual(checkpointMovements.json().movementSummary, { compared: 1, consistent: 0, divergent: 1 });
+  assert.equal(checkpointMovements.json().checkpoints[0].movements.creditDifferenceMinor, '-1');
   assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
@@ -5853,6 +5860,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(wave.statusCode, 201, wave.payload);
   const wavePath = `${rolloutUrl}/${wave.json().wave.id}`;
   const cutoverBundlePath = `${wavePath}/evidence-bundle`;
+  const pilotAcceptancePath = `${wavePath}/pilot-acceptance-readiness`;
+  const pilotAcceptance = await get(pilotAcceptancePath, rolloutPlanner);
+  assert.equal(pilotAcceptance.status, 'BLOCKED');
+  assert.ok(pilotAcceptance.blockers.includes('WAVE_NOT_CONCLUDED'));
+  assert.ok(pilotAcceptance.blockers.includes('CONFIRMED_ATTESTATION_MISSING'));
+  assert.equal(pilotAcceptance.comparison, null);
+  await get(pilotAcceptancePath, requester, 403);
+  const pilotAcceptanceFile = await app.inject({ url: `${pilotAcceptancePath}?download=1`, headers: { cookie: rolloutApprover } });
+  assert.equal(pilotAcceptanceFile.headers['content-disposition'], 'attachment; filename="prontidao-aceite-piloto.json"');
+  assert.equal(pilotAcceptanceFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(pilotAcceptanceFile.json(), pilotAcceptance);
   const rolloutClosurePath = `${wavePath}/closure-readiness`;
   await get(rolloutClosurePath, requester, 403);
   const rolloutClosure = await get(rolloutClosurePath, rolloutApprover);
@@ -7153,6 +7171,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(blockedCompanyClosing.branchSummary.total, companyClosingReport.branches.length);
   assert.deepEqual(await get(`${companyClosingPath}/export${blockedCompanyClosingQuery}`, localAccountingManager),
     { schemaVersion: 1, ...blockedCompanyClosing });
+  const closingCoverageQuery = `${blockedCompanyClosingQuery}&proposalCoverage=1`;
+  const closingCoverage = await get(`${companyClosingPath}${closingCoverageQuery}`, localAccountingManager);
+  assert.equal(closingCoverage.proposalSummary.total, companyClosingReport.branches.length);
+  assert.deepEqual(closingCoverage.branches.map(({ latestProposal, ...row }) => row), blockedCompanyClosing.branches);
+  const reversedProposalCoverage = closingCoverage.branches.find(row => row.branchId === reversedClosingBranch.branchId).latestProposal;
+  assert.deepEqual([reversedProposalCoverage.id, reversedProposalCoverage.status, reversedProposalCoverage.stage],
+    [closingDraftId, 'APPROVED', 'REVERSED']);
+  assert.deepEqual(await get(`${companyClosingPath}/export${closingCoverageQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...closingCoverage });
   const branchReconciliationPath = `${companyClosingPath}/branches/${reversedClosingBranch.branchId}/reconciliation`;
   await get(`${branchReconciliationPath}?period=2027-01`, controller, 403);
   await get(`${companyClosingPath}/branches/vertice-pr/reconciliation?period=2027-01`, localAccountingManager, 404);

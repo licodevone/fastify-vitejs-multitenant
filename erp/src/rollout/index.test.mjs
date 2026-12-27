@@ -13,7 +13,7 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
-  listEvidenceAttestations, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
+  listEvidenceAttestations, listEvidenceAttestationWorklist, readPilotAcceptanceReadiness, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -884,6 +884,31 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const concluded = await getWaveClosureReadiness(client, planner, id);
       assert.equal(concluded.status, 'CONCLUDED');
       assert.deepEqual(concluded.blockers, []);
+      const acceptance = (actor = planner) => readPilotAcceptanceReadiness(client, actor, id);
+      const attest = () => createEvidenceAttestation(client, planner, id, { reason: 'Evidências do piloto reunidas' });
+      const review = (attestation, decision) => reviewEvidenceAttestation(client, approver, id, attestation.id,
+        { decision, reason: 'Parecer independente do dossiê' });
+      assert.deepEqual((await acceptance()).blockers, ['CONFIRMED_ATTESTATION_MISSING', 'LATEST_ATTESTATION_RETURNED']);
+      await assert.rejects(acceptance(other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      const candidate = await attest();
+      assert.deepEqual((await acceptance()).blockers, ['CONFIRMED_ATTESTATION_MISSING', 'ATTESTATION_REVIEW_PENDING']);
+      await review(candidate, 'confirm');
+      const ready = await acceptance();
+      assert.equal(ready.status, 'READY');
+      assert.equal(ready.comparison.status, 'CURRENT');
+      assert.equal(ready.latestConfirmedId, candidate.id);
+      assert.deepEqual(ready.blockers, []);
+      const returned = await attest();
+      await review(returned, 'return');
+      const afterReturn = await acceptance();
+      assert.deepEqual(afterReturn.blockers, ['LATEST_ATTESTATION_RETURNED']);
+      assert.equal(afterReturn.latestAttestation.id, returned.id);
+      await createRolloutSupportIssue(client, planner, id, {
+        category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'ACEITE-01', summary: 'Ocorrência após a conferência',
+      });
+      const outdated = await acceptance();
+      assert.equal(outdated.comparison.status, 'OUTDATED');
+      assert.deepEqual(outdated.blockers, ['SEVERE_ISSUES_OPEN', 'CONFIRMED_ATTESTATION_OUTDATED', 'LATEST_ATTESTATION_RETURNED']);
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

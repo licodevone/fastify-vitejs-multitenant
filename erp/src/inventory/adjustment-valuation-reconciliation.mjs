@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { inventoryAdjustmentTraceJoin, inventoryBranchZone, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
+import { verifyInventoryAdjustmentReceiptSource } from './adjustment-cost-sources.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `record.id, record.count_id AS "countId", record.basis_id AS "basisId",
@@ -70,10 +71,23 @@ function exposeComparison({ basisMovementId, basisCurrency, basisQuantityDelta, 
   }) };
 }
 
-async function approvedBasis(db, actor, countId) {
-  const { postingReadiness: { valuationBasis } } = await readTracedAdjustment(db, actor, countId);
+async function approvedBasis(client, actor, countId) {
+  const adjustment = await readTracedAdjustment(client, actor, countId);
+  const { valuationBasis } = adjustment.postingReadiness;
   if (!valuationBasis) fail(409, 'A conferência exige uma base documental aprovada para o movimento atual.',
     'INVENTORY_ADJUSTMENT_RECONCILIATION_BASIS_REQUIRED');
+  const { rows: [source] } = await client.query(`SELECT source_purchase_id AS "purchaseId", source_receipt_id AS "receiptId",
+    source_ledger_entry_id::text AS "entryId" FROM erp_inventory_adjustment_valuation_basis
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 AND source_purchase_id IS NOT NULL`,
+  [actor.companyId, actor.branchId, countId, valuationBasis.id]);
+  if (source) {
+    const current = await verifyInventoryAdjustmentReceiptSource(client, actor, adjustment, source);
+    if (current.entryId !== source.entryId || current.currency !== valuationBasis.currency
+      || current.unitPriceMinor !== valuationBasis.unitCostMinor) {
+      fail(409, 'A referência vigente difere da origem da base documental aprovada.',
+        'INVENTORY_ADJUSTMENT_RECONCILIATION_SOURCE_CHANGED');
+    }
+  }
   return valuationBasis;
 }
 

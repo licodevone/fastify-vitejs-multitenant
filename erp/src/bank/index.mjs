@@ -337,9 +337,15 @@ export async function compareBankStatementClosingBalances(db, actor, { checkpoin
       || !isSignedMinor(point.closingMinor) || declaredByDate.has(point.date)) {
       fail(400, 'Informe saldos inteiros para datas distintas dentro do período.', 'INVALID_BANK_STATEMENT_CHECKPOINTS');
     }
-    declaredByDate.set(point.date, point.closingMinor);
+    const { closingMinor, creditMinor, debitMinor } = point;
+    if ((creditMinor !== undefined || debitMinor !== undefined)
+      && [creditMinor, debitMinor].some(value => !isSignedMinor(value) || value.startsWith('-'))) {
+      fail(400, 'Informe créditos e débitos juntos, como totais inteiros não negativos.',
+        'INVALID_BANK_STATEMENT_CHECKPOINT_MOVEMENTS');
+    }
+    declaredByDate.set(point.date, { closingMinor, creditMinor, debitMinor });
   }
-  const lastDeclared = declaredByDate.get(filters.to);
+  const lastDeclared = declaredByDate.get(filters.to)?.closingMinor;
   if (lastDeclared !== undefined && lastDeclared !== filters.declaredClosingMinor) {
     fail(400, 'O saldo declarado para a última data deve conferir com o saldo final informado.', 'BANK_STATEMENT_CHECKPOINT_CLOSING_CONFLICT');
   }
@@ -347,21 +353,39 @@ export async function compareBankStatementClosingBalances(db, actor, { checkpoin
   let dayIndex = 0;
   let calculated = report.openingMinor;
   let divergent = 0;
+  let comparedMovements = 0;
+  let divergentMovements = 0;
   const comparisons = [...declaredByDate.keys()].sort().map(date => {
     while (dayIndex < report.dailyBalances.length && report.dailyBalances[dayIndex].postedOn <= date) {
       calculated = report.dailyBalances[dayIndex].closingMinor;
       dayIndex++;
     }
     const lastDay = report.dailyBalances[dayIndex - 1];
-    const entryCount = lastDay?.postedOn === date ? lastDay.entryCount : '0';
-    const declaredClosingMinor = declaredByDate.get(date);
+    const day = lastDay?.postedOn === date ? lastDay : null;
+    const entryCount = day?.entryCount ?? '0';
+    const { closingMinor: declaredClosingMinor, creditMinor, debitMinor } = declaredByDate.get(date);
     const difference = BigInt(calculated) - BigInt(declaredClosingMinor);
     if (difference !== 0n) divergent++;
+    let movements;
+    if (creditMinor !== undefined) {
+      const calculatedCreditMinor = day?.creditMinor ?? '0';
+      const calculatedDebitMinor = day?.debitMinor ?? '0';
+      const creditDifference = BigInt(calculatedCreditMinor) - BigInt(creditMinor);
+      const debitDifference = BigInt(calculatedDebitMinor) - BigInt(debitMinor);
+      const matches = creditDifference === 0n && debitDifference === 0n;
+      comparedMovements++;
+      if (!matches) divergentMovements++;
+      movements = { status: matches ? 'CONSISTENT' : 'DIVERGENT',
+        declaredCreditMinor: creditMinor, calculatedCreditMinor, creditDifferenceMinor: String(creditDifference),
+        declaredDebitMinor: debitMinor, calculatedDebitMinor, debitDifferenceMinor: String(debitDifference) };
+    }
     return { date, entryCount, declaredClosingMinor, calculatedClosingMinor: calculated, differenceMinor: String(difference),
-      status: difference === 0n ? 'CONSISTENT' : 'DIVERGENT' };
+      status: difference === 0n ? 'CONSISTENT' : 'DIVERGENT', ...(movements ? { movements } : {}) };
   });
   return { ...report, checkpointSummary: { compared: comparisons.length, consistent: comparisons.length - divergent, divergent },
-    checkpoints: comparisons };
+    ...(comparedMovements ? { movementSummary: {
+      compared: comparedMovements, consistent: comparedMovements - divergentMovements, divergent: divergentMovements,
+    } } : {}), checkpoints: comparisons };
 }
 
 export async function listBankStatementEntries(db, actor, filters) {

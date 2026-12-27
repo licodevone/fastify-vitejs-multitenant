@@ -1,4 +1,4 @@
-import { renderCutoverEvidenceBundle, renderWaveClosureReadiness } from './rollout-evidence-bundle.js';
+import { renderCutoverEvidenceBundle, renderPilotAcceptanceReadiness, renderWaveClosureReadiness } from './rollout-evidence-bundle.js';
 import { renderEvidenceAttestations } from './rollout-evidence-attestations.js';
 import { renderEvidenceAttestationWorklist } from './rollout-attestation-worklist.js';
 
@@ -363,6 +363,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
       ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
       renderWaveClosureReadiness(path, { api, element, makeTable, activityDate }),
+      renderPilotAcceptanceReadiness(path, { api, element, makeTable, activityDate }),
       renderEvidenceAttestations(path, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }));
     return section;
   };

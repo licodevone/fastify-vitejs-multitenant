@@ -1343,6 +1343,22 @@ test('saldo do extrato compara valores exatos por conta, moeda e período', { sk
     { date: '2026-12-20', entryCount: '2', declaredClosingMinor: '18014398509481973', calculatedClosingMinor: '18014398509481972', differenceMinor: '-1', status: 'DIVERGENT' },
     { date: '2026-12-21', entryCount: '1', declaredClosingMinor: '18014398509481947', calculatedClosingMinor: '18014398509481947', differenceMinor: '0', status: 'CONSISTENT' },
   ]);
+  const movementReport = await compareBankStatementClosingBalances(db, treasury, { ...filters, from: '2026-12-19',
+    checkpoints: [{ ...checkpoints[0], creditMinor: '1', debitMinor: '26' },
+      { ...checkpoints[1], creditMinor: '0', debitMinor: '0' },
+      { date: '2026-12-20', closingMinor: '18014398509481972', creditMinor: '18014398509481982', debitMinor: '0' }] });
+  assert.deepEqual(movementReport.checkpointSummary, { compared: 3, consistent: 3, divergent: 0 });
+  assert.deepEqual(movementReport.movementSummary, { compared: 3, consistent: 2, divergent: 1 });
+  assert.deepEqual(movementReport.checkpoints.at(-1).movements, {
+    status: 'DIVERGENT', declaredCreditMinor: '1', calculatedCreditMinor: '0', creditDifferenceMinor: '-1',
+    declaredDebitMinor: '26', calculatedDebitMinor: '25', debitDifferenceMinor: '-1',
+  });
+  assert.equal(movementReport.checkpoints[0].movements.calculatedCreditMinor, '0');
+  assert.equal(movementReport.checkpoints[1].movements.calculatedCreditMinor, '18014398509481982');
+  for (const values of [{ creditMinor: '0' }, { creditMinor: '-1', debitMinor: '0' }, { creditMinor: '0', debitMinor: 1 }]) {
+    await assert.rejects(compareBankStatementClosingBalances(db, treasury, { ...filters,
+      checkpoints: [{ ...checkpoints[0], ...values }] }), { code: 'INVALID_BANK_STATEMENT_CHECKPOINT_MOVEMENTS' });
+  }
   for (const invalid of [[], [checkpoints[0], checkpoints[0]], [checkpoints[1]], [{ ...checkpoints[0], closingMinor: 12 }]]) {
     await assert.rejects(compareBankStatementClosingBalances(db, treasury, { ...filters, checkpoints: invalid }),
       { code: 'INVALID_BANK_STATEMENT_CHECKPOINTS' });
