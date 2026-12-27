@@ -250,12 +250,69 @@ export async function reconcileOpeningBalance(db, actor, id) {
     ...(reversalEvidence ? { reversalReconciliation: reconcileOpeningReversal(reversalEvidence, ledgerEntry, postedLines) } : {}) };
 }
 
-export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency, amounts } = {}) {
+const openingReversalCoverage = `
+    , reversal_checks AS (
+      SELECT batch.id, batch.reference, batch.period, batch.currency, correction.id AS "correctionId",
+        correction.reviewed_at, to_char(correction.period, 'YYYY-MM') AS "reversalPeriod",
+        CASE
+          WHEN posted.id IS NULL THEN 'MISSING_ENTRY'
+          WHEN ROW(correction.currency, correction.source_reference) IS DISTINCT FROM ROW(entry.currency, entry.source_reference)
+            OR ROW(posted.module, posted.document_id, posted.source_entry_id, posted.source_type, posted.source_reference,
+              posted.period, posted.currency, date_trunc('milliseconds', posted.occurred_at))
+            IS DISTINCT FROM ROW('correction', correction.id, correction.id::text, 'opening_reversal', correction.source_reference,
+              correction.period, correction.currency, date_trunc('milliseconds', correction.effective_at))
+            OR EXISTS (
+              SELECT 1 FROM jsonb_to_recordset(correction.lines) approved(account text, "debitMinor" bigint, "creditMinor" bigint)
+              FULL JOIN (
+                SELECT account, count(*) AS line_count, sum(debit_minor) AS debit, sum(credit_minor) AS credit
+                FROM erp_ledger_line WHERE entry_id = entry.id GROUP BY account
+              ) original USING (account)
+              WHERE approved.account IS NULL OR original.account IS NULL OR original.line_count <> 1
+                OR ROW(approved."debitMinor", approved."creditMinor") IS DISTINCT FROM ROW(original.credit, original.debit)
+            )
+            OR EXISTS (
+              SELECT 1 FROM jsonb_to_recordset(correction.lines) approved(account text, "debitMinor" bigint, "creditMinor" bigint)
+              FULL JOIN (
+                SELECT account, count(*) AS line_count, sum(debit_minor) AS debit, sum(credit_minor) AS credit
+                FROM erp_ledger_line WHERE entry_id = posted.id GROUP BY account
+              ) ledger USING (account)
+              WHERE approved.account IS NULL OR ledger.account IS NULL OR ledger.line_count <> 1
+                OR ROW(approved."debitMinor", approved."creditMinor") IS DISTINCT FROM ROW(ledger.debit, ledger.credit)
+            ) OR (
+              SELECT count(*) <> count(DISTINCT line->>'account') FROM jsonb_array_elements(correction.lines) line
+            ) THEN 'DIVERGENT'
+          ELSE 'MATCHED'
+        END AS status
+      FROM erp_accounting_opening batch ${openingLedgerJoin}
+      JOIN erp_accounting_correction correction ON correction.entry_id = entry.id AND correction.status = 'APPROVED'
+        AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id
+      LEFT JOIN erp_ledger_entry posted ON posted.id = correction.posted_entry_id
+        AND posted.company_id = correction.company_id AND posted.branch_id = correction.branch_id
+      WHERE batch.company_id = $1 AND batch.branch_id = $2
+        AND ($3::date IS NULL OR batch.period >= $3) AND ($4::date IS NULL OR batch.period <= $4)
+        AND ($5::text IS NULL OR batch.currency = $5)
+    ), reversal_groups AS (
+      SELECT to_char(period, 'YYYY-MM') AS period, currency, count(*)::text AS total,
+        count(*) FILTER (WHERE status = 'MATCHED')::text AS matched,
+        count(*) FILTER (WHERE status = 'DIVERGENT')::text AS divergent,
+        count(*) FILTER (WHERE status = 'MISSING_ENTRY')::text AS "missingEntry"
+      FROM reversal_checks GROUP BY reversal_checks.period, currency
+    ), reversal_issues AS (
+      SELECT id, reference, to_char(period, 'YYYY-MM') AS period, currency, "correctionId", "reversalPeriod", status, reviewed_at
+      FROM reversal_checks WHERE status <> 'MATCHED'
+      ORDER BY reviewed_at DESC, id DESC LIMIT $6
+    )`;
+
+export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency, amounts, reversals } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   const periodFilters = openingPeriodFilters(periodFrom, periodTo, currency);
   if (amounts !== undefined && amounts !== '1') {
     fail(400, 'Use amounts=1 para conferir os valores de abertura.', 'INVALID_ACCOUNTING_OPENING_COVERAGE_AMOUNTS');
   }
+  if (reversals !== undefined && reversals !== '1') {
+    fail(400, 'Use reversals=1 para conferir os estornos de abertura.', 'INVALID_ACCOUNTING_OPENING_COVERAGE_REVERSALS');
+  }
+  const includeReversals = reversals === '1';
   const { rows: [report] } = await db.query(`
     WITH classified AS (
       SELECT batch.id, batch.reference, batch.period, batch.currency, batch.created_at,
@@ -311,15 +368,21 @@ export async function readOpeningBalanceCoverage(db, actor, { periodFrom, period
         (coalesce(posted_debit, 0) - coalesce(expected_debit, 0))::text AS "debitDeltaMinor",
         (coalesce(posted_credit, 0) - coalesce(expected_credit, 0))::text AS "creditDeltaMinor"
       FROM classified WHERE status IN ('DIVERGENT', 'MISSING_ENTRY') ORDER BY created_at DESC, id DESC LIMIT $6
-    )
+    ) ${includeReversals ? openingReversalCoverage : ''}
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(groups) ORDER BY period DESC, currency) FROM groups), '[]') AS groups,
-      coalesce((SELECT jsonb_agg(to_jsonb(issues) - 'created_at' ORDER BY created_at DESC, id DESC) FROM issues), '[]') AS issues`,
+      coalesce((SELECT jsonb_agg(to_jsonb(issues) - 'created_at' ORDER BY created_at DESC, id DESC) FROM issues), '[]') AS issues
+      ${includeReversals ? `,
+        coalesce((SELECT jsonb_agg(to_jsonb(reversal_groups) ORDER BY period DESC, currency) FROM reversal_groups), '[]') AS "reversalGroups",
+        coalesce((SELECT jsonb_agg(to_jsonb(reversal_issues) - 'reviewed_at' ORDER BY reviewed_at DESC, id DESC)
+          FROM reversal_issues), '[]') AS "reversalIssues"` : ''}`,
   [actor.companyId, actor.branchId, ...periodFilters, issueSampleSize + 1, amounts === '1']);
   const expose = ({ expectedDebitMinor, expectedCreditMinor, postedDebitMinor, postedCreditMinor, debitDeltaMinor, creditDeltaMinor, ...row }) =>
     amounts === '1' ? { ...row, amounts: { expectedDebitMinor, expectedCreditMinor, postedDebitMinor, postedCreditMinor, debitDeltaMinor, creditDeltaMinor } } : row;
   return { schemaVersion: 1, filters: { periodFrom: periodFrom ?? null, periodTo: periodTo ?? null, currency: currency ?? null,
-    ...(amounts === '1' ? { amounts: '1' } : {}) },
-    groups: report.groups.map(expose), issues: report.issues.slice(0, issueSampleSize).map(expose), issuesTruncated: report.issues.length > issueSampleSize };
+    ...(amounts === '1' ? { amounts: '1' } : {}), ...(includeReversals ? { reversals: '1' } : {}) },
+    groups: report.groups.map(expose), issues: report.issues.slice(0, issueSampleSize).map(expose), issuesTruncated: report.issues.length > issueSampleSize,
+    ...(includeReversals ? { reversalGroups: report.reversalGroups,
+      reversalIssues: report.reversalIssues.slice(0, issueSampleSize), reversalIssuesTruncated: report.reversalIssues.length > issueSampleSize } : {}) };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

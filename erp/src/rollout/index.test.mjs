@@ -8,7 +8,7 @@ import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRoll
 import { auditParallelCutover, authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
-import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport, readRolloutSupportTrend } from './support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
@@ -991,6 +991,39 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         assert.deepEqual((await listRolloutSupport(client, planner, id, { ...triageSelection, status: 'CLOSED' })).triageSummary, []);
         throw undoIdleFixture;
       }), undoIdleFixture);
+      const undoTrendFixture = new Error('Reverter ocorrências da evolução diária');
+      const range = { from: '2025-06-01', to: '2025-06-04', severity: 'LOW' };
+      await assert.rejects(transaction(db, async client => {
+        const { rows: [prior] } = await client.query(`INSERT INTO erp_rollout_support_issue
+          (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+          VALUES (gen_random_uuid(), $1, 'PERFORMANCE', 'LOW', 'TENDENCIA-ANTERIOR', 'Aberta antes do período', $2, '2025-05-30T12:00:00Z'),
+            (gen_random_uuid(), $1, 'OPERATIONAL', 'LOW', 'TENDENCIA-NOVA', 'Aberta na virada UTC', $2, '2025-06-01T21:00:00-03')
+          RETURNING id`, [cutover.id, planner.id]);
+        await client.query(`INSERT INTO erp_rollout_support_issue_event
+          (issue_id, sequence, action, status, reason, evidence_reference, actor_id, occurred_at)
+          VALUES ($1, 1, 'start', 'IN_PROGRESS', 'Atendimento', NULL, $2, '2025-05-31T23:00:00Z'),
+            ($1, 2, 'resolve', 'RESOLVED', 'Resolução', 'REL-1', $2, '2025-06-01T00:00:00Z'),
+            ($1, 3, 'reopen', 'IN_PROGRESS', 'Reabertura', NULL, $3, '2025-06-02T00:00:00Z'),
+            ($1, 4, 'resolve', 'RESOLVED', 'Nova resolução', 'REL-2', $2, '2025-06-03T01:00:00Z'),
+            ($1, 5, 'close', 'CLOSED', 'Validação', NULL, $3, '2025-06-03T02:00:00Z')`, [prior.id, planner.id, approver.id]);
+        const report = await readRolloutSupportTrend(client, planner, id, range);
+        assert.equal(report.backlogAtStart, '1');
+        assert.deepEqual(report.days, [
+          { day: '2025-06-01', opened: '0', reopened: '0', resolved: '1', closed: '0', backlogAtEnd: '1' },
+          { day: '2025-06-02', opened: '1', reopened: '1', resolved: '0', closed: '0', backlogAtEnd: '2' },
+          { day: '2025-06-03', opened: '0', reopened: '0', resolved: '1', closed: '1', backlogAtEnd: '1' },
+          { day: '2025-06-04', opened: '0', reopened: '0', resolved: '0', closed: '0', backlogAtEnd: '1' },
+        ]);
+        const filteredTrend = await readRolloutSupportTrend(client, approver, id, { ...range, category: 'PERFORMANCE' });
+        assert.deepEqual(filteredTrend.days.map(day => day.backlogAtEnd), ['1', '1', '0', '0']);
+        assert.equal((await readRolloutSupportTrend(client, planner, id, { ...range, from: '2025-06-04' })).backlogAtStart, '1');
+        throw undoTrendFixture;
+      }), undoTrendFixture);
+      await assert.rejects(readRolloutSupportTrend(db, other, id, range), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(readRolloutSupportTrend(db, { ...planner, role: 'requester' }, id, range),
+        { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
+      await assert.rejects(readRolloutSupportTrend(null, planner, id, { from: '2025-01-01', to: '2025-04-01' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TREND_WINDOW' });
       await assert.rejects(listRolloutSupport(null, planner, id, { triageSummary: '0' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY' });
       await assert.rejects(listRolloutSupport(null, planner, id, { pendingRole: 'UNKNOWN' }),

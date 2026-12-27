@@ -117,3 +117,7 @@ O parâmetro `integrity` confere moeda, direção e valor do recibo com o lança
 ## Conferência do documento conciliado
 
 O parâmetro `auditDocument=1` no dossiê do lançamento compara moeda, direção e valor com o pagamento, recebimento ou reembolso vinculado no ERP. Também verifica se o documento aponta para a mesma linha bancária e se o pagamento de compra está conciliado. O resultado diferencia vínculo consistente, divergência, documento ausente no escopo da filial e lançamento sem conciliação. O histórico no painel e o download do dossiê incluem a conferência.
+
+## Busca de lançamentos pela data do documento
+
+`nearDate` ordena as linhas do extrato pela menor distância em dias em relação a uma data de referência. Empates seguem por data e UUID decrescentes. `maxDays` aceita 0 a 366 e restringe a distância de forma inclusiva antes dos totais e da paginação. A API, o painel e a exportação exibem `daysFromReference` com sinal. O atalho da fila de conciliação usa a data de registro do documento como referência e mantém moeda, direção e valor exato.

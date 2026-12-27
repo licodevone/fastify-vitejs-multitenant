@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
-  reviewSalesRevenueRule, simulateSalesRevenueRule } from './sales-revenue-rules.mjs';
+  reportSalesRuleApplications, reviewSalesRevenueRule, simulateSalesRevenueRule } from './sales-revenue-rules.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -148,6 +148,35 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     JOIN erp_ledger_entry entry ON entry.id = line.entry_id
     WHERE entry.document_id = $1 AND entry.source_reference = 'DEV-FAT-2' AND line.debit_minor > 0`, [order.id]);
   assert.deepEqual(postedReturn, { account: 'RETURNS-LOCAL', debit_minor: '950' });
+  const applications = await reportSalesRuleApplications(db, controller, order.id);
+  assert.equal(applications.entries.length, 7);
+  assert.equal(applications.nextBefore, null);
+  assert.ok(applications.entries.every(row => row.status === 'MATCHED' && row.ledgerEntryId));
+  const historicalReturn = applications.entries.find(row => row.reference === 'DEV-FAT-2');
+  assert.equal(historicalReturn.invoiceId, 'FAT-2');
+  assert.deepEqual([historicalReturn.ruleId, historicalReturn.rule.id], [first.id, first.id]);
+  assert.deepEqual(historicalReturn.postedLines, [
+    { account: 'RETURNS-LOCAL', debitMinor: '950', creditMinor: '0' },
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '0', creditMinor: '950' },
+  ]);
+  assert.equal(applications.entries.find(row => row.reference === 'FAT-1').ruleId, null);
+  assert.deepEqual((await reportSalesRuleApplications(db, controller, order.id, { before: '2' })).entries.map(row => row.reference), ['FAT-1']);
+  for (const actor of [{ ...controller, branchId: 'mg' }, { ...controller, companyId: 'b' }]) {
+    await assert.rejects(reportSalesRuleApplications(db, actor, order.id), { code: 'SALES_RULE_APPLICATION_ORDER_NOT_FOUND' });
+  }
+  await assert.rejects(reportSalesRuleApplications(null, { ...manager, role: 'billing' }, order.id), { code: 'SALES_REVENUE_RULE_DENIED' });
+  await assert.rejects(reportSalesRuleApplications(null, manager, order.id, { before: '0' }), { code: 'INVALID_SALES_RULE_APPLICATION_CURSOR' });
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT audit_postings_fixture');
+    await client.query(`UPDATE erp_sales_order SET snapshot = jsonb_set(snapshot, '{journal,0,lines,1,account}', '"SALES-LOCAL"')
+      WHERE id = $1`, [order.id]);
+    const divergent = await reportSalesRuleApplications(client, controller, order.id, { before: '2' });
+    assert.equal(divergent.entries[0].status, 'DIVERGENT');
+    await client.query(`UPDATE erp_sales_order SET snapshot = jsonb_set(snapshot, '{journal,0,id}', '"MISSING"') WHERE id = $1`, [order.id]);
+    const missing = await reportSalesRuleApplications(client, controller, order.id, { before: '2' });
+    assert.equal(missing.entries[0].status, 'MISSING_ENTRY');
+    await client.query('ROLLBACK TO SAVEPOINT audit_postings_fixture');
+  });
   await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'RETURNS-LOCAL'");
   const blockedHistoricalSimulation = await simulateSalesRevenueRule(db, manager, first.id, { amountMinor: '950' });
   assert.equal(blockedHistoricalSimulation.selected.invoiceReady, false);

@@ -4452,6 +4452,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
   assert.deepEqual(matchingBankEntries.netByCurrency, [{ currency: 'BRL', netMinor: '-2000' }]);
+  const nearestBankQuery = new URLSearchParams({ accountCode: 'TES-01', reference: 'p-extrato',
+    nearDate: correctEntry.postedOn, maxDays: '0' });
+  const nearestBankEntries = await get(`${bankUrl}?${nearestBankQuery}`, controller);
+  assert.deepEqual(nearestBankEntries.entries.map(row => [row.id, row.daysFromReference]), [[correctEntry.id, 0]]);
+  assert.deepEqual(await get(`${bankUrl}/export?${nearestBankQuery}`, controller), { schemaVersion: 1,
+    filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, nearDate: correctEntry.postedOn, maxDays: 0 },
+    ...nearestBankEntries });
   const accountMovementQuery = 'accountCode=TES-01&reference=p-extrato&accountTotals=1';
   const accountMovement = await get(`${bankUrl}?${accountMovementQuery}`, controller);
   assert.deepEqual(accountMovement.movementsByAccount, [{ accountCode: 'TES-01', currency: 'BRL', entryCount: '1',
@@ -5808,6 +5815,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${supportPath}/export?${supportTriageQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: { severity: 'HIGH', limit: 1, triageSummary: '1' }, ...supportTriage,
   });
+  const supportTrendDay = reportedIssue.json().issue.createdAt.slice(0, 10);
+  const supportTrendPath = `${supportPath}/trend?from=${supportTrendDay}&to=${supportTrendDay}&severity=HIGH`;
+  const supportTrend = await get(supportTrendPath, rolloutPlanner);
+  assert.equal(supportTrend.backlogAtStart, '0');
+  assert.deepEqual(supportTrend.days, [
+    { day: supportTrendDay, opened: '1', reopened: '0', resolved: '0', closed: '0', backlogAtEnd: '1' },
+  ]);
+  const supportTrendDownload = await app.inject({
+    url: `${supportTrendPath}&download=1`, headers: { cookie: rolloutPlanner },
+  });
+  assert.equal(supportTrendDownload.headers['content-disposition'], 'attachment; filename="evolucao-pos-corte.json"');
+  assert.deepEqual(supportTrendDownload.json(), supportTrend);
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
   const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
@@ -6508,6 +6527,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '0', creditMinor: '1250' },
   ]);
   assert.deepEqual(await get(`${salesSimulationPath}&download=1`, controller), salesSimulation);
+  const salesRuleApplicationPath = `/api/accounting/sales/${refunded.id}/rule-applications`;
+  await get(salesRuleApplicationPath, warehouse, 403);
+  await get(salesRuleApplicationPath, accountingManager, 404);
+  const salesRuleApplication = await get(salesRuleApplicationPath, controller);
+  const historicalSaleReturn = salesRuleApplication.entries.find(row => row.reference === 'DEV-1');
+  assert.equal(historicalSaleReturn.invoiceId, 'FAT-1');
+  assert.equal(historicalSaleReturn.status, 'MATCHED');
+  assert.deepEqual(historicalSaleReturn.recordedLines, historicalSaleReturn.postedLines);
+  assert.deepEqual(await get(`${salesRuleApplicationPath}?download=1`, controller), salesRuleApplication);
   const historicalReturnDiagnosisPath = '/api/accounting/sales-revenue-rules/historical-returns?currency=BRL';
   await get(historicalReturnDiagnosisPath, warehouse, 403);
   const historicalReturnDiagnosis = await get(historicalReturnDiagnosisPath, controller);
@@ -6867,6 +6895,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reconciledOpeningReversal.reversalReconciliation.status, 'MATCHED');
   assert.equal(reconciledOpeningReversal.reversalReconciliation.approvalMatchesOriginal, true);
   assert.deepEqual(await get(`${openingReconciliationPath}?download=1`, controller), reconciledOpeningReversal);
+  const openingReversalCoveragePath = `${accountingOpeningCoveragePath}&reversals=1`;
+  const openingReversalCoverage = await get(openingReversalCoveragePath, localAccountingManager);
+  assert.deepEqual(openingReversalCoverage.reversalGroups, [
+    { period: '2027-01', currency: 'BRL', total: '1', matched: '1', divergent: '0', missingEntry: '0' },
+  ]);
+  assert.deepEqual(openingReversalCoverage.reversalIssues, []);
+  assert.deepEqual(await get(`${openingReversalCoveragePath}&download=1`, controller), openingReversalCoverage);
   const correctedSourcesPath = `${accountingOpeningUrl}/corrected-sources`;
   assert.ok((await get(correctedSourcesPath, controller)).sources.some(source => source.id === reversalId));
   const correctedOpeningDraft = await post(controller, accountingOpeningUrl, {

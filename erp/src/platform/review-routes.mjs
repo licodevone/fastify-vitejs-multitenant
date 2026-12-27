@@ -14,7 +14,8 @@ import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRoll
 import { auditParallelCutover, authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
-import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport,
+  readRolloutSupportTrend } from '../rollout/support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestations, getEvidenceAttestation, listEvidenceAttestations,
@@ -44,7 +45,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
     currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
     matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals,
-    linkStatus: query.linkStatus });
+    linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
@@ -548,6 +549,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const supportPath = '/api/rollout/waves/:id/support';
   app.get(supportPath, async request => listRolloutSupport(pool, requireActor(request), request.params.id, request.query));
+  app.get(`${supportPath}/trend`, async (request, reply) => {
+    const report = await readRolloutSupportTrend(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evolucao-pos-corte.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${supportPath}/export`, async (request, reply) => {
     const report = await exportRolloutSupport(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ocorrencias-pos-corte.json"')

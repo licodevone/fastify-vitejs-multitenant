@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
-import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
+import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -1262,6 +1262,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
+  app.get('/api/accounting/sales/:orderId/rule-applications', async (request, reply) => {
+    const report = await reportSalesRuleApplications(pool, requireActor(request), request.params.orderId, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="aplicacao-regras-vendas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${salesRevenueRulesPath}/historical-returns`, async (request, reply) => {
     const report = await diagnoseHistoricalSalesReturns(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contas-devolucoes-faturas.json"');

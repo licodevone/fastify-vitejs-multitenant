@@ -13,6 +13,7 @@ const transitions = new Map([
   ['reopen', { role: 'rollout_approver', from: 'RESOLVED', to: 'IN_PROGRESS' }],
 ]);
 const limit = 100;
+const trendDayLimit = 90;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const fields = `issue.id, issue.cutover_id AS "cutoverId", issue.category, issue.severity, issue.reference, issue.summary,
   issue.created_by AS "createdBy", issue.created_at AS "createdAt", COALESCE(events.status, 'OPEN') AS status,
@@ -60,6 +61,60 @@ async function getIssue(db, cutoverId, issueId) {
   const { rows: [issue] } = await db.query(`SELECT ${fields} FROM erp_rollout_support_issue issue
     ${joinedHistory} WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
   return issue;
+}
+
+export async function readRolloutSupportTrend(db, actor, waveId, { from, to, category, severity } = {}) {
+  const keys = scope(actor, waveId);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to
+      || Date.parse(to) - Date.parse(from) >= trendDayLimit * 86400000) {
+    fail(400, 'Informe um intervalo de 1 a 90 dias em UTC.', 'INVALID_ROLLOUT_SUPPORT_TREND_WINDOW');
+  }
+  if ((category !== undefined && !categories.includes(category)) || (severity !== undefined && !severities.includes(severity))) {
+    fail(400, 'Informe categoria e gravidade válidas.', 'INVALID_ROLLOUT_SUPPORT_FILTERS');
+  }
+  const { rows: [report] } = await db.query(`WITH scoped_wave AS (
+    SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+  ), bounds AS (
+    SELECT ($4::date::timestamp AT TIME ZONE 'UTC') AS start_at,
+      (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS end_at
+  ), selected AS (
+    SELECT issue.id, issue.created_at FROM erp_rollout_support_issue issue
+    JOIN scoped_wave ON scoped_wave.cutover_id = issue.cutover_id CROSS JOIN bounds
+    WHERE issue.created_at < bounds.end_at
+      AND ($6::text IS NULL OR issue.category = $6) AND ($7::text IS NULL OR issue.severity = $7)
+  ), relevant AS (
+    SELECT created_at AS occurred_at, 'open' AS action FROM selected
+    UNION ALL
+    SELECT event.occurred_at, event.action FROM selected
+    JOIN erp_rollout_support_issue_event event ON event.issue_id = selected.id CROSS JOIN bounds
+    WHERE event.occurred_at < bounds.end_at AND (event.occurred_at >= bounds.start_at OR event.action = 'close')
+  ), opening AS (
+    SELECT count(*) FILTER (WHERE action = 'open') - count(*) FILTER (WHERE action = 'close') AS backlog
+    FROM relevant CROSS JOIN bounds WHERE occurred_at < bounds.start_at
+  ), daily AS (
+    SELECT (occurred_at AT TIME ZONE 'UTC')::date AS day,
+      count(*) FILTER (WHERE action = 'open') AS opened,
+      count(*) FILTER (WHERE action = 'reopen') AS reopened,
+      count(*) FILTER (WHERE action = 'resolve') AS resolved,
+      count(*) FILTER (WHERE action = 'close') AS closed
+    FROM relevant CROSS JOIN bounds WHERE occurred_at >= bounds.start_at GROUP BY 1
+  ), calendar AS (
+    SELECT $4::date + day_offset AS day FROM generate_series(0, $5::date - $4::date) day_offset
+  ), series AS (
+    SELECT to_char(calendar.day, 'YYYY-MM-DD') AS day,
+      coalesce(daily.opened, 0)::text AS opened, coalesce(daily.reopened, 0)::text AS reopened,
+      coalesce(daily.resolved, 0)::text AS resolved, coalesce(daily.closed, 0)::text AS closed,
+      (opening.backlog + sum(coalesce(daily.opened, 0) - coalesce(daily.closed, 0))
+        OVER (ORDER BY calendar.day ROWS UNBOUNDED PRECEDING))::text AS "backlogAtEnd"
+    FROM calendar LEFT JOIN daily USING (day) CROSS JOIN opening
+  )
+  SELECT cutover_id AS "cutoverId", opening.backlog::text AS "backlogAtStart",
+    (SELECT jsonb_agg(to_jsonb(series) ORDER BY day) FROM series) AS days
+  FROM scoped_wave CROSS JOIN opening`, [...keys, from, to, category ?? null, severity ?? null]);
+  if (!report) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  return { schemaVersion: 1, waveId, filters: { from, to, category: category ?? null, severity: severity ?? null }, ...report };
 }
 
 function accumulatedStageMinutes(issue, measuredAt) {

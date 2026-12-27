@@ -708,10 +708,45 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       void load(params);
     });
     show(initial, initialFilters);
-    section.append(form, notice, output,
+    section.append(form, notice, output, renderRolloutSupportTrend(path, { api, element, field, makeTable, categories, severities }),
       renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
   return section;
+}
+
+function renderRolloutSupportTrend(path, { api, element, field, makeTable, categories, severities }) {
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar evolução', 'secondary');
+  submit.type = 'submit';
+  const now = Date.now();
+  form.append(field('from', 'Data inicial (UTC)', { type: 'date', value: new Date(now - 13 * 86400000).toISOString().slice(0, 10) }),
+    field('to', 'Data final (UTC)', { type: 'date', value: new Date(now).toISOString().slice(0, 10) }),
+    field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
+    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }), submit);
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const output = element('div');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    submit.disabled = true;
+    notice.textContent = 'Consultando evolução das ocorrências…';
+    try {
+      const report = await api(`${path}/trend?${params}`);
+      const download = element('a', 'Baixar evolução em JSON', 'secondary');
+      params.set('download', '1');
+      download.href = `${path}/trend?${params}`;
+      output.replaceChildren(element('p', `Pendências no início do período: ${report.backlogAtStart}.`),
+        makeTable(['Data (UTC)', 'Aberturas', 'Reaberturas', 'Resoluções', 'Encerramentos', 'Pendências ao fim do dia'],
+          report.days.map(day => [day.day, day.opened, day.reopened, day.resolved, day.closed, day.backlogAtEnd])), download);
+      notice.textContent = '';
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element('summary', 'Evolução diária das ocorrências'), form, notice, output);
+  return details;
 }
 
 function renderRolloutExceptions(path, issues, initial, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

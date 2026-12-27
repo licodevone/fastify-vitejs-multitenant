@@ -62,7 +62,7 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
-  linkStatus,
+  linkStatus, nearDate, maxDays,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -90,6 +90,11 @@ async function statementRegistry(db, actor, {
       || (from !== undefined && to !== undefined && from > to)) {
     fail(400, 'Informe um intervalo válido de datas do extrato, no formato AAAA-MM-DD.', 'INVALID_BANK_STATEMENT_DATE_RANGE');
   }
+  if ((nearDate !== undefined && !isBusinessDate(nearDate))
+    || (maxDays !== undefined && (nearDate === undefined || typeof maxDays !== 'string'
+      || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
+    fail(400, 'Informe uma data de referência e uma distância opcional de 0 a 366 dias.', 'INVALID_BANK_STATEMENT_DATE_WINDOW');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 47 || cursor[10] !== ':'
       || !isBusinessDate(cursor.slice(0, 10)) || !uuid.test(cursor.slice(11)))) {
     fail(400, 'Informe um cursor válido para a consulta do extrato.', 'INVALID_BANK_STATEMENT_CURSOR');
@@ -105,6 +110,7 @@ async function statementRegistry(db, actor, {
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
          AND ($6::date IS NULL OR entry.posted_on >= $6) AND ($7::date IS NULL OR entry.posted_on <= $7)
+         AND ($19::integer IS NULL OR entry.posted_on BETWEEN ($18::date - $19) AND ($18::date + $19))
          AND ($11::text IS NULL OR entry.currency = $11) AND ($12::text IS NULL OR entry.direction = $12)
          AND ($13::bigint IS NULL OR entry.amount_minor = $13)
          AND ($14::uuid IS NULL OR entry.matched_purchase_id = $14 OR entry.matched_sale_id = $14)
@@ -112,7 +118,8 @@ async function statementRegistry(db, actor, {
            WHEN entry.matched_sale_id IS NOT NULL AND entry.matched_refund_id IS NOT NULL THEN 'SALE_REFUND'
            WHEN entry.matched_sale_id IS NOT NULL AND entry.matched_receipt_id IS NOT NULL THEN 'SALE_RECEIPT' END = $15)
      ), classified AS (
-       SELECT selected.*, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
+       SELECT selected.*, posted_on - $18::date AS days_from_reference,
+         coalesce(abs(posted_on - $18::date), 0) AS date_distance, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
          THEN 'MATCHED' ELSE 'UNMATCHED' END AS status
        FROM selected
      ), reconciliation_scope AS (
@@ -155,10 +162,11 @@ async function statementRegistry(db, actor, {
          sum(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE -amount_minor END)::text AS "netMinor"
        FROM filtered WHERE $16::boolean GROUP BY account_code, currency
      ), page AS (
-       SELECT * FROM filtered WHERE $9::date IS NULL OR (posted_on, id) < ($9::date, $10::uuid)
-       ORDER BY posted_on DESC, id DESC LIMIT $8
+       SELECT * FROM filtered WHERE $9::date IS NULL OR date_distance > coalesce(abs($9 - $18::date), 0)
+         OR (date_distance = coalesce(abs($9 - $18::date), 0) AND (posted_on, id) < ($9, $10::uuid))
+       ORDER BY date_distance, posted_on DESC, id DESC LIMIT $8
      )
-     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
+     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY date_distance, posted_on DESC, id DESC) FROM page), '[]') AS entries,
        coalesce((SELECT jsonb_agg(jsonb_build_object('currency', currency, 'direction', direction, 'status', status,
          'count', count::text, 'amountMinor', amount_minor::text) ORDER BY currency, direction, status) FROM totals), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency",
@@ -171,7 +179,7 @@ async function statementRegistry(db, actor, {
        ) FROM audited) END AS "linkAuditSummary"`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
-      matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null],
+      matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -185,11 +193,13 @@ async function statementRegistry(db, actor, {
       ...(matchedDocumentType === undefined ? {} : { matchedDocumentType }),
       ...(accountTotals === undefined ? {} : { accountTotals }),
       ...(linkStatus === undefined ? {} : { linkStatus }),
+      ...(nearDate === undefined ? {} : { nearDate }), ...(maxDays === undefined ? {} : { maxDays: Number(maxDays) }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
       entries: page.map(entry => {
         const row = expose(entry);
         return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt),
+          ...(nearDate === undefined ? {} : { daysFromReference: entry.days_from_reference }),
           ...(linkStatus === undefined ? {} : { linkAudit: { status: entry.link_status, latestEventId: entry.latest_event_id } }) };
       }),
       summary,

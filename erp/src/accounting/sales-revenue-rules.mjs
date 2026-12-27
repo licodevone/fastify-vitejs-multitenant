@@ -199,6 +199,61 @@ export async function diagnoseHistoricalSalesReturns(db, actor, { from, to, curr
     groups: report.groups, blockedInvoices: report.sample.slice(0, sampleSize), truncated: report.sample.length > sampleSize };
 }
 
+export async function reportSalesRuleApplications(db, actor, orderId, { before } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (typeof orderId !== 'string' || !uuidFormat.test(orderId)) {
+    fail(404, 'Pedido de venda não encontrado na filial.', 'SALES_RULE_APPLICATION_ORDER_NOT_FOUND');
+  }
+  if (before !== undefined && (typeof before !== 'string' || !/^[1-9][0-9]{0,15}$/.test(before)
+    || !Number.isSafeInteger(Number(before)) || String(Number(before)) !== before)) {
+    fail(400, 'Use o cursor recebido na consulta anterior.', 'INVALID_SALES_RULE_APPLICATION_CURSOR');
+  }
+  const size = 50;
+  const { rows: [report] } = await db.query(`WITH sale AS (
+    SELECT id, company_id, branch_id, snapshot FROM erp_sales_order
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ), candidates AS (
+    SELECT sale.*, journal.entry, journal.position
+    FROM sale CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'journal') WITH ORDINALITY journal(entry, position)
+    WHERE journal.entry->>'kind' IN ('INVOICE', 'RETURN') AND ($4::bigint IS NULL OR journal.position < $4)
+    ORDER BY journal.position DESC LIMIT $5
+  ), details AS (
+    SELECT candidate.position, candidate.entry, ledger.id::text AS "ledgerEntryId", ledger.source_type AS "ledgerKind",
+      ledger.source_reference AS "ledgerReference", ledger.currency AS "ledgerCurrency",
+      to_char(ledger.period, 'YYYY-MM') AS period,
+      CASE WHEN candidate.entry->>'kind' = 'INVOICE' THEN candidate.entry->>'reference'
+        ELSE (SELECT item->>'invoiceId' FROM jsonb_array_elements(candidate.snapshot->'returns') item
+          WHERE item->>'id' = candidate.entry->>'reference' LIMIT 1) END AS "invoiceId",
+      CASE WHEN rule.id IS NOT NULL THEN jsonb_build_object('id', rule.id, 'revenueAccount', rule.revenue_account,
+        'returnAccount', rule.return_account, 'approvedAt', rule.reviewed_at) END AS rule,
+      ARRAY(SELECT jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
+        FROM erp_ledger_line line WHERE line.entry_id = ledger.id ORDER BY line.line_number) AS "postedLines"
+    FROM candidates candidate
+    LEFT JOIN erp_ledger_entry ledger ON ledger.company_id = candidate.company_id AND ledger.branch_id = candidate.branch_id
+      AND ledger.module = 'sales' AND ledger.document_id = candidate.id AND ledger.source_entry_id = candidate.entry->>'id'
+    LEFT JOIN erp_sales_revenue_rule rule ON rule.company_id = candidate.company_id AND rule.branch_id = candidate.branch_id
+      AND rule.id::text = candidate.entry->>'revenueRuleId' AND rule.currency = candidate.entry->>'currency' AND rule.status = 'APPROVED'
+  )
+  SELECT id AS "orderId", ARRAY(SELECT to_jsonb(details) FROM details ORDER BY position DESC) AS entries FROM sale`,
+  [...keys, orderId, before ?? null, size + 1]);
+  if (!report) fail(404, 'Pedido de venda não encontrado na filial.', 'SALES_RULE_APPLICATION_ORDER_NOT_FOUND');
+  const entries = report.entries.slice(0, size).map(row => {
+    const { entry, invoiceId, rule, ledgerEntryId, period, postedLines } = row;
+    const recordedLines = entry.lines.map(({ account, debitMinor, creditMinor }) =>
+      ({ account, debitMinor: String(debitMinor), creditMinor: String(creditMinor) }));
+    const sameLines = postedLines.length === recordedLines.length && postedLines.every(({ account, debitMinor, creditMinor }, index) => {
+      const expected = recordedLines[index];
+      return account === expected.account && debitMinor === expected.debitMinor && creditMinor === expected.creditMinor;
+    });
+    const sameMetadata = row.ledgerKind === entry.kind && row.ledgerReference === entry.reference && row.ledgerCurrency === entry.currency;
+    return { kind: entry.kind, reference: entry.reference, invoiceId, currency: entry.currency, occurredAt: entry.occurredAt,
+      ruleId: entry.revenueRuleId ?? null, rule, recordedLines, ledgerEntryId, period, postedLines,
+      status: !ledgerEntryId ? 'MISSING_ENTRY' : sameLines && sameMetadata ? 'MATCHED' : 'DIVERGENT' };
+  });
+  return { schemaVersion: 1, orderId: report.orderId, entries,
+    nextBefore: report.entries.length > size ? String(report.entries[size - 1].position) : null };
+}
+
 export async function createSalesRevenueRule(client, actor, input) {
   const keys = scope(actor, ['accounting_manager']);
   const { currency } = input;

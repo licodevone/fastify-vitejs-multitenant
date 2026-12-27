@@ -568,6 +568,22 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   const auditedPage = await readBankStatementRegistry(db, controller, {
     accountCode: 'B01', linkStatus: 'NO_HISTORY', limit: '1', cursor: auditedRegistry.nextCursor,
   });
+  await add(treasury, 'NEAR', ['18', '19', '20', '21', '22'].map(day => ({
+    ...base, postedOn: `2026-12-${day}`, reference: `DIA-${day}`,
+  })));
+  const nearFilters = { accountCode: 'NEAR', nearDate: '2026-12-20', maxDays: '1', limit: '2' };
+  const nearPage = await readBankStatementRegistry(db, controller, nearFilters);
+  assert.deepEqual(nearPage.entries.map(row => [row.reference, row.daysFromReference]), [['DIA-20', 0], ['DIA-21', 1]]);
+  assert.equal(nearPage.summary[0].count, '3');
+  const nextNear = { ...nearFilters, cursor: nearPage.nextCursor };
+  const nearTail = await readBankStatementRegistry(db, controller, nextNear);
+  assert.deepEqual(nearTail.entries.map(row => [row.reference, row.daysFromReference]), [['DIA-19', -1]]);
+  assert.deepEqual(nearTail.summary, nearPage.summary);
+  const nearExport = await exportBankStatementRegistry(db, controller, nextNear);
+  assert.equal(nearExport.filters.maxDays, 1);
+  assert.equal(nearExport.filters.nearDate, nearFilters.nearDate);
+  assert.deepEqual(nearExport.entries, nearTail.entries);
+  await assert.rejects(readBankStatementRegistry(null, controller, { maxDays: '0' }), { code: 'INVALID_BANK_STATEMENT_DATE_WINDOW' });
   assert.deepEqual(auditedPage.linkAuditSummary, auditedRegistry.linkAuditSummary);
   assert.notEqual(auditedPage.entries[0].id, auditedRegistry.entries[0].id);
   await assert.rejects(readBankStatementRegistry(null, controller, { linkStatus: 'INVALID' }), { code: 'INVALID_BANK_STATEMENT_LINK_STATUS' });

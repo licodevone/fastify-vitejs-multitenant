@@ -236,6 +236,14 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.deepEqual(reversed.reversal, { id: approved.id, ledgerEntryId: String(approved.postedEntryId), period: draft.period });
   assert.equal(reversed.reversalReconciliation.status, 'MATCHED');
   assert.equal(reversed.reversalReconciliation.approvalMatchesOriginal, true);
+  const reversalFilters = { ...coverageFilters, reversals: '1' };
+  const reversalCoverage = await coverage(reversalFilters);
+  assert.deepEqual(reversalCoverage.reversalGroups, [
+    { period: draft.period, currency: draft.currency, total: '1', matched: '1', divergent: '0', missingEntry: '0' },
+  ]);
+  assert.deepEqual(reversalCoverage.reversalIssues, []);
+  assert.deepEqual((await readOpeningBalanceCoverage(pool, { ...manager, branchId: 'horizonte-mg' }, reversalFilters)).reversalGroups, []);
+  await assert.rejects(coverage({ ...coverageFilters, reversals: '0' }), { code: 'INVALID_ACCOUNTING_OPENING_COVERAGE_REVERSALS' });
   assert.deepEqual(reversed.reversalReconciliation.metadataDifferences, []);
   assert.deepEqual(reversed.reversalReconciliation.lines.map(line => [line.account, line.postedDebitMinor, line.postedCreditMinor, line.status]),
     reconciled.lines.map(line => [line.account, line.postedCreditMinor, line.postedDebitMinor, 'MATCHED']));
@@ -253,6 +261,12 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
     assert.deepEqual(mismatchedReversal.reversalReconciliation.metadataDifferences,
       [{ field: 'sourceReference', expected: appliedBatch.reference, posted: 'REFERENCIA-INCORRETA' }]);
     assert.equal(mismatchedReversal.reversalReconciliation.lines.find(line => line.account === 'BANK').creditDeltaMinor, '-1');
+    const coverageMismatch = await readOpeningBalanceCoverage(reversalClient, manager, reversalFilters);
+    assert.deepEqual(coverageMismatch.reversalGroups, [
+      { period: draft.period, currency: draft.currency, total: '1', matched: '0', divergent: '1', missingEntry: '0' },
+    ]);
+    assert.deepEqual(coverageMismatch.reversalIssues.map(({ id, correctionId, status }) => [id, correctionId, status]),
+      [[appliedBatch.id, approved.id, 'DIVERGENT']]);
     await reversalClient.query("UPDATE erp_ledger_line SET account = 'UNEXPECTED' WHERE entry_id = $1 AND account = 'BANK'", [entries[0].id]);
     const mismatchedOriginal = await reconcileOpeningBalance(reversalClient, manager, appliedBatch.id);
     assert.equal(mismatchedOriginal.reversalReconciliation.approvalMatchesOriginal, false);

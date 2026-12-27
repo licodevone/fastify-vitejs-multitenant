@@ -102,6 +102,8 @@ export function renderBank(container, context) {
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("from", "Lançamentos a partir de", { type: "date", optional: true }),
     field("to", "Lançamentos até", { type: "date", optional: true }),
+    field("nearDate", "Data para priorização", { type: "date", optional: true }),
+    field("maxDays", "Distância máxima da data em dias", { type: "number", min: 0, max: 366, optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("amountMinor", "Valor exato em unidades mínimas (ex. centavos)", { optional: true, inputMode: "numeric", maxLength: 16 }),
@@ -137,6 +139,8 @@ export function renderBank(container, context) {
           accountingMoney(row.creditMinor, row.currency), accountingMoney(row.debitMinor, row.currency),
           accountingMoney(row.netMinor, row.currency)])));
     const columns = ["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"];
+    const nearDate = params.get("nearDate");
+    if (nearDate) columns.splice(2, 0, `Dias em relação a ${nearDate}`);
     const linkLabels = { CONSISTENT: "Consistente", DIVERGENT: "Divergente", NO_HISTORY: "Sem histórico" };
     if (linkAuditSummary) {
       columns.push("Trilha");
@@ -147,6 +151,7 @@ export function renderBank(container, context) {
     output.append(entries.length
       ? makeTable(columns, entries.map(entry => {
         const row = entryRow(entry, targetDocument);
+        if (nearDate) row.splice(2, 0, entry.daysFromReference);
         if (linkAuditSummary) row.push(linkLabels[entry.linkAudit.status]);
         return row;
       }))
@@ -187,7 +192,8 @@ export function renderBank(container, context) {
   show(data.statementRegistry);
   const worklist = renderBankWorklist({ ...context, openMatchingStatements(row) {
     form.reset();
-    const params = new URLSearchParams({ currency: row.currency, direction: row.direction, amountMinor: row.amountMinor, status: "UNMATCHED" });
+    const params = new URLSearchParams({ currency: row.currency, direction: row.direction, amountMinor: row.amountMinor,
+      status: "UNMATCHED", nearDate: row.recordedOn });
     for (const [name, value] of params) form.elements.namedItem(name).value = value;
     form.elements.namedItem("amountMinor").focus();
     void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });

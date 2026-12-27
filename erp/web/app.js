@@ -4264,7 +4264,57 @@ function renderSalesRevenueRules() {
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
-  panel.append(element("summary", "Regras de receita de vendas"), form, output, simulation.panel, renderHistoricalSalesReturns(path));
+  panel.append(element("summary", "Regras de receita de vendas"), form, output, simulation.panel, renderHistoricalSalesReturns(path),
+    renderSalesRuleApplications());
+  return panel;
+}
+
+function renderSalesRuleApplications() {
+  const panel = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const result = element("div");
+  const submit = element("button", "Conferir pedido", "secondary");
+  const labels = { MATCHED: "Confere", DIVERGENT: "Divergente", MISSING_ENTRY: "Sem lançamento" };
+  submit.type = "submit";
+  result.setAttribute("aria-live", "polite");
+  form.append(field("orderId", "UUID do pedido", { maxLength: 36 }), submit);
+  panel.append(element("h4", "Regras aplicadas em faturas e devoluções"), form, result);
+  const describeLines = (lines, currency) => {
+    if (!lines.length) return "—";
+    const list = element("ul");
+    for (const line of lines) {
+      const debit = line.debitMinor !== "0";
+      list.append(element("li", `${line.account} · ${debit ? "Débito" : "Crédito"} ${accountingMoney(debit ? line.debitMinor : line.creditMinor, currency)}`));
+    }
+    return list;
+  };
+  async function load(orderId, before) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    result.textContent = "Conferindo lançamentos…";
+    const path = `/api/accounting/sales/${encodeURIComponent(orderId)}/rule-applications`;
+    const params = new URLSearchParams(before ? { before } : {});
+    try {
+      const report = await api(`${path}?${params}`);
+      result.replaceChildren(report.entries.length ? makeTable(
+        ["Documento", "Fatura de origem", "Regra aplicada", "Competência", "Partidas no pedido", "Partidas no razão", "Conferência"],
+        report.entries.map(row => [
+          `${row.kind === "INVOICE" ? "Fatura" : "Devolução"} ${row.reference}`, row.kind === "RETURN" ? row.invoiceId ?? "—" : "—",
+          row.ruleId ? `${row.ruleId}${row.rule ? "" : " · regra indisponível"}` : "Sem versão registrada",
+          row.period ?? "—", describeLines(row.recordedLines, row.currency), describeLines(row.postedLines, row.currency), labels[row.status],
+        ])) : element("p", "Nenhuma fatura ou devolução nesta página."));
+      params.set("download", "1");
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      download.href = `${path}?${params}`;
+      result.append(download);
+      if (report.nextBefore) result.append(button("Próxima página", () => load(orderId, report.nextBefore)));
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(form).get("orderId").trim());
+  });
   return panel;
 }
 
@@ -4593,13 +4643,13 @@ function renderOpeningBalanceCoverage(base) {
     submit.disabled = true;
     status.textContent = "Conferindo saldos de abertura…";
     result.replaceChildren();
-    const params = new URLSearchParams({ amounts: "1" });
+    const params = new URLSearchParams({ amounts: "1", reversals: "1" });
     for (const [name, input] of new FormData(form)) {
       const value = input.trim().toUpperCase();
       if (value) params.set(name, value);
     }
     try {
-      const { groups, issues, issuesTruncated } = await api(`${path}?${params}`);
+      const { groups, issues, issuesTruncated, reversalGroups, reversalIssues, reversalIssuesTruncated } = await api(`${path}?${params}`);
       if (groups.length) result.append(makeTable(["Competência", "Moeda", "Lotes", "Pendentes", "Rejeitados",
         "Conferidos", "Divergentes", "Lançamento ausente", "Estornos aprovados"],
         groups.map(row => [row.period, row.currency, row.total, row.pending, row.rejected,
@@ -4622,6 +4672,17 @@ function renderOpeningBalanceCoverage(base) {
               accountingMoney(issue.amounts.debitDeltaMinor, issue.currency), accountingMoney(issue.amounts.creditDeltaMinor, issue.currency), link];
           })));
       }
+      if (reversalGroups.length) result.append(element("h4", "Conferência de estornos aprovados"),
+        makeTable(["Competência da abertura", "Moeda", "Estornos", "Conferidos", "Divergentes", "Lançamento ausente"],
+          reversalGroups.map(row => [row.period, row.currency, row.total, row.matched, row.divergent, row.missingEntry])));
+      if (reversalIssues.length) result.append(element("h4", reversalIssuesTruncated ? "25 pendências de estorno mais recentes" : "Pendências de estorno"),
+        makeTable(["Referência", "Competência da abertura", "Competência do estorno", "Moeda", "Situação", "Evidência"],
+          reversalIssues.map(row => {
+            const link = element("a", "Baixar conferência do lote");
+            link.href = `${base}/${encodeURIComponent(row.id)}/reconciliation?download=1`;
+            return [row.reference, row.period, row.reversalPeriod, row.currency,
+              row.status === "DIVERGENT" ? "Divergente" : "Lançamento ausente", link];
+          })));
       params.set("download", "1");
       const download = element("a", "Baixar cobertura em JSON", "secondary");
       download.href = `${path}?${params}`;
