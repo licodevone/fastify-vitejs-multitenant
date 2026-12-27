@@ -35,11 +35,7 @@ function summarizeReference({ receipt, purchaseId, currency, entryId, ledgerMatc
     indicativeValueMinor: status === 'CONFIRMED_REFERENCE' ? String(line.unitPrice * adjustmentQuantity) : null };
 }
 
-export async function readInventoryAdjustmentCostSources(db, actor, countId, { purchaseId } = {}) {
-  if (purchaseId !== undefined && (typeof purchaseId !== 'string' || purchaseId.length !== 36 || !uuid.test(purchaseId))) {
-    fail(400, 'Informe um identificador válido para o pedido de compra.', 'INVALID_INVENTORY_COST_SOURCE_PURCHASE');
-  }
-  const adjustment = await readTracedAdjustment(db, actor, countId);
+async function readReferences(db, actor, adjustment, purchaseId, receiptId = null) {
   const { rows } = await db.query(`
     WITH candidates AS (
       SELECT purchase.id, purchase.snapshot->>'currency' AS currency, receipt,
@@ -47,6 +43,7 @@ export async function readInventoryAdjustmentCostSources(db, actor, countId, { p
       FROM erp_purchase purchase
       CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'receipts') AS records(receipt)
       WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND ($5::uuid IS NULL OR purchase.id = $5)
+        AND ($7::text IS NULL OR receipt->>'id' = $7)
         AND receipt->>'status' = 'RECORDED'
         AND (receipt->>'occurredAt')::timestamptz <= $4::timestamptz
         AND receipt->'items' @> jsonb_build_array(jsonb_build_object('sku', $3::text))
@@ -75,10 +72,41 @@ export async function readInventoryAdjustmentCostSources(db, actor, countId, { p
       FROM erp_ledger_line WHERE entry_id = journal.id
     ) ledger ON true
     ORDER BY candidate.received_at DESC, candidate.id, candidate.receipt->>'id'`,
-  [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1]);
+  [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1, receiptId]);
   const adjustmentQuantity = BigInt(adjustment.expectedDelta);
+  return rows.map(row => summarizeReference(row, adjustment.sku, adjustmentQuantity));
+}
+
+function validPurchaseId(purchaseId) {
+  return typeof purchaseId === 'string' && purchaseId.length === 36 && uuid.test(purchaseId);
+}
+
+export async function readInventoryAdjustmentCostSources(db, actor, countId, { purchaseId } = {}) {
+  if (purchaseId !== undefined && !validPurchaseId(purchaseId)) {
+    fail(400, 'Informe um identificador válido para o pedido de compra.', 'INVALID_INVENTORY_COST_SOURCE_PURCHASE');
+  }
+  const adjustment = await readTracedAdjustment(db, actor, countId);
+  const references = await readReferences(db, actor, adjustment, purchaseId);
   return { schemaVersion: 1, mode: 'PURCHASE_RECEIPT_REFERENCE', countId: adjustment.countId, sku: adjustment.sku,
     cutoffAt: adjustment.approvedAt, quantityDelta: adjustment.expectedDelta, purchaseId: purchaseId?.toLowerCase() ?? null,
-    references: rows.slice(0, pageSize).map(row => summarizeReference(row, adjustment.sku, adjustmentQuantity)),
-    truncated: rows.length > pageSize };
+    references: references.slice(0, pageSize), truncated: references.length > pageSize };
+}
+
+export async function verifyInventoryAdjustmentReceiptSource(client, actor, adjustment, source) {
+  const { purchaseId, receiptId } = source ?? {};
+  if (!validPurchaseId(purchaseId) || typeof receiptId !== 'string' || !receiptId.trim() || receiptId.length > 120
+    || receiptId.includes('\0') || receiptId !== receiptId.trim()) {
+    fail(400, 'Informe o pedido e o identificador exato do recebimento.', 'INVALID_INVENTORY_COST_SOURCE_RECEIPT');
+  }
+  // A reversão do recebimento altera o pedido sob a mesma trava.
+  const { rowCount } = await client.query(
+    'SELECT id FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE',
+    [actor.companyId, actor.branchId, purchaseId]);
+  const references = rowCount ? await readReferences(client, actor, adjustment, purchaseId, receiptId) : [];
+  if (references.length !== 1 || references[0].status !== 'CONFIRMED_REFERENCE'
+    || references[0].unitPriceMinor.length > 26) {
+    fail(409, 'O recebimento precisa estar vigente, conferido no razão e vinculado ao SKU e à filial do ajuste.',
+      'INVENTORY_COST_SOURCE_NOT_CONFIRMED');
+  }
+  return references[0];
 }

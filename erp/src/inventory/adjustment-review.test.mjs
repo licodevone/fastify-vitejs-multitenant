@@ -80,10 +80,11 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    '../fiscal/006-incoming-nfe.sql',
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
     './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
     './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql',
-    './211-inventory-valuation-resubmission.sql']) {
+    './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -151,6 +152,33 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId: remotePurchaseId })).references, []);
     await assert.rejects(readInventoryAdjustmentCostSources(db, { ...actor, role: 'warehouse' }, trace),
       { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+    const rollbackFixture = new Error('Encerrar cenário de referência sem alterar as demais bases da contagem');
+    await assert.rejects(transaction(db, async client => {
+      const manager = { ...actor, role: 'accounting_manager', id: 'cost-manager' };
+      const reviewer = { ...actor, id: 'cost-reviewer' };
+      const propose = (receiptId, sourcePurchaseId = purchaseId, overrides = {}) =>
+        createInventoryAdjustmentValuationBasis(client, manager, trace, {
+          receiptSource: { purchaseId: sourcePurchaseId, receiptId }, reason: 'Origem de custo conferida', ...overrides,
+        });
+      for (const receiptId of ['R-2', 'R-3', 'R-4', 'R-5', 'R-6', 'R-7']) {
+        await assert.rejects(propose(receiptId), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      }
+      await assert.rejects(propose('R-1', remotePurchaseId), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      await assert.rejects(propose('R-1', purchaseId, { unitCostMinor: '121' }), { code: 'INVENTORY_ADJUSTMENT_BASIS_MIXED_SOURCE' });
+      const basis = await propose('R-1');
+      assert.deepEqual(basis.receiptSource, { purchaseId, receiptId: 'R-1', entryId });
+      assert.equal(basis.unitCostMinor, '120');
+      assert.equal(basis.valueDeltaMinor, '-240');
+      await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1',
+        [purchaseId, { currency: 'BRL', receipts: [{ ...confirmed, status: 'REVERSED' }] }]);
+      const decide = decision => reviewInventoryAdjustmentValuationBasis(client, reviewer, trace, basis.id,
+        { decision, reason: 'Recebimento posteriormente estornado' });
+      await assert.rejects(decide('approve'), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      assert.equal((await decide('reject')).status, 'REJECTED');
+      const historical = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, basis.id);
+      assert.deepEqual(historical.basis.receiptSource, basis.receiptSource);
+      throw rollbackFixture;
+    }), error => error === rollbackFixture);
   });
   const noDifference = await count('2026-12-20T08:00:00Z', 10);
   const missing = await count('2026-12-20T09:00:00Z', 12);

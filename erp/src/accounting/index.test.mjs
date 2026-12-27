@@ -372,7 +372,10 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
         ('other', 'OTHER_EQUITY', 'Outra empresa', 'EQUITY', true, true)`);
       await postJournalDelta(client, actor, { module: 'sales', documentId: randomUUID(), entries: [
         sale('REVENUE-1', Number.MAX_SAFE_INTEGER, '2026-05-01T12:00:00.000Z'),
-        sale('REVENUE-2', 21, '2026-06-02T12:00:00.000Z'), expense('BRL', 12), expense('USD', 5),
+        sale('REVENUE-2', 21, '2026-06-02T12:00:00.000Z'),
+      ] });
+      await postJournalDelta(client, actor, { module: 'purchase', documentId: randomUUID(), entries: [
+        expense('BRL', 12), expense('USD', 5),
       ] });
     });
     const period = '2026-06';
@@ -405,6 +408,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const may = await readMonthlyIncomeStatement(pool, actor, { period: '2026-05', currency: 'BRL' });
     assert.equal(may.currencies[0].status, 'INCOMPLETE');
     assert.deepEqual(may.currencies[0].unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', debitMinor: '0', creditMinor: '6' }]);
+    const withOrigins = await readMonthlyIncomeStatement(pool, actor, { period, originBreakdown: '1' });
+    assert.equal(withOrigins.originBreakdown, '1');
+    assert.deepEqual(withOrigins.currencies.map(({ origins, ...totals }) => totals), income.currencies);
+    const origins = group => group.origins.map(row => [row.module, row.revenueMinor, row.expenseMinor, row.resultMinor]);
+    assert.deepEqual(origins(withOrigins.currencies[0]), [['purchase', '0', '12', '-12'], ['sales', '21', '0', '21']]);
+    assert.deepEqual(origins(withOrigins.currencies[1]), [['purchase', '0', '5', '-5']]);
+    const legacyOrigins = await readMonthlyIncomeStatement(pool, actor,
+      { period: '2026-05', currency: 'BRL', account: 'LEGACY_OFFSET', originBreakdown: '1' });
+    assert.equal(legacyOrigins.currencies[0].origins[0].status, 'INCOMPLETE');
+    assert.deepEqual(legacyOrigins.currencies[0].origins[0].unclassifiedAccounts, may.currencies[0].unclassifiedAccounts);
+    await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, originBreakdown: '0' }),
+      { code: 'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN' });
     const accumulatedFilters = { from: '2026-05', to: period };
     const accumulated = await readAccumulatedIncomeStatement(pool, actor, accumulatedFilters);
     assert.deepEqual(accumulated.months, [

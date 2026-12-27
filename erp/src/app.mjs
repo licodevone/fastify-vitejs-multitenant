@@ -1141,7 +1141,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/purchase-coverage', async (request, reply) => {
-    const report = await readIncomingNfeCoverage(pool, requireActor(request), request.query.purchaseId);
+    const { purchaseId, asOf } = request.query;
+    const report = await readIncomingNfeCoverage(pool, requireActor(request), purchaseId, { asOf });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-pre-entradas-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

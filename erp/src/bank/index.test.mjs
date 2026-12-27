@@ -1322,6 +1322,20 @@ test('saldo do extrato compara valores exatos por conta, moeda e período', { sk
     creditMinor: '18014398509481982', debitMinor: '25', netMinor: '18014398509481957',
     calculatedClosingMinor: '18014398509481947', differenceMinor: '0', unmatchedCount: '2',
     unmatchedCreditMinor: '18014398509481982', unmatchedDebitMinor: '0' });
+  const { dailyBalances, ...dailyReport } = await readBankStatementBalance(db, treasury, { ...filters, daily: '1' });
+  assert.deepEqual(dailyReport, report);
+  assert.deepEqual(dailyBalances, [
+    { postedOn: '2026-12-20', openingMinor: '-10', creditMinor: '18014398509481982', debitMinor: '0',
+      netMinor: '18014398509481982', closingMinor: '18014398509481972', entryCount: '2', unmatchedCount: '2',
+      unmatchedCreditMinor: '18014398509481982', unmatchedDebitMinor: '0' },
+    { postedOn: '2026-12-21', openingMinor: '18014398509481972', creditMinor: '0', debitMinor: '25',
+      netMinor: '-25', closingMinor: '18014398509481947', entryCount: '1', unmatchedCount: '0',
+      unmatchedCreditMinor: '0', unmatchedDebitMinor: '0' },
+  ]);
+  assert.deepEqual((await readBankStatementBalance(db, controller, { ...filters, currency: 'USD', daily: '1' })).dailyBalances, []);
+  for (const selection of [{ ...filters, daily: '0' }, { ...filters, from: '2024-12-20', daily: '1' }]) {
+    await assert.rejects(readBankStatementBalance(null, treasury, selection), { code: 'INVALID_BANK_STATEMENT_BALANCE_DAILY' });
+  }
   const divergent = await readBankStatementBalance(db, controller, { ...filters, declaredClosingMinor: '18014398509481948' });
   assert.equal(divergent.status, 'DIVERGENT');
   assert.equal(divergent.differenceMinor, '-1');

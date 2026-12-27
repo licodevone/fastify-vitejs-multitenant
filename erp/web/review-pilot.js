@@ -248,10 +248,12 @@ function renderBankBalanceCheck(base, { api, element, field, makeTable, accounti
     field("from", "Data inicial do extrato", { type: "date" }),
     field("to", "Data final do extrato", { type: "date" }),
     field("openingMinor", "Saldo inicial em unidades mínimas", { maxLength: 39 }),
-    field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }), submit);
+    field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }),
+    field("daily", "Detalhamento", { optional: true, choices: [["", "Somente resumo"], ["1", "Incluir evolução diária"]] }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+    if (!params.get("daily")) params.delete("daily");
     for (const key of ["accountCode", "currency"]) params.set(key, params.get(key).toUpperCase());
     const url = `${base}/balance-check?${params}`;
     submit.disabled = true;
@@ -270,6 +272,13 @@ function renderBankBalanceCheck(base, { api, element, field, makeTable, accounti
         makeTable(["Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
           [[report.entryCount, report.unmatchedCount, amount("unmatchedCreditMinor"), amount("unmatchedDebitMinor")]]),
         download);
+      if (report.dailyBalances?.length) {
+        download.before(makeTable(["Data do lançamento", "Saldo anterior", "Créditos", "Débitos", "Saldo calculado",
+          "Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
+        report.dailyBalances.map(day => [day.postedOn, ...["openingMinor", "creditMinor", "debitMinor", "closingMinor"]
+          .map(key => accountingMoney(day[key], report.currency)), day.entryCount, day.unmatchedCount,
+          ...["unmatchedCreditMinor", "unmatchedDebitMinor"].map(key => accountingMoney(day[key], report.currency))])));
+      }
     } catch (error) {
       output.textContent = error.message;
     } finally {

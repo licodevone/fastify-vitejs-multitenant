@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
-import { previewInventoryAdjustmentValuation, readInventoryAdjustment } from './adjustment-review.mjs';
+import { previewInventoryAdjustmentValuation, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
+import { verifyInventoryAdjustmentReceiptSource } from './adjustment-cost-sources.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `id, count_id AS "countId", movement_id::text AS "movementId", currency,
   unit_cost_minor::text AS "unitCostMinor", quantity_delta::text AS "quantityDelta", value_delta_minor::text AS "valueDeltaMinor",
   evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
-  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason",
+  CASE WHEN source_purchase_id IS NOT NULL THEN jsonb_build_object(
+    'purchaseId', source_purchase_id, 'receiptId', source_receipt_id, 'entryId', source_ledger_entry_id::text
+  ) END AS "receiptSource"`;
 const pageSize = 100;
 
 function scope(actor, countId, roles) {
@@ -60,14 +64,31 @@ export async function exportInventoryAdjustmentValuationBasis(db, actor, countId
 
 export async function createInventoryAdjustmentValuationBasis(client, actor, countId, input = {}) {
   const keys = scope(actor, countId, ['accounting_manager']);
-  const evidenceReference = requiredText(input.evidenceReference, 160, 'a referência documental');
   const reason = requiredText(input.reason, 400, 'a justificativa');
-  const { currency, unitCostMinor, quantityDelta, adjustment } = await previewInventoryAdjustmentValuation(client, actor, countId, input);
+  let source;
+  let scenario;
+  let evidenceReference;
+  if (input.receiptSource !== undefined) {
+    if (['currency', 'unitCostMinor', 'evidenceReference'].some(field => Object.hasOwn(input, field))) {
+      fail(400, 'A referência de recebimento fornece a moeda, o custo e a evidência da proposta.',
+        'INVENTORY_ADJUSTMENT_BASIS_MIXED_SOURCE');
+    }
+    const adjustment = await readTracedAdjustment(client, actor, countId);
+    source = await verifyInventoryAdjustmentReceiptSource(client, actor, adjustment, input.receiptSource);
+    scenario = { adjustment, quantityDelta: adjustment.expectedDelta, currency: source.currency, unitCostMinor: source.unitPriceMinor };
+    evidenceReference = 'Recebimento ' + source.receiptId;
+  } else {
+    evidenceReference = requiredText(input.evidenceReference, 160, 'a referência documental');
+    scenario = await previewInventoryAdjustmentValuation(client, actor, countId, input);
+  }
+  const { currency, unitCostMinor, quantityDelta, adjustment } = scenario;
   const { rows: [basis] } = await client.query(`INSERT INTO erp_inventory_adjustment_valuation_basis
-    (company_id, branch_id, count_id, id, movement_id, quantity_delta, currency, unit_cost_minor, evidence_reference, reason, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    (company_id, branch_id, count_id, id, movement_id, quantity_delta, currency, unit_cost_minor, evidence_reference, reason, created_by,
+      source_purchase_id, source_receipt_id, source_ledger_entry_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
     ON CONFLICT (count_id) WHERE status IN ('PENDING', 'APPROVED') DO NOTHING RETURNING ${columns}`,
-  [...keys, randomUUID(), adjustment.movements[0].id, quantityDelta, currency, unitCostMinor, evidenceReference, reason, actor.id]);
+  [...keys, randomUUID(), adjustment.movements[0].id, quantityDelta, currency, unitCostMinor, evidenceReference, reason, actor.id,
+    source?.purchaseId ?? null, source?.receiptId ?? null, source?.entryId ?? null]);
   if (!basis) fail(409, 'A contagem já possui uma base em revisão ou aprovada.', 'INVENTORY_ADJUSTMENT_BASIS_EXISTS');
   return basis;
 }
@@ -89,6 +110,12 @@ export async function reviewInventoryAdjustmentValuationBasis(client, actor, cou
     const preview = await previewInventoryAdjustmentValuation(client, actor, countId, current);
     if (preview.adjustment.movements[0].id !== current.movementId || preview.quantityDelta !== current.quantityDelta) {
       fail(409, 'O movimento conferido difere da evidência proposta.', 'INVENTORY_ADJUSTMENT_BASIS_MOVEMENT_CHANGED');
+    }
+    if (current.receiptSource) {
+      const source = await verifyInventoryAdjustmentReceiptSource(client, actor, preview.adjustment, current.receiptSource);
+      if (source.entryId !== current.receiptSource.entryId || source.currency !== current.currency || source.unitPriceMinor !== current.unitCostMinor) {
+        fail(409, 'A referência conferida difere da evidência proposta.', 'INVENTORY_ADJUSTMENT_BASIS_SOURCE_CHANGED');
+      }
     }
   }
   const { rows: [basis] } = await client.query(`UPDATE erp_inventory_adjustment_valuation_basis

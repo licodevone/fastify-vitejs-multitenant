@@ -3523,9 +3523,13 @@ function renderMonthlyIncomeStatement(month) {
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
+  const origins = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
+    asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", project_indirect_cost: "Custo indireto de projeto" };
+  const originLabel = module => origins[module] ?? module;
   let loaded = false;
   async function load() {
     if (submit.disabled) return;
@@ -3535,6 +3539,7 @@ function renderMonthlyIncomeStatement(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) selection.set("currency", currency);
     if (account) selection.set("account", account);
+    if (data.get("originBreakdown")) selection.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Consultando o resultado da competência…";
     try {
@@ -3550,6 +3555,17 @@ function renderMonthlyIncomeStatement(month) {
             makeTable(["Conta", "Moeda", "Débito", "Crédito"], group.unclassifiedAccounts.map(row => [row.account, group.currency,
               accountingMoney(row.debitMinor, group.currency), accountingMoney(row.creditMinor, group.currency)])));
         }
+      }
+      const breakdown = currencies.flatMap(group => (group.origins ?? []).map(origin => ({ ...origin, currency: group.currency })));
+      if (breakdown.length) {
+        output.append(makeTable(["Origem no razão", "Moeda", "Receitas", "Despesas", "Resultado", "Classificação"],
+          breakdown.map(row => [originLabel(row.module), row.currency,
+            ...[row.revenueMinor, row.expenseMinor, row.resultMinor].map(amount => accountingMoney(amount, row.currency)),
+            row.status === "INCOMPLETE" ? "Há contas sem classificação" : "Completa"])));
+        const missing = breakdown.flatMap(({ module, currency, unclassifiedAccounts }) =>
+          unclassifiedAccounts.map(row => [originLabel(module), row.account, currency,
+            accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)]));
+        if (missing.length) output.append(makeTable(["Origem no razão", "Conta sem classificação", "Moeda", "Débito", "Crédito"], missing));
       }
       const download = element("a", "Baixar resultado contábil em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
@@ -6366,8 +6382,10 @@ function renderIncomingNfeCoverage(purchaseId) {
   const panel = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const query = new URLSearchParams({ purchaseId });
-  const endpoint = `/api/fiscal/nfe/incoming/purchase-coverage?${query}`;
+  const form = element("form", undefined, "filter");
+  const refresh = element("button", "Consultar cobertura das pré-entradas", "secondary");
+  refresh.type = "submit";
+  form.append(field("asOf", "Data de corte (UTC)", { optional: true, type: "date" }), refresh);
   const quantity = value => value === null ? "—" : value.replace(/^(-?)(\d+)$/, (_, sign, digits) => {
     const padded = digits.padStart(5, "0");
     return `${sign}${padded.slice(0, -4)},${padded.slice(-4)}`;
@@ -6375,28 +6393,37 @@ function renderIncomingNfeCoverage(purchaseId) {
   const unitAmounts = units => units.map(row => `${quantity(row.quantityScaled4)} ${row.unit ?? "sem unidade"}`).join(" · ");
   const labels = { ...nfeLabels, NO_DECLARATION: "Sem declaração", UNIT_REVIEW_REQUIRED: "Unidade a conferir" };
   const receiptLabels = { ...labels, DECLARED_ABOVE_RECEIVED: "Declarado acima do recebido",
-    DECLARED_BELOW_RECEIVED: "Declarado abaixo do recebido", MATCHES_RECEIVED: "Igual ao recebido" };
-  const refresh = button("Consultar cobertura das pré-entradas", async () => {
+    DECLARED_BELOW_RECEIVED: "Declarado abaixo do recebido", MATCHES_RECEIVED: "Igual ao recebido",
+    RECEIPT_HISTORY_INCOMPLETE: "Histórico de recebimento incompleto" };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
     if (refresh.disabled) return;
     refresh.disabled = true;
     output.textContent = "Consultando quantidades declaradas…";
     try {
+      const query = new URLSearchParams({ purchaseId });
+      const asOf = new FormData(form).get("asOf");
+      if (asOf) query.set("asOf", asOf);
+      const endpoint = `/api/fiscal/nfe/incoming/purchase-coverage?${query}`;
       const report = await api(endpoint);
       const download = element("a", "Baixar cobertura em JSON", "secondary");
       download.href = `${endpoint}&download=1`;
-      output.replaceChildren(element("p", `Revisão do pedido ${report.revision ?? "indisponível"}. ${report.documentCount} pré-entrada(s), ${report.reviewRequiredCount} com divergência registrada.`),
+      const cutoff = report.asOf ? ` Corte de eventos até ${report.asOf} UTC, com pedido e unidades vigentes.` : "";
+      output.replaceChildren(element("p", `Revisão do pedido ${report.revision ?? "indisponível"}. ${report.documentCount} pré-entrada(s), ${report.reviewRequiredCount} com divergência registrada.${cutoff}`),
         makeTable(["SKU", "Unidade cadastral vigente", "Pedido", "Declarado por unidade", "Diferença", "Conferência"],
           report.items.map(row => [row.sku, row.unit ?? "—", quantity(row.orderedScaled4), unitAmounts(row.units) || "—",
             quantity(row.differenceScaled4), labels[row.status]])),
         makeTable(["SKU", "Recebido vigente", "Recebido estornado", "Declarado menos recebido vigente", "Conferência do recebimento"],
           report.items.map(row => [row.sku, quantity(row.receipts.receivedScaled4), quantity(row.receipts.reversedScaled4),
-            quantity(row.receipts.differenceScaled4), receiptLabels[row.receipts.status]])), download);
+            quantity(row.receipts.differenceScaled4), report.asOf && row.receipts.undatedScaled4 !== "0"
+              ? `${receiptLabels[row.receipts.status]} (${quantity(row.receipts.undatedScaled4)} sem data suficiente)`
+              : receiptLabels[row.receipts.status]])), download);
       if (report.unmapped.length) download.before(makeTable(["Código sem SKU no pedido", "Declarado por unidade"],
         report.unmapped.map(row => [row.productCode, unitAmounts(row.units)])));
     } catch (error) { output.textContent = error.message; }
     finally { refresh.disabled = false; }
   });
-  panel.append(element("summary", "Cobertura das quantidades declaradas"), refresh, output);
+  panel.append(element("summary", "Cobertura das quantidades declaradas"), form, output);
   return panel;
 }
 

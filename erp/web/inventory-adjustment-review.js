@@ -126,7 +126,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
         const traceConfirmed = row.status === 'TRACE_CONFIRMED';
         if (traceConfirmed) details.append(valuationScenario(row.countId),
-          renderCostSources(`${path}/${encodeURIComponent(row.countId)}/cost-sources`, { api, element, field, makeTable, activityDate }));
+          renderCostSources(`${path}/${encodeURIComponent(row.countId)}`,
+            { actor, api, element, field, button, makeTable, activityDate, openOperationalForm }));
         details.append(renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
           { actor, api, element, button, makeTable, activityDate, openOperationalForm, traceConfirmed }));
         const { period, periodStatus, blockers, rule, valuationBasis } = row.postingReadiness;
@@ -395,7 +396,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
   return details;
 }
 
-function renderCostSources(path, { api, element, field, makeTable, activityDate }) {
+function renderCostSources(adjustmentPath, { actor, api, element, field, button, makeTable, activityDate, openOperationalForm }) {
+  const path = `${adjustmentPath}/cost-sources`;
   const details = element('details');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar recebimentos', 'secondary');
@@ -417,9 +419,14 @@ function renderCostSources(path, { api, element, field, makeTable, activityDate 
       params.set('download', '1');
       download.href = `${path}?${params}`;
       output.replaceChildren(report.references.length ? makeTable(
-        ['Pedido', 'Recebimento', 'Data', 'Moeda', 'Preço unitário em unidades mínimas', 'Impacto indicativo em unidades mínimas', 'Conferência'],
+        ['Pedido', 'Recebimento', 'Data', 'Moeda', 'Preço unitário em unidades mínimas', 'Impacto indicativo em unidades mínimas', 'Conferência', 'Ações'],
         report.references.map(row => [row.purchaseId, row.receiptId, activityDate(row.occurredAt), row.currency ?? '—',
-          row.unitPriceMinor ?? '—', row.indicativeValueMinor ?? '—', labels[row.status]]))
+          row.unitPriceMinor ?? '—', row.indicativeValueMinor ?? '—', labels[row.status],
+          actor.role === 'accounting_manager' && row.status === 'CONFIRMED_REFERENCE' ? button('Propor como base documental', () =>
+            openOperationalForm('Propor base a partir do recebimento', `${adjustmentPath}/valuation-bases`,
+              [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+              'A controladoria revisa a referência documental antes de aprová-la.',
+              { receiptSource: { purchaseId: row.purchaseId, receiptId: row.receiptId } })) : '—']))
         : element('p', 'Nenhum recebimento vigente para o SKU até a aprovação da contagem.'), download);
       if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Informe o pedido para restringir a consulta.'));
       loaded = true;
@@ -459,7 +466,9 @@ function renderValuationBases(path, { actor, api, element, button, makeTable, ac
               () => openOperationalForm(`${label} base de custo`, `${path}/${encodeURIComponent(basis.id)}/review`, [reason], '', { decision })));
           }
         }
-        return [basis.evidenceReference, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
+        const evidence = element('div', basis.evidenceReference);
+        if (basis.receiptSource) evidence.append(element('p', `Pedido ${basis.receiptSource.purchaseId} · Razão ${basis.receiptSource.entryId}`));
+        return [evidence, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
           `${basis.createdBy} · ${activityDate(basis.createdAt)} · ${basis.reason}`,
           basis.reviewedBy ? `${basis.reviewedBy} · ${activityDate(basis.reviewedAt)} · ${basis.reviewReason}` : '—', controls];
       });

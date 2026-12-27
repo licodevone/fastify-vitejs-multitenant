@@ -265,7 +265,7 @@ export async function exportBankStatementRegistry(db, actor, filters) {
 }
 
 export async function readBankStatementBalance(db, actor, {
-  accountCode, currency, from, to, openingMinor, declaredClosingMinor,
+  accountCode, currency, from, to, openingMinor, declaredClosingMinor, daily,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const account = code(accountCode);
@@ -278,11 +278,14 @@ export async function readBankStatementBalance(db, actor, {
   if (!isSignedMinor(openingMinor) || !isSignedMinor(declaredClosingMinor)) {
     fail(400, 'Informe os saldos inicial e final como inteiros em unidades monetárias mínimas.', 'INVALID_BANK_STATEMENT_BALANCE_AMOUNT');
   }
+  if (daily !== undefined && (daily !== '1' || Date.parse(to) - Date.parse(from) >= 366 * 86_400_000)) {
+    fail(400, 'Use daily=1 com um período de até 366 dias para a evolução do saldo.', 'INVALID_BANK_STATEMENT_BALANCE_DAILY');
+  }
   const { rows: [row] } = await db.query(`
     WITH account AS (
       SELECT id FROM erp_bank_statement_account WHERE company_id = $1 AND branch_id = $2 AND code = $3
     ), totals AS (
-      SELECT count(*)::text AS "entryCount",
+      SELECT ${daily ? 'posted_on' : 'NULL::date AS posted_on'}, count(*)::text AS "entryCount",
         coalesce(sum(amount_minor) FILTER (WHERE direction = 'CREDIT'), 0)::text AS "creditMinor",
         coalesce(sum(amount_minor) FILTER (WHERE direction = 'DEBIT'), 0)::text AS "debitMinor",
         count(*) FILTER (WHERE matched_purchase_id IS NULL AND matched_sale_id IS NULL)::text AS "unmatchedCount",
@@ -293,17 +296,31 @@ export async function readBankStatementBalance(db, actor, {
       FROM erp_bank_statement_entry
       WHERE company_id = $1 AND branch_id = $2 AND account_id = (SELECT id FROM account)
         AND currency = $4 AND posted_on BETWEEN $5::date AND $6::date
+      ${daily ? 'GROUP BY GROUPING SETS ((), (posted_on))' : ''}
     )
-    SELECT totals.* FROM totals WHERE EXISTS (SELECT 1 FROM account)`,
-  [actor.companyId, actor.branchId, account, currency, from, to]);
+    SELECT totals.*, CASE WHEN $7::boolean THEN coalesce((
+      SELECT jsonb_agg((to_jsonb(day) - 'posted_on') || jsonb_build_object('postedOn', to_char(day.posted_on, 'YYYY-MM-DD'))
+        ORDER BY day.posted_on) FROM totals day WHERE day.posted_on IS NOT NULL
+    ), '[]'::jsonb) END AS "dailyTotals"
+    FROM totals WHERE posted_on IS NULL AND EXISTS (SELECT 1 FROM account)`,
+  [actor.companyId, actor.branchId, account, currency, from, to, daily === '1']);
   if (!row) fail(404, 'Conta de extrato não encontrada nesta filial.', 'BANK_STATEMENT_ACCOUNT_NOT_FOUND');
-  const net = BigInt(row.creditMinor) - BigInt(row.debitMinor);
+  const { posted_on, dailyTotals, ...totals } = row;
+  const net = BigInt(totals.creditMinor) - BigInt(totals.debitMinor);
   const calculated = BigInt(openingMinor) + net;
   const difference = calculated - BigInt(declaredClosingMinor);
-  const status = row.entryCount === '0' ? 'NO_ENTRIES' : difference === 0n ? 'CONSISTENT' : 'DIVERGENT';
+  const status = totals.entryCount === '0' ? 'NO_ENTRIES' : difference === 0n ? 'CONSISTENT' : 'DIVERGENT';
+  let running = BigInt(openingMinor);
+  const dailyBalances = dailyTotals?.map(day => {
+    const opening = running;
+    const change = BigInt(day.creditMinor) - BigInt(day.debitMinor);
+    running += change;
+    return { ...day, openingMinor: String(opening), netMinor: String(change), closingMinor: String(running) };
+  });
   return { schemaVersion: 1, accountCode: account, currency, from, to, status,
     openingMinor, declaredClosingMinor, calculatedClosingMinor: String(calculated),
-    differenceMinor: String(difference), netMinor: String(net), ...row };
+    differenceMinor: String(difference), netMinor: String(net), ...totals,
+    ...(dailyBalances ? { dailyBalances } : {}) };
 }
 
 export async function listBankStatementEntries(db, actor, filters) {

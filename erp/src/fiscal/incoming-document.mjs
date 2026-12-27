@@ -179,26 +179,45 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
     lines: evidence.map(line => ({ ...line, recordedIssues: recordedIssues.get(line.number) ?? [] })), quantities };
 }
 
-export async function readIncomingNfeCoverage(db, actor, purchaseId) {
+export async function readIncomingNfeCoverage(db, actor, purchaseId, { asOf } = {}) {
   requireRole(actor);
   checkId(purchaseId);
-  const { rows: [coverage] } = await db.query(`WITH purchase AS (
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_COVERAGE_CUTOFF');
+  }
+  const { rows: [coverage] } = await db.query(`WITH bounds AS (
+      SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), purchase AS (
       SELECT snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3
     ), documents AS (
       SELECT id, preview->'items' AS items, comparison->>'status' AS status
-      FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3
+      FROM erp_incoming_nfe CROSS JOIN bounds WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3
+        AND (ends_at IS NULL OR imported_at < ends_at)
     ), declarations AS (
       SELECT item->>'productCode' AS "productCode", item->>'unit' AS unit,
         trunc(sum((item->>'quantity')::numeric) * 10000)::text AS "quantityScaled4",
         count(DISTINCT document.id)::text AS "documentCount"
       FROM documents document CROSS JOIN LATERAL jsonb_array_elements(document.items) AS entry(item)
       GROUP BY item->>'productCode', item->>'unit'
+    ), receipt_events AS (
+      SELECT receipt->'items' AS items, receipt->>'status' AS status,
+        CASE WHEN $4::date IS NOT NULL THEN (receipt->>'occurredAt')::timestamptz END AS received_at,
+        CASE WHEN $4::date IS NOT NULL THEN (receipt->'reversal'->>'occurredAt')::timestamptz END AS reversed_at
+      FROM purchase CROSS JOIN LATERAL jsonb_array_elements(snapshot->'receipts') AS entry(receipt)
+      WHERE receipt->>'status' IN ('RECORDED', 'REVERSED')
+    ), receipt_states AS (
+      SELECT items, CASE WHEN ends_at IS NULL THEN status
+        WHEN received_at >= ends_at THEN 'AFTER_CUTOFF'
+        WHEN received_at IS NULL OR (status = 'REVERSED' AND (reversed_at IS NULL OR reversed_at < received_at)) THEN 'UNDATED'
+        WHEN status = 'REVERSED' AND reversed_at < ends_at THEN 'REVERSED'
+        ELSE 'RECORDED' END AS status
+      FROM receipt_events CROSS JOIN bounds
     ), receipt_quantities AS (
       SELECT line->>'sku' AS sku,
-        sum((line->>'quantity')::numeric) FILTER (WHERE receipt->>'status' = 'RECORDED') AS received,
-        sum((line->>'quantity')::numeric) FILTER (WHERE receipt->>'status' = 'REVERSED') AS reversed
-      FROM purchase CROSS JOIN LATERAL jsonb_array_elements(snapshot->'receipts') AS entry(receipt)
-        CROSS JOIN LATERAL jsonb_array_elements(receipt->'items') AS detail(line)
+        sum((line->>'quantity')::numeric) FILTER (WHERE status = 'RECORDED') AS received,
+        sum((line->>'quantity')::numeric) FILTER (WHERE status = 'REVERSED') AS reversed,
+        sum((line->>'quantity')::numeric) FILTER (WHERE status = 'UNDATED') AS undated
+      FROM receipt_states CROSS JOIN LATERAL jsonb_array_elements(items) AS detail(line)
       GROUP BY line->>'sku'
     )
     SELECT snapshot->'revision' AS revision,
@@ -206,12 +225,13 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
       (SELECT count(*)::text FROM documents WHERE status = 'REVIEW_REQUIRED') AS "reviewRequiredCount",
       coalesce((SELECT jsonb_agg(to_jsonb(declarations) ORDER BY "productCode", unit) FROM declarations), '[]') AS declarations,
       coalesce((SELECT jsonb_agg(jsonb_build_object('sku', item->>'sku', 'quantity', item->>'quantity', 'unit', product.unit,
-        'received', coalesce(receipts.received, 0)::text, 'reversed', coalesce(receipts.reversed, 0)::text)
+        'received', coalesce(receipts.received, 0)::text, 'reversed', coalesce(receipts.reversed, 0)::text,
+        'undated', coalesce(receipts.undated, 0)::text)
         ORDER BY ordinal)
         FROM jsonb_array_elements(snapshot->'items') WITH ORDINALITY AS entry(item, ordinal)
         LEFT JOIN erp_product product ON product.company_id = $1 AND product.sku = item->>'sku'
         LEFT JOIN receipt_quantities receipts ON receipts.sku = item->>'sku'), '[]') AS "orderItems"
-    FROM purchase`, [actor.companyId, actor.branchId, purchaseId]);
+    FROM purchase`, [actor.companyId, actor.branchId, purchaseId, asOf ?? null]);
   if (!coverage) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
   const { revision, documentCount, reviewRequiredCount, declarations, orderItems } = coverage;
   const byCode = new Map();
@@ -219,7 +239,7 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
     if (!byCode.has(productCode)) byCode.set(productCode, []);
     byCode.get(productCode).push(declaration);
   }
-  const items = orderItems.map(({ sku, quantity, unit, received, reversed }) => {
+  const items = orderItems.map(({ sku, quantity, unit, received, reversed, undated }) => {
     const units = byCode.get(sku) ?? [];
     byCode.delete(sku);
     const ordered = BigInt(quantity) * 10000n;
@@ -228,17 +248,21 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
     const status = units.length === 0 ? 'NO_DECLARATION' : !comparable ? 'UNIT_REVIEW_REQUIRED'
       : declared > ordered ? 'EXCEEDS_ORDER' : declared < ordered ? 'BELOW_ORDER' : 'MATCHES_ORDER';
     const receivedQuantity = BigInt(received) * 10000n;
-    const receiptDifference = units.length && comparable ? declared - receivedQuantity : null;
-    const receiptStatus = receiptDifference === null ? (units.length ? 'UNIT_REVIEW_REQUIRED' : 'NO_DECLARATION')
+    const undatedQuantity = BigInt(undated) * 10000n;
+    const receiptDifference = units.length && comparable && undatedQuantity === 0n ? declared - receivedQuantity : null;
+    const receiptStatus = undatedQuantity !== 0n ? 'RECEIPT_HISTORY_INCOMPLETE'
+      : receiptDifference === null ? (units.length ? 'UNIT_REVIEW_REQUIRED' : 'NO_DECLARATION')
       : receiptDifference > 0n ? 'DECLARED_ABOVE_RECEIVED' : receiptDifference < 0n ? 'DECLARED_BELOW_RECEIVED' : 'MATCHES_RECEIVED';
     return { sku, unit, status, orderedScaled4: String(ordered),
       declaredScaled4: declared === null ? null : String(declared),
       differenceScaled4: declared === null ? null : String(declared - ordered), units,
       receipts: { status: receiptStatus, receivedScaled4: String(receivedQuantity), reversedScaled4: String(BigInt(reversed) * 10000n),
+        ...(asOf === undefined ? {} : { undatedScaled4: String(undatedQuantity) }),
         differenceScaled4: receiptDifference === null ? null : String(receiptDifference) } };
   });
   const unmapped = Array.from(byCode, ([productCode, units]) => ({ productCode, units }));
   return { schemaVersion: 1, verification: 'unverified', purchaseId: purchaseId.toLowerCase(),
+    ...(asOf === undefined ? {} : { asOf, orderAndUnitsBasis: 'CURRENT' }),
     revision, documentCount, reviewRequiredCount, items, unmapped };
 }
 

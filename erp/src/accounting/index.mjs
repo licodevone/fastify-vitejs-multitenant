@@ -400,18 +400,21 @@ function incomeStatementFilters(currency, account) {
   return { currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}) };
 }
 
-async function incomeStatementMovements(db, actor, { from, to, currency, account, monthlyBreakdown = false }) {
-  const periodColumn = monthlyBreakdown ? ", to_char(entry.period, 'YYYY-MM') AS period" : '';
-  const periodGrouping = monthlyBreakdown ? ', ROLLUP(entry.period)' : '';
+async function incomeStatementMovements(db, actor, { from, to, currency, account, breakdown }) {
+  const dimensions = {
+    period: { column: ", to_char(entry.period, 'YYYY-MM') AS period", grouping: ', ROLLUP(entry.period)' },
+    module: { column: ', entry.module', grouping: ', ROLLUP(entry.module)' },
+  };
+  const { column = '', grouping = '' } = dimensions[breakdown] ?? {};
   const { rows: movements } = await db.query(`SELECT entry.currency, line.account, chart.type,
-      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"${periodColumn}
+      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"${column}
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     LEFT JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period BETWEEN $3 AND $4
       AND entry.module NOT IN ('opening_balance', 'result_closing')
       AND ($5::text IS NULL OR entry.currency = $5)
       AND ($6::text IS NULL OR (line.account = $6 AND (chart.type IS NULL OR chart.type IN ('REVENUE', 'EXPENSE'))))
-    GROUP BY entry.currency, line.account, chart.type${periodGrouping} ORDER BY entry.currency, line.account`,
+    GROUP BY entry.currency, line.account, chart.type${grouping} ORDER BY entry.currency, line.account`,
   [actor.companyId, actor.branchId, from, to, currency, account ?? null]);
   return movements;
 }
@@ -440,12 +443,34 @@ function summarizeIncomeStatement(movements) {
   }));
 }
 
-export async function readMonthlyIncomeStatement(db, actor, { period, currency, account } = {}) {
+export async function readMonthlyIncomeStatement(db, actor, { period, currency, account, originBreakdown } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   const filters = incomeStatementFilters(currency, account);
-  const movements = await incomeStatementMovements(db, actor, { from: date, to: date, ...filters });
-  return { schemaVersion: 1, period, ...filters, currencies: summarizeIncomeStatement(movements) };
+  if (originBreakdown !== undefined && originBreakdown !== '1') {
+    fail(400, 'Use originBreakdown=1 para detalhar o resultado por origem.', 'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN');
+  }
+  const movements = await incomeStatementMovements(db, actor, {
+    from: date, to: date, ...filters, breakdown: originBreakdown ? 'module' : undefined,
+  });
+  if (!originBreakdown) return { schemaVersion: 1, period, ...filters, currencies: summarizeIncomeStatement(movements) };
+
+  const totals = [];
+  const byModule = new Map();
+  for (const movement of movements) {
+    if (movement.module === null) totals.push(movement);
+    else {
+      if (!byModule.has(movement.module)) byModule.set(movement.module, []);
+      byModule.get(movement.module).push(movement);
+    }
+  }
+  const currencies = new Map(summarizeIncomeStatement(totals).map(group => [group.currency, { ...group, origins: [] }]));
+  for (const module of [...byModule.keys()].sort()) {
+    for (const { currency: code, ...summary } of summarizeIncomeStatement(byModule.get(module))) {
+      if (summary.accounts.length || summary.unclassifiedAccounts.length) currencies.get(code).origins.push({ module, ...summary });
+    }
+  }
+  return { schemaVersion: 1, period, ...filters, originBreakdown, currencies: [...currencies.values()] };
 }
 
 export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account } = {}) {
@@ -459,7 +484,7 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
     fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_INCOME_STATEMENT_RANGE');
   }
   const filters = incomeStatementFilters(currency, account);
-  const movements = await incomeStatementMovements(db, actor, { from: start, to: end, ...filters, monthlyBreakdown: true });
+  const movements = await incomeStatementMovements(db, actor, { from: start, to: end, ...filters, breakdown: 'period' });
   const totals = [];
   const monthly = new Map();
   for (let month = firstMonth; month <= lastMonth; month += 1) {

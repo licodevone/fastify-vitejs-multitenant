@@ -1085,6 +1085,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeCoverageAfterReceipt.items[0].receipts.receivedScaled4, '50000');
   assert.equal(nfeCoverageAfterReceipt.items[0].receipts.reversedScaled4, '0');
   assert.deepEqual((await get(`${nfeCoveragePath}&download=1`, accounts)).items[0].receipts, nfeCoverageAfterReceipt.items[0].receipts);
+  const historicNfeCoverage = await get(`${nfeCoveragePath}&asOf=${importedNfeDate}`, accounts);
+  assert.equal(historicNfeCoverage.asOf, importedNfeDate);
+  assert.equal(historicNfeCoverage.orderAndUnitsBasis, 'CURRENT');
+  assert.equal(historicNfeCoverage.documentCount, '1');
+  assert.deepEqual(await get(`${nfeCoveragePath}&asOf=${importedNfeDate}&download=1`, accounts), historicNfeCoverage);
 
   const bill = { invoiceId: 'NOTA-COM-VENCIMENTO', items: [{ sku: 'CAIXA', quantity: 5, unitPriceMinor: 1200 }] };
   const malformedDate = await linkedCommand(accounts, 'invoice', { ...bill, dueDate: '2026-02-30' });
@@ -2552,11 +2557,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!configuredAdjustment.postingReadiness.blockers.includes('POSTING_RULE_REQUIRED'));
   assert.ok(configuredAdjustment.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
   const basisPath = `/api/stock/inventory-adjustments/${count.id}/valuation-bases`;
-  const basisInput = { currency: 'BRL', unitCostMinor: '1250', evidenceReference: 'APURACAO-CUSTO-01', reason: 'Custo unitário conferido' };
+  const basisInput = { receiptSource: { purchaseId: secondPurchase, receiptId: 'R-100' }, reason: 'Custo unitário conferido' };
   assert.equal((await post(controller, basisPath, basisInput)).statusCode, 403);
   const proposedBasis = await post(localAccountingManager, basisPath, basisInput);
   assert.equal(proposedBasis.statusCode, 201, proposedBasis.payload);
   const basisId = proposedBasis.json().basis.id;
+  assert.deepEqual(proposedBasis.json().basis.receiptSource,
+    { ...basisInput.receiptSource, entryId: costSources.references[0].entryId });
   const reviewedBasis = await post(controller, `${basisPath}/${basisId}/review`, { decision: 'approve', reason: 'Documento verificado' });
   assert.equal(reviewedBasis.statusCode, 200, reviewedBasis.payload);
   const basisDossierPath = `${basisPath}/${basisId}/export`;
@@ -2569,7 +2576,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(basisDownload.json(), { schemaVersion: 1, basis: reviewedBasis.json().basis,
     currentTrace: { status: 'TRACE_CONFIRMED', movementId: reviewedBasis.json().basis.movementId, movementConfirmed: true } });
   assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor]),
-    [[basisId, 'APPROVED', '-2500']]);
+    [[basisId, 'APPROVED', '-2400']]);
   const documentedAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
   assert.equal(documentedAdjustment.valuationStatus, 'DOCUMENTED_COST_BASIS');
   assert.equal(documentedAdjustment.postingReadiness.valuationBasis.id, basisId);
@@ -2580,15 +2587,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inventoryPostingPreview.mode, 'SCENARIO');
   assert.equal(inventoryPostingPreview.status, 'BLOCKED');
   assert.deepEqual(inventoryPostingPreview.lines, [
-    { account: 'MAINTENANCE_EXPENSE', debitMinor: '2500', creditMinor: '0' },
-    { account: 'INVENTORY', debitMinor: '0', creditMinor: '2500' },
+    { account: 'MAINTENANCE_EXPENSE', debitMinor: '2400', creditMinor: '0' },
+    { account: 'INVENTORY', debitMinor: '0', creditMinor: '2400' },
   ]);
   const valuationReconciliationPath = `/api/stock/inventory-adjustments/${count.id}/valuation-reconciliations`;
   const valuationDeclaration = { valuationReference: 'VALORACAO-DECLARADA-01', movementId: documentedAdjustment.postingReadiness.valuationBasis.movementId,
-    currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-2500', reason: 'Referência do movimento conferido' };
+    currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-2400', reason: 'Referência do movimento conferido' };
   await get(valuationReconciliationPath, warehouse, 403);
   const divergentReconciliation = await post(localAccountingManager, valuationReconciliationPath,
-    { ...valuationDeclaration, valuationReference: 'VALORACAO-A-CORRIGIR', valueDeltaMinor: '-2499' });
+    { ...valuationDeclaration, valuationReference: 'VALORACAO-A-CORRIGIR', valueDeltaMinor: '-2399' });
   assert.equal(divergentReconciliation.statusCode, 201, divergentReconciliation.payload);
   const divergentValuationId = divergentReconciliation.json().reconciliation.id;
   const rejectedValuation = await post(controller, `${valuationReconciliationPath}/${divergentValuationId}/review`,
@@ -2609,7 +2616,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledPostingPreview = await get(inventoryPostingPreviewPath, controller);
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.deepEqual(reconciledPostingPreview.adjustment.postingReadiness.ledgerAmount,
-    { status: 'WITHIN_LIMIT', amountMinor: '2500', maxLineAmountMinor: '9007199254740991' });
+    { status: 'WITHIN_LIMIT', amountMinor: '2400', maxLineAmountMinor: '9007199254740991' });
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
@@ -2652,7 +2659,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noValuationMismatches,
     traceConfirmed: '1', traceUnconfirmed: '0' });
   assert.deepEqual(valuationQueue.totalsByCurrency, [{ currency: 'BRL', reconciliationCount: '1', basisCount: '1',
-    shortageMinor: '2500', surplusMinor: '0' }]);
+    shortageMinor: '2400', surplusMinor: '0' }]);
   assert.deepEqual(valuationQueue.varianceByCurrency, [{ currency: 'BRL', sameCurrencyCount: '1', differentCurrencyCount: '0',
     aboveDocumentedMinor: '0', belowDocumentedMinor: '0', netMinor: '0' }]);
   assert.equal(valuationQueue.reconciliations[0].amountVarianceMinor, '0');
@@ -4489,6 +4496,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const statementBalanceDownload = await app.inject({ url: `${balancePath}&download=1`, headers: { cookie: controller } });
   assert.equal(statementBalanceDownload.headers['content-disposition'], 'attachment; filename="conferencia-saldo-extrato.json"');
   assert.deepEqual(statementBalanceDownload.json(), statementBalance);
+  const balanceWithDaysPath = `${balancePath}&daily=1`;
+  const balanceWithDays = await get(balanceWithDaysPath, controller);
+  assert.deepEqual(balanceWithDays.dailyBalances.map(row => [row.postedOn, row.openingMinor, row.closingMinor, row.unmatchedCount]),
+    [['2026-12-20', statementBalance.openingMinor, statementBalance.calculatedClosingMinor, statementBalance.unmatchedCount]]);
+  assert.deepEqual(await get(`${balanceWithDaysPath}&download=1`, treasury), balanceWithDays);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
   const originalImportReceipt = bankImport.json().imported.receipt;
@@ -6768,6 +6780,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeStatement.currency, 'BRL');
   assert.ok(incomeStatement.currencies.every(row => row.currency === 'BRL'));
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}`, controller), incomeStatement);
+  const incomeOriginQuery = `${incomeStatementQuery}&originBreakdown=1`;
+  const incomeOrigins = await get(`${incomeStatementPath}?${incomeOriginQuery}`, controller);
+  assert.equal(incomeOrigins.originBreakdown, '1');
+  assert.deepEqual(incomeOrigins.currencies.map(({ origins, ...totals }) => totals), incomeStatement.currencies);
+  for (const group of incomeOrigins.currencies) {
+    assert.equal(group.origins.reduce((total, row) => total + BigInt(row.resultMinor), 0n), BigInt(group.resultMinor));
+  }
+  assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeOriginQuery}`, controller), incomeOrigins);
   const incomeComparisonPath = `${incomeStatementPath}/comparison?from=2027-01&to=2027-01&currency=BRL`;
   await get(incomeComparisonPath, warehouse, 403);
   const incomeComparison = await get(incomeComparisonPath, controller);

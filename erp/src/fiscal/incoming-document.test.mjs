@@ -229,6 +229,34 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     });
     assert.deepEqual(mixedUnits.items[0].units.map(row => row.unit), ['CX', 'UN']);
     assert.doesNotMatch(JSON.stringify(mixedUnits), /accessKey|preview|issuer|provenance|<nfeProc/);
+    await db.query(`UPDATE erp_incoming_nfe SET imported_at = CASE WHEN id = $1 THEN
+      '2026-12-10T23:59:59Z'::timestamptz ELSE '2026-12-11T00:00:00Z'::timestamptz END
+      WHERE purchase_id = $2`, [stored.id, purchaseId]);
+    const timedReceipts = [
+      { status: 'RECORDED', occurredAt: '2026-12-11T00:00:00Z', items: [{ sku: 'VALVE', quantity: 2 }] },
+      { status: 'REVERSED', occurredAt: '2026-12-09T15:00:00Z', reversal: { occurredAt: '2026-12-11T00:00:00Z' },
+        items: [{ sku: 'VALVE', quantity: 1 }] },
+    ];
+    const setReceiptHistory = receipts => db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1',
+      [purchaseId, { ...revised, receipts }]);
+    await setReceiptHistory(timedReceipts);
+    const cutoff = { asOf: '2026-12-10' };
+    const beforeReversal = await readIncomingNfeCoverage(db, actor, purchaseId, cutoff);
+    assert.equal(beforeReversal.documentCount, '1');
+    assert.equal(beforeReversal.asOf, cutoff.asOf);
+    assert.equal(beforeReversal.orderAndUnitsBasis, 'CURRENT');
+    assert.deepEqual(beforeReversal.items[0].receipts, { status: 'DECLARED_ABOVE_RECEIVED', receivedScaled4: '10000',
+      reversedScaled4: '0', undatedScaled4: '0', differenceScaled4: '20000' });
+    const afterReversal = await readIncomingNfeCoverage(db, actor, purchaseId, { asOf: '2026-12-11' });
+    assert.equal(afterReversal.documentCount, '104');
+    assert.deepEqual(afterReversal.items[0].receipts, { status: 'UNIT_REVIEW_REQUIRED', receivedScaled4: '20000',
+      reversedScaled4: '10000', undatedScaled4: '0', differenceScaled4: null });
+    await setReceiptHistory([...timedReceipts, { status: 'REVERSED', occurredAt: '2026-12-09T10:00:00Z',
+      items: [{ sku: 'VALVE', quantity: 4 }] }]);
+    const incomplete = await readIncomingNfeCoverage(db, actor, purchaseId, cutoff);
+    assert.deepEqual(incomplete.items[0].receipts, { status: 'RECEIPT_HISTORY_INCOMPLETE', receivedScaled4: '10000',
+      reversedScaled4: '0', undatedScaled4: '40000', differenceScaled4: null });
+    await assert.rejects(readIncomingNfeCoverage(null, actor, purchaseId, { asOf: '2026-02-30' }), { code: 'INVALID_NFE_COVERAGE_CUTOFF' });
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
