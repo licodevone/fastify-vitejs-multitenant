@@ -80,6 +80,8 @@ O armazém registra a evidência de devolução integral da baixa aprovada. A re
 
 O painel baixa a última consulta em JSON versionado por `GET /api/stock/transferred-lots/issue-reversals/export`. O arquivo inclui o filtro de situação, os estornos, as baixas elegíveis e o indicador de truncamento, com as mesmas permissões por filial e quantidades inteiras em texto.
 
+Os filtros `sku` e `issueId` correspondem ao SKU exato e ao UUID da baixa e se aplicam aos estornos e às baixas elegíveis. `limit` aceita de 1 a 100 estornos por página. Use o `nextCursor` como `cursor` na mesma consulta para continuar pela data de registro e UUID. Com paginação, a resposta informa o `total` de estornos em texto no recorte antes da página. A lista de baixas elegíveis conserva seu próprio limite de 100, informado por `eligibleTruncated` quando atingido com registros restantes. O painel usa 50 estornos por página e exporta a consulta exibida.
+
 O dossiê individual em `GET /api/stock/transferred-lots/issue-reversals/:id/export` inclui a solicitação e o parecer, a baixa original com sua revisão, os comprovantes que receberam as alocações da baixa e os movimentos físicos vinculados à baixa e ao estorno. O mesmo recorte por filial é aplicado a todos os registros. O dossiê sinaliza truncamento quando houver mais de 100 alocações ou movimentos.
 
 ### Conferência de custódia no destino

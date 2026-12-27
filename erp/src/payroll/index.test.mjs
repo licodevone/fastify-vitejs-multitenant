@@ -27,6 +27,8 @@ test('protege funções e rejeita valores monetários e competências inválidas
   await assert.rejects(createPayrollCategory(null, officer, { ...category, unit: 'BRL' }), { code: 'INVALID_PAYROLL_UNIT' });
   await assert.rejects(listPayrollAssignments({ query() { throw new Error('Banco não deve ser consultado.'); } },
     preparer, { period: '2026-13' }), { code: 'INVALID_PAYROLL_PERIOD' });
+  await assert.rejects(listPayrollAssignments(null, preparer, { period, collaboratorCode: 'FUNC%01' }),
+    { code: 'INVALID_PAYROLL_SEARCH' });
   await assert.rejects(createPayrollInput(null, preparer, {
     period, collaboratorId: randomUUID(), assignmentId: randomUUID(), categoryCode: category.code, reference: 'A1',
     eventDate: '2026-04-10', quantity: '3', grossSalaryMinor: '90000',
@@ -51,8 +53,8 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
     await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
     await client.query("INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'), ('a','mg','Minas Gerais','BR-MG'), ('b','sp','Externa','BR-SP')");
   });
-  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  const [team, position, worker, assignment] = ids;
+  const [team, position, worker] = [randomUUID(), randomUUID(), randomUUID()];
+  const assignment = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
   await db.query("INSERT INTO erp_hr_team (id,company_id,branch_id,name,created_by) VALUES ($1,'a','sp','Equipe','rh')", [team]);
   await db.query(`INSERT INTO erp_hr_position (id,company_id,branch_id,team_id,title,created_by)
     VALUES ($1,'a','sp',$2,'Operador','rh')`, [position, team]);
@@ -66,6 +68,23 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
     positionTitle: 'Operador', startsOn: '2026-04-05', endsOn: null }]);
   assert.deepEqual((await listPayrollAssignments(db, { ...preparer, branchId: 'mg' }, { period })).assignments, []);
   assert.deepEqual((await listPayrollAssignments(db, preparer, { period: '2026-03' })).assignments, []);
+  await t.test('encontra o vínculo pelo código mesmo fora da primeira página', async () => {
+    await db.query(`WITH workers AS (
+      INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
+      SELECT gen_random_uuid(), 'a', 'sp', 'DEC-' || number, 'Colaborador ' || number, 'rh'
+      FROM generate_series(1, 101) number RETURNING id, code
+    ) INSERT INTO erp_hr_assignment (id, company_id, branch_id, collaborator_id, position_id, starts_on, created_by)
+      SELECT ('00000000-0000-0000-0000-' || lpad(split_part(code, '-', 2), 12, '0'))::uuid,
+        'a', 'sp', workers.id, $1, '2026-04-01', 'rh' FROM workers`, [position]);
+    const firstPage = await listPayrollAssignments(db, preparer, { period });
+    assert.equal(firstPage.assignments.length, 100);
+    assert.ok(!firstPage.assignments.some(item => item.assignmentId === assignment));
+    assert.deepEqual(await listPayrollAssignments(db, preparer, { period, collaboratorCode: ' func-01 ' }), selected);
+    const secondPage = await listPayrollAssignments(db, preparer, { period, cursor: firstPage.nextCursor });
+    assert.equal(secondPage.assignments.at(-1).assignmentId, assignment);
+    assert.deepEqual(await listPayrollAssignments(db, { ...preparer, branchId: 'mg' }, { period, collaboratorCode: 'FUNC-01' }),
+      { assignments: [], nextCursor: null });
+  });
   await transaction(db, client => createPayrollCategory(client, officer, category));
   const draft = { period, collaboratorId: worker, assignmentId: assignment, categoryCode: category.code, reference: 'T-1',
     eventDate: '2026-04-15', quantity: '2.5001' };

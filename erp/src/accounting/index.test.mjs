@@ -498,6 +498,15 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       [['TEST_EQUITY', true, '9007199254740998'], ['TEST_INACTIVE', false, '10']]);
     assert.equal(usd.totals.closingMinor, '18');
     assert.deepEqual((await readEquityMovements(pool, actor, { period, currency: 'USD' })).currencies, [usd]);
+    const selectedEquity = await readEquityMovements(pool, actor, { period, currency: 'BRL', account: ' test_inactive ' });
+    const [selectedCurrency] = selectedEquity.currencies;
+    const { account: inactiveCode, active, ...inactiveAmounts } = brl.accounts[1];
+    assert.equal(selectedEquity.account, inactiveCode);
+    assert.equal(active, false);
+    assert.deepEqual(selectedCurrency, { currency: 'BRL', totals: inactiveAmounts, accounts: [brl.accounts[1]] });
+    assert.deepEqual((await readEquityMovements(pool, actor, { period, currency: 'USD', account: 'TEST_INACTIVE' })).currencies, []);
+    assert.deepEqual((await readEquityMovements(pool, actor, { period, account: 'NO-EQUITY' })).currencies, []);
+    await assert.rejects(readEquityMovements(null, actor, { period, account: 'TEST_%' }), { code: 'INVALID_EQUITY_MOVEMENT_ACCOUNT' });
     assert.deepEqual((await readEquityMovements(pool, { ...actor, branchId: 'mg' }, { period })).currencies, []);
     const [currentPosition] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
     assert.equal(brl.totals.closingMinor, currentPosition.equityMinor);

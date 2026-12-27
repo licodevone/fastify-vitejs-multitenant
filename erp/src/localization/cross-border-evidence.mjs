@@ -53,7 +53,7 @@ async function getScopedRecord(db, keys) {
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
   status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor, issueCode, summarizeIssues,
-  reviewedFrom, reviewedTo,
+  reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -73,6 +73,13 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   }
   if (evidenceId !== undefined && (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId))) {
     fail(400, 'Informe o UUID completo da evidência.', 'INVALID_CROSS_BORDER_EVIDENCE_ID');
+  }
+  if (partnerId !== undefined && (typeof partnerId !== 'string' || partnerId.length !== 36 || !uuid.test(partnerId))) {
+    fail(400, 'Informe o UUID completo do parceiro.', 'INVALID_CROSS_BORDER_EVIDENCE_PARTNER');
+  }
+  if ([originCountry, destinationCountry].some(value => value !== undefined
+    && (typeof value !== 'string' || value.length !== 2 || !/^[A-Z]{2}$/.test(value)))) {
+    fail(400, 'Informe o país de origem ou destino com duas letras maiúsculas.', 'INVALID_CROSS_BORDER_EVIDENCE_COUNTRY');
   }
   if (readiness !== undefined && !['READY', 'INCOMPLETE'].includes(readiness)) {
     fail(400, 'Informe um resultado de conferência válido.', 'INVALID_CROSS_BORDER_EVIDENCE_READINESS');
@@ -100,6 +107,7 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   const paginated = limit !== undefined || cursor !== undefined;
   const id = sourceId?.toLowerCase();
   const selectedEvidence = evidenceId?.toLowerCase();
+  const selectedPartner = partnerId?.toLowerCase();
   const ready = readiness === undefined ? null : readiness === 'READY';
   const includeIssueSummary = summarizeIssues === '1' || issueCode !== undefined;
   const { rows } = await db.query(
@@ -117,6 +125,9 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
      AND ($14::text IS NULL OR evidence.snapshot @> jsonb_build_object('issues', jsonb_build_array(jsonb_build_object('code', $14))))
      AND ($16::date IS NULL OR review.reviewed_at >= ($16::date::timestamp AT TIME ZONE 'UTC'))
      AND ($17::date IS NULL OR review.reviewed_at < (($17::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     AND ($18::text IS NULL OR evidence.snapshot #>> '{partner,id}' = $18)
+     AND ($19::text IS NULL OR evidence.snapshot #>> '{endpoints,origin,country}' = $19)
+     AND ($20::text IS NULL OR evidence.snapshot #>> '{endpoints,destination,country}' = $20)
     ), page AS (
       SELECT id, status, "createdAt", "reviewedAt", ready FROM filtered
       WHERE ($10::timestamptz IS NULL OR ("createdAt", id) < ($10::timestamptz, $11::uuid))
@@ -139,11 +150,11 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
     ORDER BY (NOT $13::boolean AND page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
     [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
       selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated, issueCode ?? null, includeIssueSummary,
-      reviewedFrom ?? null, reviewedTo ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null],
   );
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, reviewedFrom, reviewedTo,
-      evidenceId: selectedEvidence, readiness, issueCode, summarizeIssues })
+      evidenceId: selectedEvidence, partnerId: selectedPartner, originCountry, destinationCountry, readiness, issueCode, summarizeIssues })
       .filter(([, value]) => value !== undefined)),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),

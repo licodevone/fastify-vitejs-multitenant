@@ -51,27 +51,56 @@ async function readRequest(client, params, id) {
   return request;
 }
 
-export async function listCustodyIssueReversals(db, actor, { status } = {}) {
+async function readCustodyIssueReversals(db, actor, { status, sku, issueId, limit, cursor } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o estorno.', 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS');
   }
-  const { rows: [result] } = await db.query(`SELECT
-    ARRAY(SELECT to_jsonb(entry) FROM (${records} AND ($4::text IS NULL OR coalesce(review.status, 'PENDING') = $4)
-      ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $3) entry) AS reversals,
+  const product = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120);
+  const issue = issueId === undefined ? undefined : identifier(issueId).toLowerCase();
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 estornos.', 'INVALID_CUSTODY_ISSUE_REVERSAL_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Use um cursor de estorno desta filial.', 'INVALID_CUSTODY_ISSUE_REVERSAL_CURSOR');
+  }
+  const after = cursor?.toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows: [result] } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+      ${records} AND ($4::text IS NULL OR coalesce(review.status, 'PENDING') = $4)
+        AND ($5::text IS NULL OR lot.lot_sku = $5) AND ($6::uuid IS NULL OR issue.id = $6)
+    ), anchor AS (
+      SELECT created_at, id FROM erp_custody_issue_reversal WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
+    ), page AS (
+      SELECT * FROM filtered WHERE $7::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $3
+    ) SELECT ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "createdAt" DESC, id DESC) AS reversals,
+    CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+    ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
     ARRAY(SELECT to_jsonb(entry) FROM (
       SELECT ${issueData}, issue.evidence_reference AS "evidenceReference" FROM ${original}
       WHERE issue.company_id = $1 AND issue.branch_id = $2 AND issue.purpose = 'ISSUE' AND NOT EXISTS (${hasActive})
-      ORDER BY original_review.reviewed_at DESC, issue.id DESC LIMIT $3
-    ) entry) AS "eligibleIssues"`, [...params, pageSize + 1, status ?? null]);
+        AND ($5::text IS NULL OR lot.lot_sku = $5) AND ($6::uuid IS NULL OR issue.id = $6)
+      ORDER BY original_review.reviewed_at DESC, issue.id DESC LIMIT $9
+    ) entry) AS "eligibleIssues"`, [...params, size + 1, status ?? null, product ?? null, issue ?? null, after ?? null, paged, pageSize + 1]);
+  if (!result.cursorFound) fail(400, 'Use um cursor de estorno desta filial.', 'INVALID_CUSTODY_ISSUE_REVERSAL_CURSOR');
   const { reversals, eligibleIssues } = result;
-  return { reversals: reversals.slice(0, pageSize), eligibleIssues: eligibleIssues.slice(0, pageSize),
-    truncated: reversals.length > pageSize || eligibleIssues.length > pageSize };
+  const eligibleTruncated = eligibleIssues.length > pageSize;
+  const nextCursor = reversals.length > size ? reversals[size - 1].id : null;
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: product, issueId: issue, cursor: after,
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { reversals: reversals.slice(0, size), eligibleIssues: eligibleIssues.slice(0, pageSize),
+    truncated: nextCursor !== null || eligibleTruncated, ...(paged ? { total: result.total, nextCursor, eligibleTruncated } : {}) } };
 }
 
-export async function exportCustodyIssueReversals(db, actor, { status } = {}) {
-  const report = await listCustodyIssueReversals(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+export async function listCustodyIssueReversals(db, actor, selection) {
+  return (await readCustodyIssueReversals(db, actor, selection)).report;
+}
+
+export async function exportCustodyIssueReversals(db, actor, selection) {
+  const { filters, report } = await readCustodyIssueReversals(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function exportCustodyIssueReversalDossier(db, actor, id) {

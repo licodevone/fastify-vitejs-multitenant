@@ -5706,6 +5706,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { assignments } = await get(payrollUrl + '/assignments?period=2026-12', payrollPreparer);
   const assignment = assignments.find(row => row.collaboratorId === hire.json().collaborator.id && row.startsOn === '2026-12-19');
   assert.ok(assignment);
+  const matchingPayrollLinks = new URLSearchParams({ period: '2026-12', collaboratorCode: assignment.collaboratorCode.toLowerCase() });
+  const payrollLinksPage = await get(`${payrollUrl}/assignments?${matchingPayrollLinks}`, payrollPreparer);
+  assert.ok(payrollLinksPage.assignments.some(row => row.assignmentId === assignment.assignmentId));
+  assert.ok(payrollLinksPage.assignments.every(row => row.collaboratorId === assignment.collaboratorId));
+  const noPayrollLinks = await get(`${payrollUrl}/assignments?period=2026-12&collaboratorCode=SEM-VINCULO`, payrollPreparer);
+  assert.deepEqual(noPayrollLinks.assignments, []);
   const movement = await post(payrollPreparer, payrollUrl + '/inputs', {
     period: '2026-12', collaboratorId: assignment.collaboratorId, assignmentId: assignment.assignmentId,
     categoryCode: 'H01', reference: 'APONT-01', eventDate: '2026-12-20', quantity: '2.5000',
@@ -5950,6 +5956,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const equityMovementsFile = await app.inject({ url: `${equityMovementsPath}&download=1`, headers: { cookie: controller } });
   assert.equal(equityMovementsFile.headers['content-disposition'], 'attachment; filename="mutacoes-patrimonio-liquido.json"');
   assert.deepEqual(equityMovementsFile.json(), equityMovements);
+  const equityAccountPath = `${equityMovementsPath}&account=NAO-EXISTE`;
+  const equityAccountReport = await get(equityAccountPath, controller);
+  assert.equal(equityAccountReport.account, 'NAO-EXISTE');
+  assert.deepEqual(equityAccountReport.currencies, []);
+  assert.deepEqual(await get(`${equityAccountPath}&download=1`, controller), equityAccountReport);
   const positionComparisonPath = `${financialPositionPath}/comparison?from=2026-12&to=2027-01&currency=BRL`;
   await get(positionComparisonPath, warehouse, 403);
   const positionComparison = await get(positionComparisonPath, controller);
@@ -7313,6 +7324,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const datedReviewFile = await get(`${evidenceBase}/export?${datedReviewQuery}`, controller);
   assert.equal(datedReviewFile.filters.reviewedFrom, exchangeReviewDay);
   assert.deepEqual(datedReviewFile.summary, scopedExchange.summary);
+  const capturedCorridor = scopedExchange.records[0].snapshot;
+  const capturedCountries = { partnerId: capturedCorridor.partner.id, originCountry: capturedCorridor.endpoints.origin.country,
+    destinationCountry: capturedCorridor.endpoints.destination.country };
+  const capturedCorridorQuery = `${exchangeQuery}&${new URLSearchParams(capturedCountries)}`;
+  assert.deepEqual(await get(`${evidenceBase}?${capturedCorridorQuery}`, controller), scopedExchange);
+  const corridorEvidenceFile = await get(`${evidenceBase}/export?${capturedCorridorQuery}`, controller);
+  assert.deepEqual(corridorEvidenceFile.filters, { ...exchangeFilters, ...capturedCountries });
+  assert.deepEqual(corridorEvidenceFile.summary, scopedExchange.summary);
   assert.deepEqual(await get(`${evidenceBase}/export?${exchangeQuery}`, controller), {
     schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
     summary: scopedExchange.summary,
@@ -8176,6 +8195,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reversalRegistryFile.headers['content-disposition'], 'attachment; filename="estornos-baixas-custodia.json"');
   assert.equal(reversalRegistryFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(reversalRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCustodyReversals });
+  const scopedCustodyFilters = { status: 'APPROVED', issueId: reversedIssueId, sku: issueLotSelection.sku };
+  const scopedCustodyQuery = new URLSearchParams({ ...scopedCustodyFilters, limit: '1' });
+  const scopedCustodyPage = await get(`${issueReversalPath}?${scopedCustodyQuery}`, remoteController);
+  assert.equal(scopedCustodyPage.total, '1');
+  assert.equal(scopedCustodyPage.reversals[0].id, issueReversal.json().reversal.id);
+  assert.deepEqual(await get(`${issueReversalPath}/export?${scopedCustodyQuery}`, remoteController),
+    { schemaVersion: 1, filters: { ...scopedCustodyFilters, limit: 1 }, ...scopedCustodyPage });
   const reversalDossierPath = `${issueReversalPath}/${issueReversal.json().reversal.id}/export`;
   await get(reversalDossierPath, requester, 403);
   await get(reversalDossierPath, warehouse, 404);

@@ -364,8 +364,8 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
     try {
-      const [{ categories }, { assignments }, firstPage, { preview }] = await Promise.all([
-        api(`${base}/categories`), api(`${base}/assignments?${query}`), api(`${base}/inputs?${inputQuery}`), api(`${base}/preview?${query}`),
+      const [{ categories }, firstPage, { preview }] = await Promise.all([
+        api(`${base}/categories`), api(`${base}/inputs?${inputQuery}`), api(`${base}/preview?${query}`),
       ]);
       const controls = element('div', undefined, 'panel-head');
       controls.append(element('h3', `Competência ${period}`));
@@ -376,13 +376,6 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         { name: 'code', label: 'Código' }, { name: 'name', label: 'Nome' },
         { name: 'unit', label: 'Unidade', options: { choices: Object.entries(units) } },
       ])));
-      if (actor.role === 'payroll_preparer' && assignments.length && categories.length) controls.append(button('Novo movimento', () => openOperationalForm('Registrar movimento de folha', `${base}/inputs`, [
-        { name: 'assignment', label: 'Atribuição vigente', unpack: true, options: { choices: assignments.map(item => [
-          JSON.stringify({ assignmentId: item.assignmentId, collaboratorId: item.collaboratorId }), `${item.collaboratorCode} · ${item.positionTitle} · ${item.startsOn}`,
-        ]) } }, { name: 'categoryCode', label: 'Categoria interna', options: { choices: categories.map(item => [item.code, item.name]) } },
-        { name: 'reference', label: 'Referência interna' }, { name: 'eventDate', label: 'Data do movimento', options: { type: 'date' } },
-        { name: 'quantity', label: 'Quantidade decimal (use ponto)' },
-      ], '', { period })));
       const inputRow = input => {
         const actions = element('div', undefined, 'filter');
         const inputPath = `${base}/inputs/${encodeURIComponent(input.id)}`;
@@ -465,7 +458,11 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         : element('p', 'Nenhuma categoria com movimentos nesta competência.');
       const monthDownload = element('a', 'Baixar conferência mensal em JSON', 'secondary');
       monthDownload.href = `${base}/preview/export?${query}`;
-      result.replaceChildren(controls, element('h4', 'Conferência da competência'),
+      result.replaceChildren(controls);
+      if (actor.role === 'payroll_preparer' && categories.length) {
+        result.append(renderPayrollAssignmentPicker(base, period, categories, { api, button, element, field, openOperationalForm }));
+      }
+      result.append(element('h4', 'Conferência da competência'),
         element('p', readinessLabels[preview.readiness.status]), summary,
         element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
         renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }),
@@ -475,6 +472,58 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   }
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   void load();
+}
+
+function renderPayrollAssignmentPicker(base, period, categories, { api, button, element, field, openOperationalForm }) {
+  const section = element('details', undefined, 'accounting-section');
+  const filter = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar vínculos', 'secondary');
+  submit.type = 'submit';
+  filter.append(field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  let loaded = false;
+  async function load(selection = new URLSearchParams({ period })) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando vínculos…';
+    try {
+      const { assignments, nextCursor } = await api(`${base}/assignments?${selection}`);
+      output.replaceChildren();
+      if (assignments.length) {
+        output.append(button('Registrar movimento', () => openOperationalForm('Registrar movimento de folha', `${base}/inputs`, [
+          { name: 'assignment', label: 'Vínculo na competência', unpack: true, options: { choices: assignments.map(item => [
+            JSON.stringify({ assignmentId: item.assignmentId, collaboratorId: item.collaboratorId }),
+            `${item.collaboratorCode} · ${item.positionTitle} · ${item.startsOn}${item.endsOn ? ` a ${item.endsOn}` : ''}`,
+          ]) } },
+          { name: 'categoryCode', label: 'Categoria interna', options: { choices: categories.map(item => [item.code, item.name]) } },
+          { name: 'reference', label: 'Referência interna' },
+          { name: 'eventDate', label: 'Data do movimento', options: { type: 'date' } },
+          { name: 'quantity', label: 'Quantidade decimal (use ponto)' },
+        ], '', { period })));
+      } else output.append(element('p', 'Nenhum vínculo neste recorte da competência.'));
+      const visit = cursor => {
+        const page = new URLSearchParams(selection);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void load(page);
+      };
+      if (selection.has('cursor')) output.append(button('Primeira página', () => visit()));
+      if (nextCursor) output.append(button('Próxima página de vínculos', () => visit(nextCursor)));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
+  filter.addEventListener('submit', event => {
+    event.preventDefault();
+    const selection = new URLSearchParams({ period });
+    const workerCode = new FormData(filter).get('collaboratorCode').trim();
+    if (workerCode) selection.set('collaboratorCode', workerCode);
+    void load(selection);
+  });
+  section.append(element('summary', 'Novo movimento de folha'), filter, output);
+  return section;
 }
 
 function renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }) {
@@ -802,6 +851,9 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('sourceKind', 'Tipo de documento', { optional: true, choices: [['', 'Todos'], ['purchase', 'Compra'], ['sales', 'Venda']] }),
     field('sourceId', 'UUID do documento', { optional: true, maxLength: 36 }),
     field('evidenceId', 'UUID da evidência', { optional: true, maxLength: 36 }),
+    field('partnerId', 'UUID do parceiro registrado', { optional: true, maxLength: 36 }),
+    field('originCountry', 'País de origem registrado', { optional: true, maxLength: 2 }),
+    field('destinationCountry', 'País de destino registrado', { optional: true, maxLength: 2 }),
     field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
     field('issueCode', 'Pendência registrada na captura', { optional: true, choices: [['', 'Todas'], ...Object.entries(crossBorderIssues)] }),
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
@@ -922,7 +974,10 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   form.addEventListener('submit', event => {
     event.preventDefault();
     const params = new URLSearchParams(initialSelection);
-    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    for (const [key, input] of new FormData(form)) {
+      const value = input.trim();
+      if (value) params.set(key, ['originCountry', 'destinationCountry'].includes(key) ? value.toUpperCase() : value);
+    }
     void load(params);
   });
   show(registry, initialSelection);

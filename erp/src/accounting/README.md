@@ -107,6 +107,8 @@ A comparação em `GET /api/accounting/monthly-income-statement/comparison` usa 
 
 `GET /api/accounting/equity-movements` consulta a filial autenticada para `period` no formato AAAA-MM. `currency` limita a consulta a uma moeda e `download=1` baixa o mesmo JSON versionado. O relatório usa as contas classificadas como patrimônio líquido no plano atual, incluindo as inativas com partidas.
 
+O filtro opcional `account` seleciona o código exato da conta antes dos totais, pode ser combinado com `currency` e é devolvido normalizado em maiúsculas. O painel e o JSON exibem os mesmos saldos filtrados, inclusive para contas inativas com partidas. Uma conta sem movimentos no escopo produz um relatório vazio.
+
 Os valores em natureza credora são textos em unidades monetárias mínimas. Por moeda e conta, o relatório recompõe o saldo final a partir do saldo anterior e dos movimentos da competência separados em ajuste de abertura, transferência de resultado, estorno de encerramento e outros movimentos. A posição patrimonial mostra separadamente o resultado acumulado a encerrar.
 
 ## Movimentos de contas do ativo

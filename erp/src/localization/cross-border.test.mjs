@@ -163,6 +163,16 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const exactEvidence = { evidenceId: record.id.toUpperCase(), readiness: 'READY' };
     const exactRegistry = await listCrossBorderEvidence(db, reviewer, exactEvidence);
     assert.deepEqual(exactRegistry, { records: [exported.record], truncated: false, summary: approvedSummary });
+    const corridor = { status: 'APPROVED', partnerId: record.snapshot.partner.id.toUpperCase(),
+      originCountry: record.snapshot.endpoints.origin.country, destinationCountry: record.snapshot.endpoints.destination.country, limit: '1' };
+    const corridorPage = await listCrossBorderEvidence(db, reviewer, corridor);
+    assert.deepEqual(corridorPage, { ...exactRegistry, nextCursor: null });
+    const corridorExport = await exportCrossBorderEvidenceRegistry(db, reviewer, corridor);
+    assert.deepEqual(corridorExport.filters, { ...corridor, partnerId: record.snapshot.partner.id, limit: 1 });
+    assert.deepEqual(corridorExport.summary, approvedSummary);
+    assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...corridor, originCountry: corridor.destinationCountry })).records, []);
+    assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, corridor)).records, []);
+    await assert.rejects(listCrossBorderEvidence(null, reviewer, { destinationCountry: 'PT\n' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_COUNTRY' });
     assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { ...exactEvidence, readiness: 'INCOMPLETE' }), emptyRegistry);
     assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, exactEvidence), emptyRegistry);
     await assert.rejects(listCrossBorderEvidence(db, reviewer, { readiness: 'UNKNOWN' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_READINESS' });

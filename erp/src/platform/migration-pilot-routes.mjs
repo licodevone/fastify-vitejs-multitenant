@@ -389,9 +389,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { issue };
   });
   const custodyIssueReversalPath = '/api/stock/transferred-lots/issue-reversals';
-  app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request), { status: request.query.status }));
+  app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request), request.query));
   app.get(`${custodyIssueReversalPath}/export`, async (request, reply) => {
-    const report = await exportCustodyIssueReversals(pool, requireActor(request), { status: request.query.status });
+    const report = await exportCustodyIssueReversals(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="estornos-baixas-custodia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1622,7 +1622,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="categorias-folha.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
+  app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), request.query));
   app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), request.query));
   app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));
   app.get('/api/payroll/inputs/:id/export', async (request, reply) => {

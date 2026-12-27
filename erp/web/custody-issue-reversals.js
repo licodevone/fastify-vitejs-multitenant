@@ -7,20 +7,27 @@ export function renderCustodyIssueReversals({ api, actor, element, field, button
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar estornos', 'secondary');
   submit.type = 'submit';
-  filters.append(field('status', 'Situação do estorno', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
+  filters.append(field('status', 'Situação do estorno', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }),
+    field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
+    field('issueId', 'UUID da baixa', { optional: true, maxLength: 36 }), submit);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loaded = false;
   let loading = false;
 
-  async function load() {
+  function selection() {
+    const params = new URLSearchParams({ limit: '50' });
+    for (const [key, value] of new FormData(filters)) if (value.trim()) params.set(key, value.trim());
+    return params;
+  }
+
+  async function load(params = selection()) {
     if (!panel.open || loading) return;
-    const status = new FormData(filters).get('status');
-    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    const query = `?${params}`;
     loading = true;
     submit.disabled = true;
     output.textContent = 'Consultando estornos de baixa…';
     try {
-      const { reversals, eligibleIssues, truncated } = await api(base + query);
+      const { reversals, eligibleIssues, total, nextCursor, eligibleTruncated } = await api(base + query);
       const tools = element('div', undefined, 'filter');
       if (actor.role === 'warehouse' && eligibleIssues.length) {
         tools.append(button('Solicitar estorno integral', () => openOperationalForm('Solicitar estorno da baixa', base, [
@@ -43,7 +50,16 @@ export function renderCustodyIssueReversals({ api, actor, element, field, button
       });
       output.replaceChildren(tools, rows.length ? makeTable(['SKU', 'Lote', 'Baixa', 'Quantidade', 'Evidência', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhum estorno encontrado neste recorte da filial.'));
-      if (truncated) output.append(element('p', 'A consulta exibe até 100 estornos e até 100 baixas elegíveis.'));
+      output.append(element('p', `${total} estornos no recorte.`));
+      if (eligibleTruncated) output.append(element('p', 'Exibindo as 100 baixas elegíveis mais recentes. Refine a consulta para localizar outras baixas.'));
+      const visit = cursor => {
+        const target = new URLSearchParams(params);
+        if (cursor) target.set('cursor', cursor);
+        else target.delete('cursor');
+        void load(target);
+      };
+      if (params.has('cursor')) output.append(button('Primeira página', () => visit()));
+      if (nextCursor) output.append(button('Próxima página', () => visit(nextCursor)));
       const download = element('a', 'Baixar este recorte de estornos em JSON', 'secondary');
       download.href = `${base}/export${query}`;
       output.append(download);

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate } from '../platform/store.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from './custody-reconciliation.mjs';
+import { exportCustodyIssueReversals, listCustodyIssueReversals } from './custody-issue-reversal.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const destination = { companyId: 'horizonte', branchId: 'horizonte-mg', role: 'warehouse' };
@@ -99,4 +100,37 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
   const legacy = await listCustodyReconciliation(db, destination, { sku: 'SKU-001', details: '1' });
   assert.deepEqual(Object.keys(legacy), ['rows', 'truncated', 'evidence']);
   assert.equal(legacy.evidence.movements.entries.length, 1);
+
+  await t.test('estornos filtram a baixa e o SKU e preservam o total entre páginas', async () => {
+    const actor = { ...destination, id: 'estoque' };
+    const [firstIssue, secondIssue, availableIssue] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.query(`WITH issues AS (
+      INSERT INTO erp_transferred_lot_release (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose)
+      SELECT id, 'horizonte', 'horizonte-mg', '30000000-0000-4000-8000-000000000001', 1, 'EVID', 'Baixa física', 'estoque', 'ISSUE'
+      FROM unnest($1::uuid[]) id RETURNING id, created_by
+    ) INSERT INTO erp_transferred_lot_release_review (release_id, created_by, status, reviewed_by, reason)
+    SELECT id, created_by, 'APPROVED', 'controlador', 'Baixa conferida' FROM issues`, [[firstIssue, secondIssue, availableIssue]]);
+    await db.query(`INSERT INTO erp_custody_issue_reversal (id, issue_id, company_id, branch_id, evidence_reference, reason, created_by, created_at)
+      VALUES ('50000000-0000-4000-8000-000000000001', $1, 'horizonte', 'horizonte-mg', 'EVID', 'Retorno físico', 'estoque', '2026-12-10T00:00:00Z'),
+        ('50000000-0000-4000-8000-000000000002', $2, 'horizonte', 'horizonte-mg', 'EVID', 'Retorno físico', 'estoque', '2026-12-10T00:00:00Z')`,
+    [firstIssue, secondIssue]);
+    const filters = { status: 'PENDING', sku: 'AAA', limit: 1 };
+    const page = await listCustodyIssueReversals(db, actor, filters);
+    assert.equal(page.total, '2');
+    assert.equal(page.reversals[0].issueId, secondIssue);
+    assert.deepEqual(page.eligibleIssues.map(row => row.issueId), [availableIssue]);
+    const nextSelection = { ...filters, cursor: page.nextCursor };
+    const next = await listCustodyIssueReversals(db, actor, nextSelection);
+    assert.equal(next.total, '2');
+    assert.equal(next.reversals[0].issueId, firstIssue);
+    assert.deepEqual(next.eligibleIssues, page.eligibleIssues);
+    assert.equal(next.nextCursor, null);
+    assert.deepEqual(await exportCustodyIssueReversals(db, actor, nextSelection), { schemaVersion: 1, filters: nextSelection, ...next });
+    const scoped = await listCustodyIssueReversals(db, actor, { ...filters, issueId: secondIssue });
+    assert.deepEqual(scoped.reversals, page.reversals);
+    assert.equal(scoped.total, '1');
+    assert.deepEqual(scoped.eligibleIssues, []);
+    await assert.rejects(listCustodyIssueReversals(db, { ...actor, branchId: origin.branchId }, nextSelection),
+      { code: 'INVALID_CUSTODY_ISSUE_REVERSAL_CURSOR' });
+  });
 });

@@ -4,6 +4,8 @@ O piloto organiza dados internos antes da preparação da folha. A revisão conf
 
 `GET /api/payroll/categories/export` baixa o catálogo da filial em JSON com `schemaVersion: 1` e os campos `code`, `name` e `unit` por categoria. O arquivo contém somente configuração, com as mesmas permissões da consulta de categorias.
 
+Na preparação de um novo movimento, o seletor consulta `GET /api/payroll/assignments?period=AAAA-MM` e oferece navegação entre páginas. O parâmetro opcional `collaboratorCode` filtra pelo código interno completo antes da paginação de 100 vínculos. Envie `nextCursor` como `cursor` com os mesmos filtros para continuar. A seleção fica restrita à filial e aos vínculos com vigência na competência.
+
 O preparador registra, corrige e submete seus apontamentos. Outro usuário, com perfil de revisão, deve aprovar ou rejeitar. Uma rejeição permite corrigir e submeter outra versão. Cada etapa acrescenta uma revisão imutável com data, autor e justificativa da decisão, quando aplicável. Uma aprovação encerra esse fluxo interno. A retificação de aprovações já concluídas permanece pendente.
 
 `GET /api/payroll/inputs` consulta os apontamentos da competência com filtros combináveis por referência interna completa (`reference`), código do colaborador (`collaboratorCode`) e situação vigente (`status`: `DRAFT`, `SUBMITTED`, `APPROVED` ou `REJECTED`). A consulta aplica os filtros antes do limite de 100 registros, e o painel mantém o recorte ao carregar as próximas páginas com `cursor`.

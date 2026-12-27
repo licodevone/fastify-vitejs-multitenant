@@ -139,8 +139,17 @@ export async function createPayrollCategory(client, actor, input) {
   return category;
 }
 
-export async function listPayrollAssignments(db, actor, { period, cursor = null } = {}) {
+function readCollaboratorCode(value) {
+  if (value === undefined) return null;
+  const workerCode = text(value, 'o código completo do colaborador', 32).toUpperCase();
+  if (!collaboratorCodes.test(workerCode)) fail(400, 'Informe um código de colaborador válido.', 'INVALID_PAYROLL_SEARCH');
+  return workerCode;
+}
+
+export async function listPayrollAssignments(db, actor, { period, collaboratorCode, cursor = null } = {}) {
   requireRead(actor);
+  const periodStart = month(period);
+  const workerCode = readCollaboratorCode(collaboratorCode);
   const { rows } = await db.query(
     `SELECT assignment.id AS "assignmentId", worker.id AS "collaboratorId", worker.code AS "collaboratorCode",
        job.title AS "positionTitle", to_char(assignment.starts_on, 'YYYY-MM-DD') AS "startsOn",
@@ -150,8 +159,9 @@ export async function listPayrollAssignments(db, actor, { period, cursor = null 
      WHERE assignment.company_id = $1 AND assignment.branch_id = $2
        AND assignment.starts_on < ($3::date + interval '1 month')
        AND (assignment.ends_on IS NULL OR assignment.ends_on > $3)
+       AND ($6::text IS NULL OR worker.code = $6)
        AND ($4::uuid IS NULL OR assignment.id > $4) ORDER BY assignment.id LIMIT $5`,
-    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), pageSize + 1],
+    [actor.companyId, actor.branchId, periodStart, cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), pageSize + 1, workerCode],
   );
   return paginated(rows, 'assignments', 'assignmentId');
 }
@@ -169,8 +179,8 @@ export async function listPayrollInputs(db, actor, {
   validateEventWindow(eventFrom, eventTo);
   const category = categoryCode === undefined ? null : code(categoryCode);
   const inputReference = reference === undefined ? null : text(reference, 'a referência completa', 80);
-  const workerCode = collaboratorCode === undefined ? null : text(collaboratorCode, 'o código completo do colaborador', 32).toUpperCase();
-  if ((inputReference !== null && !references.test(inputReference)) || (workerCode !== null && !collaboratorCodes.test(workerCode))) {
+  const workerCode = readCollaboratorCode(collaboratorCode);
+  if (inputReference !== null && !references.test(inputReference)) {
     fail(400, 'Informe uma referência ou um código de colaborador válido.', 'INVALID_PAYROLL_SEARCH');
   }
   const { rows } = await db.query(

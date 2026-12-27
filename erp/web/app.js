@@ -3567,18 +3567,26 @@ function renderFinancialPosition(month) {
 }
 
 function renderEquityMovements(month) {
-  const path = `/api/accounting/equity-movements?${new URLSearchParams({ period: month })}`;
+  const path = "/api/accounting/equity-movements";
   const section = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar mutações", "secondary");
+  submit.type = "submit";
+  form.append(field("currency", "Moeda", { maxLength: 3, optional: true }),
+    field("account", "Código da conta", { maxLength: 40, optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  let loading = false;
-  section.append(element("summary", "Mutações internas do patrimônio líquido"), output);
-  section.addEventListener("toggle", async () => {
-    if (!section.open || loading) return;
-    loading = true;
+  section.append(element("summary", "Mutações internas do patrimônio líquido"), form, output);
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const params = new URLSearchParams({ period: month });
+    for (const [key, value] of new FormData(form)) {
+      if (value.trim()) params.set(key, value.trim().toUpperCase());
+    }
     output.textContent = "Consultando mutações…";
     try {
-      const report = await api(path);
+      const report = await api(`${path}?${params}`);
       const fields = ["previousMinor", "openingAdjustmentMinor", "resultTransferMinor", "resultReversalMinor", "otherMovementsMinor", "closingMinor"];
       const amounts = (row, currency) => fields.map(key => accountingMoney(row[key], currency));
       const headings = ["Saldo anterior", "Ajuste de abertura", "Transferência de resultado", "Estorno de encerramento", "Outros movimentos", "Saldo final"];
@@ -3589,10 +3597,16 @@ function renderEquityMovements(month) {
         row.active ? "Ativa" : "Inativa", ...amounts(row, group.currency)]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Situação no plano", ...headings], accounts));
       const download = element("a", "Baixar mutações do patrimônio líquido em JSON", "secondary");
-      download.href = `${path}&download=1`;
+      params.set("download", "1");
+      download.href = `${path}?${params}`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
   return section;
 }
