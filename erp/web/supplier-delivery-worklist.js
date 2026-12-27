@@ -9,6 +9,8 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
   submit.type = 'submit';
   form.append(field('status', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('receiptProgress', 'Etapa do recebimento', { optional: true, choices: [['', 'Todas'], ...Object.entries(receiptProgressLabels)] }),
+    field('receiptReversal', 'Estorno de recebimento', { optional: true,
+      choices: [['', 'Todos os pedidos'], ['WITH_REVERSAL', 'Com estorno'], ['WITHOUT_REVERSAL', 'Sem estorno']] }),
     field('supplierId', 'UUID do fornecedor', { optional: true, maxLength: 36 }),
     field('orderId', 'UUID do pedido', { optional: true, maxLength: 36 }), field('sku', 'SKU pendente', { optional: true, maxLength: 120 }),
     field('minOverdueDays', 'Mínimo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }),

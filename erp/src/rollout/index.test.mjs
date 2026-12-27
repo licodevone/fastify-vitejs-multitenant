@@ -655,6 +655,24 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(first.evidence.severeIssues, legacy.evidence.severeIssues);
       assert.equal(first.evidence.severeIssuesTruncated, true);
       assert.ok(first.evidence.severeIssues.slice(0, 13).every(issue => issue.severity === 'CRITICAL'));
+      const selection = { severeSeverity: 'HIGH', severeLimit: 12, supportSummary: '1' };
+      const high = await getWaveClosureReadiness(client, planner, id, selection);
+      assert.equal(high.evidence.severeSeverity, 'HIGH');
+      assert.equal(high.evidence.severeFilteredCount, '13');
+      assert.equal(high.evidence.severeIssues.length, 12);
+      assert.ok(high.evidence.severeIssues.every(issue => issue.severity === 'HIGH'));
+      assert.deepEqual(high.summary, first.summary);
+      assert.deepEqual(high.blockers, first.blockers);
+      assert.deepEqual(high.evidence.supportSummary, withSummary.evidence.supportSummary);
+      const highNext = await getWaveClosureReadiness(client, approver, id, { ...selection, severeCursor: high.evidence.nextSevereCursor });
+      assert.equal(highNext.evidence.severeIssues.length, 1);
+      assert.equal(highNext.evidence.severeIssues[0].severity, 'HIGH');
+      assert.equal(highNext.evidence.severeFilteredCount, '13');
+      assert.equal(highNext.evidence.nextSevereCursor, null);
+      await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeSeverity: 'CRITICAL',
+        severeCursor: high.evidence.nextSevereCursor }), { code: 'INVALID_ROLLOUT_CLOSURE_CURSOR' });
+      await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeSeverity: 'LOW' }),
+        { code: 'INVALID_ROLLOUT_CLOSURE_SEVERITY' });
       const cursor = first.evidence.nextSevereCursor;
       for (const action of ['start', 'resolve', 'close']) {
         await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, cursor, {

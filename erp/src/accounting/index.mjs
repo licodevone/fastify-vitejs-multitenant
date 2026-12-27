@@ -497,6 +497,15 @@ function comparePositionAccounts(before, after) {
   });
 }
 
+function compareUnclassifiedPositionAccounts(before, after) {
+  const balances = [before, after].map(group =>
+    new Map((group?.unclassifiedAccounts ?? []).map(row => [row.account, row.closingMinor])));
+  return [...new Set(balances.flatMap(balance => [...balance.keys()]))].sort().map(account => {
+    const [fromMinor, toMinor] = balances.map(balance => balance.get(account) ?? '0');
+    return { account, fromMinor, toMinor, changeMinor: String(BigInt(toMinor) - BigInt(fromMinor)) };
+  });
+}
+
 export async function compareFinancialPositions(db, actor, { from, to, currency, detail } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
@@ -516,7 +525,9 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
     const [before, after] = bases.map(position);
     const variation = Object.fromEntries(amounts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))]));
     return { currency: code, from: before, to: after, variation,
-      ...(detail === '1' ? { accounts: comparePositionAccounts(...bases) } : {}) };
+      ...(detail === '1' ? {
+        accounts: comparePositionAccounts(...bases), unclassifiedAccountChanges: compareUnclassifiedPositionAccounts(...bases),
+      } : {}) };
   });
   return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
 }

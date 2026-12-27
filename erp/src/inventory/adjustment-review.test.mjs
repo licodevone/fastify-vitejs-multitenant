@@ -39,6 +39,8 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ currency: ['BRL'] }, 'CURRENCY'], [{ currency: 'BR12' }, 'CURRENCY'],
     [{ createdFrom: '2025-02-29' }, 'DATES'], [{ createdTo: ['2025-12-02'] }, 'DATES'],
     [{ createdFrom: '2025-12-02', createdTo: '2025-12-01' }, 'DATES'],
+    [{ reviewedFrom: '2025-02-29' }, 'REVIEW_DATES'], [{ reviewedTo: ['2025-12-02'] }, 'REVIEW_DATES'],
+    [{ reviewedFrom: '2025-12-02', reviewedTo: '2025-12-01' }, 'REVIEW_DATES'],
     [{ reviewAsOf: ['2025-12-02'] }, 'REVIEW_DATE'], [{ reviewAsOf: '2025-02-29' }, 'REVIEW_DATE'],
     [{ reviewAgeBand: 'INVALID' }, 'REVIEW_AGE_BAND'], [{ reviewAgeBand: ['DAYS_0_TO_2'] }, 'REVIEW_AGE_BAND'],
   ]) {
@@ -404,6 +406,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       await assert.rejects(register(evidence), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS' });
       await assert.rejects(decide(matching.id, approve, { ...reviewer, id: manager.id }),
         { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION' });
+      const decidedOnly = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewedFrom: '2025-12-01' });
+      assert.deepEqual(decidedOnly.reconciliations.map(row => row.id), [divergent.id]);
+      assert.equal(decidedOnly.summary.total, '1');
       const readAging = asOf => listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewAsOf: asOf, limit: 1 });
       const ages = [
         ['2025-12-01', null, 'createdAfter', 'CREATED_AFTER'],
@@ -536,6 +541,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         { schemaVersion: 1, ...inRange });
       const later = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { createdFrom: '2025-12-02' });
       assert.deepEqual(later.reconciliations, queue.reconciliations);
+      const reviewDate = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+      }).format(reviewed.reviewedAt);
+      const reviewFilters = { reviewedFrom: reviewDate, reviewedTo: reviewDate, status: 'APPROVED', limit: 1 };
+      const reviewedOnDay = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, reviewFilters);
+      assert.deepEqual(reviewedOnDay.reconciliations, queue.reconciliations);
+      assert.equal(reviewedOnDay.summary.total, '1');
+      assert.equal(reviewedOnDay.timeZone, 'America/Sao_Paulo');
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, reviewFilters),
+        { schemaVersion: 1, ...reviewedOnDay });
+      const beforeReview = new Date(`${reviewDate}T00:00:00Z`);
+      beforeReview.setUTCDate(beforeReview.getUTCDate() - 1);
+      const priorReviews = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
+        { reviewedTo: beforeReview.toISOString().slice(0, 10), status: 'APPROVED' });
+      assert.equal(priorReviews.summary.total, '0');
       const overseas = await listInventoryAdjustmentValuationReconciliationQueue(db, { ...reviewer, branchId: 'other' }, firstDay);
       assert.equal(overseas.timeZone, 'Europe/Lisbon');
       assert.deepEqual(overseas.reconciliations, []);

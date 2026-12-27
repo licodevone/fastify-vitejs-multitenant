@@ -8,6 +8,7 @@ const dayMillis = 86400000;
 const overdueDaysLimit = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / dayMillis;
 const pendingStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET']);
 const receiptProgressStates = new Set(['AWAITING_FIRST_RECEIPT', 'PARTIALLY_RECEIVED']);
+const receiptReversalStates = new Map([['WITH_REVERSAL', true], ['WITHOUT_REVERSAL', false]]);
 
 const scopeQuery = `
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -100,6 +101,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
     AND ($7::text IS NULL OR details.selected_sku_pending IS NOT NULL) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
     AND ($11::int IS NULL OR order_row."daysOverdue" >= $11)
     AND ($14::int IS NULL OR order_row."daysOverdue" BETWEEN 1 AND $14)
+    AND ($15::boolean IS NULL OR (details."reversedReceiptCount" <> '0') = $15)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -208,7 +210,7 @@ function overdueDays(value) {
 }
 
 async function readSupplierDeliveryWorklist(db, actor, {
-  supplierId, status, orderId, sku, receiptProgress, minOverdueDays, maxOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
+  supplierId, status, orderId, sku, receiptProgress, receiptReversal, minOverdueDays, maxOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
 } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
@@ -220,6 +222,9 @@ async function readSupplierDeliveryWorklist(db, actor, {
   }
   if (receiptProgress !== undefined && !receiptProgressStates.has(receiptProgress)) {
     fail(400, 'Informe uma etapa de recebimento válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS');
+  }
+  if (receiptReversal !== undefined && !receiptReversalStates.has(receiptReversal)) {
+    fail(400, 'Informe uma situação de estorno válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_REVERSAL');
   }
   if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
       || (dueFrom && dueTo && dueFrom > dueTo)) {
@@ -244,12 +249,13 @@ async function readSupplierDeliveryWorklist(db, actor, {
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
       product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null,
-      dueFrom ?? null, dueTo ?? null, maximumDays ?? null]);
+      dueFrom ?? null, dueTo ?? null, maximumDays ?? null, receiptReversalStates.get(receiptReversal) ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
     ...(receiptProgress === undefined ? {} : { receiptProgress }),
+    ...(receiptReversal === undefined ? {} : { receiptReversal }),
     ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
     ...(maximumDays === undefined ? {} : { maxOverdueDays: maximumDays }),
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),

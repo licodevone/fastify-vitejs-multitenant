@@ -47,12 +47,25 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
   const panel = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
-  panel.append(element('summary', 'Prontidão para conclusão da onda'), result);
+  const filter = element('form', undefined, 'filter');
+  const severityLabel = element('label', 'Gravidade das ocorrências', 'field');
+  const severitySelect = element('select');
+  for (const [value, label] of [['', 'Crítica e alta'], ['CRITICAL', 'Crítica'], ['HIGH', 'Alta']]) {
+    const option = element('option', label);
+    option.value = value;
+    severitySelect.append(option);
+  }
+  severityLabel.append(severitySelect);
+  const submit = element('button', 'Consultar ocorrências', 'secondary');
+  submit.type = 'submit';
+  filter.append(severityLabel, submit);
+  panel.append(element('summary', 'Prontidão para conclusão da onda'), filter, result);
   const statuses = { READY: 'Controles da conclusão atendidos', BLOCKED: 'Conclusão pendente', CONCLUDED: 'Onda concluída' };
   const issueStatuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em tratamento', RESOLVED: 'Resolvida, aguardando encerramento' };
   const severities = { CRITICAL: 'Crítica', HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa' };
   const labels = { ...gapLabels, WAVE_NOT_IN_PROGRESS: 'A conclusão exige uma onda em andamento' };
   let loading = false;
+  let appliedSeverity = '';
   function pageControl(label, cursor) {
     const control = element('button', label, 'secondary');
     control.type = 'button';
@@ -66,9 +79,11 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
   async function load(cursor) {
     if (!panel.open || loading) return;
     loading = true;
+    submit.disabled = true;
     result.textContent = 'Consultando controles da conclusão…';
     try {
       const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1' });
+      if (appliedSeverity) query.set('severeSeverity', appliedSeverity);
       if (cursor) query.set('severeCursor', cursor);
       const report = await api(`${path}?${query}`);
       result.replaceChildren(element('p', statuses[report.status]));
@@ -78,7 +93,8 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
         result.append(list);
       }
       if (report.evidence) {
-        const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor, supportSummary } = report.evidence;
+        const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor, supportSummary,
+          severeSeverity, severeFilteredCount } = report.evidence;
         const describe = item => item ? [item.reference, item.reviewedBy, activityDate(item.reviewedAt)] : ['—', '—', '—'];
         result.append(makeTable(['Evidência vigente', 'Referência', 'Revisão', 'Data'], [
           ['Ensaio confirmado', ...describe(rehearsal)],
@@ -88,6 +104,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
         ]), element('p', `${report.summary.openSevereIssues} ocorrências graves aguardam encerramento.`));
         if (supportSummary.length) result.append(makeTable(['Gravidade', 'Etapa', 'Ocorrências pendentes', 'Abertura mais antiga'],
           supportSummary.map(row => [severities[row.severity], issueStatuses[row.status], row.count, activityDate(row.oldestOpenedAt)])));
+        if (severeSeverity) result.append(element('p', `Gravidade ${severities[severeSeverity].toLowerCase()} · ${severeFilteredCount} ocorrências pendentes.`));
         if (severeIssues.length) result.append(makeTable(['Ocorrência', 'Gravidade', 'Situação'], severeIssues.map(issue => [
           issue.reference, severities[issue.severity], issueStatuses[issue.status],
         ])));
@@ -99,8 +116,14 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
       download.href = `${path}?${query}`;
       result.append(download);
     } catch (error) { result.textContent = error.message; }
-    finally { loading = false; }
+    finally { loading = false; submit.disabled = false; }
   }
+  filter.addEventListener('submit', event => {
+    event.preventDefault();
+    if (loading) return;
+    appliedSeverity = severitySelect.value;
+    void load();
+  });
   panel.addEventListener('toggle', () => { if (panel.open) void load(); });
   return panel;
 }

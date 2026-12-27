@@ -254,6 +254,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('reference', 'Trecho da referência da valoração', { maxLength: 160, optional: true }),
     field('createdFrom', 'Criada a partir de', { type: 'date', optional: true }),
     field('createdTo', 'Criada até', { type: 'date', optional: true }),
+    field('reviewedFrom', 'Parecer a partir de', { type: 'date', optional: true }),
+    field('reviewedTo', 'Parecer até', { type: 'date', optional: true }),
     field('reviewAsOf', 'Data de referência para dias em revisão', { type: 'date', optional: true }),
     field('reviewAgeBand', 'Faixa de tempo em revisão', { choices: [['', 'Todas'], ...reviewBands.map(([band, label]) => [band, label])], optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
@@ -322,8 +324,9 @@ export function renderInventoryValuationReconciliationQueue(context) {
       const breakdown = makeTable(['Campo divergente', 'Conferências no recorte'],
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
-      if (report.timeZone) output.prepend(element('p', `Datas de criação no fuso da filial (${report.timeZone}).`));
-      if (pending?.asOf && (!report.filters.status || report.filters.status === 'PENDING')) {
+      if (report.timeZone) output.prepend(element('p', `Filtros de data no fuso da filial (${report.timeZone}).`));
+      const hasReviewDates = report.filters.reviewedFrom || report.filters.reviewedTo;
+      if (pending?.asOf && !hasReviewDates && (!report.filters.status || report.filters.status === 'PENDING')) {
         output.append(element('h4', 'Tempo em revisão das pendências no recorte'),
           element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. A situação da revisão é a atual. Os totais do quadro incluem todas as faixas.`),
           makeTable(['Faixa', 'Pendências', 'Consulta'], reviewBands.map(([band, label, key]) => [

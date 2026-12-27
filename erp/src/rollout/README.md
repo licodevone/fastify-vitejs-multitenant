@@ -153,4 +153,6 @@ Use `severeLimit` de 1 a 25 e o `evidence.nextSevereCursor` retornado como `seve
 
 Com `supportSummary=1`, o painel e o JSON incluem `evidence.supportSummary` para ocorrências ainda não encerradas de todas as gravidades. Cada grupo mostra a gravidade, a etapa vigente, a contagem em texto e a data de abertura mais antiga. O resumo permanece integral ao navegar nas ocorrências graves.
 
+O filtro `severeSeverity=CRITICAL|HIGH` restringe as ocorrências pendentes exibidas e paginadas a uma gravidade. O relatório identifica a gravidade e o total filtrado em `evidence.severeSeverity` e `evidence.severeFilteredCount`. Envie a mesma gravidade com o cursor da próxima página. Os bloqueios, os totais da onda e o resumo de suporte continuam abrangendo todas as ocorrências pendentes.
+
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

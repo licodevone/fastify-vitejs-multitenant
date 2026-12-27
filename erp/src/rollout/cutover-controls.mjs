@@ -2,7 +2,9 @@ import { fail } from '../platform/errors.mjs';
 
 const severePageSize = 25;
 
-export async function readCutoverControls(client, waveId, { includeEvidence = false, severeLimit, severeCursor, includeSupportSummary = false } = {}) {
+export async function readCutoverControls(client, waveId, {
+  includeEvidence = false, severeLimit, severeCursor, severeSeverity, includeSupportSummary = false,
+} = {}) {
   const size = severeLimit ?? severePageSize;
   const { rows: [controls] } = await client.query(`SELECT
       cutover.id AS "cutoverId",
@@ -27,12 +29,13 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
         JOIN erp_rollout_exception_review review ON review.exception_id = exception.id
         WHERE exception.cutover_id = cutover.id AND review.status = 'CONFIRMED'
         ORDER BY exception.revision DESC LIMIT 1) AS "effectiveDecision",
-      issue_counts."severeIssues", issue_counts."cursorFound", issue_counts."supportSummary"
+      issue_counts."severeIssues", issue_counts."cursorFound", issue_counts."supportSummary", issue_counts."severeFilteredCount"
     FROM erp_rollout_parallel_cutover cutover
     CROSS JOIN LATERAL (
       WITH anchor AS (
         SELECT id, created_at, CASE WHEN severity = 'CRITICAL' THEN 0 ELSE 1 END AS priority
         FROM erp_rollout_support_issue WHERE cutover_id = cutover.id AND id = $3::uuid AND severity IN ('HIGH', 'CRITICAL')
+          AND ($6::text IS NULL OR severity = $6)
       ), active AS (
         SELECT issue.id, issue.reference, issue.severity, issue.created_at, coalesce(latest.status, 'OPEN') AS status,
           CASE WHEN issue.severity = 'CRITICAL' THEN 0 ELSE 1 END AS priority
@@ -43,6 +46,7 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
       SELECT ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
         count(*)::text AS "openIssues",
         count(*) FILTER (WHERE severity IN ('HIGH', 'CRITICAL'))::text AS "openSevereIssues",
+        CASE WHEN $6::text IS NOT NULL THEN count(*) FILTER (WHERE severity = $6)::text END AS "severeFilteredCount",
         CASE WHEN $5::boolean THEN ARRAY(
           SELECT jsonb_build_object('severity', severity, 'status', status, 'count', count(*)::text, 'oldestOpenedAt', min(created_at))
           FROM active GROUP BY severity, status
@@ -51,15 +55,17 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
         ) END AS "supportSummary",
         ARRAY(SELECT jsonb_build_object('id', id, 'reference', reference, 'severity', severity, 'status', status)
           FROM active WHERE $2::boolean AND severity IN ('HIGH', 'CRITICAL')
+            AND ($6::text IS NULL OR severity = $6)
             AND ($3::uuid IS NULL OR (priority, created_at, id) > (SELECT priority, created_at, id FROM anchor))
           ORDER BY priority, created_at, id LIMIT $4) AS "severeIssues"
       FROM active
-    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary]);
+    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary, severeSeverity ?? null]);
   if (severeCursor !== undefined && !controls?.cursorFound) {
     fail(400, 'Use o cursor de uma ocorrência grave desta onda.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
   }
   if (!controls) return null;
-  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision, severeIssues: candidates, supportSummary } = controls;
+  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision,
+    severeIssues: candidates, supportSummary, severeFilteredCount } = controls;
   const severeIssues = candidates.slice(0, size);
   const severeIssuesTruncated = candidates.length > size;
   const gaps = [];
@@ -70,5 +76,7 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
   return { summary: { openIssues, openSevereIssues, confirmedRehearsal: Boolean(rehearsal) }, gaps,
     ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated,
       ...(includeSupportSummary ? { supportSummary } : {}),
-      ...(severeLimit !== undefined || severeCursor !== undefined ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };
+      ...(severeSeverity !== undefined ? { severeSeverity, severeFilteredCount } : {}),
+      ...(severeLimit !== undefined || severeCursor !== undefined || severeSeverity !== undefined
+        ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };
 }

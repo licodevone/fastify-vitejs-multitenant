@@ -906,7 +906,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
     currency: query.currency, direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
     reference: query.reference, createdFrom: query.createdFrom, createdTo: query.createdTo, reviewAsOf: query.reviewAsOf,
-    reviewAgeBand: query.reviewAgeBand,
+    reviewAgeBand: query.reviewAgeBand, reviewedFrom: query.reviewedFrom, reviewedTo: query.reviewedTo,
     cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));

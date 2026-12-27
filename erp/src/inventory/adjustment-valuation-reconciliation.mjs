@@ -125,12 +125,16 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
   status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, reviewAsOf, cursor, limit = 50,
-  reviewAgeBand,
+  reviewAgeBand, reviewedFrom, reviewedTo,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
     || (createdFrom && createdTo && createdFrom > createdTo)) {
     fail(400, 'Informe datas de criação válidas e em ordem.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DATES');
+  }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe datas de parecer válidas e em ordem.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REVIEW_DATES');
   }
   if (reviewAsOf !== undefined && !isBusinessDate(reviewAsOf)) {
     fail(400, 'Informe uma data válida para contar os dias em revisão.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REVIEW_DATE');
@@ -177,6 +181,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
     ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}),
     ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}),
+    ...(reviewedFrom ? { reviewedFrom } : {}), ...(reviewedTo ? { reviewedTo } : {}),
     ...(reviewAsOf ? { reviewAsOf } : {}), ...(reviewAgeBand ? { reviewAgeBand } : {}) };
   const { rows: result } = await db.query(`WITH branch_clock AS (
     SELECT ${inventoryBranchZone} AS zone
@@ -203,6 +208,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
       AND ($12::text IS NULL OR strpos(lower(record.valuation_reference), lower($12)) > 0)
       AND ($13::date IS NULL OR record.created_at >= ($13::date::timestamp AT TIME ZONE review_clock.zone))
       AND ($14::date IS NULL OR record.created_at < (($14::date + 1)::timestamp AT TIME ZONE review_clock.zone))
+      AND ($17::date IS NULL OR record.reviewed_at >= ($17::date::timestamp AT TIME ZONE review_clock.zone))
+      AND ($18::date IS NULL OR record.reviewed_at < (($18::date + 1)::timestamp AT TIME ZONE review_clock.zone))
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -275,14 +282,14 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
-    createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null]);
+    createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null, reviewedFrom ?? null, reviewedTo ?? null]);
   const { summary, totalsByCurrency, pendingAging, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
     reconciliations: page.map(({ sequence, summary, totalsByCurrency, pendingAging, timeZone, ...entry }) => entry),
     filters, summary, totalsByCurrency, pendingAging,
-    ...(createdFrom || createdTo ? { timeZone } : {}),
+    ...(createdFrom || createdTo || reviewedFrom || reviewedTo ? { timeZone } : {}),
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,
   };

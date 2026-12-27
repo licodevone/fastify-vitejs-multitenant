@@ -287,6 +287,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '20', pendingQuantity: '20',
   });
   assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).status, 'REVERSED');
+  const reversedDeliveryQuery = `&orderId=${id}&receiptReversal=WITH_REVERSAL`;
+  const reversedDelivery = await get(`${supplierWorklistPath}${reversedDeliveryQuery}`, controller);
+  assert.deepEqual(reversedDelivery.orders.map(order => [order.id, order.reversedReceiptCount]), [[id, '1']]);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}${reversedDeliveryQuery}`, controller), {
+    schemaVersion: 1, ...reversedDelivery, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, receiptReversal: 'WITH_REVERSAL' },
+  });
+  assert.deepEqual((await get(`${supplierWorklistPath}&orderId=${id}&receiptReversal=WITHOUT_REVERSAL`, controller)).orders, []);
   assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).reversalReason, 'Devolução integral do recebimento');
   assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).resolution.reason, 'Último lote conferido');
   assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).reversalReason, 'Nota cancelada em simulação');
@@ -2378,6 +2385,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(queueByDate.pendingAging, { asOf: createdDay, timeZone: 'America/Sao_Paulo',
     days0To2: '0', days3To7: '0', days8OrMore: '0', createdAfter: '0' });
   assert.deepEqual(queueByDate.reconciliations, valuationQueue.reconciliations);
+  const valuationReviewDay = localDay.format(new Date(valuationDecision.json().reconciliation.reviewedAt));
+  const valuationReviewQuery = `${valuationQueueQuery}&reviewedFrom=${valuationReviewDay}&reviewedTo=${valuationReviewDay}`;
+  const valuationByReview = await get(`${valuationQueuePath}${valuationReviewQuery}`, controller);
+  assert.deepEqual(valuationByReview.reconciliations, valuationQueue.reconciliations);
+  assert.equal(valuationByReview.filters.reviewedFrom, valuationReviewDay);
+  assert.equal(valuationByReview.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(await get(`${valuationQueuePath}/export${valuationReviewQuery}`, controller), { schemaVersion: 1, ...valuationByReview });
   const queueByBandQuery = `${valuationQueueQuery}&reviewAsOf=${createdDay}&reviewAgeBand=DAYS_0_TO_2`;
   const queueByBand = await get(`${valuationQueuePath}${queueByBandQuery}`, controller);
   assert.equal(queueByBand.filters.reviewAgeBand, 'DAYS_0_TO_2');
@@ -5554,6 +5568,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reportedIssue.statusCode, 201, reportedIssue.payload);
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
+  const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
+  const highClosure = await get(highClosurePath, rolloutPlanner);
+  assert.equal(highClosure.evidence.severeSeverity, 'HIGH');
+  assert.equal(highClosure.evidence.severeFilteredCount, '1');
+  assert.deepEqual(highClosure.evidence.severeIssues.map(issue => issue.id), [issueIdForDecision]);
+  const criticalClosure = await get(`${rolloutClosurePath}?severeSeverity=CRITICAL`, rolloutPlanner);
+  assert.deepEqual(criticalClosure.evidence.severeIssues, []);
+  assert.deepEqual(criticalClosure.blockers, highClosure.blockers);
+  assert.deepEqual(await get(`${highClosurePath}&download=1`, rolloutPlanner), highClosure);
   const proposedStop = await post(rolloutPlanner, exceptionPath, {
     decision: 'INTERRUPT', issueId: issueIdForDecision, evidenceReference: 'EVID-PAUSA-01', reason: 'Ocorrência grave no piloto',
   });
@@ -6181,6 +6204,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inventoryPositionDetail = detailedPosition.currencies[0].accounts.find(row => row.account === 'INVENTORY');
   assert.equal(inventoryPositionDetail.type, 'ASSET');
   assert.equal(inventoryPositionDetail.changeMinor, String(BigInt(inventoryPositionDetail.toMinor) - BigInt(inventoryPositionDetail.fromMinor)));
+  const [positionDetail] = detailedPosition.currencies;
+  const expectedUnclassified = [...new Set([...positionDetail.from.unclassifiedAccounts, ...positionDetail.to.unclassifiedAccounts]
+    .map(row => row.account))].sort();
+  assert.deepEqual(positionDetail.unclassifiedAccountChanges.map(row => row.account), expectedUnclassified);
+  assert.ok(positionDetail.unclassifiedAccountChanges.every(row => row.changeMinor === String(BigInt(row.toMinor) - BigInt(row.fromMinor))));
   assert.deepEqual(await get(`${detailedPositionPath}&download=1`, controller), detailedPosition);
   const assetMovementsPath = '/api/accounting/asset-account-movements?period=2027-01&accounts=INVENTORY&currency=BRL';
   await get(assetMovementsPath, warehouse, 403);

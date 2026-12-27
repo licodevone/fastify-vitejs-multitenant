@@ -456,6 +456,7 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(positionComparison.currencies.map(row => [row.currency, row.from.status, row.to.status, row.variation.unclosedResultMinor]),
       [['BRL', 'NO_BALANCE', 'INCOMPLETE', '9007199254741000'], ['USD', 'NO_BALANCE', 'BALANCED', '-5']]);
     assert.deepEqual(positionComparison.currencies[0].to.unclassifiedAccounts, realPosition.unclassifiedAccounts);
+    assert.equal(positionComparison.currencies[0].unclassifiedAccountChanges, undefined);
     const detailedPosition = await compareFinancialPositions(pool, actor, { from: '2026-03', to: period, currency: 'BRL', detail: '1' });
     const [detailedReal] = detailedPosition.currencies;
     assert.deepEqual(detailedReal.accounts.find(row => row.account === 'TEST_REVENUE'), {
@@ -463,6 +464,13 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     });
     assert.ok(!detailedReal.accounts.some(row => row.account === 'LEGACY_OFFSET'));
     assert.equal(detailedReal.to.unclassifiedAccounts[0].account, 'LEGACY_OFFSET');
+    assert.deepEqual(detailedReal.unclassifiedAccountChanges, [
+      { account: 'LEGACY_OFFSET', fromMinor: '0', toMinor: '-6', changeMinor: '-6' },
+    ]);
+    const samePosition = await compareFinancialPositions(pool, actor, { from: period, to: period, detail: '1' });
+    assert.deepEqual(samePosition.currencies.map(group => group.unclassifiedAccountChanges), [
+      [{ account: 'LEGACY_OFFSET', fromMinor: '-6', toMinor: '-6', changeMinor: '0' }], [],
+    ]);
     await assert.rejects(compareFinancialPositions(null, actor, { from: period, to: period, detail: 'other' }),
       { code: 'INVALID_FINANCIAL_POSITION_DETAIL' });
     assert.ok(Object.values((await compareFinancialPositions(pool, actor, { from: period, to: period, currency: 'BRL' }))

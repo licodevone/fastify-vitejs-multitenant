@@ -144,6 +144,8 @@ Na fila de conferências, o filtro opcional `currency` aceita um código de trê
 
 Use `createdFrom` e `createdTo` (AAAA-MM-DD) para recortar a data de criação da conferência. Cada limite é opcional e inclusivo no fuso da filial, informado em `timeZone` quando há filtro por data. As datas se aplicam antes dos totais, do cursor e do limite de registros. A consulta e a exportação JSON mantêm o mesmo recorte.
 
+Use `reviewedFrom` e `reviewedTo` (AAAA-MM-DD) para consultar conferências com parecer registrado no intervalo inclusivo do fuso da filial. Os limites são opcionais e se aplicam aos totais, à paginação e à exportação. Se houver um limite de data de parecer, a consulta inclui apenas conferências decididas.
+
 O quadro `pendingAging` conta conferências atualmente pendentes no recorte completo, antes do cursor. Os dias corridos são calculados no fuso da filial entre a criação e `reviewAsOf` (AAAA-MM-DD), que usa a data local atual por padrão. A resposta informa a data e o fuso usados, as faixas de 0 a 2, 3 a 7, 8 ou mais dias e a quantidade criada depois da data de referência. Para uma pendência criada até essa data, a linha informa `reviewAgeDays`. O painel reutiliza a mesma data na navegação e no download JSON.
 
 Selecione uma faixa no quadro ou use `reviewAgeBand` para restringir a fila a conferências pendentes nessa faixa. Os valores aceitos são `DAYS_0_TO_2`, `DAYS_3_TO_7`, `DAYS_8_OR_MORE` e `CREATED_AFTER`. A lista, as contagens e os valores por moeda são recalculados antes da paginação. O quadro `pendingAging` mantém os totais de todas as faixas sob os demais filtros, inclusive no download.

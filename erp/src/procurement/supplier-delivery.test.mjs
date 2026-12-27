@@ -164,6 +164,23 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, restFilter), {
     schemaVersion: 1, ...rest, filters: { supplierId: null, status: null, ...restFilter },
   });
+  const reversalFilter = { receiptReversal: 'WITH_REVERSAL', limit: 1, sku: 'A' };
+  const reversalPage = await listSupplierDeliveryWorklist(db, actor, reversalFilter);
+  assert.deepEqual(reversalPage.orders.map(order => order.id), [today]);
+  assert.deepEqual(reversalPage.summary, worklist.summary.slice(1, 3));
+  assert.deepEqual(reversalPage.skuSummary, { sku: 'A', pendingQuantity: '4', overdueQuantity: '0' });
+  const nextReversalFilter = { ...reversalFilter, cursor: reversalPage.nextCursor };
+  const nextReversal = await listSupplierDeliveryWorklist(db, actor, nextReversalFilter);
+  assert.deepEqual(nextReversal.orders.map(order => order.id), [tomorrow]);
+  assert.deepEqual(nextReversal.summary, reversalPage.summary);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, nextReversalFilter), {
+    schemaVersion: 1, ...nextReversal, filters: { supplierId: null, status: null, ...nextReversalFilter },
+  });
+  const noReversal = await listSupplierDeliveryWorklist(db, actor, { ...partialFilter, receiptReversal: 'WITHOUT_REVERSAL' });
+  assert.deepEqual(noReversal.orders.map(order => order.id), [incomplete]);
+  assert.deepEqual(noReversal.summary, [worklist.summary[0]]);
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { receiptReversal: 'REVERSED' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_REVERSAL' });
   const bounded = await listSupplierDeliveryWorklist(db, actor, { supplierId: supplierId.toUpperCase(), limit: '1' });
   assert.deepEqual(bounded.orders, [worklist.orders[0]]);
   assert.equal(bounded.truncated, true);

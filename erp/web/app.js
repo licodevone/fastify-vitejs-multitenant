@@ -3687,15 +3687,18 @@ function renderFinancialPositionComparison(path, month, statuses) {
     try {
       const report = await api(`${endpoint}?${params}`);
       output.replaceChildren();
-      for (const { currency: code, from, to, variation, accounts } of report.currencies) {
+      for (const { currency: code, from, to, variation, accounts, unclassifiedAccountChanges } of report.currencies) {
         output.append(element("h4", code), makeTable(["Indicador", report.from, report.to, "Variação"], [
           ["Conferência", label(from.status), label(to.status), "—"],
           ...Object.entries(fields).map(([key, title]) =>
             [title, ...[from[key], to[key], variation[key]].map(value => accountingMoney(value, code))]),
         ]));
-        const missing = [[report.from, from], [report.to, to]].flatMap(([period, group]) =>
-          group.unclassifiedAccounts.map(row => [period, row.account, accountingMoney(row.closingMinor, code)]));
-        if (missing.length) output.append(makeTable(["Competência", "Conta sem classificação", "Saldo devedor líquido"], missing));
+        if (unclassifiedAccountChanges.length) {
+          output.append(element("h5", "Saldos devedores líquidos de contas sem classificação"),
+            makeTable(["Conta", report.from, report.to, "Variação"], unclassifiedAccountChanges.map(row => [
+              row.account, ...[row.fromMinor, row.toMinor, row.changeMinor].map(value => accountingMoney(value, code)),
+            ])));
+        }
         if (accounts.length) {
           const breakdown = element("details");
           breakdown.append(element("summary", "Variação por conta"),
