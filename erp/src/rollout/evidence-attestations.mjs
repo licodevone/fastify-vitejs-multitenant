@@ -236,12 +236,33 @@ export async function readPilotAcceptanceReadiness(client, actor, waveId) {
 const acceptanceColumns = `id, wave_id AS "waveId", attestation_id AS "attestationId", readiness, reason,
   accepted_by AS "acceptedBy", accepted_at AS "acceptedAt"`;
 
-export async function listPilotAcceptances(client, actor, waveId) {
+function latestAcceptanceValidity(acceptance, readiness) {
+  const sameAttestation = acceptance.attestationId === readiness.latestConfirmedId;
+  let status = 'BLOCKED';
+  if (readiness.status === 'READY') status = sameAttestation ? 'CURRENT' : 'REACCEPTANCE_REQUIRED';
+  else if (sameAttestation && ['OUTDATED', 'INDETERMINATE'].includes(readiness.comparison?.status)) {
+    status = readiness.comparison.status;
+  }
+  return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
+}
+
+export async function listPilotAcceptances(client, actor, waveId, { validity } = {}) {
   const keys = scope(actor, waveId);
+  if (validity !== undefined && validity !== '1') {
+    fail(400, 'Use validity=1 para consultar a vigência dos aceites.', 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
+  }
   await getRolloutWave(client, actor, waveId);
   const { rows } = await client.query(`SELECT ${acceptanceColumns} FROM erp_rollout_pilot_acceptance WHERE ${scoped}
     ORDER BY accepted_at DESC, id DESC LIMIT 51`, keys);
-  return { schemaVersion: 1, acceptances: rows.slice(0, 50), truncated: rows.length > 50 };
+  const acceptances = rows.slice(0, 50);
+  if (validity === '1' && acceptances.length) {
+    const readiness = await readPilotAcceptanceReadiness(client, actor, waveId);
+    const [latest, ...superseded] = acceptances;
+    return { schemaVersion: 1, truncated: rows.length > 50,
+      acceptances: [{ ...latest, validity: latestAcceptanceValidity(latest, readiness) },
+        ...superseded.map(acceptance => ({ ...acceptance, validity: { status: 'SUPERSEDED', supersededById: latest.id } }))] };
+  }
+  return { schemaVersion: 1, acceptances, truncated: rows.length > 50 };
 }
 
 // The caller reads readiness and saves the accepted snapshot in a repeatable-read transaction.

@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
-  listIncomingNfe, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, registerIncomingNfe } from './incoming-document.mjs';
+  listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
+  recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -74,6 +75,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     await db.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('../master-data/005-master-data.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('./006-incoming-nfe.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('./220-incoming-nfe-internal-tests.sql', import.meta.url), 'utf8'));
     await db.query("INSERT INTO erp_company VALUES ('a', 'Companhia A'); INSERT INTO erp_branch VALUES ('a', 'sp', 'Filial SP', 'BR-SP'), ('a', 'mg', 'Filial MG', 'BR-MG')");
     await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, 'a', 'sp', $3), ($2, 'a', 'mg', $3)", [purchaseId, otherId, purchase]);
     await assert.rejects(registerIncomingNfe(db, other, { purchaseId, xml }), { code: 'PURCHASE_NOT_FOUND' });
@@ -268,6 +270,25 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.ok(readiness.checks.every(check => check.passed));
     assert.deepEqual(readiness.units, [{ number: 1, sku: 'VALVE', declaredUnit: 'UN', catalogUnit: 'UN', status: 'MATCHES_CATALOG' }]);
     assert.doesNotMatch(JSON.stringify(readiness), /accessKey|preview|\bissuer\b|\brecipient\b|000000000000000|ZZZZZZZZZZZZ00|AAAAAAAAAAAA00|<nfeProc/);
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id)).records, []);
+    const runInput = { reference: 'ens-001', outcome: 'PASSED' };
+    const attempted = await Promise.allSettled(Array.from({ length: 2 }, () => recordIncomingNfeInternalTest(db, actor, declared.id, runInput)));
+    assert.equal(attempted.filter(run => run.status === 'fulfilled').length, 1);
+    assert.equal(attempted.find(run => run.status === 'rejected').reason.code, 'NFE_INTERNAL_TEST_REFERENCE_EXISTS');
+    const { record: firstRun, verification } = attempted.find(run => run.status === 'fulfilled').value;
+    assert.equal(firstRun.reference, 'ENS-001');
+    assert.equal(firstRun.outcome, 'PASSED');
+    assert.equal(firstRun.recordedBy, actor.id);
+    assert.deepEqual(firstRun.readiness, readiness);
+    assert.equal(verification, 'unverified');
+    const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
+    assert.equal(failedRun.outcome, 'FAILED');
+    await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test WHERE id = $1', [firstRun.id]), { code: '55000' });
+    await assert.rejects(recordIncomingNfeInternalTest(db, other, declared.id, runInput), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(listIncomingNfeInternalTests(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(listIncomingNfeInternalTests(db, actor, declared.id, { cursor: stored.id }), { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
+    await assert.rejects(recordIncomingNfeInternalTest(db, actor, declared.id, { ...runInput, outcome: 'AUTHORIZED' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST' });
 
     await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
       { ...purchase, revision: 5, status: 'APPROVED', supplierPartner: { taxId: recipient } }]);
@@ -281,6 +302,13 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(changed.status, 'REVIEW_REQUIRED');
     assert.deepEqual(changed.checks.filter(check => !check.passed).map(check => check.code), ['COMMERCIAL_UNITS']);
     assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
+    await assert.rejects(recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-003', outcome: 'PASSED' }),
+      { code: 'NFE_INTERNAL_TEST_NOT_READY' });
+    const historicRuns = await listIncomingNfeInternalTests(db, actor, declared.id);
+    assert.deepEqual(historicRuns.records.map(row => row.id), [failedRun.id, firstRun.id]);
+    assert.ok(historicRuns.records.every(row => row.readiness.purchaseRevision === 4));
+    const earlierRun = await listIncomingNfeInternalTests(db, actor, declared.id, { cursor: failedRun.id });
+    assert.deepEqual(earlierRun.records.map(row => row.id), [firstRun.id]);
 
     const noProtocol = await registerIncomingNfe(db, actor, { purchaseId,
       xml: upload(xmlLine(1), '4').xml.replace('<nProt>000000000000000</nProt>', '') });

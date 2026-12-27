@@ -910,18 +910,44 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(accepted.readiness, JSON.parse(JSON.stringify(ready)));
       await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_ALREADY_RECORDED' });
       await assert.rejects(listPilotAcceptances(client, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      const historyWithValidity = () => listPilotAcceptances(client, planner, id, { validity: '1' });
+      assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
+        status: 'CURRENT', latestConfirmedId: candidate.id, blockers: [],
+      });
+      await assert.rejects(listPilotAcceptances(client, other, id, { validity: '1' }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const returned = await attest();
       await review(returned, 'return');
       const afterReturn = await acceptance();
       assert.deepEqual(afterReturn.blockers, ['LATEST_ATTESTATION_RETURNED']);
       assert.equal(afterReturn.latestAttestation.id, returned.id);
-      await createRolloutSupportIssue(client, planner, id, {
+      assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
+        status: 'BLOCKED', latestConfirmedId: candidate.id, blockers: ['LATEST_ATTESTATION_RETURNED'],
+      });
+      const afterAcceptance = await createRolloutSupportIssue(client, planner, id, {
         category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'ACEITE-01', summary: 'Ocorrência após a conferência',
       });
       const outdated = await acceptance();
       assert.equal(outdated.comparison.status, 'OUTDATED');
       assert.deepEqual(outdated.blockers, ['SEVERE_ISSUES_OPEN', 'CONFIRMED_ATTESTATION_OUTDATED', 'LATEST_ATTESTATION_RETURNED']);
+      assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
+        status: 'OUTDATED', latestConfirmedId: candidate.id, blockers: outdated.blockers,
+      });
       assert.deepEqual(await listPilotAcceptances(client, planner, id), { schemaVersion: 1, acceptances: [accepted], truncated: false });
+      for (const action of ['start', 'resolve', 'close']) {
+        await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, afterAcceptance.id, {
+          action, reason: 'Tratativa da ocorrência após o aceite', ...(action === 'resolve' ? { evidenceReference: 'ACEITE-CORRECAO' } : {}),
+        });
+      }
+      const replacement = await attest();
+      await review(replacement, 'confirm');
+      assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
+        status: 'REACCEPTANCE_REQUIRED', latestConfirmedId: replacement.id, blockers: [],
+      });
+      const renewed = await accept(approver, replacement.id);
+      assert.deepEqual((await historyWithValidity()).acceptances, [
+        { ...renewed, validity: { status: 'CURRENT', latestConfirmedId: replacement.id, blockers: [] } },
+        { ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } },
+      ]);
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

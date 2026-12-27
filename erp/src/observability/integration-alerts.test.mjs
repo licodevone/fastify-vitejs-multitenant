@@ -47,7 +47,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../projects/183-project-billing-fiscal-reference.sql',
     '../transport/017-transport.sql', '../transport-fiscal/032-transport-fiscal.sql',
     './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql',
-    './210-transport-fiscal-preview-alert-index.sql']) {
+    './210-transport-fiscal-preview-alert-index.sql', '../bank/219-bank-balance-evidence.sql',
+    './223-bank-balance-evidence-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -114,6 +115,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
+    evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -142,6 +144,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
       evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
       evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
+      evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -188,6 +191,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
+    evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -196,6 +200,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
+    evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -354,4 +359,30 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const transportAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === transportReference);
   assert.equal(coveredTransport.detail.entries[0].alertId, transportAlert.id);
   assert.doesNotMatch(JSON.stringify({ coveredTransport, transportAlert }), /EXP-RESERVADA|PARECER-RESERVADO/);
+
+  const rejectedBank = randomUUID();
+  const approvedBank = randomUUID();
+  const historicalBank = randomUUID();
+  await db.query(`INSERT INTO erp_bank_balance_evidence
+      (id, company_id, branch_id, source_reference, report, created_by, created_at)
+    SELECT id, 'co', 'main', 'EXTRATO-RESERVADO', '{"openingMinor":"983279"}', 'treasury', '2020-01-01'
+    FROM unnest($1::uuid[]) AS entry(id)`, [[rejectedBank, approvedBank, historicalBank]]);
+  await db.query(`INSERT INTO erp_bank_balance_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+    VALUES ($1, 'reject', 'PARECER-BANCARIO-RESERVADO', 'controller', now()),
+      ($2, 'approve', 'Aprovação', 'controller', now()),
+      ($3, 'reject', 'Histórico', 'controller', '2020-03-29T03:00:00Z')`, [rejectedBank, approvedBank, historicalBank]);
+  const bankSource = 'BANK_BALANCE_EVIDENCE';
+  const bankReference = `BANK-BALANCE-EVIDENCE:${rejectedBank}`;
+  const bankSelection = { detailSource: bankSource, detailReference: bankReference.toLowerCase() };
+  const bankHistory = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: bankSource });
+  assert.deepEqual(bankHistory.detail.entries.map(row => row.evidenceReference), [`BANK-BALANCE-EVIDENCE:${historicalBank}`]);
+  const pendingBank = await getIntegrationAlertCoverage(db, actor, bankSelection);
+  assert.deepEqual(pendingBank.sources.find(row => row.source === bankSource), evidenceCounts(bankSource, '1', '0', '1'));
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, bankSelection)).detail.entries, []);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  const coveredBank = await getIntegrationAlertCoverage(db, actor, bankSelection);
+  const bankAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === bankReference);
+  assert.equal(coveredBank.detail.entries[0].alertId, bankAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredBank, bankAlert }), /EXTRATO-RESERVADO|PARECER-BANCARIO-RESERVADO|983279/);
 });

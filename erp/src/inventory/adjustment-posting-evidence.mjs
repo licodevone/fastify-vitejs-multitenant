@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { fail } from '../platform/errors.mjs';
 import { readInventoryAdjustment } from './adjustment-review.mjs';
 import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
@@ -26,4 +29,53 @@ export async function inspectInventoryAdjustmentPostingEvidence(client, actor, c
   if (pendingWithdrawalId) blockers.push('BASIS_WITHDRAWAL_PENDING');
   return { ...common, status: blockers.length ? 'BLOCKED' : 'DOCUMENTARY_READY', blockers,
     officialValuation: 'PENDING', rule, basis, reconciliation: valuationReconciliation, ledgerAmount: ledgerAmount ?? null, pendingWithdrawalId };
+}
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const fields = `id, count_id AS "countId", reason, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
+
+export async function recordInventoryAdjustmentPostingEvidence(client, actor, countId, { reason } = {}) {
+  if (actor?.role !== 'controller') fail(403, 'Perfil sem acesso ao registro documental.', 'INVENTORY_POSTING_EVIDENCE_ACCESS_DENIED');
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || /[\u0000-\u001f\u007f]/.test(reason.trim())) {
+    fail(400, 'Informe uma justificativa em uma linha, com até 400 caracteres.', 'INVALID_INVENTORY_POSTING_EVIDENCE_REASON');
+  }
+  const report = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+  if (report.status !== 'DOCUMENTARY_READY') {
+    fail(409, 'O registro exige conferência documental sem pendências.', 'INVENTORY_POSTING_EVIDENCE_NOT_READY');
+  }
+  const { rows: [record] } = await client.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by)
+    VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`, [randomUUID(), report.countId, report, reason.trim(), actor.id]);
+  return { ...record, report };
+}
+
+export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, countId, { cursor } = {}) {
+  const adjustment = await readInventoryAdjustment(db, actor, countId);
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o histórico documental.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
+  }
+  const { rows } = await db.query(`WITH anchor AS (
+      SELECT recorded_at, id FROM erp_inventory_posting_evidence_record WHERE count_id = $1 AND id = $2
+    ), page AS (
+      SELECT ${fields} FROM erp_inventory_posting_evidence_record WHERE count_id = $1
+        AND ($2::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
+      ORDER BY recorded_at DESC, id DESC LIMIT 51
+    )
+    SELECT page.*, ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT 1) AS meta LEFT JOIN page ON true ORDER BY "recordedAt" DESC, id DESC`, [adjustment.countId, cursor ?? null]);
+  if (!rows[0].cursorFound) fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
+  const records = rows[0].id ? rows.slice(0, 50).map(({ cursorFound, ...record }) => record) : [];
+  return { schemaVersion: 1, records, nextCursor: rows.length > 50 ? records.at(-1).id : null };
+}
+
+export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
+  const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+  const notFound = () => fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
+  if (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId)) notFound();
+  const { rows: [record] } = await client.query(`SELECT ${fields}, report FROM erp_inventory_posting_evidence_record
+    WHERE count_id = $1 AND id = $2`, [current.countId, evidenceId]);
+  if (!record) notFound();
+  const normalized = JSON.parse(JSON.stringify(current));
+  const changedFields = [...new Set([...Object.keys(record.report), ...Object.keys(normalized)])].sort()
+    .filter(key => !isDeepStrictEqual(record.report[key], normalized[key]));
+  return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields, recorded: record, current };
 }

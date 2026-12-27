@@ -969,6 +969,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeHomologationFile.json(), nfeHomologation);
   await get(nfeHomologationPath, remoteController, 404);
   await get(nfeHomologationPath, warehouse, 403);
+  const internalNfeTestsPath = `${fiscalUrl}/${incoming.id}/internal-tests`;
+  const runWithoutReadiness = await post(accounts, internalNfeTestsPath, { reference: 'ENS-PILOTO', outcome: 'PASSED' });
+  assert.equal(runWithoutReadiness.statusCode, 409, runWithoutReadiness.payload);
+  assert.equal(runWithoutReadiness.json().code, 'NFE_INTERNAL_TEST_NOT_READY');
+  const emptyInternalNfeTests = await get(internalNfeTestsPath, accounts);
+  assert.deepEqual(emptyInternalNfeTests, { schemaVersion: 1, documentId: incoming.id, verification: 'unverified', records: [], nextCursor: null });
+  const internalNfeDownload = await app.inject({ url: `${internalNfeTestsPath}?download=1`, headers: { cookie: controller } });
+  assert.equal(internalNfeDownload.headers['content-disposition'], 'attachment; filename="ensaios-internos-nfe.json"');
+  assert.deepEqual(internalNfeDownload.json(), emptyInternalNfeTests);
+  await get(internalNfeTestsPath, remoteController, 404);
+  await get(internalNfeTestsPath, warehouse, 403);
   const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
   const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
   const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
@@ -2668,6 +2679,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(inventoryPostingEvidenceFile.json(), documentedPostingEvidence);
   await get(inventoryPostingEvidencePath, warehouse, 403);
   await get(inventoryPostingEvidencePath, remoteController, 404);
+  const postingEvidenceRecordsPath = `${inventoryPostingEvidencePath}/records`;
+  const postingEvidenceInput = { reason: 'Documentação interna conferida' };
+  assert.equal((await post(localAccountingManager, postingEvidenceRecordsPath, postingEvidenceInput)).statusCode, 403);
+  const postingEvidenceRecordResponse = await post(controller, postingEvidenceRecordsPath, postingEvidenceInput);
+  assert.equal(postingEvidenceRecordResponse.statusCode, 201, postingEvidenceRecordResponse.payload);
+  const postingEvidenceRecord = postingEvidenceRecordResponse.json();
+  assert.deepEqual(postingEvidenceRecord.report, documentedPostingEvidence);
+  const evidenceRecords = await get(postingEvidenceRecordsPath, controller);
+  assert.deepEqual(evidenceRecords.records.map(row => row.id), [postingEvidenceRecord.id]);
+  assert.equal(evidenceRecords.nextCursor, null);
+  assert.equal(evidenceRecords.records[0].report, undefined);
+  const evidenceRecordComparisonPath = `${postingEvidenceRecordsPath}/${postingEvidenceRecord.id}/comparison`;
+  const evidenceRecordComparison = await get(evidenceRecordComparisonPath, controller);
+  assert.deepEqual(evidenceRecordComparison.changedFields, []);
+  assert.equal(evidenceRecordComparison.status, 'CURRENT');
+  assert.deepEqual(await get(`${evidenceRecordComparisonPath}?download=1`, controller), evidenceRecordComparison);
+  await get(evidenceRecordComparisonPath, remoteController, 404);
+  await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_record WHERE id = $1', [postingEvidenceRecord.id]), { code: 'P0001' });
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
   assert.deepEqual(adjustmentStep.adjustments.map(({ countId, reviewStep }) => [countId, reviewStep]), [[count.id, 'AWAIT_OFFICIAL_VALUATION']]);
@@ -5928,6 +5957,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const pilotAcceptancesFile = await app.inject({ url: `${pilotAcceptancesPath}?download=1`, headers: { cookie: rolloutApprover } });
   assert.equal(pilotAcceptancesFile.headers['content-disposition'], 'attachment; filename="aceites-internos-piloto.json"');
   assert.deepEqual(pilotAcceptancesFile.json(), { schemaVersion: 1, acceptances: [], truncated: false });
+  await get(`${pilotAcceptancesPath}?validity=1`, requester, 403);
+  assert.equal((await get(`${pilotAcceptancesPath}?validity=0`, rolloutPlanner, 400)).code, 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
+  assert.deepEqual(await get(`${pilotAcceptancesPath}?validity=1&download=1`, rolloutPlanner), pilotAcceptancesFile.json());
   const blockedAcceptance = await post(rolloutApprover, pilotAcceptancesPath,
     { attestationId: randomUUID(), reason: 'Tentativa antes do aceite' });
   assert.equal(blockedAcceptance.statusCode, 409, blockedAcceptance.payload);
@@ -9248,7 +9280,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
-      'TRANSPORT_FISCAL_PREVIEW']);
+      'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -9290,6 +9322,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${integrationCoveragePath}?from=2020-03-29`, technicalActor, 400)).code,
     'INVALID_INTEGRATION_COVERAGE_DATES');
   const scanPath = `${integrationCoveragePath}/scan`;
+  const rejectedBankEvidence = await post(treasury, bankEvidencePath, { ...bankEvidencePayload, sourceReference: 'EXTRATO-ALERTA-RESERVADO' });
+  assert.equal(rejectedBankEvidence.statusCode, 201, rejectedBankEvidence.payload);
+  const rejectedBankEvidenceId = rejectedBankEvidence.json().id;
+  const bankReview = await post(controller, `${bankEvidencePath}/${rejectedBankEvidenceId}/review`,
+    { decision: 'reject', reason: 'PARECER-BANCARIO-RESERVADO' });
+  assert.equal(bankReview.statusCode, 200, bankReview.payload);
   assert.equal((await post(controller, scanPath)).statusCode, 403);
   const firstScan = await post(technicalActor, scanPath);
   assert.equal(firstScan.statusCode, 200, firstScan.payload);
@@ -9297,6 +9335,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(Number.isInteger(alertsCreated) && alertsCreated >= 0 && alertsCreated <= batchLimit);
   assert.equal(batchLimit, 250);
   if (alertsCreated < batchLimit) assert.deepEqual((await post(technicalActor, scanPath)).json(), { created: 0, batchLimit });
+  const bankAlertReference = `BANK-BALANCE-EVIDENCE:${rejectedBankEvidenceId}`;
+  const bankAlertQuery = new URLSearchParams({ detailSource: 'BANK_BALANCE_EVIDENCE', detailReference: bankAlertReference.toLowerCase() });
+  const bankAlertResult = await get(`${integrationCoveragePath}/export?${bankAlertQuery}`, controller);
+  assert.deepEqual(bankAlertResult.detail.entries.map(row => [row.evidenceReference, row.status]), [[bankAlertReference, 'MATERIALIZED']]);
+  assert.deepEqual(bankAlertResult.sources.find(row => row.source === 'BANK_BALANCE_EVIDENCE'),
+    { source: 'BANK_BALANCE_EVIDENCE', eligible: '1', materialized: '1', pending: '0' });
+  const bankAlertDossier = await get(`${operationalAlertsPath}/${bankAlertResult.detail.entries[0].alertId}/export`, controller);
+  assert.doesNotMatch(JSON.stringify({ bankAlertResult, bankAlertDossier }), /EXTRATO-ALERTA-RESERVADO|PARECER-BANCARIO-RESERVADO/);
   const taxAlertReference = `TAX-CATALOG-PUBLICATION:${rejectedPublicationId}`;
   const taxAlertQuery = new URLSearchParams({ detailSource: 'TAX_CATALOG_PUBLICATION', detailReference: taxAlertReference });
   const taxAlertCoverage = await get(`${integrationCoveragePath}?${taxAlertQuery}`, technicalActor);

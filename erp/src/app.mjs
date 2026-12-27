@@ -18,7 +18,8 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, recordIncomingNfeInternalTest,
+  registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -54,7 +55,8 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
-import { inspectInventoryAdjustmentPostingEvidence } from './inventory/adjustment-posting-evidence.mjs';
+import { compareInventoryAdjustmentPostingEvidenceRecord, inspectInventoryAdjustmentPostingEvidence,
+  listInventoryAdjustmentPostingEvidenceRecords, recordInventoryAdjustmentPostingEvidence } from './inventory/adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
   listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
@@ -967,6 +969,28 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  const postingEvidenceRecordsPath = '/api/stock/inventory-adjustments/:id/posting-evidence/records';
+  app.get(postingEvidenceRecordsPath, async (request, reply) => {
+    const report = await listInventoryAdjustmentPostingEvidenceRecords(pool, requireActor(request), request.params.id, request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(postingEvidenceRecordsPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const record = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-posting-evidence', id, payload },
+      client => recordInventoryAdjustmentPostingEvidence(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(record);
+  });
+  app.get(`${postingEvidenceRecordsPath}/:recordId/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, recordId } = request.params;
+    const report = await transaction(pool,
+      client => compareInventoryAdjustmentPostingEvidenceRecord(client, actor, id, recordId), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-documental-ajuste.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';
   app.get(adjustmentBasisPath, async request => {
     const actor = requireActor(request);
@@ -1223,6 +1247,19 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-ensaio-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/:id/internal-tests', async (request, reply) => {
+    const report = await listIncomingNfeInternalTests(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="ensaios-internos-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/fiscal/nfe/incoming/:id/internal-tests', { bodyLimit: 4096 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const record = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'fiscal.incoming-internal-test', id, payload },
+      client => recordIncomingNfeInternalTest(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(record);
   });
   app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);

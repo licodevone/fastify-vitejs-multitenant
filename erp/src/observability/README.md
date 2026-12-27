@@ -69,3 +69,5 @@ Para investigar um intervalo sem registro, confira a persistência das métricas
 `httpAlertStatus=MISSING|RECORDED` filtra os detalhes de cobertura de alertas HTTP no painel e no JSON. O filtro é aplicado antes do limite de 20 intervalos e informa `httpAlertCoverage.status` e `httpAlertCoverage.filteredCount`. Os totais de elegibilidade, alertas registrados e ausentes continuam abrangendo toda a janela consultada.
 
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.
+
+O parecer de rejeição de uma evidência de saldo de extrato entra na cobertura e na varredura como `BANK_BALANCE_EVIDENCE`. A data do parecer delimita o recorte. O painel, a API e o JSON expõem somente a referência interna da evidência no alerta. Saldos, referência do extrato e justificativa permanecem no dossiê bancário.

@@ -17,6 +17,15 @@ const acceptanceBlockers = {
   LATEST_ATTESTATION_RETURNED: 'A conferência mais recente foi devolvida',
 };
 
+const acceptanceValidityLabels = {
+  CURRENT: 'Vigente',
+  OUTDATED: 'Evidências alteradas',
+  INDETERMINATE: 'Vigência indeterminada',
+  BLOCKED: 'Vigência bloqueada',
+  REACCEPTANCE_REQUIRED: 'Nova conferência aguarda aceite',
+  SUPERSEDED: 'Substituído por aceite posterior',
+};
+
 export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;
@@ -30,7 +39,7 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
     loading = true;
     result.textContent = 'Conferindo evidências para o aceite do piloto…';
     try {
-      const [report, history] = await Promise.all([api(path), api(acceptancePath)]);
+      const [report, history] = await Promise.all([api(path), api(`${acceptancePath}?validity=1`)]);
       const file = element('a', 'Baixar prontidão do aceite em JSON');
       file.href = `${path}?download=1`;
       result.replaceChildren(element('p', report.status === 'READY'
@@ -54,9 +63,10 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
       }
       if (history.acceptances.length) {
         const download = element('a', 'Baixar aceites internos em JSON');
-        download.href = `${acceptancePath}?download=1`;
-        result.append(makeTable(['Data do aceite', 'Responsável pelo aceite', 'Conferência', 'Justificativa'],
-          history.acceptances.map(row => [activityDate(row.acceptedAt), row.acceptedBy, row.attestationId, row.reason])), download);
+        download.href = `${acceptancePath}?validity=1&download=1`;
+        result.append(makeTable(['Data do aceite', 'Responsável pelo aceite', 'Conferência', 'Justificativa', 'Vigência'],
+          history.acceptances.map(row => [activityDate(row.acceptedAt), row.acceptedBy, row.attestationId, row.reason,
+            acceptanceValidityLabels[row.validity.status]])), download);
         if (history.truncated) result.append(element('p', 'Exibindo os 50 aceites internos mais recentes.'));
       }
     } catch (error) { result.textContent = error.message; }

@@ -125,10 +125,57 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         }
         if (report.officialValuation === 'PENDING') result.append(element('p', 'Valoração oficial pendente.'));
         result.append(download);
+        if (report.status === 'DOCUMENTARY_READY' && actor.role === 'controller') {
+          result.append(button('Registrar prontidão documental', () => openOperationalForm('Registrar evidência do ajuste',
+            `${url}/records`, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+            'O registro preserva a conferência interna para a futura valoração oficial.')));
+        }
       } catch (error) { result.textContent = error.message; }
       finally { inspect.disabled = false; }
     });
-    section.append(inspect, result);
+    const history = element('details');
+    const entries = element('div');
+    entries.setAttribute('aria-live', 'polite');
+    let loading = false;
+    async function loadHistory(cursor) {
+      if (loading) return;
+      loading = true;
+      try {
+        const report = await api(`${url}/records${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+        const rows = report.records.map(record => {
+          const endpoint = `${url}/records/${encodeURIComponent(record.id)}/comparison`;
+          const details = element('details');
+          const output = element('div');
+          output.setAttribute('aria-live', 'polite');
+          details.append(element('summary', 'Comparar com a documentação vigente'), output);
+          details.addEventListener('toggle', async () => {
+            if (!details.open || details.dataset.loading) return;
+            details.dataset.loading = '1';
+            output.textContent = 'Comparando documentos…';
+            try {
+              const comparison = await api(endpoint);
+              const download = element('a', 'Baixar comparação em JSON', 'secondary');
+              download.href = `${endpoint}?download=1`;
+              const labels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
+                basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
+                pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência' };
+              output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
+                : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`), download);
+            } catch (error) { output.textContent = error.message; }
+            finally { delete details.dataset.loading; }
+          });
+          return [activityDate(record.recordedAt), record.recordedBy, record.reason, details];
+        });
+        entries.replaceChildren(rows.length ? makeTable(['Data', 'Responsável', 'Justificativa', 'Consulta'], rows)
+          : element('p', 'Nenhum registro documental para este ajuste.'));
+        if (cursor) entries.append(button('Primeira página', () => void loadHistory()));
+        if (report.nextCursor) entries.append(button('Próxima página', () => void loadHistory(report.nextCursor)));
+      } catch (error) { entries.textContent = error.message; }
+      finally { loading = false; }
+    }
+    history.append(element('summary', 'Histórico de prontidão documental'), entries);
+    history.addEventListener('toggle', () => { if (history.open) void loadHistory(); });
+    section.append(inspect, result, history);
     return section;
   }
 

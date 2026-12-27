@@ -219,6 +219,55 @@ export async function readIncomingNfeHomologationReadiness(db, actor, id) {
   };
 }
 
+const internalTestColumns = `id, reference, outcome, readiness, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
+const internalTestLimit = 50;
+
+export async function recordIncomingNfeInternalTest(db, actor, id, input) {
+  requireRole(actor);
+  const reference = typeof input.reference === 'string' ? input.reference.trim().toUpperCase() : '';
+  if (Object.keys(input).some(key => !['reference', 'outcome'].includes(key))
+    || !/^[A-Z][A-Z0-9._/-]{2,79}$/.test(reference) || !['PASSED', 'FAILED'].includes(input.outcome)) {
+    fail(400, 'Informe uma referência interna do ensaio e o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST');
+  }
+  const readiness = await readIncomingNfeHomologationReadiness(db, actor, id);
+  if (readiness.status !== 'READY_FOR_INTERNAL_TEST') {
+    fail(409, 'Resolva as pendências da pré-conferência antes de registrar o ensaio interno.', 'NFE_INTERNAL_TEST_NOT_READY');
+  }
+  const { rows: [record] } = await db.query(`INSERT INTO erp_incoming_nfe_internal_test
+    (id, document_id, reference, outcome, readiness, recorded_by) VALUES ($1, $2, $3, $4, $5, $6)
+    ON CONFLICT (document_id, reference) DO NOTHING RETURNING ${internalTestColumns}`,
+  [randomUUID(), readiness.documentId, reference, input.outcome, readiness, actor.id]);
+  if (!record) fail(409, 'A referência do ensaio já foi registrada nesta pré-entrada.', 'NFE_INTERNAL_TEST_REFERENCE_EXISTS');
+  return { schemaVersion: 1, documentId: readiness.documentId, verification: 'unverified', record };
+}
+
+export async function listIncomingNfeInternalTests(db, actor, id, { cursor } = {}) {
+  requireRole(actor);
+  checkId(id);
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o histórico de ensaios.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
+  }
+  const { rows } = await db.query(`WITH document AS (
+      SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
+    ), anchor AS (
+      SELECT id, recorded_at FROM erp_incoming_nfe_internal_test WHERE document_id = (SELECT id FROM document) AND id = $4
+    ), page AS (
+      SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
+      WHERE document_id = (SELECT id FROM document)
+        AND ($4::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
+      ORDER BY recorded_at DESC, id DESC LIMIT $5
+    )
+    SELECT page.*, document.id AS "documentId", ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM document LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
+  [id, actor.companyId, actor.branchId, cursor ?? null, internalTestLimit + 1]);
+  if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
+  const [{ documentId, cursorFound }] = rows;
+  if (!cursorFound) fail(400, 'Use um cursor do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
+  const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, ...record }) => record) : [];
+  return { schemaVersion: 1, documentId, verification: 'unverified', records,
+    nextCursor: rows.length > internalTestLimit ? records.at(-1).id : null };
+}
+
 export async function readIncomingNfeCoverage(db, actor, purchaseId, { asOf } = {}) {
   requireRole(actor);
   checkId(purchaseId);

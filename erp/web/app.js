@@ -3053,7 +3053,7 @@ function renderIntegrationAlertCoverage() {
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
     PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto",
-    TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte" };
+    TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -6719,6 +6719,7 @@ function incomingNfeHomologationReadiness(id) {
   const details = element("details");
   const output = element("div");
   const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
+  const internalTestsPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/internal-tests`;
   const checks = { TEST_ENVIRONMENT: "Ambiente de teste declarado", PURCHASE_APPROVED: "Compra aprovada",
     PURCHASE_FIELDS: "Itens conferidos com a compra", ISSUER_MASTER: "Emitente confere com o fornecedor cadastrado",
     RECIPIENT_DECLARATION: "Destinatário confere com a declaração registrada",
@@ -6741,10 +6742,48 @@ function incomingNfeHomologationReadiness(id) {
         makeTable(["Verificação interna", "Resultado"], report.checks.map(row => [checks[row.code], row.passed ? "Conferido" : "Pendente"])),
         makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
           [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download);
+      if (report.status === "READY_FOR_INTERNAL_TEST") {
+        output.append(button("Registrar resultado do ensaio interno", () => openOperationalForm("Registrar ensaio da pré-entrada",
+          internalTestsPath, [
+            { name: "reference", label: "Referência interna", options: { maxLength: 80 } },
+            { name: "outcome", label: "Resultado do ensaio", options: { choices: [["PASSED", "Aprovado"], ["FAILED", "Reprovado"]] } },
+          ], "A prontidão vigente será conferida e arquivada com o resultado.")));
+      }
+      output.append(renderIncomingNfeInternalTests(internalTestsPath));
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   });
   return details;
+}
+
+function renderIncomingNfeInternalTests(path) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  let loading = false;
+  async function load(cursor) {
+    if (loading) return;
+    loading = true;
+    output.textContent = "Consultando ensaios registrados…";
+    try {
+      const query = new URLSearchParams(cursor ? { cursor } : {});
+      const page = await api(`${path}?${query}`);
+      const download = element("a", "Baixar ensaios em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${path}?${query}`;
+      output.replaceChildren(page.records.length
+        ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data"], page.records.map(record =>
+          [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
+            record.recordedBy, activityDate(record.recordedAt)]))
+        : element("p", "Nenhum ensaio interno registrado."), download);
+      if (cursor) output.append(button("Primeira página", () => void load()));
+      if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  }
+  panel.append(element("summary", "Histórico dos ensaios internos"), output);
+  panel.addEventListener("toggle", () => { if (panel.open) void load(); });
+  return panel;
 }
 
 async function openPurchase(id) {
