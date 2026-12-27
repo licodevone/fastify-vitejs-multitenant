@@ -34,6 +34,8 @@ O filtro `detailReference` busca a referência interna completa exibida na tabel
 
 O detalhamento aceita `limit` de 1 a 100. Quando houver mais evidências, envie `detail.nextCursor` como `detailCursor` na próxima consulta e mantenha o período e os filtros. O painel oferece navegação para o início e para a próxima página. A exportação JSON inclui a página selecionada e os totais de todo o período da filial.
 
+`detailLifecycle=1` inclui o estado do alerta em cada evidência e `detail.filteredCount` com o total do recorte detalhado antes da página. `detailAlertStatus=OPEN|ACKNOWLEDGED|CLOSED` recorta evidências com alerta nesse estado e também ativa os dois campos. Evidências sem alerta têm `alertStatus` nulo. Os totais por fonte preservam toda a janela da filial.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

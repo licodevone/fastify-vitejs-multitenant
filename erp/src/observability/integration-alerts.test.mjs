@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { createOperationalAlert, listOperationalAlerts } from './alerts.mjs';
+import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './alerts.mjs';
 import { detectIntegrationAlerts, getIntegrationAlertCoverage, scanBranchIntegrationAlerts } from './integration-alerts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -116,6 +116,11 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     { source: 'NFE_PREVIEW', evidenceReference: `NFE-PREVIEW:${preview}`, status: 'PENDING', alertId: null },
   ]);
   assert.ok(Number.isFinite(Date.parse(detailReport.detail.entries[0].observedAt)));
+  const pendingLifecycle = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailLifecycle: '1' });
+  assert.equal(pendingLifecycle.detail.filteredCount, '1');
+  assert.equal(pendingLifecycle.detail.entries[0].alertStatus, null);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailLifecycle: '0' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIFECYCLE' });
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailAlertStatus: 'PENDING' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER' });
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, detailSelection)).detail.entries, []);
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailSource: 'OTHER' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER' });
   assert.deepEqual(historical, {
@@ -139,6 +144,23 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const recordedDetail = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailStatus: 'MATERIALIZED' });
   const recordedAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === `NFE-PREVIEW:${preview}`);
   assert.equal(recordedDetail.detail.entries[0].alertId, recordedAlert.id);
+  const openLifecycle = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'OPEN', limit: 1 });
+  assert.equal(openLifecycle.detail.filteredCount, '2');
+  assert.equal(openLifecycle.detail.entries[0].alertStatus, 'OPEN');
+  const openNext = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'OPEN', limit: 1,
+    detailCursor: openLifecycle.detail.nextCursor });
+  assert.equal(openNext.detail.filteredCount, '2');
+  assert.notEqual(openNext.detail.entries[0].alertId, openLifecycle.detail.entries[0].alertId);
+  const controller = { ...actor, id: 'controller', role: 'controller' };
+  await actOnOperationalAlert(db, controller, recordedAlert.id, { action: 'acknowledge', reason: 'Alerta conferido' });
+  const acknowledged = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'ACKNOWLEDGED' });
+  assert.equal(acknowledged.detail.entries[0].alertId, recordedAlert.id);
+  assert.equal(acknowledged.detail.entries[0].alertStatus, 'ACKNOWLEDGED');
+  await actOnOperationalAlert(db, controller, recordedAlert.id, { action: 'close', reason: 'Tratamento conferido', evidenceReference: 'REF-1' });
+  const closed = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'CLOSED' });
+  assert.deepEqual(closed.sources, recordedDetail.sources);
+  assert.equal(closed.detail.filteredCount, '1');
+  assert.equal(closed.detail.entries[0].alertStatus, 'CLOSED');
   assert.deepEqual((await getIntegrationAlertCoverage(db, actor, detailSelection)).detail.entries, []);
   for (const scope of [{ branchId: 'other' }, { companyId: 'external' }]) {
     assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, ...scope })).sources[1],

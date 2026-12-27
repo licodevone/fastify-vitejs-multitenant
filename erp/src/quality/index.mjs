@@ -227,7 +227,7 @@ function inspectionSku(sku) {
 
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
-  pendingDays, assignedDays, limit, cursor, specification,
+  pendingDays, assignedDays, resolvedFrom, resolvedTo, limit, cursor, specification,
 } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
@@ -249,6 +249,10 @@ async function readInspectionList(db, actor, {
   if ((inspectedFrom !== undefined && !isBusinessDate(inspectedFrom)) || (inspectedTo !== undefined && !isBusinessDate(inspectedTo))
       || (inspectedFrom && inspectedTo && inspectedFrom > inspectedTo)) {
     fail(400, 'Informe um intervalo válido de datas de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
+  }
+  if ((resolvedFrom !== undefined && !isBusinessDate(resolvedFrom)) || (resolvedTo !== undefined && !isBusinessDate(resolvedTo))
+      || (resolvedFrom && resolvedTo && resolvedFrom > resolvedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de resolução em UTC.', 'INVALID_QUALITY_RESOLUTION_WINDOW');
   }
   const minimumPendingDays = pendingDays === undefined ? null : Number(pendingDays);
   if (minimumPendingDays !== null && (String(minimumPendingDays) !== pendingDays || !Number.isInteger(minimumPendingDays)
@@ -286,6 +290,8 @@ async function readInspectionList(db, actor, {
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
     ...(inspectedTo === undefined ? {} : { inspectedTo }),
+    ...(resolvedFrom === undefined ? {} : { resolvedFrom }),
+    ...(resolvedTo === undefined ? {} : { resolvedTo }),
     ...(minimumPendingDays === null ? {} : { pendingDays: minimumPendingDays }),
     ...(minimumAssignedDays === null ? {} : { assignedDays: minimumAssignedDays }),
     ...(paginated ? { limit: pageSize } : {}),
@@ -308,6 +314,8 @@ async function readInspectionList(db, actor, {
        AND ($16::uuid IS NULL OR i.specification_id = $16)
        AND ($17::int IS NULL OR (t.status = 'ASSIGNED'
          AND ($17 = 0 OR t.assigned_at <= statement_timestamp() - $17 * interval '24 hours')))
+       AND ($18::date IS NULL OR t.resolved_at >= ($18::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($19::date IS NULL OR t.resolved_at < (($19::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), page AS (
       SELECT id FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
@@ -326,7 +334,7 @@ async function readInspectionList(db, actor, {
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
-      defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays],
+      defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

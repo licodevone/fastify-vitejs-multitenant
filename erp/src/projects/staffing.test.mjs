@@ -120,6 +120,16 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
     });
   }
   const plannedOn = '2027-05-20';
+  const plannedRange = { plannedFrom: '2027-05-19', plannedTo: plannedOn };
+  const rangeReport = await exportProjectStaffingSummary(db, manager, allocation.projectId, plannedRange);
+  assert.deepEqual(rangeReport.filters, plannedRange);
+  assert.deepEqual(rangeReport.byPosition, [{ positionTitle: 'Analista', allocatedCount: '101', releasedCount: '0', allocatedWeeklyMinutes: '6060' }]);
+  const rangeAllocations = await listProjectStaffing(db, manager, allocation.projectId, { ...plannedRange, status: 'ALLOCATED' });
+  assert.equal(rangeAllocations.allocations.length, 100);
+  assert.equal(rangeAllocations.truncated, true);
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedTo: '2027-05-19', plannedFrom: '2027-05-19' })).byPosition, []);
+  await assert.rejects(listProjectStaffing(db, manager, allocation.projectId, { ...plannedRange, plannedOn }),
+    { code: 'INVALID_PROJECT_STAFFING_PLANNED_WINDOW' });
   assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedOn })).byPosition, [
     { positionTitle: 'Analista', allocatedCount: '101', releasedCount: '0', allocatedWeeklyMinutes: '6060' },
   ]);

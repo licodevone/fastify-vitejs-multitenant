@@ -9,17 +9,19 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   submit.type = 'submit';
   const orderField = field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true });
   const orderInput = orderField.querySelector('input');
+  const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
+  const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
   form.append(orderField, field('returnId', 'ID completo da devolução', { maxLength: 120, optional: true }),
     field('refundId', 'ID completo do reembolso', { maxLength: 120, optional: true }),
     field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
-    field('exception', 'Pendência', { choices: exceptionChoices, optional: true }), submit);
+    field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
+    field('refundProgress', 'Situação do reembolso', { choices: [['', 'Todas'], ...Object.entries(progress)], optional: true }),
+    field('refundReconciliationStatus', 'Situação da conciliação', { choices: [['', 'Todas'], ...Object.entries(reconciliation)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo bancário divergente' };
-  const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
-  const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
   let loaded = false;
   let current;
   let cursor;

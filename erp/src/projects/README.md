@@ -10,11 +10,13 @@ A alocação planeja a disponibilidade. Faturamento, contratos de serviço e con
 
 `GET /api/projects/:id/staffing` aceita o filtro opcional `status` com os valores `ALLOCATED` e `RELEASED`. A situação é aplicada antes do limite de 100 alocações e o campo `truncated` indica se há mais registros no recorte.
 
-`plannedOn` restringe a lista às alocações cujo intervalo planejado inclui a data informada em `AAAA-MM-DD`. O painel combina a data com a situação atual, e os dois filtros valem antes do limite.
+`plannedOn` restringe a lista às alocações cujo intervalo planejado inclui a data informada em `AAAA-MM-DD`. A consulta combina a data com a situação atual antes do limite.
 
 `GET /api/projects/:id/staffing/summary/export` baixa um resumo JSON versionado do histórico completo de alocações do projeto. Agrupa pelo título da posição do vínculo de RH registrado na alocação e informa as contagens de alocações sem liberação e liberadas, além da soma das cargas semanais declaradas das alocações sem liberação. Por padrão, a soma reúne cargas planejadas de intervalos distintos. O arquivo preserva números inteiros em texto e inclui somente dados agregados, com o mesmo acesso da gerência e da controladoria por empresa e filial.
 
-Com `plannedOn`, o JSON restringe a agregação ao planejamento daquela data e inclui a seleção em `filters.plannedOn`. O resumo sempre apresenta as duas contagens pela situação atual das alocações, inclusive quando a lista mostra apenas uma situação. O link do painel usa a data da última consulta bem-sucedida.
+Com `plannedOn`, o JSON restringe a agregação ao planejamento daquela data e inclui a seleção em `filters.plannedOn`. O resumo sempre apresenta as duas contagens pela situação atual das alocações, inclusive quando a lista mostra apenas uma situação. O link do painel usa o recorte da última consulta bem-sucedida.
+
+O painel, a lista e o resumo também aceitam limites inclusivos `plannedFrom` e `plannedTo`. Entram alocações que se sobrepõem ao intervalo, mesmo se começarem antes ou terminarem depois. Informe os dois limites com a mesma data para consultar um único dia. As contagens consideram cada alocação uma vez, e as cargas semanais permanecem nos valores declarados.
 
 ## Apuração interna de custo de trabalho
 

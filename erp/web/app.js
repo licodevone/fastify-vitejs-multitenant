@@ -1610,6 +1610,8 @@ function renderQuality(container) {
   field("specification", "UUID da revisão ou DEFAULT para o critério padrão", { optional: true, maxLength: 36 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
+  field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
+  field("resolvedTo", "Tratamentos resolvidos até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
@@ -2402,7 +2404,8 @@ function renderProjectStaffing(project) {
   submit.type = "submit";
   filters.append(field("status", "Situação da alocação", { optional: true, choices: [
     ["", "Todas"], ["ALLOCATED", "Alocada"], ["RELEASED", "Liberada"],
-  ] }), field("plannedOn", "Data planejada", { type: "date", optional: true }), submit);
+  ] }), field("plannedFrom", "Início do recorte planejado", { type: "date", optional: true }),
+  field("plannedTo", "Fim do recorte planejado", { type: "date", optional: true }), submit);
   const result = element("div");
   result.setAttribute("aria-live", "polite");
   const manager = state.actor.role === "project_manager";
@@ -2429,10 +2432,9 @@ function renderProjectStaffing(project) {
       result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
         : element("p", "Nenhuma alocação neste recorte."));
       if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
-      const plannedOn = params.get("plannedOn");
-      const summaryQuery = plannedOn ? `?${new URLSearchParams({ plannedOn })}` : "";
-      download.href = `${path}/summary/export${summaryQuery}`;
-      download.textContent = plannedOn ? "Baixar resumo da data por posição em JSON" : "Baixar resumo completo por posição em JSON";
+      const summaryParams = new URLSearchParams([...params].filter(([key]) => key === "plannedFrom" || key === "plannedTo"));
+      download.href = `${path}/summary/export${summaryParams.size ? `?${summaryParams}` : ""}`;
+      download.textContent = summaryParams.size ? "Baixar resumo do período por posição em JSON" : "Baixar resumo completo por posição em JSON";
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -2917,6 +2919,7 @@ function renderIntegrationAlertCoverage() {
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial" };
+  const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
   let currentQuery = "";
@@ -2930,10 +2933,11 @@ function renderIntegrationAlertCoverage() {
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
     if (detail) {
-      output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência", "Alerta"], detail.entries.map(row => {
+      if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
+      output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência", "Estado do alerta", "Alerta"], detail.entries.map(row => {
         const alert = row.alertId ? element("a", "Baixar dossiê do alerta em JSON") : "Aguardando registro";
         if (row.alertId) alert.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
-        return [labels[row.source], row.evidenceReference, activityDate(row.observedAt), alert];
+        return [labels[row.source], row.evidenceReference, activityDate(row.observedAt), alertStatuses[row.alertStatus] ?? "—", alert];
       })) : element("p", "Nenhuma evidência nos filtros de detalhamento."));
       const paging = new URLSearchParams(query);
       if (paging.has("detailCursor")) {
@@ -2963,13 +2967,16 @@ function renderIntegrationAlertCoverage() {
   }
   controls.addEventListener("submit", event => {
     event.preventDefault();
-    void consultCoverage(new URLSearchParams([...new FormData(controls)].filter(([, value]) => value)));
+    const query = new URLSearchParams([...new FormData(controls)].filter(([, value]) => value));
+    if ([...query.keys()].some(key => key.startsWith("detail"))) query.set("detailLifecycle", "1");
+    void consultCoverage(query);
   });
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
     field("to", "Data final", { type: "date", optional: true }),
     field("detailSource", "Detalhar fonte", { optional: true, choices: [["", "Sem filtro de fonte"], ...Object.entries(labels)] }),
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
+    field("detailAlertStatus", "Estado do alerta registrado", { optional: true, choices: [["", "Todos"], ...Object.entries(alertStatuses)] }),
     field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");

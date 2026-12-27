@@ -159,6 +159,20 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(resolved.treatment.resolvedBy, alternate.id);
   assert.equal(resolved.result, 'FAIL');
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
+  const resolvedDay = resolved.treatment.resolvedAt.toISOString().slice(0, 10);
+  const nextDay = new Date(Date.parse(resolvedDay) + 86_400_000).toISOString().slice(0, 10);
+  const resolvedSelection = { resolvedFrom: resolvedDay, resolvedTo: resolvedDay, limit: '1' };
+  const resolvedPage = await listInspectionPage(db, inspector, resolvedSelection);
+  assert.deepEqual(resolvedPage.inspections.map(row => row.id), [tested.id]);
+  assert.equal(resolvedPage.summary[0].inspectionCount, '1');
+  assert.equal(resolvedPage.summary[0].treatmentStatus, 'RESOLVED');
+  assert.deepEqual(await exportQualityInspections(db, inspector, resolvedSelection), {
+    schemaVersion: 1, filters: { ...resolvedSelection, productionOrderId: null, result: null, limit: 1 }, ...resolvedPage,
+  });
+  assert.deepEqual(await listInspections(db, inspector, { resolvedFrom: nextDay }), []);
+  assert.deepEqual(await listInspections(db, other, { resolvedTo: resolvedDay }), []);
+  await assert.rejects(listInspections(null, inspector, { resolvedFrom: nextDay, resolvedTo: resolvedDay }),
+    { code: 'INVALID_QUALITY_RESOLUTION_WINDOW' });
   await t.test('verifica as transições e confronta os responsáveis e registros com o tratamento atual', async () => {
     const evidence = await verifyCorrectiveTreatment(db, inspector, tested.id);
     assert.equal(evidence.status, 'RESOLVED');

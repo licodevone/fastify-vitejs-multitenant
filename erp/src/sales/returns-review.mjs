@@ -3,6 +3,8 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'sales_manager', 'treasury']);
 const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING', 'CEILING_UNKNOWN']);
+const refundProgressStates = new Set(['NO_REFUND', 'PARTIAL', 'FULL']);
+const refundReconciliationStates = new Set(['NO_REFUND', 'PENDING', 'PARTIAL', 'RECONCILED']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
@@ -128,7 +130,8 @@ const query = `${reviewedQuery('$12::text', '$16::text', '$17::text')}, invoice_
     AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone)) AS included
   FROM classified
 ), filtered AS (
-  SELECT * FROM scoped WHERE included
+  SELECT * FROM scoped WHERE included AND ($18::text IS NULL OR progress = $18)
+    AND ($19::text IS NULL OR reconciliation_status = $19)
 ), summary AS (
   SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
     sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
@@ -287,7 +290,9 @@ function validDocumentId(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 120 && value === value.trim() && !value.includes('\0');
 }
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, returnId, refundId, cursor, limit = 50 } = {}) {
+export async function listSalesReturnsReview(db, actor, {
+  from, to, currency, exception, orderId, returnId, refundId, refundProgress, refundReconciliationStatus, cursor, limit = 50,
+} = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
@@ -295,6 +300,8 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
     || (exception !== undefined && !exceptions.has(exception))
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
     || (returnId !== undefined && !validDocumentId(returnId)) || (refundId !== undefined && !validDocumentId(refundId))
+    || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
+    || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros de devolução válidos. Use o UUID do pedido e IDs de devolução ou reembolso de até 120 caracteres.',
       'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -302,13 +309,16 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
   const normalizedOrderId = orderId?.toLowerCase();
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null]);
+    exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
+    refundProgress ?? null, refundReconciliationStatus ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
   return { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(returnId === undefined ? {} : { returnId }), ...(refundId === undefined ? {} : { refundId }),
+    ...(refundProgress === undefined ? {} : { refundProgress }),
+    ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
 }
@@ -378,7 +388,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   }
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
-      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null]);
+      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

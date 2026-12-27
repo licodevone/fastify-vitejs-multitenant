@@ -1998,6 +1998,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(resolvedInspectionListFile.filters.inspectedFrom, inspectionDayUtc);
   assert.equal(resolvedInspectionListFile.filters.inspectedTo, inspectionDayUtc);
   assert.deepEqual(resolvedInspectionListFile.inspections, resolvedInspections.inspections);
+  const resolutionDay = resolved.json().inspection.treatment.resolvedAt.slice(0, 10);
+  const resolutionQuery = new URLSearchParams({ inspectionId: inspected.id, resolvedFrom: resolutionDay, resolvedTo: resolutionDay });
+  const resolutionList = await get(`${qualityUrl}?${resolutionQuery}`, inspector);
+  assert.deepEqual(resolutionList.inspections.map(row => row.id), [inspected.id]);
+  const resolutionFile = await get(`${qualityUrl}/export?${resolutionQuery}`, inspector);
+  assert.equal(resolutionFile.filters.resolvedTo, resolutionDay);
+  assert.deepEqual(resolutionFile.inspections, resolutionList.inspections);
   const qualityDossierPath = `${qualityUrl}/${inspected.id}/export`;
   await get(qualityDossierPath, requester, 403);
   const qualityDossier = await app.inject({ url: qualityDossierPath, headers: { cookie: inspector } });
@@ -3145,6 +3152,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.deepEqual(await get(`${projectStaffingExportPath}?plannedOn=${staffingDates.endsOn}`, controller), {
     ...projectStaffingDownload.json(), filters: { plannedOn: staffingDates.endsOn },
+  });
+  const plannedStaffingWindow = { plannedFrom: staffingDates.endsOn, plannedTo: staffingDates.endsOn };
+  const projectStaffingWindowQuery = new URLSearchParams(plannedStaffingWindow);
+  assert.deepEqual(await get(`${staffingPath}?status=RELEASED&${projectStaffingWindowQuery}`, controller), releasedStaffing);
+  assert.deepEqual(await get(`${projectStaffingExportPath}?${projectStaffingWindowQuery}`, controller), {
+    ...projectStaffingDownload.json(), filters: plannedStaffingWindow,
   });
 
   const transport = '/api/transport';
@@ -4370,6 +4383,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedReturn.refunds.length, 1);
   assert.equal(reviewedReturn.refundProgress, 'FULL');
   assert.equal(reviewedReturn.refundReconciliationStatus, 'RECONCILED');
+  const returnStateQuery = `&orderId=${refunded.id}&returnId=DEV-1&refundProgress=FULL&refundReconciliationStatus=RECONCILED`;
+  const reconciledReturns = await get(`${returnsReviewPath}${returnStateQuery}`, treasury);
+  assert.deepEqual(reconciledReturns.returns, [reviewedReturn]);
+  assert.deepEqual(await get(`${returnsExportPath}${returnStateQuery}`, treasury), { schemaVersion: 1, ...reconciledReturns });
   assert.equal(reviewedReturn.residualCreditMinor, '0');
   assert.equal(reviewedReturn.eligibleRefundMinor, '0');
   const invoiceReturnsPath = `/api/sales/${refunded.id}/returns-review/invoices/${encodeURIComponent(reviewedReturn.invoiceId)}`;
@@ -7686,6 +7703,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(detailCoverage.detail, { filters: { source: 'NFE_PREVIEW', status: 'PENDING' }, entries: [], truncated: false });
   assert.deepEqual(detailCoverage.sources, historicalCoverage.sources);
   assert.deepEqual(await get(`${integrationCoveragePath}/export${detailCoverageQuery}`, technicalActor), { schemaVersion: 1, ...detailCoverage });
+  const lifecycleCoverageQuery = `${coverageDates}&detailSource=NFE_PREVIEW&detailAlertStatus=CLOSED`;
+  const lifecycleCoverage = await get(`${integrationCoveragePath}${lifecycleCoverageQuery}`, technicalActor);
+  assert.equal(lifecycleCoverage.detail.filters.alertStatus, 'CLOSED');
+  assert.equal(lifecycleCoverage.detail.filteredCount, '0');
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${lifecycleCoverageQuery}`, technicalActor), { schemaVersion: 1, ...lifecycleCoverage });
   const integrationReference = 'NFE-PREVIEW:00000000-0000-0000-0000-000000000000';
   const referenceQuery = `${coverageDates}&detailReference=${encodeURIComponent(integrationReference)}`;
   const referenceCoverage = await get(`${integrationCoveragePath}${referenceQuery}`, technicalActor);

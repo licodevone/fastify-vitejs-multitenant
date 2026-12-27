@@ -84,6 +84,18 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
   assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
+  const stateFilters = { ...filters, refundProgress: 'PARTIAL', refundReconciliationStatus: 'PARTIAL' };
+  const statePage = await listSalesReturnsReview(db, actor, stateFilters);
+  assert.deepEqual(statePage.returns, report.returns);
+  assert.equal(statePage.summary[0].returnCount, '1');
+  assert.equal(statePage.summary[0].pendingRefundMinor, '125');
+  assert.equal(statePage.summary[0].reconciledRefundMinor, '100');
+  assert.equal(statePage.truncated, false);
+  assert.equal(statePage.refundProgress, 'PARTIAL');
+  assert.equal(statePage.refundReconciliationStatus, 'PARTIAL');
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, stateFilters), { schemaVersion: 1, ...statePage });
+  assert.deepEqual((await listSalesReturnsReview(db, actor, { ...stateFilters, refundReconciliationStatus: 'RECONCILED' })).returns, []);
+  await assert.rejects(listSalesReturnsReview(null, actor, { refundProgress: 'UNKNOWN' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const invoiceWithRefunds = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { limit: 1 });
   const byStatus = [
     { status: 'PENDING', refundCount: '2', amountMinor: '95' },

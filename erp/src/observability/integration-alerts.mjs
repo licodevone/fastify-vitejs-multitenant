@@ -1,5 +1,6 @@
 import { fail } from '../platform/errors.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
+import { statusColumn } from './alerts.mjs';
 
 const scanIntervalMs = 60 * 1000;
 const batchSize = 250;
@@ -7,6 +8,7 @@ const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
+const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
 const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
@@ -65,7 +67,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 }
 
 export async function getIntegrationAlertCoverage(db, actor, {
-  from, to, detailSource, detailStatus, detailReference, detailCursor, limit,
+  from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -76,8 +78,12 @@ export async function getIntegrationAlertCoverage(db, actor, {
     fail(400, 'Informe duas datas válidas em ordem crescente, com período de até 31 dias.', 'INVALID_INTEGRATION_COVERAGE_DATES');
   }
   if ((detailSource !== undefined && !sources.includes(detailSource))
-      || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))) {
+      || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))
+      || (detailAlertStatus !== undefined && !alertStatuses.includes(detailAlertStatus))) {
     fail(400, 'Informe uma fonte ou situação válida para consultar os detalhes da cobertura.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER');
+  }
+  if (detailLifecycle !== undefined && detailLifecycle !== '1') {
+    fail(400, 'Use detailLifecycle=1 para consultar o estado dos alertas registrados.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIFECYCLE');
   }
   const reference = normalizeEvidenceReference(detailReference);
   if (detailReference !== undefined && !reference) {
@@ -92,29 +98,37 @@ export async function getIntegrationAlertCoverage(db, actor, {
     fail(400, 'Informe um limite entre 1 e 100 evidências.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIMIT');
   }
   const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
-  const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined;
+  const lifecycle = detailLifecycle === '1' || detailAlertStatus !== undefined;
+  const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined || lifecycle;
   const sourceParameter = params.length + 1;
   const detailQuery = detailed ? `,
   anchor AS (
     SELECT observed_at, reference FROM coverage WHERE evidence_reference = $${sourceParameter + 3}
   ),
-  detail_page AS (
-    SELECT coverage.* FROM coverage LEFT JOIN anchor ON TRUE
+  filtered_details AS (
+    SELECT coverage.*, alert.id AS alert_id, state.alert_status FROM coverage
+    LEFT JOIN erp_operational_alert alert ON alert.company_id = coverage.company_id AND alert.branch_id = coverage.branch_id
+      AND lower(alert.reference) = lower(coverage.reference)
+    CROSS JOIN LATERAL (SELECT ${lifecycle ? `CASE WHEN alert.id IS NOT NULL THEN (${statusColumn}) END` : 'NULL::text'} AS alert_status) state
     WHERE ($${sourceParameter}::text IS NULL OR source = $${sourceParameter})
       AND ($${sourceParameter + 1}::boolean IS NULL OR materialized = $${sourceParameter + 1})
-      AND ($${sourceParameter + 2}::text IS NULL OR evidence_reference = $${sourceParameter + 2})
-      AND ($${sourceParameter + 3}::text IS NULL OR coverage.observed_at < anchor.observed_at
-        OR (coverage.observed_at = anchor.observed_at AND coverage.reference > anchor.reference))
-    ORDER BY coverage.observed_at DESC, coverage.reference LIMIT $${sourceParameter + 4}
+      AND ($${sourceParameter + 2}::text IS NULL OR coverage.evidence_reference = $${sourceParameter + 2})
+      AND ($${sourceParameter + 5}::text IS NULL OR state.alert_status = $${sourceParameter + 5})
+  ), detail_page AS (
+    SELECT detail.* FROM filtered_details detail LEFT JOIN anchor ON TRUE
+    WHERE ($${sourceParameter + 3}::text IS NULL OR detail.observed_at < anchor.observed_at
+      OR (detail.observed_at = anchor.observed_at AND detail.reference > anchor.reference))
+    ORDER BY detail.observed_at DESC, detail.reference LIMIT $${sourceParameter + 4}
   )` : '';
   const detailColumns = detailed ? `, ARRAY(SELECT jsonb_build_object(
     'source', page.source, 'evidenceReference', page.evidence_reference, 'observedAt', page.observed_at,
     'status', CASE WHEN page.materialized THEN 'MATERIALIZED' ELSE 'PENDING' END,
-    'alertId', (SELECT alert.id FROM erp_operational_alert alert WHERE alert.company_id = page.company_id
-      AND alert.branch_id = page.branch_id AND lower(alert.reference) = lower(page.reference))
+    'alertId', page.alert_id${lifecycle ? ", 'alertStatus', page.alert_status" : ''}
   ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details,
-    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"` : '';
-  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1);
+    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    ${lifecycle ? ', (SELECT count(*)::text FROM filtered_details) AS "filteredCount"' : ''}` : '';
+  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1,
+    detailAlertStatus ?? null);
   const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
@@ -134,9 +148,11 @@ export async function getIntegrationAlertCoverage(db, actor, {
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
     ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}),
-      ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }) },
+      ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
+      ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }) },
       entries: report.details.slice(0, size).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString() })),
-      truncated, ...(truncated ? { nextCursor: report.details[size - 1].evidenceReference } : {}) } } : {}),
+      truncated, ...(lifecycle ? { filteredCount: report.filteredCount } : {}),
+      ...(truncated ? { nextCursor: report.details[size - 1].evidenceReference } : {}) } } : {}),
   };
 }
 

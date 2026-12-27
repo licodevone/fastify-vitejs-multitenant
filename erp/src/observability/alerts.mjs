@@ -9,7 +9,7 @@ const ageBands = ['UNDER_24H', 'FROM_24H_TO_72H', 'AT_LEAST_72H'];
 const transitions = new Map([['acknowledge', 'OPEN'], ['close', 'ACKNOWLEDGED']]);
 const pageSize = 100;
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const statusColumn = `CASE
+export const statusColumn = `CASE
     WHEN EXISTS (SELECT 1 FROM erp_operational_alert_event WHERE alert_id = alert.id AND action = 'close') THEN 'CLOSED'
     WHEN EXISTS (SELECT 1 FROM erp_operational_alert_event WHERE alert_id = alert.id AND action = 'acknowledge') THEN 'ACKNOWLEDGED'
     ELSE 'OPEN' END`;
