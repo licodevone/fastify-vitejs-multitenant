@@ -80,6 +80,8 @@ Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamento
 
 A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para consultar documentos compatíveis com um lançamento da filial. A consulta considera pendências vigentes de mesma moeda, valor exato e direção compatível, com até 100 candidatos por tipo. Se houver mais candidatos, `truncated` indica o limite. A conciliação continua exigindo seleção do documento e revalida a disponibilidade ao confirmar.
 
+Com `dateEvidence=1`, os candidatos são ordenados por proximidade da data do extrato dentro de cada origem. O relatório mostra a data do documento no fuso contábil, a diferença em dias corridos com sinal e a quantidade exata de candidatos antes do limite. `maxDays` ativa a comparação e aplica uma distância absoluta inclusiva de 0 a 366 dias antes do limite. Documentos sem data válida aparecem ao fim da consulta sem distância máxima.
+
 Para refinar a busca, combine `reference`, trecho literal do identificador de pagamento, recebimento ou reembolso, com `documentId`, UUID completo do pedido de compra ou venda. A pesquisa por referência ignora maiúsculas e minúsculas e trata `%` e `_` como caracteres comuns. Os filtros são opcionais e se aplicam antes do limite de candidatos.
 
 Ao selecionar **Localizar no extrato** em uma pendência, o painel mantém o pedido, a referência e o tipo do documento nas páginas da consulta de extratos. A ação para buscar esse documento usa `referenceMode=EXACT` para comparar a referência inteira, com distinção de maiúsculas e minúsculas, e `source` para restringir a origem a `SUPPLIER_PAYMENT`, `CUSTOMER_RECEIPT` ou `CUSTOMER_REFUND`. A decisão de conciliar continua separada da consulta.

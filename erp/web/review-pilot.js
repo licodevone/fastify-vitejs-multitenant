@@ -279,7 +279,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
   return section;
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, activityDate, accountingMoney, openBankMatch }, targetDocument) {
+function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -293,7 +293,8 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   const search = element("button", "Consultar candidatos");
   search.type = "submit";
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
-    field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }), search);
+    field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }),
+    field("maxDays", "Distância máxima em dias da data do extrato", { optional: true, type: "number", min: 0, max: 366 }), search);
   form.addEventListener("submit", event => {
     event.preventDefault();
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
@@ -303,13 +304,13 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
     load(new URLSearchParams({ ...targetDocument, referenceMode: "EXACT" })));
   async function load(query) {
     if (search.disabled) return;
-    const suffix = query.size ? `?${query}` : "";
+    query.set("dateEvidence", "1");
     search.disabled = true;
     if (targetSearch) targetSearch.disabled = true;
     status.textContent = "Consultando documentos…";
     results.replaceChildren();
     try {
-      const { matched, candidates, truncated } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates${suffix}`);
+      const { matched, candidates, truncated, dateEvidence } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates?${query}`);
       if (matched) {
         status.textContent = "Lançamento já conciliado.";
         return;
@@ -323,13 +324,14 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
           const select = button(label,
             () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, [[document, choice]], direction));
           select.setAttribute("aria-label", `${label} ${row.reference} do pedido ${shortId}`);
-          rows.push([row.reference, row.counterparty ?? "—", row.documentId,
-            row.occurredAt ? activityDate(row.occurredAt) || "—" : "—", select]);
+          rows.push([row.reference, row.counterparty ?? "—", row.documentId, row.documentOn ?? "—",
+            row.daysFromStatement ?? "—", select]);
         }
       }
-      if (rows.length) results.append(makeTable(["Referência", "Contraparte", "Pedido", "Registro no ERP", "Ação"], rows));
+      if (rows.length) results.append(makeTable(["Referência", "Contraparte", "Pedido", `Data no ERP (${dateEvidence.timeZone})`,
+        "Dias em relação ao extrato", "Ação"], rows));
       status.textContent = candidates.length
-        ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Use os filtros para localizar outros candidatos. O limite é de 100 por tipo." : ""}`
+        ? `${candidates.length} de ${dateEvidence.candidateCount} candidato(s) por moeda e valor exatos.${truncated ? " O limite é de 100 por tipo." : ""}`
         : "Nenhum documento pendente no recorte consultado.";
     } catch (error) { status.textContent = error.message; }
     finally {

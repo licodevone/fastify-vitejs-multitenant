@@ -81,6 +81,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `activityFrom` e `activityTo` selecionam pela data da última transição em UTC, com limites inclusivos. Uma ocorrência sem transições usa a própria data de abertura. Com o filtro, cada linha inclui `lastActivityAt`. O painel e o JSON mantêm o intervalo na paginação e as contagens abrangem todo o recorte.
 
+`idleHours=1` mostra as horas completas sem atividade desde a última transição, ou desde a abertura quando ainda não houve transição. O campo `idleHours` é texto decimal para ocorrências por encerrar e fica nulo para as encerradas. `minimumIdleHours` aceita de 0 a 87600 e inclui apenas ocorrências por encerrar que atingiram esse mínimo, antes da contagem e da paginação. A fila e o JSON preservam o filtro.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

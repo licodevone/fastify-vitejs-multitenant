@@ -791,6 +791,24 @@ test('candidatos de conciliação filtram o pedido e a referência literal antes
   await assert.rejects(match({ source: 'STATEMENT' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_SOURCE' });
   await assert.rejects(listBankStatementMatchCandidates(db, remote, statementEntryId, { reference }),
     { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  await db.query("UPDATE erp_accounting_policy SET time_zone = 'America/Sao_Paulo' WHERE company_id = 'co'");
+  const dateOrder = await addOrder(treasury.branchId, [
+    { ...common, id: 'DIA-ANTERIOR', occurredAt: '2026-12-20T02:59:59Z' },
+    { ...common, id: 'DIA-EXATO', occurredAt: '2026-12-20T03:00:00Z' },
+    { ...common, id: 'DIA-SEGUINTE', occurredAt: '2026-12-21T03:00:00Z' },
+    { ...common, id: 'SEM-DATA-VALIDA', occurredAt: '2026-13-01T03:00:00Z' },
+  ]);
+  const near = await match({ documentId: dateOrder, maxDays: '1' });
+  assert.deepEqual(near.dateEvidence, { statementOn: '2026-12-20', timeZone: 'America/Sao_Paulo', maxDays: 1, candidateCount: '3' });
+  assert.deepEqual(near.candidates.map(row => [row.reference, row.documentOn, row.daysFromStatement]),
+    [['DIA-EXATO', '2026-12-20', 0], ['DIA-SEGUINTE', '2026-12-21', 1], ['DIA-ANTERIOR', '2026-12-19', -1]]);
+  assert.deepEqual((await match({ documentId: dateOrder, maxDays: '0' })).candidates.map(row => row.reference), ['DIA-EXATO']);
+  assert.equal((await match({ documentId: dateOrder, dateEvidence: '1' })).candidates.at(-1).documentOn, null);
+  const limited = await match({ maxDays: '0' });
+  assert.equal(limited.dateEvidence.candidateCount, '101');
+  assert.equal(limited.truncated, true);
+  await assert.rejects(match({ maxDays: '367' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW' });
 });
 
 test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {

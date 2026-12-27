@@ -139,6 +139,8 @@ O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicia
 
 ## Regras de receita de vendas
 
+O painel **Contas de devolução das faturas emitidas** consulta `GET /api/accounting/sales-revenue-rules/historical-returns`. Use `currency` e as datas inclusivas de emissão `from` e `to` em UTC. A conferência considera o valor ainda não devolvido e verifica no plano atual a conta de devolução preservada na fatura e a conta de recebíveis. O resumo por moeda inclui todas as faturas do recorte que ainda têm valor a devolver. O detalhe lista até 25 faturas com conta indisponível, com os valores em unidades mínimas e a regra original quando disponível. Use `download=1` para baixar o mesmo relatório em JSON.
+
 `GET /api/accounting/sales-revenue-rules` apresenta as propostas e decisões da filial, com filtros opcionais `currency` e `status`. A resposta identifica a aprovação mais recente de cada moeda com `current` e permite baixar o mesmo recorte com `download=1`. O painel de contabilidade usa esses contratos.
 
 `GET /api/accounting/sales-revenue-rules/diagnosis` verifica as contas de receita, devolução e contas a receber para novas faturas e suas futuras devoluções. O painel e a exportação com `download=1` mostram as contas efetivas da filial por moeda e apontam ausência, inatividade, bloqueio de lançamentos ou tipo incompatível. Em uma consulta sem `currency`, a linha de moeda nula corresponde aos valores padrão de moedas sem regra aprovada. O diagnóstico considera a situação atual das contas e a regra que seria registrada em uma nova fatura.

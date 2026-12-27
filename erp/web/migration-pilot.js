@@ -91,6 +91,9 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
     element('h3', 'Lotes registrados'), filters, status, download, output);
 }
 
+const openingStockCauseLabels = { MISSING_MOVEMENT: 'Movimento ausente', UNEXPECTED_MOVEMENT: 'Movimento para SKU fora do lote',
+  MULTIPLE_MOVEMENTS: 'Mais de um movimento', QUANTITY_MISMATCH: 'Quantidade divergente', RESERVATION_MISMATCH: 'Reserva divergente' };
+
 function renderOpeningStockCoverage({ actor, api, element, button, field, makeTable, openOperationalForm }) {
   const path = '/api/stock/opening-coverage';
   const details = element('details', undefined, 'accounting-section');
@@ -110,24 +113,37 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
     ] }),
     field('liveStatus', 'Diagnóstico dos movimentos atuais', { optional: true, choices: [
       ['', 'Não calcular'], ['ALL', 'Todos os resultados'], ...Object.entries(liveStatuses),
+    ] }),
+    field('liveCause', 'Causa atual', { optional: true, choices: [
+      ['', '—'], ['ALL', 'Mostrar todas as causas'], ...Object.entries(openingStockCauseLabels),
     ] }), submit);
   async function load(params = new URLSearchParams()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando cobertura…';
     try {
-      const { summary, liveSummary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
+      const { summary, liveSummary, liveCauseSummary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
       output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
         [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
       output.append(element('p', `Lotes no recorte: ${matchingCount}`));
       if (liveSummary) output.append(makeTable(['Lotes com movimentos conferidos', 'Lotes com diferenças atuais', 'Lotes sem linhas nem movimentos'],
         [[liveSummary.matched, liveSummary.divergent, liveSummary.empty]]));
+      if (liveCauseSummary) {
+        const causes = Object.entries(openingStockCauseLabels).filter(([code]) => liveCauseSummary[code]);
+        output.append(causes.length ? makeTable(['Causa atual no período', 'Lotes afetados', 'Ocorrências por SKU'],
+          causes.map(([code, label]) => [label, liveCauseSummary[code].batches, liveCauseSummary[code].skuOccurrences]))
+          : element('p', 'Nenhuma causa de divergência atual neste período.'));
+      }
       const columns = ['Lote', 'Data de corte', 'Última conferência', 'Data da revisão (UTC)', 'Divergências registradas'];
       if (liveSummary) columns.push('Movimentos atuais', 'Diferenças atuais por SKU');
+      if (liveCauseSummary) columns.push('Causas atuais por lote');
       columns.push('Histórico');
       output.append(batches.length ? makeTable(columns,
         batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.reviewedAt?.slice(0, 10) ?? '—', row.differenceCount ?? '—',
           ...(liveSummary ? [liveStatuses[row.liveStatus], row.liveStatus === 'EMPTY' ? '—' : row.liveDifferenceCount] : []),
+          ...(liveCauseSummary ? [Object.entries(openingStockCauseLabels)
+            .filter(([code]) => row.liveCauseCounts[code])
+            .map(([code, label]) => `${label} (${row.liveCauseCounts[code]})`).join(' · ') || '—'] : []),
           renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
         : element('p', 'Nenhum lote aplicado neste recorte.'));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');
@@ -156,6 +172,10 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
       params.delete('liveStatus');
       params.set('live', '1');
     }
+    if (params.get('liveCause') === 'ALL') {
+      params.delete('liveCause');
+      params.set('liveCauses', '1');
+    }
     void load(params);
   });
   details.addEventListener('toggle', () => { if (details.open && !details.dataset.loaded) void load(); });
@@ -172,8 +192,7 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   details.append(element('summary', batch ? `Conferência do lote ${batch.reference}` : 'Conferência de saldos iniciais de estoque'));
   const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
   const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
-  const causes = { MISSING_MOVEMENT: 'Movimento ausente', UNEXPECTED_MOVEMENT: 'Movimento para SKU fora do lote',
-    MULTIPLE_MOVEMENTS: 'Mais de um movimento', QUANTITY_MISMATCH: 'Quantidade divergente', RESERVATION_MISMATCH: 'Reserva divergente' };
+  const causes = openingStockCauseLabels;
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   function showCurrentEvidence(id) {
     const evidencePath = `${base}/${encodeURIComponent(id)}/current-evidence`;

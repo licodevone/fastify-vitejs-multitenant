@@ -616,7 +616,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   ])));
   try {
     const exceptionPath = `${wavePath}/exceptions`;
-    const initialFilters = new URLSearchParams({ minimumReopens: '0' });
+    const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1' });
     const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(`${exceptionPath}?limit=100`)]);
     const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
@@ -634,7 +634,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       ])];
       history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
       return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], issue.reopenCount ?? '—',
-        activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), history, controls];
+        activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), issue.idleHours ?? '—', history, controls];
     };
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar ocorrências', 'secondary');
@@ -647,13 +647,15 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('openedTo', 'Abertura final (UTC)', { optional: true, type: 'date' }),
       field('activityFrom', 'Última atividade a partir de (UTC)', { optional: true, type: 'date' }),
       field('activityTo', 'Última atividade até (UTC)', { optional: true, type: 'date' }),
-      field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }), submit);
+      field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }),
+      field('minimumIdleHours', 'Mínimo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }), submit);
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
     function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`),
-        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade', 'Histórico', 'Ações'], issues.map(renderIssue))
+        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade',
+          'Horas sem atividade', 'Histórico', 'Ações'], issues.map(renderIssue))
           : element('p', 'Nenhuma ocorrência nesta página.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');
@@ -684,7 +686,9 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     }
     form.addEventListener('submit', event => {
       event.preventDefault();
-      void load(new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)));
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      params.set('idleHours', '1');
+      void load(params);
     });
     show(initial, initialFilters);
     section.append(form, notice, output,

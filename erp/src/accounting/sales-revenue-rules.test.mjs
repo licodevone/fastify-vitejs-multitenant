@@ -5,7 +5,8 @@ import test from 'node:test';
 import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
-import { createSalesRevenueRule, diagnoseSalesRevenueRules, listSalesRevenueRules, reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
+import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
+  reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -125,6 +126,20 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     JOIN erp_ledger_entry entry ON entry.id = line.entry_id
     WHERE entry.document_id = $1 AND entry.source_reference = 'DEV-FAT-2' AND line.debit_minor > 0`, [order.id]);
   assert.deepEqual(postedReturn, { account: 'RETURNS-LOCAL', debit_minor: '950' });
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'RETURNS-LOCAL'");
+  const invoiceDay = replaced.invoices[2].occurredAt.slice(0, 10);
+  const historicalFilters = { currency: 'BRL', from: invoiceDay, to: invoiceDay };
+  const historical = await diagnoseHistoricalSalesReturns(db, controller, historicalFilters);
+  assert.deepEqual(historical.groups, [{ currency: 'BRL', invoiceCount: '1', blockedCount: '1', blockedRemainingMinor: '950' }]);
+  assert.deepEqual(historical.blockedInvoices, [{ orderId: order.id, invoiceId: 'FAT-3', currency: 'BRL',
+    issuedOn: invoiceDay, remainingMinor: '950', ruleId: first.id, returnAccount: 'RETURNS-LOCAL',
+    returnAccountUnavailable: true, receivableAccountUnavailable: false }]);
+  assert.equal(historical.truncated, false);
+  await assert.rejects(returnInvoice(order, 'FAT-3', 'DEV-BLOQUEADA'), { code: 'UNAVAILABLE_POSTING_ACCOUNT' });
+  assert.equal((await sales.get(manager, order.id)).returns.length, 3);
+  assert.deepEqual((await diagnoseHistoricalSalesReturns(db, { ...controller, branchId: 'mg' }, historicalFilters)).groups, []);
+  await assert.rejects(diagnoseHistoricalSalesReturns(null, { ...manager, role: 'billing' }), { code: 'SALES_REVENUE_RULE_DENIED' });
+  await assert.rejects(diagnoseHistoricalSalesReturns(null, manager, { from: '2026-02-30' }), { code: 'INVALID_HISTORICAL_RETURN_FILTERS' });
   for (const scope of [{ ...manager, branchId: 'mg' }, { ...manager, companyId: 'b' }, { ...manager, currency: 'USD' }]) {
     const fallback = await invoice(await createOrder(scope), `FAT-${randomUUID()}`);
     assert.equal(fallback.journal[0].lines[1].account, 'SALES');

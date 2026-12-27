@@ -4420,6 +4420,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   candidateFilters.set('referenceMode', 'EXACT');
   candidateFilters.set('source', 'SUPPLIER_PAYMENT');
   const exactDocumentCandidates = await get(`${matchCandidatesPath(correctEntry)}?${candidateFilters}`, controller);
+  const datedBankCandidates = await get(`${matchCandidatesPath(correctEntry)}?${candidateFilters}&dateEvidence=1`, controller);
+  assert.equal(datedBankCandidates.dateEvidence.statementOn, correctEntry.postedOn);
+  assert.equal(datedBankCandidates.dateEvidence.candidateCount, '1');
+  assert.ok(Number.isInteger(datedBankCandidates.candidates[0].daysFromStatement));
   assert.deepEqual(exactDocumentCandidates.candidates.map(row => [row.source, row.documentId, row.reference]),
     [['SUPPLIER_PAYMENT', linkedPurchase.id, 'P-EXTRATO']]);
   assert.equal(exactDocumentCandidates.matched, false);
@@ -5763,6 +5767,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'APOIO-01', summary: 'Documento rejeitado no ensaio',
   });
   assert.equal(reportedIssue.statusCode, 201, reportedIssue.payload);
+  const idleSupportQuery = 'idleHours=1&minimumIdleHours=0';
+  const idleSupport = await get(`${supportPath}?${idleSupportQuery}`, rolloutPlanner);
+  assert.deepEqual(idleSupport.issues.map(row => [row.id, row.idleHours, row.lastActivityAt]),
+    [[reportedIssue.json().issue.id, '0', reportedIssue.json().issue.createdAt]]);
+  assert.deepEqual(await get(`${supportPath}/export?${idleSupportQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { idleHours: '1', minimumIdleHours: 0 }, ...idleSupport,
+  });
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
   const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
@@ -5806,6 +5817,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closedIssue.statusCode, 200, closedIssue.payload);
   const supportRegistry = await get(supportPath, rolloutPlanner);
   assert.equal(supportRegistry.issues[0].status, 'CLOSED');
+  assert.deepEqual((await get(`${supportPath}?${idleSupportQuery}`, rolloutPlanner)).issues, []);
   const supportExportPath = `${supportPath}/export`;
   await get(supportExportPath, requester, 403);
   const supportDownload = await app.inject({ url: supportExportPath, headers: { cookie: rolloutPlanner } });
@@ -6113,6 +6125,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     && row.liveStatus === 'MATCHED' && row.liveDifferenceCount === '0'));
   assert.equal(openingLive.filters.liveStatus, 'MATCHED');
   assert.deepEqual(await get(`${openingLivePath}&download=1`, warehouse), openingLive);
+  const openingLiveCausesPath = `${openingLivePath}&liveCauses=1`;
+  const openingLiveCauses = await get(openingLiveCausesPath, localAccountingManager);
+  assert.deepEqual(openingLiveCauses.batches.find(row => row.batchId === openingBatch.json().batch.id).liveCauseCounts, {});
+  assert.deepEqual(await get(`${openingLiveCausesPath}&download=1`, warehouse), openingLiveCauses);
+  assert.equal((await get(`${openingCoveragePath}&liveCause=INVALID`, warehouse, 400)).code, 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   const noOpeningDifferencePath = `${openingCoveragePath}&differences=WITHOUT_DIFFERENCES`;
   const noOpeningDifference = await get(noOpeningDifferencePath, warehouse);
   assert.ok(noOpeningDifference.batches.some(row => row.batchId === openingBatch.json().batch.id));
@@ -6435,6 +6452,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(salesPostingDiagnosis.operations.map(row => [row.currency, row.ruleId, row.invoiceReady, row.returnReady]),
     [['BRL', null, true, true]]);
   assert.deepEqual(await get(`${salesPostingDiagnosisPath}&download=1`, controller), salesPostingDiagnosis);
+  const historicalReturnDiagnosisPath = '/api/accounting/sales-revenue-rules/historical-returns?currency=BRL';
+  await get(historicalReturnDiagnosisPath, warehouse, 403);
+  const historicalReturnDiagnosis = await get(historicalReturnDiagnosisPath, controller);
+  assert.ok(historicalReturnDiagnosis.groups.some(row => row.currency === 'BRL' && BigInt(row.invoiceCount) > 0n));
+  assert.deepEqual(await get(`${historicalReturnDiagnosisPath}&download=1`, controller), historicalReturnDiagnosis);
   await get(accumulatedIncomePath, warehouse, 403);
   const accumulatedIncome = await get(accumulatedIncomePath, controller);
   assert.deepEqual(accumulatedIncome.months.map(row => row.period), ['2026-12', '2027-01']);

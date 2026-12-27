@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const currencyFormat = /^[A-Z]{3}$/;
@@ -95,6 +96,66 @@ export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
     return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady };
   });
   return { schemaVersion: 1, currency: currency ?? null, operations };
+}
+
+export async function diagnoseHistoricalSalesReturns(db, actor, { from, to, currency } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
+    || (from && to && from > to) || (currency !== undefined && !validCurrency(currency))) {
+    fail(400, 'Informe datas e moeda válidas para a conferência de faturas.', 'INVALID_HISTORICAL_RETURN_FILTERS');
+  }
+  const sampleSize = 25;
+  const { rows: [report] } = await db.query(`
+    WITH invoices AS (
+      SELECT sale.id AS order_id, sale.snapshot->>'currency' AS currency, invoice->>'id' AS invoice_id,
+        (invoice->>'occurredAt')::timestamptz AS issued_at,
+        (invoice->>'totalMinor')::numeric - coalesce(returned.amount, 0) AS remaining_minor,
+        sale.snapshot->'journal' AS journal
+      FROM erp_sales_order sale
+      CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'invoices') invoice
+      LEFT JOIN LATERAL (
+        SELECT sum((item->>'amountMinor')::numeric) AS amount
+        FROM jsonb_array_elements(sale.snapshot->'returns') item
+        WHERE item->>'invoiceId' = invoice->>'id'
+      ) returned ON true
+      WHERE sale.company_id = $1 AND sale.branch_id = $2
+        AND ($3::text IS NULL OR sale.snapshot->>'currency' = $3)
+        AND ($4::date IS NULL OR (invoice->>'occurredAt')::timestamptz >= ($4::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($5::date IS NULL OR (invoice->>'occurredAt')::timestamptz < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), classified AS (
+      SELECT invoice.order_id, invoice.currency, invoice.invoice_id, invoice.issued_at, invoice.remaining_minor,
+        posting.rule_id, coalesce(posting.return_account, 'SALES_RETURNS') AS return_account,
+        NOT coalesce(returns.active AND returns.postable, false) AS return_unavailable,
+        NOT coalesce(receivable.active AND receivable.postable, false) AS receivable_unavailable
+      FROM invoices invoice
+      LEFT JOIN LATERAL (
+        SELECT item->>'returnAccount' AS return_account, item->>'revenueRuleId' AS rule_id
+        FROM jsonb_array_elements(invoice.journal) WITH ORDINALITY AS entry(item, position)
+        WHERE item->>'kind' = 'INVOICE' AND item->>'reference' = invoice.invoice_id
+        ORDER BY position LIMIT 1
+      ) posting ON true
+      LEFT JOIN erp_chart_account returns ON returns.company_id = $1
+        AND returns.code = coalesce(posting.return_account, 'SALES_RETURNS')
+      LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'
+      WHERE invoice.remaining_minor > 0
+    ), groups AS (
+      SELECT currency, count(*)::text AS "invoiceCount",
+        count(*) FILTER (WHERE return_unavailable OR receivable_unavailable)::text AS "blockedCount",
+        coalesce(sum(remaining_minor) FILTER (WHERE return_unavailable OR receivable_unavailable), 0)::text AS "blockedRemainingMinor"
+      FROM classified GROUP BY currency
+    ), sample AS (
+      SELECT * FROM classified WHERE return_unavailable OR receivable_unavailable
+      ORDER BY issued_at DESC, order_id, invoice_id LIMIT $6
+    )
+    SELECT ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY currency) AS groups,
+      ARRAY(SELECT jsonb_build_object('orderId', order_id, 'invoiceId', invoice_id, 'currency', currency,
+        'issuedOn', to_char(issued_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'remainingMinor', remaining_minor::text,
+        'ruleId', rule_id, 'returnAccount', return_account, 'returnAccountUnavailable', return_unavailable,
+        'receivableAccountUnavailable', receivable_unavailable)
+        FROM sample ORDER BY issued_at DESC, order_id, invoice_id) AS sample`,
+  [...keys, currency ?? null, from ?? null, to ?? null, sampleSize + 1]);
+  return { schemaVersion: 1, filters: { currency: currency ?? null, from: from ?? null, to: to ?? null },
+    groups: report.groups, blockedInvoices: report.sample.slice(0, sampleSize), truncated: report.sample.length > sampleSize };
 }
 
 export async function createSalesRevenueRule(client, actor, input) {

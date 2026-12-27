@@ -903,6 +903,41 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'INVALID_ROLLOUT_SUPPORT_OPENED_WINDOW' });
       await assert.rejects(listRolloutSupport(null, planner, id, { minimumReopens: '-1' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS' });
+      await assert.rejects(listRolloutSupport(null, planner, id, { minimumIdleHours: '87601' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS' });
+      await assert.rejects(listRolloutSupport(null, planner, id, { idleHours: '0' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS' });
+      const undoIdleFixture = new Error('Reverter ocorrências de inatividade');
+      await assert.rejects(transaction(db, async client => {
+        const { rows: [older, started] } = await client.query(`
+          INSERT INTO erp_rollout_support_issue
+            (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+          VALUES
+            (gen_random_uuid(), $1, 'OPERATIONAL', 'HIGH', 'ATRASADA', 'Ocorrência sem atendimento', $2,
+              statement_timestamp() - interval '25 hours 30 minutes'),
+            (gen_random_uuid(), $1, 'OPERATIONAL', 'HIGH', 'RECENTE', 'Ocorrência em atendimento', $2,
+              statement_timestamp() - interval '28 hours')
+          RETURNING id, created_at`, [cutover.id, planner.id]);
+        const { rows: [transition] } = await client.query(`
+          INSERT INTO erp_rollout_support_issue_event
+            (issue_id, sequence, action, status, reason, actor_id, occurred_at)
+          VALUES ($1, 1, 'start', 'IN_PROGRESS', 'Triagem concluída', $2, statement_timestamp() - interval '23 hours 30 minutes')
+          RETURNING occurred_at`, [started.id, planner.id]);
+        const allAges = await listRolloutSupport(client, planner, id, { idleHours: '1' });
+        const ages = new Map(allAges.issues.map(item => [item.id, [item.idleHours, item.lastActivityAt]]));
+        assert.deepEqual(ages.get(older.id), ['25', older.created_at]);
+        assert.deepEqual(ages.get(started.id), ['23', transition.occurred_at]);
+        assert.deepEqual(ages.get(issue.id), [null, lastActivityAt]);
+        const idleSelection = { minimumIdleHours: '24', limit: '1' };
+        const idlePage = await listRolloutSupport(client, planner, id, idleSelection);
+        assert.deepEqual(idlePage.issues.map(item => item.id), [older.id]);
+        assert.equal(idlePage.counts.total, '1');
+        assert.deepEqual(await exportRolloutSupport(client, planner, id, idleSelection),
+          { schemaVersion: 1, waveId: id, filters: { minimumIdleHours: 24, limit: 1 }, ...idlePage });
+        assert.deepEqual(await listRolloutSupport(client, planner, id, { ...idleSelection, cursor: older.id }),
+          { ...idlePage, issues: [] });
+        throw undoIdleFixture;
+      }), undoIdleFixture);
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
       await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

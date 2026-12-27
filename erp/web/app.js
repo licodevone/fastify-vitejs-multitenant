@@ -4262,7 +4262,49 @@ function renderSalesRevenueRules() {
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
-  panel.append(element("summary", "Regras de receita de vendas"), form, output);
+  panel.append(element("summary", "Regras de receita de vendas"), form, output, renderHistoricalSalesReturns(path));
+  return panel;
+}
+
+function renderHistoricalSalesReturns(rulesPath) {
+  const path = `${rulesPath}/historical-returns`;
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const result = element("div");
+  const submit = element("button", "Conferir faturas", "secondary");
+  submit.type = "submit";
+  result.setAttribute("aria-live", "polite");
+  form.append(field("from", "Faturadas a partir de (UTC)", { type: "date", optional: true }),
+    field("to", "Faturadas até (UTC)", { type: "date", optional: true }),
+    field("currency", "Moeda", { maxLength: 3, optional: true, placeholder: "BRL" }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    result.textContent = "Conferindo contas das faturas…";
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
+      [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    try {
+      const { groups, blockedInvoices, truncated } = await api(`${path}?${query}`);
+      result.replaceChildren(groups.length
+        ? makeTable(["Moeda", "Faturas com itens a devolver", "Com conta indisponível", "Valor dos itens a devolver nas faturas bloqueadas"],
+          groups.map(row => [row.currency, row.invoiceCount, row.blockedCount, accountingMoney(row.blockedRemainingMinor, row.currency)]))
+        : element("p", "Nenhuma fatura com itens a devolver no recorte."));
+      if (blockedInvoices.length) result.append(makeTable(
+        ["Pedido", "Fatura", "Data (UTC)", "Conta de devolução", "Contas indisponíveis", "Valor dos itens a devolver"],
+        blockedInvoices.map(row => [row.orderId, row.invoiceId, row.issuedOn, row.returnAccount,
+          [row.returnAccountUnavailable ? row.returnAccount : null,
+            row.receivableAccountUnavailable ? "ACCOUNTS_RECEIVABLE" : null].filter(Boolean).join(", "),
+          accountingMoney(row.remainingMinor, row.currency)])));
+      if (truncated) result.append(element("p", "Exibindo as 25 faturas bloqueadas mais recentes."));
+      query.set("download", "1");
+      const download = element("a", "Baixar conferência de faturas em JSON", "secondary");
+      download.href = `${path}?${query}`;
+      result.append(download);
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Contas de devolução das faturas emitidas"), form, result);
   return panel;
 }
 

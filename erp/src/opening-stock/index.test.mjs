@@ -197,6 +197,21 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(liveCoverage.liveSummary.divergent, '1');
     assert.deepEqual(liveCoverage.batches.map(row => [row.batchId, row.status, row.differenceCount, row.liveStatus, row.liveDifferenceCount]),
       [[divergent.id, 'PENDING', 0, 'DIVERGENT', '1']]);
+    const causeCoverage = await readOpeningStockCoverage(db, warehouse, { liveCause: 'QUANTITY_MISMATCH' });
+    assert.equal(causeCoverage.matchingCount, '1');
+    assert.equal(causeCoverage.batches[0].batchId, divergent.id);
+    assert.deepEqual(causeCoverage.batches[0].liveCauseCounts, { MULTIPLE_MOVEMENTS: '1', QUANTITY_MISMATCH: '1' });
+    assert.deepEqual(causeCoverage.liveCauseSummary, {
+      MULTIPLE_MOVEMENTS: { batches: '1', skuOccurrences: '1' },
+      QUANTITY_MISMATCH: { batches: '1', skuOccurrences: '1' },
+    });
+    const absentCause = await readOpeningStockCoverage(db, warehouse, { liveCause: 'RESERVATION_MISMATCH' });
+    assert.equal(absentCause.matchingCount, '0');
+    assert.deepEqual(absentCause.batches, []);
+    assert.deepEqual(absentCause.liveCauseSummary, causeCoverage.liveCauseSummary);
+    assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, { liveCauses: '1' })).liveCauseSummary, {});
+    await assert.rejects(readOpeningStockCoverage(db, checker, { liveCause: 'INVALID' }),
+      { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
     const liveMatched = await readOpeningStockCoverage(db, checker, { liveStatus: 'MATCHED', status: 'APPROVED' });
     assert.deepEqual(liveMatched.liveSummary, liveCoverage.liveSummary);
     assert.deepEqual(liveMatched.batches.map(row => [row.batchId, row.liveStatus, row.liveDifferenceCount]),
@@ -284,6 +299,15 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(uncheckedWithFilter.matchingCount, '0');
     assert.deepEqual(uncheckedWithFilter.batches, []);
     assert.deepEqual(uncheckedWithFilter.summary, firstPage.summary);
+    const tailId = secondPage.batches[0].batchId;
+    await transaction(db, client => moveStock(client, warehouse, 'opening_stock', tailId, new Map([['C', { onHand: 1, reserved: 0 }]])));
+    const causeSelection = { ...coverageSelection, liveCauses: '1' };
+    const causePage = await readOpeningStockCoverage(db, checker, causeSelection);
+    const causeTail = await readOpeningStockCoverage(db, checker, { ...causeSelection, cursor: causePage.nextCursor });
+    assert.ok(causePage.batches.every(row => Object.keys(row.liveCauseCounts).length === 0));
+    assert.deepEqual(causePage.liveCauseSummary, { UNEXPECTED_MOVEMENT: { batches: '1', skuOccurrences: '1' } });
+    assert.deepEqual(causeTail.liveCauseSummary, causePage.liveCauseSummary);
+    assert.deepEqual(causeTail.batches.map(row => [row.batchId, row.liveCauseCounts]), [[tailId, { UNEXPECTED_MOVEMENT: '1' }]]);
 
     const recentIds = Array.from({ length: 101 }, () => randomUUID());
     await db.query(`INSERT INTO erp_opening_stock_reconciliation

@@ -688,7 +688,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS',
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -706,12 +706,20 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (source !== undefined && !['SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND'].includes(source)) {
     fail(400, 'Informe uma origem válida para a busca de documentos.', 'INVALID_BANK_MATCH_CANDIDATE_SOURCE');
   }
+  if ((dateEvidence !== undefined && dateEvidence !== '1')
+    || (maxDays !== undefined && (typeof maxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
+    fail(400, 'Use dateEvidence=1 ou uma distância de 0 a 366 dias.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW');
+  }
+  const includeDates = dateEvidence === '1' || maxDays !== undefined;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
-      SELECT id, direction, currency, amount_minor, matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
-      FROM erp_bank_statement_entry
-      WHERE company_id = $1 AND branch_id = $2 AND id = $3
+      SELECT entry.id, entry.direction, entry.currency, entry.amount_minor, entry.posted_on,
+        entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL AS matched
+        ${includeDates ? ", coalesce(policy.time_zone, 'UTC') AS zone" : ''}
+      FROM erp_bank_statement_entry entry
+      ${includeDates ? 'LEFT JOIN erp_accounting_policy policy ON policy.company_id = entry.company_id' : ''}
+      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3
     ), candidates AS (
       SELECT 'SUPPLIER_PAYMENT' AS source, purchase.id AS "documentId", item->>'id' AS reference,
         purchase.snapshot->>'supplier' AS counterparty, item->>'occurredAt' AS "occurredAt"
@@ -733,15 +741,31 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
       CROSS JOIN LATERAL jsonb_array_elements(document.records) item
       WHERE NOT target.matched AND coalesce(jsonb_typeof(item->'reconciliation'), 'null') = 'null'
         AND item->>'amountMinor' = target.amount_minor::text
-    ), numbered AS (
-      SELECT *, row_number() OVER (PARTITION BY source ORDER BY "occurredAt" DESC NULLS LAST, "documentId", reference) AS position
+    ), selected AS (
+      SELECT *
       FROM candidates WHERE ($6::text IS NULL OR source = $6)
         AND ($5::text IS NULL OR CASE WHEN $7::boolean THEN reference = $5 ELSE strpos(lower(reference), lower($5)) > 0 END)
+    )${includeDates ? `, dated AS (
+      SELECT selected.*, to_char(document_date.value, 'YYYY-MM-DD') AS "documentOn",
+        document_date.value - target.posted_on AS "daysFromStatement"
+      FROM selected CROSS JOIN target
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN selected."occurredAt" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[T ]'
+          AND pg_input_is_valid(selected."occurredAt", 'timestamp with time zone')
+          THEN (selected."occurredAt"::timestamptz AT TIME ZONE target.zone)::date END AS value
+      ) document_date
+    )` : ''}, numbered AS (
+      SELECT *, row_number() OVER (PARTITION BY source ORDER BY
+        ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position
+      FROM ${includeDates ? 'dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)' : 'selected'}
     )
     SELECT id AS "statementEntryId", matched, coalesce((
       SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
-    FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT']);
+    ${includeDates ? `, jsonb_build_object('statementOn', to_char(posted_on, 'YYYY-MM-DD'), 'timeZone', zone,
+      'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)) AS "dateEvidence"` : ''}
+    FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT',
+    ...(includeDates ? [maxDays ?? null] : [])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return report;
 }

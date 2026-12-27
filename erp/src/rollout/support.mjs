@@ -63,7 +63,7 @@ async function getIssue(db, cutoverId, issueId) {
 
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo } = {}) {
+    activityFrom, activityTo, idleHours, minimumIdleHours } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -90,6 +90,14 @@ async function readRolloutSupport(db, actor, waveId,
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 2147483647)) {
     fail(400, 'Informe um número inteiro e não negativo de reaberturas.', 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS');
   }
+  const minimumIdle = typeof minimumIdleHours === 'string' && /^(?:0|[1-9]\d{0,4})$/.test(minimumIdleHours)
+    ? Number(minimumIdleHours) : minimumIdleHours;
+  if ((idleHours !== undefined && idleHours !== '1')
+      || (minimumIdle !== undefined && (!Number.isInteger(minimumIdle) || minimumIdle < 0 || minimumIdle > 87600))) {
+    fail(400, 'Use idleHours=1 ou informe um mínimo de 0 a 87600 horas completas sem atividade.',
+      'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS');
+  }
+  const includeIdle = idleHours === '1' || minimumIdle !== undefined;
   const { rows } = await db.query(`WITH scoped_wave AS (
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
@@ -100,6 +108,10 @@ async function readRolloutSupport(db, actor, waveId,
     ), classified AS (
       SELECT candidate.*, coalesce(latest.status, 'OPEN') AS status,
         coalesce(latest.occurred_at, candidate.created_at) AS last_activity_at,
+        CASE WHEN $15::boolean AND latest.status IS DISTINCT FROM 'CLOSED'
+          THEN greatest(0, floor(extract(epoch FROM statement_timestamp() -
+            coalesce(latest.occurred_at, candidate.created_at)) / 3600))::bigint
+        END AS idle_hours,
         CASE WHEN $10::integer IS NOT NULL THEN (SELECT count(*)
           FROM erp_rollout_support_issue_event event WHERE event.issue_id = candidate.id AND event.action = 'reopen')
         END AS reopen_count
@@ -117,6 +129,7 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($10::integer IS NULL OR reopen_count >= $10)
         AND ($13::date IS NULL OR last_activity_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($16::integer IS NULL OR idle_hours >= $16)
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $4
@@ -130,22 +143,24 @@ async function readRolloutSupport(db, actor, waveId,
           'reopenedIssues', count(*) FILTER (WHERE reopen_count > 0)::text) ELSE '{}'::jsonb END AS counts
       FROM filtered
     )
-    SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt", counts.counts,
+    SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt",
+      issue.idle_hours::text AS "idleHours", counts.counts,
       ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
-    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null]);
+    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle, minimumIdle ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
-  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, lastActivityAt, ...issue }) => ({
+  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, lastActivityAt, idleHours, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
-    ...(activityFiltered ? { lastActivityAt } : {}),
+    ...(activityFiltered || includeIdle ? { lastActivityAt } : {}),
+    ...(includeIdle ? { idleHours } : {}),
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
-    openedFrom, openedTo, activityFrom, activityTo }).filter(([, value]) => value !== undefined));
+    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle }).filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts, ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }
