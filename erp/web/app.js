@@ -4216,7 +4216,8 @@ function renderSalesRevenueRules() {
     openOperationalForm("Propor contas de vendas", path, [
       { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
       { name: "revenueAccount", label: "Conta de receita", options: { maxLength: 40 } },
-      { name: "returnAccount", label: "Conta de devoluções", options: { optional: true, maxLength: 40, placeholder: "SALES_RETURNS" } }, reason,
+      { name: "returnAccount", label: "Conta de devoluções", options: { optional: true, maxLength: 40, placeholder: "SALES_RETURNS" } },
+      { name: "collectionAccount", label: "Conta de recebimentos", options: { optional: true, maxLength: 40, placeholder: "BANK" } }, reason,
     ])));
   let loaded = false;
   async function load() {
@@ -4239,11 +4240,12 @@ function renderSalesRevenueRules() {
               `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
           }
         }
-        return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.current ? "Vigente" : labels[rule.status],
+        return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.collectionAccount ?? "BANK",
+          rule.current ? "Vigente" : labels[rule.status],
           `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
           rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
       });
-      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Situação", "Proposta", "Revisão", "Ações"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Conta de recebimentos", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra neste recorte."));
       if (truncated) output.append(element("p", "Há mais regras no recorte. Refine os filtros."));
       query.set("download", "1");
@@ -4253,11 +4255,11 @@ function renderSalesRevenueRules() {
       diagnosisQuery.set("download", "1");
       const diagnosisDownload = element("a", "Baixar diagnóstico em JSON", "secondary");
       diagnosisDownload.href = `${path}/diagnosis?${diagnosisQuery}`;
-      output.append(element("h4", "Contas para novas faturas e suas devoluções"),
-        makeTable(["Moeda", "Receita", "Devolução", "Contas a receber", "Faturamento", "Devoluções"],
+      output.append(element("h4", "Contas para lançamentos de venda"),
+        makeTable(["Moeda", "Receita", "Devolução", "Recebimento", "Contas a receber", "Faturamento", "Devoluções", "Recebimentos"],
           operations.map(row => [row.currency ?? "Demais moedas", accountCell(row.revenue), accountCell(row.returns),
-            accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
-            row.returnReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
+            accountCell(row.collection), accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
+            row.returnReady ? "Contas válidas" : "Contas bloqueadas", row.collectionReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -4278,7 +4280,8 @@ function renderSalesRuleApplications() {
   submit.type = "submit";
   result.setAttribute("aria-live", "polite");
   form.append(field("orderId", "UUID do pedido", { maxLength: 36 }), submit);
-  panel.append(element("h4", "Regras aplicadas em faturas e devoluções"), form, result);
+  panel.append(element("h4", "Regras aplicadas em faturas, devoluções e recebimentos"), form, result);
+  const documents = { INVOICE: "Fatura", RETURN: "Devolução", COLLECTION: "Recebimento" };
   const describeLines = (lines, currency) => {
     if (!lines.length) return "—";
     const list = element("ul");
@@ -4299,10 +4302,10 @@ function renderSalesRuleApplications() {
       result.replaceChildren(report.entries.length ? makeTable(
         ["Documento", "Fatura de origem", "Regra aplicada", "Competência", "Partidas no pedido", "Partidas no razão", "Conferência"],
         report.entries.map(row => [
-          `${row.kind === "INVOICE" ? "Fatura" : "Devolução"} ${row.reference}`, row.kind === "RETURN" ? row.invoiceId ?? "—" : "—",
+          `${documents[row.kind]} ${row.reference}`, row.kind !== "INVOICE" ? row.invoiceId ?? "—" : "—",
           row.ruleId ? `${row.ruleId}${row.rule ? "" : " · regra indisponível"}` : "Sem versão registrada",
           row.period ?? "—", describeLines(row.recordedLines, row.currency), describeLines(row.postedLines, row.currency), labels[row.status],
-        ])) : element("p", "Nenhuma fatura ou devolução nesta página."));
+        ])) : element("p", "Nenhuma fatura, devolução ou recebimento nesta página."));
       params.set("download", "1");
       const download = element("a", "Baixar conferência em JSON", "secondary");
       download.href = `${path}?${params}`;
@@ -4331,7 +4334,7 @@ function renderSalesRevenueSimulation(path, labels, accountCell) {
   panel.hidden = true;
   result.setAttribute("aria-live", "polite");
   form.append(amountField, submit);
-  panel.append(element("h4", "Simulação de faturamento e devolução integral"), context, form, result);
+  panel.append(element("h4", "Simulação de faturamento, devolução e recebimento"), context, form, result);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled || !ruleId) return;
@@ -4352,14 +4355,18 @@ function renderSalesRevenueSimulation(path, labels, accountCell) {
         ...scenario.returnLines.map((line, index) => [label, "Devolução",
           accountCell(index ? scenario.receivable : scenario.returns), accountingMoney(line.debitMinor, report.currency),
           accountingMoney(line.creditMinor, report.currency)]),
+        ...scenario.collectionLines.map((line, index) => [label, "Recebimento",
+          accountCell(index ? scenario.receivable : scenario.collection), accountingMoney(line.debitMinor, report.currency),
+          accountingMoney(line.creditMinor, report.currency)]),
       ]);
       const readiness = scenarios.map(([label, scenario]) => [label,
-        scenario.invoiceReady ? "Contas válidas" : "Contas bloqueadas", scenario.returnReady ? "Contas válidas" : "Contas bloqueadas"]);
+        scenario.invoiceReady ? "Contas válidas" : "Contas bloqueadas", scenario.returnReady ? "Contas válidas" : "Contas bloqueadas",
+        scenario.collectionReady ? "Contas válidas" : "Contas bloqueadas"]);
       query.set("download", "1");
       const download = element("a", "Baixar simulação em JSON", "secondary");
       download.href = `${endpoint}?${query}`;
       result.replaceChildren(makeTable(["Cenário", "Operação", "Conta", "Débito", "Crédito"], rows),
-        makeTable(["Cenário", "Faturamento", "Devolução"], readiness), download);
+        makeTable(["Cenário", "Faturamento", "Devolução", "Recebimento"], readiness), download);
     } catch (error) {
       if (version === requestVersion) result.textContent = error.message;
     } finally {
@@ -4709,8 +4716,8 @@ function renderAccountRuleUsage(code) {
       const download = element("a", "Baixar uso da conta em JSON", "secondary");
       download.href = `${path}?download=1`;
       result.replaceChildren(element("p", `${report.total} regra(s) na empresa e ${report.branchTotal} nesta filial.`));
-      if (report.rules.length) result.append(makeTable(["Moeda", "Faturamento", "Devolução"], report.rules.map(rule => [
-        rule.currency, rule.invoice ? "Sim" : "—", rule.return ? "Sim" : "—",
+      if (report.rules.length) result.append(makeTable(["Moeda", "Faturamento", "Devolução", "Recebimento"], report.rules.map(rule => [
+        rule.currency, rule.invoice ? "Sim" : "—", rule.return ? "Sim" : "—", rule.collection ? "Sim" : "—",
       ])));
       if (report.truncated) result.append(element("p", "Exibindo as primeiras 100 regras da filial."));
       result.append(download);
@@ -5073,12 +5080,14 @@ function renderMasterImportCutover(path) {
   form.append(field("issue", "Ocorrência no corte", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }),
     field("entityId", "UUID do parceiro ou SKU completo", { optional: true, maxLength: 80 }),
+    field("changedField", "Campo alterado", { optional: true, choices: [["", "Todos"], ...Object.entries(fieldLabels)] }),
     field("cutoffDate", "Data de corte em UTC", { type: "date", optional: true }), submit);
   details.append(element("summary", "Ocorrências de corte"), form, output);
   function readFilters() {
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     params.set("limit", "50");
     params.set("detail", "1");
+    params.set("fieldSummary", "1");
     return params;
   }
   async function load(params = readFilters()) {
@@ -5086,10 +5095,14 @@ function renderMasterImportCutover(path) {
     submit.disabled = true;
     output.textContent = "Consultando ocorrências do lote…";
     try {
-      const { summary, lines, filters, batchStatus, filteredCount, nextCursor } = await api(`${path}?${params}`);
+      const { summary, fieldSummary, lines, filters, batchStatus, filteredCount, nextCursor } = await api(`${path}?${params}`);
       const cutoffDate = filters.cutoffDate;
       output.replaceChildren(element("p", `${summary.affected} de ${summary.total} linhas do lote com ocorrências · ${summary.distinctAuditMatches} eventos de origem distintos`),
         makeTable(Object.values(labels), [Object.keys(labels).map(code => summary.byIssue[code])]));
+      if (fieldSummary) {
+        output.append(element("p", `${fieldSummary.changed} linhas com campos alterados · ${fieldSummary.unchanged} sem alterações · ${fieldSummary.unavailable} sem evidência para comparar`),
+          makeTable(Object.values(fieldLabels), [Object.keys(fieldLabels).map(key => fieldSummary.byField[key])]));
+      }
       if (cutoffDate) {
         const statuses = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
         output.prepend(element("p", `Trilha até o fim de ${cutoffDate} em UTC · ${statuses[batchStatus]}`));

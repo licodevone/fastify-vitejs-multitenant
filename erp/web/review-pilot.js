@@ -238,6 +238,12 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
       const query = params.toString();
       const report = await api(`${path}?${query}`);
       output.replaceChildren();
+      if (report.firstMatchTiming?.length) {
+        output.append(element("h4", "Minutos da importação até a primeira conciliação"),
+          makeTable(["Conta", "Moeda", "Direção", "Medições", "Datas inconsistentes", "Mínimo", "Média", "Máximo"],
+            report.firstMatchTiming.map(row => [row.accountCode, row.currency, directions[row.direction], row.measuredCount,
+              row.invalidChronologyCount, row.minimumMinutes ?? "—", row.averageMinutes ?? "—", row.maximumMinutes ?? "—"])));
+      }
       if (report.activityByDirection.length) output.append(element("h4", "Atividade por moeda e direção"),
         makeTable(["Moeda", "Direção", "Linhas distintas", "Conciliações", "Valor das conciliações",
           "Desconciliações", "Valor das desconciliações"], report.activityByDirection.map(row => [
@@ -281,7 +287,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
 
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ firstMatchTiming: "1" });
     for (const [key, value] of new FormData(form)) {
       const term = value.trim();
       if (term) params.set(key, ["accountCode", "currency"].includes(key) ? term.toUpperCase() : term);

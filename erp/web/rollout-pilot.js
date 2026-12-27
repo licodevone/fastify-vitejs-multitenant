@@ -731,6 +731,7 @@ function renderRolloutSupportTrend(path, { api, element, field, makeTable, categ
     event.preventDefault();
     if (submit.disabled) return;
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    params.set('stageBreakdown', '1');
     submit.disabled = true;
     notice.textContent = 'Consultando evolução das ocorrências…';
     try {
@@ -738,9 +739,14 @@ function renderRolloutSupportTrend(path, { api, element, field, makeTable, categ
       const download = element('a', 'Baixar evolução em JSON', 'secondary');
       params.set('download', '1');
       download.href = `${path}/trend?${params}`;
-      output.replaceChildren(element('p', `Pendências no início do período: ${report.backlogAtStart}.`),
-        makeTable(['Data (UTC)', 'Aberturas', 'Reaberturas', 'Resoluções', 'Encerramentos', 'Pendências ao fim do dia'],
-          report.days.map(day => [day.day, day.opened, day.reopened, day.resolved, day.closed, day.backlogAtEnd])), download);
+      const stages = report.stagesAtStart;
+      output.replaceChildren(element('h5', 'Pendências no início do período'),
+        makeTable(['Total', 'Em aberto', 'Em atendimento', 'Em validação'],
+          [[report.backlogAtStart, stages.open, stages.inProgress, stages.resolved]]),
+        makeTable(['Data (UTC)', 'Aberturas', 'Reaberturas', 'Resoluções', 'Encerramentos', 'Total ao fim do dia',
+          'Em aberto ao fim do dia', 'Em atendimento ao fim do dia', 'Em validação ao fim do dia'],
+        report.days.map(day => [day.day, day.opened, day.reopened, day.resolved, day.closed, day.backlogAtEnd,
+          day.stagesAtEnd.open, day.stagesAtEnd.inProgress, day.stagesAtEnd.resolved])), download);
       notice.textContent = '';
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }

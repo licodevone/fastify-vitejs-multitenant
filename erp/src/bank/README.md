@@ -121,3 +121,7 @@ O parâmetro `auditDocument=1` no dossiê do lançamento compara moeda, direçã
 ## Busca de lançamentos pela data do documento
 
 `nearDate` ordena as linhas do extrato pela menor distância em dias em relação a uma data de referência. Empates seguem por data e UUID decrescentes. `maxDays` aceita 0 a 366 e restringe a distância de forma inclusiva antes dos totais e da paginação. A API, o painel e a exportação exibem `daysFromReference` com sinal. O atalho da fila de conciliação usa a data de registro do documento como referência e mantém moeda, direção e valor exato.
+
+## Tempo até a primeira conciliação
+
+A trilha bancária aceita `firstMatchTiming=1` para medir minutos completos entre a importação da linha e seu primeiro evento de conciliação. A consulta considera os primeiros eventos que pertencem ao recorte selecionado, antes da paginação. Uma nova conciliação da mesma linha não gera outra medição. O painel e o JSON mostram quantidade, mínimo, máximo e média em minutos inteiros por conta, moeda e direção. Eventos anteriores à importação entram na contagem de cronologia inválida e ficam fora da média.

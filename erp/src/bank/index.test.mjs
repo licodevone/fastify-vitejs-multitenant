@@ -372,6 +372,29 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(nextAuditPage.events[0].action, 'UNMATCHED');
   assert.deepEqual(nextAuditPage.summary, auditPage.summary);
   assert.deepEqual(nextAuditPage.activityByDirection, auditPage.activityByDirection);
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT first_match_clock');
+    await client.query(`UPDATE erp_bank_statement_entry SET imported_at = (
+      SELECT occurred_at - interval '127 minutes 59 seconds'
+      FROM erp_bank_statement_reconciliation_event WHERE id = $2
+    ) WHERE id = $1`, [statementEntryId, latestMatchId]);
+    const timingScope = { ...eventScope, firstMatchTiming: '1' };
+    const timing = await listBankReconciliationEvents(client, treasury, timingScope);
+    assert.deepEqual(timing.firstMatchTiming, [{ accountCode: account.accountCode, currency: 'BRL', direction: 'DEBIT',
+      measuredCount: '1', invalidChronologyCount: '0', minimumMinutes: '127', averageMinutes: '127', maximumMinutes: '127' }]);
+    const timingNext = await listBankReconciliationEvents(client, treasury, { ...timingScope, cursor: timing.nextCursor });
+    assert.deepEqual(timingNext.firstMatchTiming, timing.firstMatchTiming);
+    assert.deepEqual((await listBankReconciliationEvents(client, treasury, { ...timingScope, action: 'UNMATCHED' })).firstMatchTiming, []);
+    await client.query(`UPDATE erp_bank_statement_entry SET imported_at = (
+      SELECT occurred_at + interval '1 minute' FROM erp_bank_statement_reconciliation_event WHERE id = $2
+    ) WHERE id = $1`, [statementEntryId, latestMatchId]);
+    const invalid = await listBankReconciliationEvents(client, treasury, timingScope);
+    assert.deepEqual(invalid.firstMatchTiming, [{ accountCode: account.accountCode, currency: 'BRL', direction: 'DEBIT',
+      measuredCount: '0', invalidChronologyCount: '1', minimumMinutes: null, averageMinutes: null, maximumMinutes: null }]);
+    await client.query('ROLLBACK TO SAVEPOINT first_match_clock');
+  });
+  await assert.rejects(listBankReconciliationEvents(null, controller, { firstMatchTiming: '0' }),
+    { code: 'INVALID_BANK_EVENT_FIRST_MATCH_TIMING' });
   const latestDay = auditPage.events[0].occurredAt.slice(0, 10);
   const matchedToday = await listBankReconciliationEvents(db, controller, { action: 'MATCHED', eventFrom: latestDay, eventTo: latestDay });
   assert.equal(matchedToday.events[0].id, auditPage.events[0].id);

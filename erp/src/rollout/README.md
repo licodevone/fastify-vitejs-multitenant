@@ -87,6 +87,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `GET /api/rollout/waves/:id/support/trend` apresenta a evolução diária de aberturas, reaberturas, resoluções, encerramentos e pendências ao fim do dia, incluindo dias sem movimentação. Informe `from` e `to` para um período inclusivo de até 90 dias UTC. `category` e `severity` filtram a série e o total pendente no início do período. A ocorrência resolvida segue pendente até o encerramento. O painel permite exportar a mesma série com `download=1`.
 
+Com `stageBreakdown=1`, a série também mostra `stagesAtStart` antes do primeiro dia e `stagesAtEnd` ao fim de cada dia, com contagens de ocorrências em aberto, em atendimento e aguardando validação. Os totais usam as transições registradas, incluindo reaberturas e atividades anteriores ao período. O painel e sua exportação incluem esse detalhamento.
+
 Com `triageSummary=1`, a fila e a exportação resumem as pendências filtradas por gravidade, etapa e perfil da próxima ação. Cada grupo inclui a quantidade de ocorrências, o maior tempo em horas completas sem atividade e a referência, o ID e o horário da ocorrência há mais tempo sem atualização. A referência é escolhida pela hora da última transição ou abertura, com desempate pela abertura e pelo ID. O resumo usa o recorte completo antes do cursor e do limite.
 
 ## Interrupção e retomada acompanhadas

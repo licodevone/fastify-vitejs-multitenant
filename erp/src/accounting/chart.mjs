@@ -5,7 +5,7 @@ const readableRoles = new Set(['controller', 'accounting_manager']);
 const codePattern = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const accountColumns = 'code, name, type, parent_code AS "parentCode", postable, active, system, version';
 const pageSize = 100;
-const currentSalesRules = `SELECT DISTINCT ON (branch_id, currency) id, branch_id, currency, revenue_account, return_account
+const currentSalesRules = `SELECT DISTINCT ON (branch_id, currency) id, branch_id, currency, revenue_account, return_account, collection_account
   FROM erp_sales_revenue_rule WHERE company_id = $1 AND status = 'APPROVED'
   ORDER BY branch_id, currency, sequence DESC`;
 
@@ -128,13 +128,14 @@ export async function readAccountSalesRuleUsage(db, actor, code) {
   requireRead(actor);
   const accountCode = parseCode(code);
   const { rows: [report] } = await db.query(`WITH current_rules AS (${currentSalesRules}), usage AS (
-    SELECT id, branch_id, currency, revenue_account = $2 AS invoice, coalesce(return_account = $2, false) AS "return"
-    FROM current_rules WHERE revenue_account = $2 OR return_account = $2
+    SELECT id, branch_id, currency, revenue_account = $2 AS invoice, coalesce(return_account = $2, false) AS "return",
+      coalesce(collection_account = $2, false) AS collection
+    FROM current_rules WHERE revenue_account = $2 OR return_account = $2 OR collection_account = $2
   )
   SELECT (SELECT count(*)::text FROM usage) AS total,
     (SELECT count(*)::text FROM usage WHERE branch_id = $3) AS "branchTotal",
     ARRAY(SELECT to_jsonb(detail) FROM (
-      SELECT id, currency, invoice, "return" FROM usage WHERE branch_id = $3 ORDER BY currency LIMIT $4
+      SELECT id, currency, invoice, "return", collection FROM usage WHERE branch_id = $3 ORDER BY currency LIMIT $4
     ) detail ORDER BY currency) AS rules
   FROM erp_chart_account WHERE company_id = $1 AND code = $2`,
   [actor.companyId, accountCode, actor.branchId ?? null, pageSize]);
@@ -183,9 +184,9 @@ export async function reviseAccount(client, actor, code, input) {
   if (account.system && (!account.active || !account.postable)) {
     fail(409, 'A conta de integração precisa receber lançamentos automáticos.', 'SYSTEM_ACCOUNT_REQUIRED');
   }
-  if (account.type === 'REVENUE' && (!account.active || !account.postable) && previous.active && previous.postable) {
+  if (['REVENUE', 'ASSET'].includes(account.type) && (!account.active || !account.postable) && previous.active && previous.postable) {
     const usage = await client.query(`SELECT 1 FROM (${currentSalesRules}) current_rules
-      WHERE revenue_account = $2 OR return_account = $2 LIMIT 1`, [actor.companyId, code]);
+      WHERE revenue_account = $2 OR return_account = $2 OR collection_account = $2 LIMIT 1`, [actor.companyId, code]);
     if (usage.rowCount) {
       fail(409, 'Substitua as regras de venda vigentes que usam a conta antes de bloquear lançamentos.', 'ACCOUNT_IN_ACTIVE_SALES_RULE');
     }

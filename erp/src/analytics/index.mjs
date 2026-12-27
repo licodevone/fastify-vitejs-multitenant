@@ -160,7 +160,8 @@ WITH scope AS MATERIALIZED (
     coalesce(sum(line.credit_minor) FILTER (WHERE entry.module = 'purchase'), 0)::text AS "purchasePaidMinor",
     coalesce(sum(line.debit_minor) FILTER (WHERE entry.module = 'sales' AND entry.source_type = 'COLLECTION'), 0)::text AS "salesCollectedMinor",
     coalesce(sum(line.credit_minor) FILTER (WHERE entry.module = 'sales' AND entry.source_type = 'REFUND'), 0)::text AS "salesRefundedMinor"
-  FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id AND line.account = 'BANK'
+  FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    AND (line.account = 'BANK' OR (entry.module = 'sales' AND entry.source_type = 'COLLECTION' AND line.debit_minor > 0))
   CROSS JOIN bounds span
   WHERE entry.company_id = $1 AND entry.branch_id = $2 AND $4::date <= span.current_month
     AND entry.occurred_at >= span.first_instant AND entry.occurred_at < span.after_last_instant AND entry.reversal_of IS NULL

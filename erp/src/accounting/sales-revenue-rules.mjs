@@ -7,6 +7,7 @@ const accountFormat = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const uuidFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const columns = `id, currency, revenue_account AS "revenueAccount", return_account AS "returnAccount", status, reason,
+  collection_account AS "collectionAccount",
   created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
@@ -37,6 +38,14 @@ async function requireRevenueAccount(client, companyId, account) {
   }
 }
 
+async function requireCollectionAccount(client, companyId, account) {
+  const { rowCount } = await client.query(`SELECT code FROM erp_chart_account
+    WHERE company_id = $1 AND code = $2 AND active AND postable AND type = 'ASSET'
+      AND code <> 'ACCOUNTS_RECEIVABLE' FOR SHARE`, [companyId, account]);
+  if (!rowCount) fail(409, 'A regra exige uma conta de ativo postável para recebimentos, distinta de contas a receber.',
+    'SALES_REVENUE_RULE_INVALID_COLLECTION_ACCOUNT');
+}
+
 export async function listSalesRevenueRules(db, actor, { currency, status } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.has(status))) {
@@ -52,35 +61,38 @@ export async function listSalesRevenueRules(db, actor, { currency, status } = {}
   return { rules: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
-function checkPostingAccount(code, account, requiresRevenue) {
+function checkPostingAccount(code, account, requiredType) {
   const issues = [];
   if (!account) issues.push('MISSING');
   else {
     if (!account.active) issues.push('INACTIVE');
     if (!account.postable) issues.push('NOT_POSTABLE');
-    if (requiresRevenue && account.type !== 'REVENUE') issues.push('WRONG_TYPE');
+    if (requiredType && account.type !== requiredType) issues.push('WRONG_TYPE');
   }
   return { code, issues };
 }
 
 const postingAccountColumns = `rule.currency, rule.id AS "ruleId", rule.revenue_account AS "revenueAccount",
-  rule.return_account AS "configuredReturnAccount",
-  to_jsonb(revenue) AS revenue, to_jsonb(returns) AS returns, to_jsonb(receivable) AS receivable`;
+  rule.return_account AS "configuredReturnAccount", rule.collection_account AS "configuredCollectionAccount",
+  to_jsonb(revenue) AS revenue, to_jsonb(returns) AS returns, to_jsonb(receivable) AS receivable, to_jsonb(collection) AS collection`;
 const postingAccountJoins = `
   LEFT JOIN erp_chart_account revenue ON revenue.company_id = $1 AND revenue.code = rule.revenue_account
   LEFT JOIN erp_chart_account returns ON returns.company_id = $1 AND returns.code = coalesce(rule.return_account, 'SALES_RETURNS')
-  LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'`;
+  LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'
+  LEFT JOIN erp_chart_account collection ON collection.company_id = $1 AND collection.code = coalesce(rule.collection_account, 'BANK')`;
 
 function postingReadiness(row) {
-  const revenue = checkPostingAccount(row.revenueAccount, row.revenue, Boolean(row.ruleId));
-  const returns = checkPostingAccount(row.configuredReturnAccount ?? 'SALES_RETURNS', row.returns, false);
-  const receivable = checkPostingAccount('ACCOUNTS_RECEIVABLE', row.receivable, false);
+  const revenue = checkPostingAccount(row.revenueAccount, row.revenue, row.ruleId ? 'REVENUE' : null);
+  const returns = checkPostingAccount(row.configuredReturnAccount ?? 'SALES_RETURNS', row.returns);
+  const receivable = checkPostingAccount('ACCOUNTS_RECEIVABLE', row.receivable);
+  const collection = checkPostingAccount(row.configuredCollectionAccount ?? 'BANK', row.collection, row.configuredCollectionAccount ? 'ASSET' : null);
+  const collectionReady = !collection.issues.length && !receivable.issues.length;
   const returnReady = !returns.issues.length && !receivable.issues.length;
   const returnTypeBlocksInvoice = row.configuredReturnAccount && row.returns?.type !== 'REVENUE';
   const invoiceReady = !revenue.issues.length && !receivable.issues.length
     && (!row.configuredReturnAccount || (!returns.issues.length && !returnTypeBlocksInvoice));
   if (returnTypeBlocksInvoice && row.returns) returns.issues.push('WRONG_TYPE_ON_INVOICE');
-  return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady };
+  return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady, collection, collectionReady };
 }
 
 export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
@@ -89,13 +101,13 @@ export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
     fail(400, 'Informe uma moeda válida.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
   }
   const { rows } = await db.query(`WITH current_rules AS (
-    SELECT DISTINCT ON (currency) currency, id, revenue_account, return_account FROM erp_sales_revenue_rule
+    SELECT DISTINCT ON (currency) currency, id, revenue_account, return_account, collection_account FROM erp_sales_revenue_rule
     WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
       AND ($3::text IS NULL OR currency = $3) ORDER BY currency, sequence DESC
   ), effective_rules AS (
     SELECT * FROM current_rules
     UNION ALL
-    SELECT $3::text, NULL::uuid, 'SALES', NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
+    SELECT $3::text, NULL::uuid, 'SALES', NULL, NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
   ) SELECT ${postingAccountColumns} FROM effective_rules rule ${postingAccountJoins}
   ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null]);
   return { schemaVersion: 1, currency: currency ?? null, operations: rows.map(postingReadiness) };
@@ -111,15 +123,15 @@ export async function simulateSalesRevenueRule(db, actor, id, { amountMinor } = 
     fail(400, 'Informe o valor inteiro positivo em unidades monetárias mínimas.', 'INVALID_SALES_REVENUE_SIMULATION_AMOUNT');
   }
   const { rows } = await db.query(`WITH selected AS (
-    SELECT id, currency, revenue_account, return_account, status FROM erp_sales_revenue_rule
+    SELECT id, currency, revenue_account, return_account, collection_account, status FROM erp_sales_revenue_rule
     WHERE company_id = $1 AND branch_id = $2 AND id = $3
   ), scenarios AS (
     SELECT 'selected' AS scenario, * FROM selected
     UNION ALL
     SELECT 'current', approved.id, selected.currency, coalesce(approved.revenue_account, 'SALES'),
-      approved.return_account, approved.status
+      approved.return_account, approved.collection_account, approved.status
     FROM selected LEFT JOIN LATERAL (
-      SELECT id, revenue_account, return_account, status FROM erp_sales_revenue_rule
+      SELECT id, revenue_account, return_account, collection_account, status FROM erp_sales_revenue_rule
       WHERE company_id = $1 AND branch_id = $2 AND currency = selected.currency AND status = 'APPROVED'
       ORDER BY sequence DESC LIMIT 1
     ) approved ON true
@@ -133,7 +145,8 @@ export async function simulateSalesRevenueRule(db, actor, id, { amountMinor } = 
     const readiness = postingReadiness(row);
     return [row.scenario, { ...readiness, status: row.status,
       invoiceLines: pair(readiness.receivable.code, readiness.revenue.code),
-      returnLines: pair(readiness.returns.code, readiness.receivable.code) }];
+      returnLines: pair(readiness.returns.code, readiness.receivable.code),
+      collectionLines: pair(readiness.collection.code, readiness.receivable.code) }];
   }));
   const { selected, current } = scenarios;
   return { schemaVersion: 1, ruleId: selected.ruleId, currency: selected.currency, amountMinor, selected, current };
@@ -215,17 +228,18 @@ export async function reportSalesRuleApplications(db, actor, orderId, { before }
   ), candidates AS (
     SELECT sale.*, journal.entry, journal.position
     FROM sale CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'journal') WITH ORDINALITY journal(entry, position)
-    WHERE journal.entry->>'kind' IN ('INVOICE', 'RETURN') AND ($4::bigint IS NULL OR journal.position < $4)
+    WHERE journal.entry->>'kind' IN ('INVOICE', 'RETURN', 'COLLECTION') AND ($4::bigint IS NULL OR journal.position < $4)
     ORDER BY journal.position DESC LIMIT $5
   ), details AS (
     SELECT candidate.position, candidate.entry, ledger.id::text AS "ledgerEntryId", ledger.source_type AS "ledgerKind",
       ledger.source_reference AS "ledgerReference", ledger.currency AS "ledgerCurrency",
       to_char(ledger.period, 'YYYY-MM') AS period,
       CASE WHEN candidate.entry->>'kind' = 'INVOICE' THEN candidate.entry->>'reference'
-        ELSE (SELECT item->>'invoiceId' FROM jsonb_array_elements(candidate.snapshot->'returns') item
+        ELSE (SELECT item->>'invoiceId' FROM jsonb_array_elements(CASE WHEN candidate.entry->>'kind' = 'COLLECTION'
+          THEN candidate.snapshot->'receipts' ELSE candidate.snapshot->'returns' END) item
           WHERE item->>'id' = candidate.entry->>'reference' LIMIT 1) END AS "invoiceId",
       CASE WHEN rule.id IS NOT NULL THEN jsonb_build_object('id', rule.id, 'revenueAccount', rule.revenue_account,
-        'returnAccount', rule.return_account, 'approvedAt', rule.reviewed_at) END AS rule,
+        'returnAccount', rule.return_account, 'collectionAccount', rule.collection_account, 'approvedAt', rule.reviewed_at) END AS rule,
       ARRAY(SELECT jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
         FROM erp_ledger_line line WHERE line.entry_id = ledger.id ORDER BY line.line_number) AS "postedLines"
     FROM candidates candidate
@@ -259,6 +273,7 @@ export async function createSalesRevenueRule(client, actor, input) {
   const { currency } = input;
   const revenueAccount = typeof input.revenueAccount === 'string' ? input.revenueAccount.trim().toUpperCase() : '';
   const returnAccount = typeof input.returnAccount === 'string' ? input.returnAccount.trim().toUpperCase() : null;
+  const collectionAccount = typeof input.collectionAccount === 'string' ? input.collectionAccount.trim().toUpperCase() : null;
   const reason = reasonText(input.reason);
   if (!validCurrency(currency) || !accountFormat.test(revenueAccount)) {
     fail(400, 'Informe a moeda e o código da conta de receita.', 'SALES_REVENUE_RULE_INVALID_INPUT');
@@ -266,12 +281,16 @@ export async function createSalesRevenueRule(client, actor, input) {
   if (input.returnAccount !== undefined && input.returnAccount !== null && !accountFormat.test(returnAccount ?? '')) {
     fail(400, 'Informe um código válido para a conta de devoluções.', 'SALES_REVENUE_RULE_INVALID_RETURN_ACCOUNT');
   }
+  if (input.collectionAccount !== undefined && input.collectionAccount !== null && !accountFormat.test(collectionAccount ?? '')) {
+    fail(400, 'Informe um código válido para a conta de recebimentos.', 'SALES_REVENUE_RULE_INVALID_COLLECTION_ACCOUNT');
+  }
   await requireRevenueAccount(client, actor.companyId, revenueAccount);
   if (returnAccount) await requireRevenueAccount(client, actor.companyId, returnAccount);
+  if (collectionAccount) await requireCollectionAccount(client, actor.companyId, collectionAccount);
   const { rows: [rule] } = await client.query(`INSERT INTO erp_sales_revenue_rule
-    (company_id, branch_id, id, currency, revenue_account, return_account, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    (company_id, branch_id, id, currency, revenue_account, return_account, collection_account, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
     ON CONFLICT (company_id, branch_id, currency) WHERE status = 'PENDING' DO NOTHING RETURNING ${columns}`,
-  [...keys, randomUUID(), currency, revenueAccount, returnAccount, reason, actor.id]);
+  [...keys, randomUUID(), currency, revenueAccount, returnAccount, collectionAccount, reason, actor.id]);
   if (!rule) fail(409, 'Já há uma regra em revisão para esta moeda.', 'SALES_REVENUE_RULE_PENDING');
   return rule;
 }
@@ -294,12 +313,23 @@ export async function reviewSalesRevenueRule(client, actor, id, input) {
   if (approved) {
     await requireRevenueAccount(client, actor.companyId, current.revenueAccount);
     if (current.returnAccount) await requireRevenueAccount(client, actor.companyId, current.returnAccount);
+    if (current.collectionAccount) await requireCollectionAccount(client, actor.companyId, current.collectionAccount);
   }
   const { rows: [rule] } = await client.query(`UPDATE erp_sales_revenue_rule
     SET status = $4, review_reason = $5, reviewed_by = $6, reviewed_at = greatest(clock_timestamp(), created_at)
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
   [...keys, id, approved ? 'APPROVED' : 'REJECTED', reason, actor.id]);
   return rule;
+}
+
+export async function applySalesCollectionRule(client, actor, journalEntry) {
+  const { rows: [rule] } = await client.query(`SELECT id, collection_account FROM erp_sales_revenue_rule
+    WHERE company_id = $1 AND branch_id = $2 AND currency = $3 AND status = 'APPROVED'
+    ORDER BY sequence DESC LIMIT 1`, [actor.companyId, actor.branchId, journalEntry.currency]);
+  if (!rule?.collection_account) return;
+  await requireCollectionAccount(client, actor.companyId, rule.collection_account);
+  journalEntry.lines.find(line => line.account === 'BANK').account = rule.collection_account;
+  journalEntry.revenueRuleId = rule.id;
 }
 
 export async function applySalesRevenueRule(client, actor, journalEntry) {

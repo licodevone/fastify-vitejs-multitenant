@@ -6,6 +6,7 @@ const readers = ['master_data', 'controller'];
 const pageSize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const cutoverIssues = ['AUDIT_MISSING', 'RECORD_MISSING', 'RECORD_INACTIVE', 'RECORD_REVISED'];
+const comparableFields = ['active', 'kind', 'name', 'taxCountry', 'taxId', 'unit'];
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END";
 const registryColumns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
   (batch.partner_count + batch.product_count) AS total, batch.created_at AS "createdAt",
@@ -213,7 +214,7 @@ async function readBatchLinesAtCutoff(db, companyId, batch, cutoffDate) {
 async function readCutoverChangedFields(db, companyId, lines, cutoffDate) {
   const versions = lines.map(line => ({ origin: line.auditEventId, version: cutoffDate ? line.cutoffVersion : line.currentVersion }));
   const { rows } = await db.query(`SELECT CASE WHEN evaluated.id IS NULL THEN NULL ELSE ARRAY(
-      SELECT field FROM unnest(ARRAY['active', 'kind', 'name', 'taxCountry', 'taxId', 'unit']) AS fields(field)
+      SELECT field FROM unnest($3::text[]) AS fields(field)
       WHERE (origin.after_snapshot -> field) IS DISTINCT FROM (evaluated.after_snapshot -> field)
       ORDER BY field
     ) END AS "changedFields"
@@ -221,11 +222,25 @@ async function readCutoverChangedFields(db, companyId, lines, cutoffDate) {
     LEFT JOIN erp_master_change origin ON origin.company_id = $1 AND origin.id = (selection.data->>'origin')::bigint
     LEFT JOIN erp_master_change evaluated ON evaluated.company_id = origin.company_id AND evaluated.entity = origin.entity
       AND evaluated.entity_id = origin.entity_id AND evaluated.version = (selection.data->>'version')::int
-    ORDER BY selection.position`, [companyId, JSON.stringify(versions)]);
+    ORDER BY selection.position`, [companyId, JSON.stringify(versions), comparableFields]);
   return lines.map((line, index) => ({ ...line, changedFields: rows[index].changedFields }));
 }
 
-export async function readMasterImportCutover(db, actor, id, { issue, collection, entityId, cutoffDate, detail, limit, cursor } = {}) {
+function summarizeChangedFields(lines) {
+  const byField = Object.fromEntries(comparableFields.map(field => [field, 0]));
+  let unavailable = 0;
+  let unchanged = 0;
+  for (const { changedFields } of lines) {
+    if (!changedFields) unavailable++;
+    else if (!changedFields.length) unchanged++;
+    else for (const field of changedFields) byField[field]++;
+  }
+  return { changed: lines.length - unavailable - unchanged, unchanged, unavailable, byField };
+}
+
+export async function readMasterImportCutover(db, actor, id, {
+  issue, collection, entityId, cutoffDate, detail, changedField, fieldSummary, limit, cursor,
+} = {}) {
   const keys = scope(actor);
   if (issue !== undefined && !cutoverIssues.includes(issue)) {
     fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
@@ -242,6 +257,12 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
   }
   if (detail !== undefined && detail !== '1') {
     fail(400, 'Use detail=1 para incluir os campos alterados.', 'INVALID_MASTER_IMPORT_CUTOVER_DETAIL');
+  }
+  if (changedField !== undefined && !comparableFields.includes(changedField)) {
+    fail(400, 'Informe um campo válido para a conferência das alterações.', 'INVALID_MASTER_IMPORT_CUTOVER_CHANGED_FIELD');
+  }
+  if (fieldSummary !== undefined && fieldSummary !== '1') {
+    fail(400, 'Use fieldSummary=1 para resumir as alterações por campo.', 'INVALID_MASTER_IMPORT_CUTOVER_FIELD_SUMMARY');
   }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -275,8 +296,11 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
     affected.push({ position: index + 1, collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
       ...(cutoffDate ? { cutoffVersion: version, cutoffEventId: line.cutoffEventId } : { currentVersion: version }), auditEventId, issues });
   }
-  const matching = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
+  const selected = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
     && (!identifier || line.entityId === (line.collection === 'partners' ? identifier.toLowerCase() : identifier.toUpperCase())));
+  const summarize = fieldSummary === '1' || changedField !== undefined;
+  const detailed = summarize && selected.length ? await readCutoverChangedFields(db, keys[0], selected, cutoffDate) : selected;
+  const matching = changedField === undefined ? detailed : detailed.filter(line => line.changedFields?.includes(changedField));
   const remaining = anchor === undefined ? matching : matching.filter(line => line.position > anchor);
   const page = paged ? remaining.slice(0, size) : remaining;
   const lines = page.map(({ position, ...line }) => line);
@@ -284,9 +308,11 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
   return { schemaVersion: 1, batchId: batch.id, batchStatus,
     filters: { issue: issue ?? null, collection: collection ?? null, ...(identifier ? { entityId: identifier } : {}),
       ...(cutoffDate ? { cutoffDate } : {}), ...(detail ? { detail } : {}),
+      ...(changedField === undefined ? {} : { changedField }), ...(fieldSummary === undefined ? {} : { fieldSummary }),
       ...(limit === undefined ? {} : { limit: size }), ...(anchor === undefined ? {} : { cursor: anchor }) },
     summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue },
-    lines: detail && lines.length ? await readCutoverChangedFields(db, keys[0], lines, cutoffDate) : lines,
+    ...(summarize ? { fieldSummary: summarizeChangedFields(detailed) } : {}),
+    lines: detail && !summarize && lines.length ? await readCutoverChangedFields(db, keys[0], lines, cutoffDate) : lines,
     ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
 }
 

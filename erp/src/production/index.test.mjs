@@ -1091,7 +1091,8 @@ test('ordens congelam a estrutura e concluem com consumo at√¥mico, saldo dispon√
     assert.equal(after.events[0].saleStockEffectId, shipped.stockEffects.at(-1).id);
 
     for (const file of ['../platform/003-sales-references.sql', '../accounting/009-chart-of-accounts.sql',
-      '../accounting/194-sales-revenue-rules.sql', '../accounting/196-sales-return-accounts.sql']) {
+      '../accounting/194-sales-revenue-rules.sql', '../accounting/196-sales-return-accounts.sql',
+      '../accounting/197-sales-collection-accounts.sql']) {
       await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
     }
     await db.query("INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('co', 'America/Sao_Paulo')");

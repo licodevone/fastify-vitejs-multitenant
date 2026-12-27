@@ -170,6 +170,21 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   const afterLast = await readMasterImportCutover(db, reviewer, batchId, { collection: 'products', cursor: '3' });
   assert.equal(afterLast.filteredCount, '2');
   assert.deepEqual(afterLast.lines, []);
+  const byField = await readMasterImportCutover(db, reviewer, batchId, { changedField: 'active', limit: '1' });
+  assert.deepEqual(byField.lines, [{ ...report.lines[1], changedFields: ['active'] }]);
+  assert.equal(byField.filteredCount, '1');
+  assert.deepEqual(byField.fieldSummary, { changed: 1, unchanged: 0, unavailable: 2,
+    byField: { active: 1, kind: 0, name: 0, taxCountry: 0, taxId: 0, unit: 0 } });
+  const absentField = await readMasterImportCutover(db, reviewer, batchId, { changedField: 'name', limit: 1 });
+  assert.deepEqual(absentField.lines, []);
+  assert.deepEqual(absentField.fieldSummary, byField.fieldSummary);
+  const secondWithFieldSummary = await readMasterImportCutover(db, reviewer, batchId,
+    { collection: 'products', fieldSummary: '1', limit: 1, cursor: 2 });
+  assert.equal(secondWithFieldSummary.fieldSummary.byField.active, 1);
+  assert.equal(secondWithFieldSummary.fieldSummary.unavailable, 1);
+  assert.equal(secondWithFieldSummary.lines[0].changedFields, null);
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { changedField: 'taxIdValue' }),
+    { code: 'INVALID_MASTER_IMPORT_CUTOVER_CHANGED_FIELD' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { limit: '101' }), { code: 'INVALID_MASTER_IMPORT_CUTOFF_LIMIT' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cursor: '4' }), { code: 'INVALID_MASTER_IMPORT_CUTOFF_CURSOR' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { issue: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE' });
@@ -220,6 +235,10 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
   assert.deepEqual(later.lines[0].issues, ['RECORD_REVISED']);
   const laterDetail = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', detail: '1' });
   assert.deepEqual(laterDetail.lines, [{ ...later.lines[0], changedFields: [] }]);
+  const laterField = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', changedField: 'active' });
+  assert.equal(laterField.fieldSummary.unchanged, 1);
+  assert.deepEqual(laterField.lines, []);
+  assert.equal((await readMasterImportCutover(db, actor, batchId, { ...filters, changedField: 'active' })).fieldSummary.byField.active, 1);
   assert.equal((await readMasterImportCutover(db, reviewer, batchId)).lines[0].currentVersion, 3);
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-08' }),
     { statusCode: 409, code: 'MASTER_IMPORT_BATCH_AFTER_CUTOFF' });

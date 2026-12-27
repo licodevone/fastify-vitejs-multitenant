@@ -132,18 +132,18 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
     await reportProduction(orderId, Number.MAX_SAFE_INTEGER, afterLocalMidnight);
   }
 
-  async function postCash({ module, type, currency, amount, scope = actor, occurredAt = afterLocalMidnight }) {
+  async function postCash({ module, type, currency, amount, scope = actor, occurredAt = afterLocalMidnight, bankAccount = 'BANK' }) {
     const incoming = type === 'COLLECTION';
     const offset = module === 'purchase' ? 'ACCOUNTS_PAYABLE' : 'ACCOUNTS_RECEIVABLE';
     await transaction(db, client => postJournalDelta(client, scope, { module, documentId: randomUUID(),
       entries: [{ id: 'J-1', sourceType: type, sourceId: type, occurredAt, currency, lines: [
-        { account: 'BANK', debitMinor: incoming ? amount : 0, creditMinor: incoming ? 0 : amount },
+        { account: bankAccount, debitMinor: incoming ? amount : 0, creditMinor: incoming ? 0 : amount },
         { account: offset, debitMinor: incoming ? 0 : amount, creditMinor: incoming ? amount : 0 },
       ] }],
     }));
   }
   await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 25, occurredAt: beforeLocalMidnight });
-  await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER });
+  await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER, bankAccount: 'BANK-LOCAL' });
   await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER });
   await postCash({ module: 'sales', type: 'REFUND', currency: 'USD', amount: 17 });
   await postCash({ module: 'purchase', type: 'payment', currency: 'USD', amount: 100, scope: { ...actor, branchId: 'horizonte-mg' } });

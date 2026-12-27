@@ -1017,6 +1017,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         const filteredTrend = await readRolloutSupportTrend(client, approver, id, { ...range, category: 'PERFORMANCE' });
         assert.deepEqual(filteredTrend.days.map(day => day.backlogAtEnd), ['1', '1', '0', '0']);
         assert.equal((await readRolloutSupportTrend(client, planner, id, { ...range, from: '2025-06-04' })).backlogAtStart, '1');
+        const staged = await readRolloutSupportTrend(client, planner, id, { ...range, stageBreakdown: '1' });
+        assert.deepEqual(staged.stagesAtStart, { open: '0', inProgress: '1', resolved: '0' });
+        assert.deepEqual(staged.days.map(day => day.stagesAtEnd), [
+          { open: '0', inProgress: '0', resolved: '1' },
+          { open: '1', inProgress: '1', resolved: '0' },
+          { open: '1', inProgress: '0', resolved: '0' },
+          { open: '1', inProgress: '0', resolved: '0' },
+        ]);
+        for (const day of staged.days) {
+          assert.equal(Object.values(day.stagesAtEnd).reduce((total, count) => total + BigInt(count), 0n), BigInt(day.backlogAtEnd));
+        }
         throw undoTrendFixture;
       }), undoTrendFixture);
       await assert.rejects(readRolloutSupportTrend(db, other, id, range), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
@@ -1024,6 +1035,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
       await assert.rejects(readRolloutSupportTrend(null, planner, id, { from: '2025-01-01', to: '2025-04-01' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_TREND_WINDOW' });
+      await assert.rejects(readRolloutSupportTrend(null, planner, id, { ...range, stageBreakdown: '0' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TREND_STAGES' });
       await assert.rejects(listRolloutSupport(null, planner, id, { triageSummary: '0' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY' });
       await assert.rejects(listRolloutSupport(null, planner, id, { pendingRole: 'UNKNOWN' }),
