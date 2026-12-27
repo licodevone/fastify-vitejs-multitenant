@@ -443,7 +443,7 @@ function renderValuationBases(path, { actor, api, element, button, makeTable, ac
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada', WITHDRAWN: 'Retirada' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loaded = false;
   let loading = false;
@@ -473,6 +473,20 @@ function renderValuationBases(path, { actor, api, element, button, makeTable, ac
             MISSING_RECEIPT: 'Recebimento vinculado indisponível', INCOMPLETE_RECEIPT: 'Evidência do recebimento incompleta',
             MISSING_LEDGER: 'Lançamento ausente', LEDGER_MISMATCH: 'Divergência com o razão', CHANGED_REFERENCE: 'Referência diferente da aprovada' };
           evidence.append(element('p', sourceStatuses[basis.receiptSourceStatus]));
+        }
+        const withdrawal = basis.latestWithdrawal;
+        const withdrawalPath = `${path}/${encodeURIComponent(basis.id)}/withdrawals`;
+        if (withdrawal) evidence.append(element('p', `Retirada documental · ${statuses[withdrawal.status]} · ${withdrawal.reason}`));
+        if (actor.role === 'accounting_manager' && basis.status === 'APPROVED' && basis.receiptSourceStatus
+          && basis.receiptSourceStatus !== 'CONFIRMED_REFERENCE' && withdrawal?.status !== 'PENDING') {
+          controls.append(button('Solicitar retirada', () => openOperationalForm('Solicitar retirada da base', withdrawalPath, [reason],
+            'A controladoria reconfirma a perda de validade da origem antes de liberar uma nova proposta.')));
+        }
+        if (actor.role === 'controller' && withdrawal?.status === 'PENDING' && withdrawal.createdBy !== actor.id) {
+          for (const [decision, label] of [['approve', 'Aprovar retirada'], ['reject', 'Rejeitar retirada']]) {
+            controls.append(button(label, () => openOperationalForm(label,
+              `${withdrawalPath}/${encodeURIComponent(withdrawal.id)}/review`, [reason], '', { decision })));
+          }
         }
         return [evidence, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
           `${basis.createdBy} · ${activityDate(basis.createdAt)} · ${basis.reason}`,

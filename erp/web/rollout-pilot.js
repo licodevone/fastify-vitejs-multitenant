@@ -363,7 +363,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
       ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
       renderWaveClosureReadiness(path, { api, element, makeTable, activityDate }),
-      renderPilotAcceptanceReadiness(path, { api, element, makeTable, activityDate }),
+      renderPilotAcceptanceReadiness(path, { api, actor, button, element, makeTable, openOperationalForm, activityDate }),
       renderEvidenceAttestations(path, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }));
     return section;
   };

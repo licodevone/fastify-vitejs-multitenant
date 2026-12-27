@@ -232,13 +232,14 @@ export function renderBank(container, context) {
     void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });
   } });
   container.replaceChildren(header, form, notice, output, next, renderBankBalanceCheck(base, context),
+    renderBankBalanceEvidence(`${base}/balance-check/evidence`, context),
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section,
     renderBankReconciliationEvents(context));
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
   if (context.worklistSelection) worklist.openInvoice(context.worklistSelection);
 }
 
-function renderBankBalanceCheck(base, { api, element, field, button, makeTable, accountingMoney }) {
+function renderBankBalanceCheck(base, { actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const output = element("div");
@@ -292,6 +293,11 @@ function renderBankBalanceCheck(base, { api, element, field, button, makeTable, 
             report.checkpoints.map(row => [row.date, row.entryCount, ...["declaredClosingMinor", "calculatedClosingMinor", "differenceMinor"]
               .map(key => accountingMoney(row[key], report.currency))])));
       }
+      if (checkpointInput && actor.role === "treasury") {
+        output.append(button("Registrar evidência da conferência", () => openOperationalForm("Registrar evidência de saldo",
+          `${base}/balance-check/evidence`, [{ name: "sourceReference", label: "Referência do extrato de origem", options: { maxLength: 160 } }],
+          "A conferência será recalculada antes do registro.", { ...Object.fromEntries(params), checkpoints })));
+      }
       if (report.movementSummary) {
         const { consistent, divergent } = report.movementSummary;
         download.before(element("p", `Créditos e débitos conferem em ${consistent} dia(s) e divergem em ${divergent}.`),
@@ -318,6 +324,45 @@ function renderBankBalanceCheck(base, { api, element, field, button, makeTable, 
   section.append(element("summary", "Conferir saldo do extrato"),
     element("p", "Use centavos para BRL e sinal negativo para saldos devedores. Para conferir créditos e débitos por dia, informe os dois totais não negativos na mesma data."),
     form, output);
+  return section;
+}
+
+function renderBankBalanceEvidence(path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const section = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  let loading = false;
+  async function load(cursor) {
+    if (loading) return;
+    loading = true;
+    output.textContent = "Consultando evidências do extrato…";
+    try {
+      const page = await api(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      output.replaceChildren(page.evidence.length ? makeTable(["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer", "Ações"],
+        page.evidence.map(row => {
+          const controls = element("div", undefined, "filter");
+          const endpoint = `${path}/${encodeURIComponent(row.id)}`;
+          const download = element("a", "Baixar dossiê em JSON", "secondary");
+          download.href = `${endpoint}?download=1`;
+          controls.append(download);
+          if (!row.decision && actor.role === "controller") {
+            for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+              controls.append(button(label, () => openOperationalForm(`${label} a evidência de saldo`, `${endpoint}/review`,
+                [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+                "Consulte o dossiê antes de registrar o parecer.", { decision })));
+            }
+          }
+          const status = row.decision === "approve" ? "Aprovada" : row.decision === "reject" ? "Rejeitada" : "Pendente";
+          return [row.sourceReference, `${row.accountCode} · ${row.currency}`, `${row.from} a ${row.to}`,
+            activityDate(row.createdAt), status, controls];
+        })) : element("p", "Nenhuma evidência de saldo nesta página."));
+      if (cursor) output.append(button("Primeira página", () => void load()));
+      if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  }
+  section.append(element("summary", "Evidências da conferência de saldo"), output);
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
   return section;
 }
 

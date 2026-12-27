@@ -393,6 +393,92 @@ export async function listBankStatementEntries(db, actor, filters) {
   return entries;
 }
 
+const evidenceColumns = `evidence.id, evidence.source_reference AS "sourceReference", evidence.created_by AS "createdBy",
+  evidence.created_at AS "createdAt", evidence.report->>'accountCode' AS "accountCode",
+  evidence.report->>'currency' AS currency, evidence.report->>'from' AS "from", evidence.report->>'to' AS "to",
+  review.decision, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"`;
+const evidenceScope = `FROM erp_bank_balance_evidence evidence
+  LEFT JOIN erp_bank_balance_evidence_review review ON review.evidence_id = evidence.id
+  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+
+export async function getBankBalanceEvidence(db, actor, id) {
+  authorize(actor, ['treasury', 'controller']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
+    fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
+  }
+  const { rows: [evidence] } = await db.query(`SELECT ${evidenceColumns}, evidence.report
+    ${evidenceScope} AND evidence.id = $3`, [actor.companyId, actor.branchId, id]);
+  if (!evidence) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
+  return evidence;
+}
+
+export async function listBankBalanceEvidence(db, actor, { cursor } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  const scope = [actor.companyId, actor.branchId];
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as evidências bancárias.', 'INVALID_BANK_BALANCE_EVIDENCE_CURSOR');
+  }
+  const { rows } = await db.query(`WITH anchor AS (
+      SELECT created_at, id FROM erp_bank_balance_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), page AS (
+      SELECT ${evidenceColumns} ${evidenceScope}
+      AND ($3::uuid IS NULL OR (evidence.created_at, evidence.id) < (SELECT created_at, id FROM anchor))
+      ORDER BY evidence.created_at DESC, evidence.id DESC LIMIT 51
+    )
+    SELECT page.*, ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`, [...scope, cursor ?? null]);
+  if (!rows[0].cursorFound) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
+  const evidence = rows[0].id ? rows.slice(0, 50).map(({ cursorFound, ...row }) => row) : [];
+  return { schemaVersion: 1, evidence, nextCursor: rows.length > 50 ? evidence.at(-1).id : null };
+}
+
+export async function createBankBalanceEvidence(client, actor, { sourceReference, ...selection } = {}) {
+  authorize(actor, ['treasury']);
+  const reference = label(sourceReference, 'a referência do extrato de origem', 160);
+  const report = await compareBankStatementClosingBalances(client, actor, selection);
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_bank_balance_evidence (id, company_id, branch_id, source_reference, report, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [id, actor.companyId, actor.branchId, reference, report, actor.id]);
+  return getBankBalanceEvidence(client, actor, id);
+}
+
+function balanceEvidenceReady(report) {
+  const datesCovered = new Set(report.checkpoints.filter(row => row.movements).map(row => row.date));
+  return report.status === 'CONSISTENT' && report.checkpointSummary.divergent === 0 && report.movementSummary?.divergent === 0
+    && report.dailyBalances.every(row => datesCovered.has(row.postedOn));
+}
+
+export async function reviewBankBalanceEvidence(client, actor, id, { decision, reason } = {}) {
+  authorize(actor, ['controller']);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_BANK_BALANCE_EVIDENCE_DECISION');
+  const justification = label(reason, 'a justificativa', 400);
+  const evidence = await getBankBalanceEvidence(client, actor, id);
+  if (evidence.createdBy === actor.id) fail(403, 'A evidência exige outro responsável pela revisão.', 'BANK_BALANCE_EVIDENCE_SEGREGATION');
+  if (evidence.decision) fail(409, 'A evidência já recebeu um parecer.', 'BANK_BALANCE_EVIDENCE_REVIEWED');
+  if (decision === 'approve') {
+    const { accountCode, currency, from, to, openingMinor, declaredClosingMinor, checkpoints } = evidence.report;
+    if (!balanceEvidenceReady(evidence.report)) {
+      fail(409, 'A aprovação exige saldos consistentes e créditos e débitos conferidos para todos os dias com lançamentos.',
+        'BANK_BALANCE_EVIDENCE_NOT_READY');
+    }
+    const current = await compareBankStatementClosingBalances(client, actor, { accountCode, currency, from, to, openingMinor,
+      declaredClosingMinor, checkpoints: checkpoints.map(({ date, declaredClosingMinor: closingMinor, movements }) => ({
+        date, closingMinor, ...(movements ? { creditMinor: movements.declaredCreditMinor, debitMinor: movements.declaredDebitMinor } : {}),
+      })),
+    });
+    const sameCounts = current.dailyBalances.length === evidence.report.dailyBalances.length
+      && current.dailyBalances.every((row, index) => row.postedOn === evidence.report.dailyBalances[index].postedOn
+        && row.entryCount === evidence.report.dailyBalances[index].entryCount);
+    if (!balanceEvidenceReady(current) || !sameCounts) {
+      fail(409, 'Os lançamentos do período mudaram desde o registro da evidência.', 'BANK_BALANCE_EVIDENCE_OUTDATED');
+    }
+  }
+  const { rowCount } = await client.query(`INSERT INTO erp_bank_balance_evidence_review (evidence_id, decision, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4) ON CONFLICT (evidence_id) DO NOTHING`, [id, decision, justification, actor.id]);
+  if (!rowCount) fail(409, 'A evidência já recebeu um parecer.', 'BANK_BALANCE_EVIDENCE_REVIEWED');
+  return getBankBalanceEvidence(client, actor, id);
+}
+
 export async function listBankReconciliationEvents(db, actor, {
   eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId,
   documentId, reference, cursor, limit = 50, firstMatchTiming, minimumFirstMatchMinutes,

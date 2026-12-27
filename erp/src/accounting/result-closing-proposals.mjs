@@ -130,6 +130,56 @@ export async function exportResultClosingProposals(db, actor, selection) {
   return { schemaVersion: 1, filters, ...report };
 }
 
+function previewClosingProposal(db, actor, { period, equityAccount }) {
+  return previewResultClosing(db, actor, { period, equityAccount }).catch(error => {
+    if (error.code === 'INVALID_RESULT_CLOSING_ACCOUNT') return null;
+    throw error;
+  });
+}
+
+function closingEvidenceRows(snapshot) {
+  const rows = new Map();
+  const remember = (currency, kind, line) => {
+    rows.set(JSON.stringify([currency, kind, line.account]), { currency, kind, ...line });
+  };
+  for (const { currency, lines, counterpart } of snapshot.currencies) {
+    for (const line of lines) remember(currency, 'RESULT', line);
+    if (counterpart) remember(currency, 'COUNTERPART', counterpart);
+  }
+  for (const line of snapshot.unclassifiedAccounts) remember(line.currency, 'UNCLASSIFIED', line);
+  return rows;
+}
+
+export async function compareResultClosingProposal(db, actor, proposalId) {
+  const keys = scope(actor, ['controller', 'accounting_manager']);
+  if (typeof proposalId !== 'string' || proposalId.length !== 36 || !uuid.test(proposalId)) {
+    fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  const { rows: [proposal] } = await db.query(`SELECT ${columns}, (
+    SELECT CASE WHEN reversal.id IS NOT NULL THEN 'REVERSED' ELSE 'POSTED' END
+    FROM erp_result_closing_posting posting
+    LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+    WHERE posting.proposal_id = proposal.id
+  ) AS "postingStatus" FROM erp_result_closing_proposal proposal WHERE ${scopeSql} AND id = $3`, [...keys, proposalId]);
+  if (!proposal) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  const report = { schemaVersion: 1, proposalId: proposal.id, period: proposal.period, equityAccount: proposal.equityAccount };
+  if (proposal.postingStatus || proposal.status === 'REJECTED') {
+    return { ...report, status: proposal.postingStatus ?? 'REJECTED', differences: [] };
+  }
+  const current = await previewClosingProposal(db, actor, proposal);
+  if (!current) return { ...report, status: 'COUNTERPART_UNAVAILABLE', differences: [] };
+
+  const proposedRows = closingEvidenceRows(proposal.snapshot);
+  const currentRows = closingEvidenceRows(current);
+  const differences = [];
+  for (const key of [...new Set([...proposedRows.keys(), ...currentRows.keys()])].sort()) {
+    const proposed = proposedRows.get(key) ?? null;
+    const actual = currentRows.get(key) ?? null;
+    if (!isDeepStrictEqual(proposed, actual)) differences.push({ proposed, current: actual });
+  }
+  return { ...report, status: isDeepStrictEqual(proposal.snapshot, current) ? 'CURRENT' : 'CHANGED', differences };
+}
+
 export async function reviewResultClosingLaterMovements(db, actor, proposalId, { impact, cursor, limit } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   if (typeof proposalId !== 'string' || !uuid.test(proposalId)) {
@@ -238,11 +288,7 @@ export async function reviewResultClosingProposal(client, actor, id, { decision,
   if (proposal.status !== 'PENDING') fail(409, 'A proposta já recebeu revisão.', 'RESULT_CLOSING_PROPOSAL_REVIEWED');
   if (decision === 'approve') {
     await requireOpenPeriod(client, actor.companyId, dateFor(proposal.period));
-    const current = await previewResultClosing(client, actor, { period: proposal.period, equityAccount: proposal.equityAccount })
-      .catch(error => {
-        if (error.code !== 'INVALID_RESULT_CLOSING_ACCOUNT') throw error;
-        return null;
-      });
+    const current = await previewClosingProposal(client, actor, proposal);
     if (!isDeepStrictEqual(current, proposal.snapshot)) {
       fail(409, 'Os saldos ou a classificação mudaram desde a proposta. Registre uma nova proposta.', 'RESULT_CLOSING_PROPOSAL_STALE');
     }

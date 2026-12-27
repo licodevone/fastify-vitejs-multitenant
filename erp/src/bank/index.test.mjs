@@ -7,10 +7,11 @@ import { postJournalDelta } from '../accounting/index.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  compareBankStatementClosingBalances, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
+  compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry,
+  getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, listBankBalanceEvidence,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
-  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
+  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -27,7 +28,7 @@ async function bankFixture(t) {
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
     './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql',
-    './187-bank-statement-import-receipt-lines.sql', './188-bank-statement-reconciliation-events.sql']) {
+    './187-bank-statement-import-receipt-lines.sql', './188-bank-statement-reconciliation-events.sql', './219-bank-balance-evidence.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -1383,6 +1384,42 @@ test('saldo do extrato compara valores exatos por conta, moeda e período', { sk
     await assert.rejects(readBankStatementBalance(null, controller, { ...filters, openingMinor: value }),
       { code: 'INVALID_BANK_STATEMENT_BALANCE_AMOUNT' });
   }
+});
+
+test('evidência de saldo preserva a conferência e exige autorização e revalidação na aprovação', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const account = { accountCode: 'HML', accountLabel: 'Conta sintética' };
+  const date = '2026-12-20';
+  const credit = { reference: 'C-01', postedOn: date, currency: 'BRL', direction: 'CREDIT', amountMinor: 100 };
+  const importEntries = entries => transaction(db, client => importBankStatement(client, treasury, { ...account, entries }));
+  await importEntries([credit]);
+  const payload = { sourceReference: 'EXTRATO-SINTETICO', accountCode: account.accountCode, currency: 'BRL', from: date, to: date,
+    openingMinor: '-10', declaredClosingMinor: '90', checkpoints: [{ date, closingMinor: '90', creditMinor: '100', debitMinor: '0' }] };
+  const create = input => transaction(db, client => createBankBalanceEvidence(client, treasury, input));
+  const approve = (id, actor = controller) => transaction(db,
+    client => reviewBankBalanceEvidence(client, actor, id, { decision: 'approve', reason: 'Extrato conferido' }));
+  const ready = await create(payload);
+  await assert.rejects(getBankBalanceEvidence(db, remote, ready.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  assert.deepEqual((await listBankBalanceEvidence(db, remote)).evidence, []);
+  assert.deepEqual((await listBankBalanceEvidence(db, controller)).evidence.map(item => item.id), [ready.id]);
+  await assert.rejects(approve(ready.id, treasury), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(approve(ready.id, { ...controller, id: treasury.id }), { code: 'BANK_BALANCE_EVIDENCE_SEGREGATION' });
+  const approved = await approve(ready.id);
+  assert.equal(approved.decision, 'approve');
+  assert.deepEqual(approved.report, ready.report);
+  await assert.rejects(approve(ready.id), { code: 'BANK_BALANCE_EVIDENCE_REVIEWED' });
+  await assert.rejects(db.query('DELETE FROM erp_bank_balance_evidence_review WHERE evidence_id = $1', [ready.id]), { code: '55000' });
+
+  const incomplete = await create({ ...payload, checkpoints: [{ date, closingMinor: '90' }] });
+  await assert.rejects(approve(incomplete.id), { code: 'BANK_BALANCE_EVIDENCE_NOT_READY' });
+  const rejected = await transaction(db, client =>
+    reviewBankBalanceEvidence(client, controller, incomplete.id, { decision: 'reject', reason: 'Sem totais brutos' }));
+  assert.equal(rejected.decision, 'reject');
+  const outdated = await create(payload);
+  await importEntries([{ ...credit, reference: 'C-02', amountMinor: 20 },
+    { ...credit, reference: 'D-01', direction: 'DEBIT', amountMinor: 20 }]);
+  await assert.rejects(approve(outdated.id), { code: 'BANK_BALANCE_EVIDENCE_OUTDATED' });
+  assert.deepEqual((await getBankBalanceEvidence(db, controller, outdated.id)).report, outdated.report);
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {

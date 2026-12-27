@@ -1,6 +1,6 @@
-import { compareBankStatementClosingBalances, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
+import { compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
-  readBankStatementBalance, readBankStatementRegistry } from '../bank/index.mjs';
+  listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
@@ -19,7 +19,8 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestations, getEvidenceAttestation, listEvidenceAttestations,
-  exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, readPilotAcceptanceReadiness, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
+  exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
+  recordPilotAcceptance, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildCompanyEcdPreflight, buildEcdPreflight } from '../sped-preflight/index.mjs';
@@ -57,6 +58,29 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await compareBankStatementClosingBalances(pool, requireActor(request), bodyObject(request));
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-saldos-por-data.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const bankEvidencePath = '/api/bank/statements/balance-check/evidence';
+  app.get(bankEvidencePath, async (request, reply) => reply.header('Cache-Control', 'private, no-store')
+    .send(await listBankBalanceEvidence(pool, requireActor(request), request.query)));
+  app.post(bankEvidencePath, { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const evidence = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'bank-balance-evidence', payload },
+      client => createBankBalanceEvidence(client, actor, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  app.get(`${bankEvidencePath}/:id`, async (request, reply) => {
+    const evidence = await getBankBalanceEvidence(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-saldo-extrato.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  app.post(`${bankEvidencePath}/:id/review`, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const { id } = request.params;
+    const evidence = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'bank-balance-evidence-review', id, payload },
+      client => reviewBankBalanceEvidence(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(evidence);
   });
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
@@ -422,6 +446,20 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await transaction(pool, client => readPilotAcceptanceReadiness(client, actor, request.params.id), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-aceite-piloto.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const pilotAcceptancesPath = '/api/rollout/waves/:id/pilot-acceptances';
+  app.get(pilotAcceptancesPath, async (request, reply) => {
+    const report = await listPilotAcceptances(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="aceites-internos-piloto.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(pilotAcceptancesPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const acceptance = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'rollout-pilot-acceptance', id, payload },
+      client => recordPilotAcceptance(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send({ acceptance });
   });
   const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
   app.get(attestationPath, async (request, reply) =>

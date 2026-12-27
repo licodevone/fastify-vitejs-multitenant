@@ -17,8 +17,9 @@ const acceptanceBlockers = {
   LATEST_ATTESTATION_RETURNED: 'A conferência mais recente foi devolvida',
 };
 
-export function renderPilotAcceptanceReadiness(wavePath, { api, element, makeTable, activityDate }) {
+export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
+  const acceptancePath = `${wavePath}/pilot-acceptances`;
   const panel = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
@@ -29,7 +30,7 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, element, makeTab
     loading = true;
     result.textContent = 'Conferindo evidências para o aceite do piloto…';
     try {
-      const report = await api(path);
+      const [report, history] = await Promise.all([api(path), api(acceptancePath)]);
       const file = element('a', 'Baixar prontidão do aceite em JSON');
       file.href = `${path}?download=1`;
       result.replaceChildren(element('p', report.status === 'READY'
@@ -44,6 +45,19 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, element, makeTab
         const labels = { PENDING: 'Pendente', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
         file.before(makeTable(['Última conferência', 'Registro', 'Parecer'],
           [[labels[status], activityDate(createdAt), reviewedAt ? activityDate(reviewedAt) : '—']]));
+      }
+      if (actor.role === 'rollout_approver' && report.status === 'READY'
+        && !history.acceptances.some(row => row.attestationId === report.latestConfirmedId)) {
+        result.append(button('Registrar aceite interno', () => openOperationalForm('Registrar aceite interno do piloto',
+          acceptancePath, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+          'O parecer registra a prontidão das evidências internas.', { attestationId: report.latestConfirmedId })));
+      }
+      if (history.acceptances.length) {
+        const download = element('a', 'Baixar aceites internos em JSON');
+        download.href = `${acceptancePath}?download=1`;
+        result.append(makeTable(['Data do aceite', 'Responsável pelo aceite', 'Conferência', 'Justificativa'],
+          history.acceptances.map(row => [activityDate(row.acceptedAt), row.acceptedBy, row.attestationId, row.reason])), download);
+        if (history.truncated) result.append(element('p', 'Exibindo os 50 aceites internos mais recentes.'));
       }
     } catch (error) { result.textContent = error.message; }
     finally { loading = false; }

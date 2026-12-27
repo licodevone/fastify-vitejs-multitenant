@@ -12,6 +12,8 @@ const columns = `id, count_id AS "countId", movement_id::text AS "movementId", c
     'purchaseId', source_purchase_id, 'receiptId', source_receipt_id, 'entryId', source_ledger_entry_id::text
   ) END AS "receiptSource"`;
 const pageSize = 100;
+const withdrawalColumns = `id, status, reason, source_status AS "sourceStatus", created_by AS "createdBy", created_at AS "createdAt",
+  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason", review_source_status AS "reviewSourceStatus"`;
 
 function scope(actor, countId, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -35,7 +37,10 @@ export async function listInventoryAdjustmentValuationBases(db, actor, countId) 
   const keys = scope(actor, countId, ['accounting_manager', 'controller']);
   const { rows: [report] } = await db.query(`SELECT ARRAY(
       SELECT row_to_json(entry) FROM (
-        SELECT ${columns} FROM erp_inventory_adjustment_valuation_basis basis
+        SELECT ${columns}, (SELECT row_to_json(request) FROM (
+          SELECT ${withdrawalColumns} FROM erp_inventory_adjustment_basis_withdrawal
+          WHERE basis_id = basis.id ORDER BY sequence DESC LIMIT 1
+        ) request) AS "latestWithdrawal" FROM erp_inventory_adjustment_valuation_basis basis
         WHERE basis.company_id = $1 AND basis.branch_id = $2 AND basis.count_id = $3
         ORDER BY basis.sequence DESC LIMIT $4
       ) entry
@@ -64,11 +69,86 @@ export async function exportInventoryAdjustmentValuationBasis(db, actor, countId
     basis.receiptSourceStatus = await readInventoryAdjustmentReceiptSourceStatus(db, actor, adjustment, basis);
   }
   const movementId = adjustment.status === 'TRACE_CONFIRMED' ? adjustment.movements[0].id : null;
+  const { rows: withdrawals } = await db.query(`SELECT ${withdrawalColumns} FROM erp_inventory_adjustment_basis_withdrawal
+    WHERE basis_id = $1 ORDER BY sequence DESC`, [basisId]);
   return {
     schemaVersion: 1,
     basis,
     currentTrace: { status: adjustment.status, movementId, movementConfirmed: movementId === basis.movementId },
+    ...(withdrawals.length ? { withdrawals } : {}),
   };
+}
+
+async function lockBasisForWithdrawal(client, keys, basisId) {
+  if (typeof basisId !== 'string' || basisId.length !== 36 || !uuid.test(basisId)) {
+    fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  }
+  const { rows: [basis] } = await client.query(`SELECT ${columns} FROM erp_inventory_adjustment_valuation_basis
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 FOR UPDATE`, [...keys, basisId]);
+  if (!basis) fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  return basis;
+}
+
+async function confirmInvalidReceiptSource(client, actor, countId, basis) {
+  if (basis.status !== 'APPROVED' || !basis.receiptSource) {
+    fail(409, 'A retirada exige uma base aprovada vinculada a recebimento.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_INELIGIBLE');
+  }
+  await client.query('SELECT id FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE',
+    [actor.companyId, actor.branchId, basis.receiptSource.purchaseId]);
+  const adjustment = await readInventoryAdjustment(client, actor, countId);
+  const status = await readInventoryAdjustmentReceiptSourceStatus(client, actor, adjustment, basis);
+  if (status === 'CONFIRMED_REFERENCE') {
+    fail(409, 'O recebimento vinculado permanece vigente e conferido.', 'INVENTORY_ADJUSTMENT_BASIS_SOURCE_STILL_VALID');
+  }
+  return status;
+}
+
+export async function createInventoryAdjustmentBasisWithdrawal(client, actor, countId, basisId, input = {}) {
+  const keys = scope(actor, countId, ['accounting_manager']);
+  const reason = requiredText(input.reason, 400, 'a justificativa da retirada');
+  const basis = await lockBasisForWithdrawal(client, keys, basisId);
+  const sourceStatus = await confirmInvalidReceiptSource(client, actor, countId, basis);
+  const { rows: [withdrawal] } = await client.query(`INSERT INTO erp_inventory_adjustment_basis_withdrawal
+    (id, basis_id, reason, source_status, created_by) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT (basis_id) WHERE status IN ('PENDING', 'APPROVED') DO NOTHING RETURNING ${withdrawalColumns}`,
+  [randomUUID(), basisId, reason, sourceStatus, actor.id]);
+  if (!withdrawal) fail(409, 'A base já possui uma retirada em revisão.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_EXISTS');
+  return withdrawal;
+}
+
+export async function reviewInventoryAdjustmentBasisWithdrawal(client, actor, countId, basisId, withdrawalId, input = {}) {
+  const keys = scope(actor, countId, ['controller']);
+  if (!['approve', 'reject'].includes(input.decision)) {
+    fail(400, 'Informe aprovação ou rejeição.', 'INVENTORY_ADJUSTMENT_BASIS_INVALID_DECISION');
+  }
+  const reason = requiredText(input.reason, 400, 'a justificativa');
+  if (typeof withdrawalId !== 'string' || withdrawalId.length !== 36 || !uuid.test(withdrawalId)) {
+    fail(404, 'Solicitação de retirada não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_NOT_FOUND');
+  }
+  const basis = await lockBasisForWithdrawal(client, keys, basisId);
+  const { rows: [request] } = await client.query(`SELECT ${withdrawalColumns} FROM erp_inventory_adjustment_basis_withdrawal
+    WHERE basis_id = $1 AND id = $2`, [basisId, withdrawalId]);
+  if (!request) fail(404, 'Solicitação de retirada não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_NOT_FOUND');
+  if (request.createdBy === actor.id) fail(403, 'A retirada exige revisão independente.', 'INVENTORY_ADJUSTMENT_BASIS_SEGREGATION');
+  if (request.status !== 'PENDING') fail(409, 'A retirada já recebeu uma decisão.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_REVIEWED');
+  const approve = input.decision === 'approve';
+  let sourceStatus = null;
+  if (approve) {
+    sourceStatus = await confirmInvalidReceiptSource(client, actor, countId, basis);
+    const { rowCount } = await client.query(`SELECT 1 FROM erp_inventory_adjustment_valuation_reconciliation
+      WHERE basis_id = $1 AND status = 'PENDING'`, [basisId]);
+    if (rowCount) {
+      fail(409, 'Resolva a conferência de valoração pendente antes de retirar a base.', 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_RECONCILIATION_PENDING');
+    }
+  }
+  const { rows: [withdrawal] } = await client.query(`UPDATE erp_inventory_adjustment_basis_withdrawal SET status = $3,
+    reviewed_by = $4, reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $5, review_source_status = $6
+    WHERE basis_id = $1 AND id = $2 RETURNING ${withdrawalColumns}`,
+  [basisId, withdrawalId, approve ? 'APPROVED' : 'REJECTED', actor.id, reason, sourceStatus]);
+  if (approve) {
+    await client.query("UPDATE erp_inventory_adjustment_valuation_basis SET status = 'WITHDRAWN' WHERE id = $1", [basisId]);
+  }
+  return withdrawal;
 }
 
 export async function createInventoryAdjustmentValuationBasis(client, actor, countId, input = {}) {

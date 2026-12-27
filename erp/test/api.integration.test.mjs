@@ -2597,6 +2597,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     currentTrace: { status: 'TRACE_CONFIRMED', movementId: reviewedBasis.json().basis.movementId, movementConfirmed: true } });
   assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor, row.receiptSourceStatus]),
     [[basisId, 'APPROVED', '-2400', 'CONFIRMED_REFERENCE']]);
+  const basisWithdrawalPath = `${basisPath}/${basisId}/withdrawals`;
+  assert.equal((await post(warehouse, basisWithdrawalPath, { reason: 'Referência em revisão' })).statusCode, 403);
+  const validSourceWithdrawal = await post(localAccountingManager, basisWithdrawalPath, { reason: 'Referência em revisão' });
+  assert.equal(validSourceWithdrawal.statusCode, 409, validSourceWithdrawal.payload);
+  assert.equal(validSourceWithdrawal.json().code, 'INVENTORY_ADJUSTMENT_BASIS_SOURCE_STILL_VALID');
   const documentedAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
   assert.equal(documentedAdjustment.valuationStatus, 'DOCUMENTED_COST_BASIS');
   assert.equal(documentedAdjustment.postingReadiness.valuationBasis.id, basisId);
@@ -4539,6 +4544,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(checkpointMovements.json().checkpointSummary, { compared: 1, consistent: 1, divergent: 0 });
   assert.deepEqual(checkpointMovements.json().movementSummary, { compared: 1, consistent: 0, divergent: 1 });
   assert.equal(checkpointMovements.json().checkpoints[0].movements.creditDifferenceMinor, '-1');
+  const bankEvidencePath = `${bankUrl}/balance-check/evidence`;
+  const bankEvidencePayload = { ...statementCheckpointsPayload, sourceReference: 'EXTRATO-TES-01-PILOTO',
+    checkpoints: [{ ...statementCheckpointsPayload.checkpoints[1], creditMinor: statementBalance.creditMinor,
+      debitMinor: statementBalance.debitMinor }] };
+  const bankEvidenceResponse = await post(treasury, bankEvidencePath, bankEvidencePayload);
+  assert.equal(bankEvidenceResponse.statusCode, 201, bankEvidenceResponse.payload);
+  const balanceEvidenceRecord = bankEvidenceResponse.json();
+  assert.equal(balanceEvidenceRecord.report.movementSummary.consistent, 1);
+  const bankEvidenceDetail = `${bankEvidencePath}/${balanceEvidenceRecord.id}`;
+  await get(bankEvidenceDetail, remoteController, 404);
+  const bankEvidenceReview = await post(controller, `${bankEvidenceDetail}/review`, { decision: 'approve', reason: 'Saldos e totais brutos conferidos' });
+  assert.equal(bankEvidenceReview.statusCode, 200, bankEvidenceReview.payload);
+  assert.equal(bankEvidenceReview.json().decision, 'approve');
+  const bankEvidenceFile = await app.inject({ url: `${bankEvidenceDetail}?download=1`, headers: { cookie: controller } });
+  assert.equal(bankEvidenceFile.headers['content-disposition'], 'attachment; filename="evidencia-saldo-extrato.json"');
+  assert.deepEqual(bankEvidenceFile.json(), bankEvidenceReview.json());
   assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
@@ -5871,6 +5892,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pilotAcceptanceFile.headers['content-disposition'], 'attachment; filename="prontidao-aceite-piloto.json"');
   assert.equal(pilotAcceptanceFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(pilotAcceptanceFile.json(), pilotAcceptance);
+  const pilotAcceptancesPath = `${wavePath}/pilot-acceptances`;
+  assert.deepEqual(await get(pilotAcceptancesPath, rolloutPlanner), { schemaVersion: 1, acceptances: [], truncated: false });
+  const pilotAcceptancesFile = await app.inject({ url: `${pilotAcceptancesPath}?download=1`, headers: { cookie: rolloutApprover } });
+  assert.equal(pilotAcceptancesFile.headers['content-disposition'], 'attachment; filename="aceites-internos-piloto.json"');
+  assert.deepEqual(pilotAcceptancesFile.json(), { schemaVersion: 1, acceptances: [], truncated: false });
+  const blockedAcceptance = await post(rolloutApprover, pilotAcceptancesPath,
+    { attestationId: randomUUID(), reason: 'Tentativa antes do aceite' });
+  assert.equal(blockedAcceptance.statusCode, 409, blockedAcceptance.payload);
+  assert.equal(blockedAcceptance.json().code, 'PILOT_ACCEPTANCE_NOT_READY');
   const rolloutClosurePath = `${wavePath}/closure-readiness`;
   await get(rolloutClosurePath, requester, 403);
   const rolloutClosure = await get(rolloutClosurePath, rolloutApprover);
@@ -7034,6 +7064,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closingDraft.json().proposal.status, 'PENDING');
   assert.deepEqual(closingDraft.json().proposal.snapshot.currencies, closingWithAccount.currencies);
   const closingDraftId = closingDraft.json().proposal.id;
+  const closingComparisonPath = `${closingProposalsPath}/${closingDraftId}/comparison`;
+  const closingComparison = await get(closingComparisonPath, controller);
+  assert.equal(closingComparison.status, 'CURRENT');
+  assert.deepEqual(closingComparison.differences, []);
+  await get(closingComparisonPath, warehouse, 403);
+  const closingComparisonFile = await app.inject({ url: `${closingComparisonPath}?download=1`, headers: { cookie: controller } });
+  assert.equal(closingComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-proposta-encerramento.json"');
+  assert.deepEqual(closingComparisonFile.json(), closingComparison);
   const reviewedClosing = await post(localAccountingManager, `${closingProposalsPath}/${closingDraftId}/review`, {
     decision: 'approve', reason: 'Partidas e competência conferidas independentemente',
   });
@@ -7050,6 +7088,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postedClosing = await post(localAccountingManager, closingPostPath, postingReason, closingPostingKey);
   assert.equal(postedClosing.statusCode, 200, postedClosing.payload);
   assert.equal(postedClosing.json().posting.accountingDate, '2027-01-31');
+  assert.equal((await get(closingComparisonPath, controller)).status, 'POSTED');
   const repeatedClosing = await post(localAccountingManager, closingPostPath, postingReason, closingPostingKey);
   assert.equal(repeatedClosing.statusCode, 200, repeatedClosing.payload);
   assert.deepEqual(repeatedClosing.json(), postedClosing.json());

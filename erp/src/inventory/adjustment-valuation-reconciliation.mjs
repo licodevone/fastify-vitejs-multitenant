@@ -76,11 +76,12 @@ async function approvedBasis(client, actor, countId) {
   const { valuationBasis } = adjustment.postingReadiness;
   if (!valuationBasis) fail(409, 'A conferência exige uma base documental aprovada para o movimento atual.',
     'INVENTORY_ADJUSTMENT_RECONCILIATION_BASIS_REQUIRED');
-  const { rows: [source] } = await client.query(`SELECT source_purchase_id AS "purchaseId", source_receipt_id AS "receiptId",
+  const { rows: [source] } = await client.query(`SELECT status, source_purchase_id AS "purchaseId", source_receipt_id AS "receiptId",
     source_ledger_entry_id::text AS "entryId" FROM erp_inventory_adjustment_valuation_basis
-    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 AND source_purchase_id IS NOT NULL`,
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 FOR SHARE`,
   [actor.companyId, actor.branchId, countId, valuationBasis.id]);
-  if (source) {
+  if (source?.status !== 'APPROVED') fail(409, 'A base documental não está vigente.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_BASIS_REQUIRED');
+  if (source.purchaseId) {
     const current = await verifyInventoryAdjustmentReceiptSource(client, actor, adjustment, source);
     if (current.entryId !== source.entryId || current.currency !== valuationBasis.currency
       || current.unitPriceMinor !== valuationBasis.unitCostMinor) {

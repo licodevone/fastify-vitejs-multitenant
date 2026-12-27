@@ -10,7 +10,7 @@ import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconc
 import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
 import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
   reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
-import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
+import { compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
   inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
@@ -54,8 +54,8 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
-import { createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
-  reviewInventoryAdjustmentValuationBasis }
+import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
+  listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
   getInventoryAdjustmentValuationReconciliationDossier,
@@ -987,6 +987,24 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => reviewInventoryAdjustmentValuationBasis(client, actor, id, basisId, payload));
     return { basis };
   });
+  app.post(`${adjustmentBasisPath}/:basisId/withdrawals`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, basisId } = request.params;
+    const payload = bodyObject(request);
+    const withdrawal = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-basis-withdrawal', action: 'create', id, basisId, payload },
+      client => createInventoryAdjustmentBasisWithdrawal(client, actor, id, basisId, payload));
+    return reply.code(201).send({ withdrawal });
+  });
+  app.post(`${adjustmentBasisPath}/:basisId/withdrawals/:withdrawalId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, basisId, withdrawalId } = request.params;
+    const payload = bodyObject(request);
+    const withdrawal = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-basis-withdrawal', action: 'review', id, basisId, withdrawalId, payload },
+      client => reviewInventoryAdjustmentBasisWithdrawal(client, actor, id, basisId, withdrawalId, payload));
+    return { withdrawal };
+  });
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
     currency: query.currency, direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
@@ -1218,6 +1236,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportResultClosingProposals(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="propostas-encerramento-resultado.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${closingProposalsPath}/:id/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareResultClosingProposal(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-proposta-encerramento.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const closingMovementsPath = `${closingProposalsPath}/:id/later-movements`;
   const closingMovements = request => {

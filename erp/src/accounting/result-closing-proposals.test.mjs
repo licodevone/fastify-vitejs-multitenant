@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, lockBranchLedger, postJournalDelta } from './index.mjs';
-import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
+import { compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
   reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
 import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './result-closing-readiness.mjs';
 
@@ -67,17 +67,32 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(first.snapshot.currencies[0].resultMinor, '9007199254741000');
   assert.equal(first.snapshot.currencies[0].counterpart.creditMinor, '9007199254741000');
   assert.deepEqual((await listResultClosingProposals(db, { ...controller, branchId: 'mg' }, { period })).proposals, []);
+  const compare = (id, actor = controller) => transaction(db, client => compareResultClosingProposal(client, actor, id),
+    { consistentSnapshot: true });
+  assert.deepEqual(await compare(first.id), { schemaVersion: 1, proposalId: first.id, period, equityAccount: 'RESULT',
+    status: 'CURRENT', differences: [] });
+  await assert.rejects(compare(first.id, { ...controller, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await assert.rejects(compare(first.id, { ...controller, role: 'warehouse' }), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
   await assert.rejects(review(first.id, 'approve', { ...manager, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
   await assert.rejects(review(first.id, 'approve', { ...manager, id: controller.id }), { code: 'RESULT_CLOSING_PROPOSAL_SEGREGATION' });
   await assert.rejects(db.query(`UPDATE erp_result_closing_proposal SET reason = 'Mutação' WHERE id = $1`, [first.id]), { code: '55000' });
   await post('J-3', 25);
+  const comparison = await compare(first.id, manager);
+  assert.equal(comparison.status, 'CHANGED');
+  assert.deepEqual(comparison.differences.map(({ proposed, current }) =>
+    [proposed.kind, proposed.debitMinor, proposed.creditMinor, current.debitMinor, current.creditMinor]), [
+    ['COUNTERPART', '0', '9007199254741000', '0', '9007199254741025'],
+    ['RESULT', '9007199254741000', '0', '9007199254741025', '0'],
+  ]);
   await assert.rejects(review(first.id), { code: 'RESULT_CLOSING_PROPOSAL_STALE' });
   await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'demo' AND period = $1", [date]);
   await assert.rejects(review(first.id), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
   assert.equal((await review(first.id, 'reject')).status, 'REJECTED');
+  assert.equal((await compare(first.id)).status, 'REJECTED');
   await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'demo' AND period = $1", [date]);
   const current = await create();
   await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'demo' AND code = 'RESULT'");
+  assert.equal((await compare(current.id)).status, 'COUNTERPART_UNAVAILABLE');
   await assert.rejects(review(current.id), { code: 'RESULT_CLOSING_PROPOSAL_STALE' });
   await db.query("UPDATE erp_chart_account SET active = true WHERE company_id = 'demo' AND code = 'RESULT'");
   const decisions = await Promise.allSettled([review(current.id), review(current.id)]);
@@ -117,6 +132,7 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal((await db.query("SELECT status FROM erp_accounting_period WHERE company_id = 'demo' AND period = $1", [date])).rows[0].status, 'OPEN');
   const { proposals } = await listResultClosingProposals(db, manager, { period });
   const postedProposal = proposals.find(row => row.posting);
+  assert.equal((await compare(postedProposal.id)).status, 'POSTED');
   assert.equal(postedProposal?.posting.id, posting.id);
   assert.equal(postedProposal.posting.reversal, null);
   assert.deepEqual((await listResultClosingProposals(db, manager, { period, postingStatus: 'POSTED' })).proposals, [postedProposal]);

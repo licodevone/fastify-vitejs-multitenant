@@ -3386,6 +3386,45 @@ function renderClosingLaterMovements(proposalId) {
   return panel;
 }
 
+function renderResultClosingComparison(id) {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const path = `${resultClosingProposalsPath}/${encodeURIComponent(id)}/comparison`;
+  const statuses = { CURRENT: "As partidas e a classificação conferem com a proposta.",
+    CHANGED: "A evidência contábil mudou desde a proposta.", COUNTERPART_UNAVAILABLE: "A conta de contrapartida está indisponível.",
+    POSTED: "A proposta foi contabilizada.", REVERSED: "O encerramento da proposta foi estornado.", REJECTED: "A proposta foi rejeitada." };
+  const types = { RESULT: "Resultado", COUNTERPART: "Contrapartida", UNCLASSIFIED: "Sem classificação" };
+  const amounts = row => {
+    if (!row) return "—";
+    const money = key => accountingMoney(row[key], row.currency);
+    if (row.kind === "UNCLASSIFIED") return `Saldo ${money("closingMinor")}`;
+    const type = row.kind === "RESULT" ? `${row.type === "REVENUE" ? "Receita" : "Despesa"} · ` : "";
+    return `${type}Débito ${money("debitMinor")} · Crédito ${money("creditMinor")}`;
+  };
+  let loading = false;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    output.textContent = "Comparando a proposta com os saldos atuais…";
+    try {
+      const report = await api(path);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      output.replaceChildren(element("p", statuses[report.status]));
+      if (report.differences.length) output.append(makeTable(["Moeda", "Conta", "Tipo", "Proposta", "Atual"],
+        report.differences.map(({ proposed, current }) => {
+          const row = current ?? proposed;
+          return [row.currency, row.account, types[row.kind], amounts(proposed), amounts(current)];
+        })));
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  details.append(element("summary", "Comparar com os saldos atuais"), output);
+  return details;
+}
+
 function renderResultClosingProposals(month) {
   const panel = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -3427,6 +3466,7 @@ function renderResultClosingProposals(month) {
               accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)])));
         }
         if (proposal.reviewedAt) evidence.append(element("p", `${proposal.reviewedBy} · ${activityDate(proposal.reviewedAt)} · ${proposal.reviewReason}`));
+        if (!proposal.posting && proposal.status !== "REJECTED") evidence.append(renderResultClosingComparison(proposal.id));
         if (proposal.posting) {
           const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));

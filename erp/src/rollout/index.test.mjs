@@ -13,7 +13,8 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
-  listEvidenceAttestations, listEvidenceAttestationWorklist, readPilotAcceptanceReadiness, reviewEvidenceAttestation } from './evidence-attestations.mjs';
+  listEvidenceAttestations, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
+  recordPilotAcceptance, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -28,7 +29,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql',
-    './072-rollout-support.sql', './092-rollout-exceptions.sql', './128-rollout-evidence-attestations.sql']) {
+    './072-rollout-support.sql', './092-rollout-exceptions.sql', './128-rollout-evidence-attestations.sql', './217-rollout-pilot-acceptances.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -892,12 +893,23 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       await assert.rejects(acceptance(other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const candidate = await attest();
       assert.deepEqual((await acceptance()).blockers, ['CONFIRMED_ATTESTATION_MISSING', 'ATTESTATION_REVIEW_PENDING']);
+      const accept = (actor, attestationId = candidate.id) => recordPilotAcceptance(client, actor, id,
+        { attestationId, reason: 'Validação das evidências de implantação' });
+      await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
       await review(candidate, 'confirm');
       const ready = await acceptance();
       assert.equal(ready.status, 'READY');
       assert.equal(ready.comparison.status, 'CURRENT');
       assert.equal(ready.latestConfirmedId, candidate.id);
       assert.deepEqual(ready.blockers, []);
+      await assert.rejects(accept(planner), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
+      await assert.rejects(accept(approver, randomUUID()), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
+      const accepted = await accept(approver);
+      assert.equal(accepted.attestationId, candidate.id);
+      assert.equal(accepted.acceptedBy, approver.id);
+      assert.deepEqual(accepted.readiness, JSON.parse(JSON.stringify(ready)));
+      await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_ALREADY_RECORDED' });
+      await assert.rejects(listPilotAcceptances(client, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const returned = await attest();
       await review(returned, 'return');
       const afterReturn = await acceptance();
@@ -909,6 +921,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const outdated = await acceptance();
       assert.equal(outdated.comparison.status, 'OUTDATED');
       assert.deepEqual(outdated.blockers, ['SEVERE_ISSUES_OPEN', 'CONFIRMED_ATTESTATION_OUTDATED', 'LATEST_ATTESTATION_RETURNED']);
+      assert.deepEqual(await listPilotAcceptances(client, planner, id), { schemaVersion: 1, acceptances: [accepted], truncated: false });
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

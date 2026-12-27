@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
-import { validateRolloutWaveStatus } from './index.mjs';
+import { getRolloutWave, validateRolloutWaveStatus } from './index.mjs';
 
 const readers = ['rollout_planner', 'rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -231,6 +231,36 @@ export async function readPilotAcceptanceReadiness(client, actor, waveId) {
     latestAttestation: latest ? { id: latest.id, status: latest.status, createdAt: latest.createdAt, reviewedAt: latest.reviewedAt } : null,
     latestConfirmedId, comparison,
   };
+}
+
+const acceptanceColumns = `id, wave_id AS "waveId", attestation_id AS "attestationId", readiness, reason,
+  accepted_by AS "acceptedBy", accepted_at AS "acceptedAt"`;
+
+export async function listPilotAcceptances(client, actor, waveId) {
+  const keys = scope(actor, waveId);
+  await getRolloutWave(client, actor, waveId);
+  const { rows } = await client.query(`SELECT ${acceptanceColumns} FROM erp_rollout_pilot_acceptance WHERE ${scoped}
+    ORDER BY accepted_at DESC, id DESC LIMIT 51`, keys);
+  return { schemaVersion: 1, acceptances: rows.slice(0, 50), truncated: rows.length > 50 };
+}
+
+// The caller reads readiness and saves the accepted snapshot in a repeatable-read transaction.
+export async function recordPilotAcceptance(client, actor, waveId, { attestationId, reason } = {}) {
+  const keys = scope(actor, waveId, ['rollout_approver']);
+  if (typeof attestationId !== 'string' || attestationId.length !== 36 || !uuid.test(attestationId)) {
+    fail(400, 'Informe a conferência confirmada que fundamenta o aceite.', 'INVALID_PILOT_ACCEPTANCE_ATTESTATION');
+  }
+  const explanation = reasonText(reason);
+  const readiness = await readPilotAcceptanceReadiness(client, actor, waveId);
+  if (readiness.status !== 'READY' || readiness.latestConfirmedId !== attestationId.toLowerCase()) {
+    fail(409, 'Atualize a prontidão e use a conferência confirmada vigente para registrar o aceite.', 'PILOT_ACCEPTANCE_NOT_READY');
+  }
+  const { rows: [acceptance] } = await client.query(`INSERT INTO erp_rollout_pilot_acceptance
+    (company_id, branch_id, wave_id, id, attestation_id, readiness, reason, accepted_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (attestation_id) DO NOTHING RETURNING ${acceptanceColumns}`,
+  [...keys, randomUUID(), attestationId, readiness, explanation, actor.id]);
+  if (!acceptance) fail(409, 'Esta conferência já fundamenta um aceite interno.', 'PILOT_ACCEPTANCE_ALREADY_RECORDED');
+  return acceptance;
 }
 
 export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus, reviewStatus, waveId } = {}) {

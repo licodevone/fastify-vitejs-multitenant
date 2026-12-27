@@ -9,7 +9,8 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
-import { createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
+import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
+  listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjustmentValuationReconciliationQueue,
   getInventoryAdjustmentValuationReconciliationDossier, listInventoryAdjustmentValuationReconciliationQueue, listInventoryAdjustmentValuationReconciliations,
@@ -84,7 +85,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
     './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
     './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql',
-    './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql']) {
+    './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql', './216-inventory-valuation-basis-withdrawal.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -187,7 +188,10 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         { decision: 'approve', reason: 'Evidência conferida' });
       const readApproval = async () => (await listInventoryAdjustmentValuationBases(client, reviewer, trace))
         .bases.find(item => item.id === approved.id);
+      const requestWithdrawal = () => createInventoryAdjustmentBasisWithdrawal(client, manager, trace, approved.id,
+        { reason: 'Referência do recebimento perdeu vigência' });
       assert.equal((await readApproval()).receiptSourceStatus, 'CONFIRMED_REFERENCE');
+      await assert.rejects(requestWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_SOURCE_STILL_VALID' });
       const declare = () => createInventoryAdjustmentValuationReconciliation(client, manager, trace, {
         valuationReference: 'VAL-CUSTO-VINCULADO', movementId: approved.movementId, currency: approved.currency,
         quantityDelta: approved.quantityDelta, valueDeltaMinor: approved.valueDeltaMinor, reason: 'Referência verificada',
@@ -211,8 +215,42 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       const dossier = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, approved.id);
       assert.equal(dossier.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
       await assert.rejects(decideDeclaration('approve'), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      const withdrawal = await requestWithdrawal();
+      const decideWithdrawal = (request = withdrawal, decision = 'approve', by = reviewer) =>
+        reviewInventoryAdjustmentBasisWithdrawal(client, by, trace, approved.id, request.id, { decision, reason: 'Origem reavaliada' });
+      await assert.rejects(requestWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_EXISTS' });
+      await assert.rejects(decideWithdrawal(withdrawal, 'approve', { ...reviewer, id: manager.id }),
+        { code: 'INVENTORY_ADJUSTMENT_BASIS_SEGREGATION' });
+      await assert.rejects(decideWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_RECONCILIATION_PENDING' });
       assert.equal((await decideDeclaration('reject')).status, 'REJECTED');
       await assert.rejects(declare(), { code: 'INVENTORY_COST_SOURCE_NOT_CONFIRMED' });
+      await setReceipt(confirmed);
+      await assert.rejects(decideWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_SOURCE_STILL_VALID' });
+      assert.equal((await decideWithdrawal(withdrawal, 'reject')).status, 'REJECTED');
+      const reconciled = await declare();
+      const reconciliationInput = { decision: 'approve', reason: 'Referência vigente no momento do parecer' };
+      assert.equal((await reviewInventoryAdjustmentValuationReconciliation(client, reviewer, trace, reconciled.id, reconciliationInput)).status, 'APPROVED');
+      await setReceipt({ ...confirmed, status: 'REVERSED' });
+      const accepted = await decideWithdrawal(await requestWithdrawal());
+      assert.equal(accepted.reviewSourceStatus, 'REVERSED_REFERENCE');
+      const withdrawnDossier = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, approved.id);
+      assert.equal(withdrawnDossier.basis.status, 'WITHDRAWN');
+      assert.equal(withdrawnDossier.basis.reviewedBy, approved.reviewedBy);
+      assert.deepEqual(withdrawnDossier.withdrawals.map(entry => entry.status), ['APPROVED', 'REJECTED']);
+      const replacement = await createInventoryAdjustmentValuationBasis(client, manager, trace,
+        { currency: 'BRL', unitCostMinor: '130', evidenceReference: 'NOVA-ORIGEM', reason: 'Evidência substituta' });
+      assert.equal(replacement.status, 'PENDING');
+      assert.equal(replacement.valueDeltaMinor, '-260');
+      await reviewInventoryAdjustmentValuationBasis(client, reviewer, trace, replacement.id,
+        { decision: 'approve', reason: 'Nova fonte verificada' });
+      const newReconciliation = await createInventoryAdjustmentValuationReconciliation(client, manager, trace, {
+        valuationReference: 'NOVA-VAL-CUSTO', movementId: replacement.movementId, currency: replacement.currency,
+        quantityDelta: replacement.quantityDelta, valueDeltaMinor: replacement.valueDeltaMinor, reason: 'Evidência substituta',
+      });
+      assert.equal(newReconciliation.basisId, replacement.id);
+      const historicalReconciliation = (await listInventoryAdjustmentValuationReconciliations(client, reviewer, trace))
+        .reconciliations.find(item => item.id === reconciled.id);
+      assert.equal(historicalReconciliation.status, 'APPROVED');
       throw rollbackFixture;
     }), error => error === rollbackFixture);
   });
