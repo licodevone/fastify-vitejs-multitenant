@@ -449,7 +449,10 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
     field('revision', 'Revisões por data de negócio', { choices: [
       ['', 'Todas'], ['LATEST', 'Última de cada dia'], ['SUPERSEDED', 'Substituídas'],
     ], optional: true }),
-    field('reconciliation', 'Conciliação das métricas', { choices: [['', 'Todas'], ...Object.entries(reconciliationLabels)], optional: true }), submit);
+    field('reconciliation', 'Conciliação da observação', { choices: [['', 'Todas'], ...Object.entries(reconciliationLabels)], optional: true }),
+    field('metric', 'Trecho do nome da métrica', { optional: true, maxLength: 120 }),
+    field('metricResult', 'Resultado da métrica', { choices: [['', 'Todos'], ['MATCHED', 'Sem divergência'], ['DIVERGENT', 'Com divergência']],
+      optional: true }), submit);
   details.append(element('summary', 'Operação paralela e autorização de corte'), form, output);
   async function load(selection) {
     if (details.dataset.loading) return;

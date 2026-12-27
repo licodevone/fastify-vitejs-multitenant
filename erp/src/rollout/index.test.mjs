@@ -402,6 +402,32 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.deepEqual(await exportParallelRun(db, approver, id, finalFilters), {
       schemaVersion: 1, waveId: id, filters: { from: null, to: null, status: 'APPROVED', cursor: corrected.id, limit: 1 }, ...finalPage,
     });
+    const matchingMetric = { metric: ' COMPRAS ', metricResult: 'MATCHED', limit: 1 };
+    const metricPage = await getParallelRun(db, approver, id, matchingMetric);
+    assert.deepEqual(metricPage.observations.map(row => row.id), [second.id]);
+    assert.equal(metricPage.summary.total, '2');
+    assert.equal(metricPage.summary.divergent, '0');
+    const metricCursor = { ...matchingMetric, cursor: metricPage.nextCursor };
+    const nextMetricPage = await getParallelRun(db, approver, id, metricCursor);
+    assert.deepEqual(nextMetricPage.observations.map(row => row.checks), [corrected.checks]);
+    assert.equal(nextMetricPage.summary.total, '2');
+    assert.deepEqual(nextMetricPage.readiness, pendingCorrection.readiness);
+    assert.deepEqual(await exportParallelRun(db, approver, id, metricCursor), {
+      schemaVersion: 1, waveId: id,
+      filters: { from: null, to: null, status: null, ...metricCursor, metric: 'COMPRAS' }, ...nextMetricPage,
+    });
+    const divergentMetric = await getParallelRun(db, approver, id, { metric: 'compras', metricResult: 'DIVERGENT' });
+    assert.deepEqual(divergentMetric.observations.map(row => row.id), [mismatch.id]);
+    const matchedNote = await getParallelRun(db, approver, id, { metric: 'notas', metricResult: 'MATCHED' });
+    assert.deepEqual(matchedNote.observations.map(row => row.id), [mismatch.id]);
+    assert.equal(matchedNote.summary.divergent, '1');
+    for (const metric of ['notas', '%']) {
+      const empty = await getParallelRun(db, approver, id, { metric, metricResult: 'DIVERGENT' });
+      assert.deepEqual(empty.observations, []);
+      assert.deepEqual(empty.readiness, pendingCorrection.readiness);
+    }
+    await assert.rejects(getParallelRun(null, approver, id, { metric: '   ' }), { code: 'INVALID_PARALLEL_RUN_INPUT' });
+    await assert.rejects(getParallelRun(null, approver, id, { metricResult: 'APPROVED' }), { code: 'INVALID_PARALLEL_RUN_FILTERS' });
     await assert.rejects(getParallelRun(db, approver, id, { cursor: id }), { code: 'INVALID_PARALLEL_RUN_CURSOR' });
     await assert.rejects(getParallelRun(null, approver, id, { limit: '101' }), { code: 'INVALID_PARALLEL_RUN_LIMIT' });
     const latestRevisions = await getParallelRun(db, approver, id, { revision: 'LATEST' });

@@ -231,6 +231,8 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await assert.rejects(exportCostPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });
   await assert.rejects(exportCostPreview({ ...manager, branchId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
   await assert.rejects(exportCostPreview(planner, { currency: 'BR' }), { code: 'INVALID_PRODUCTION_INPUT_COST' });
+  await assert.rejects(costPreview(planner, { ...costAssumptions, includeCostVariance: 'true' }),
+    { code: 'INVALID_PRODUCTION_INPUT_COST_VARIANCE' });
   const rollbackComparison = new Error('Descartar movimentos sintéticos de divergência');
   await assert.rejects(transaction(db, async client => {
     await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
@@ -251,6 +253,29 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
       schemaVersion: 1, assumptions: { currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }],
         includeMovementTrace: true }, preview: divergent,
     });
+    const partialCostAssumptions = { ...costAssumptions, includeCostVariance: true };
+    const costVariance = {
+      complete: false,
+      inputs: [
+        { sku: 'BB', unitCostMinor: '9007199254740993', expectedMinor: '36028797018963972',
+          consumedMinor: '45035996273704965', varianceMinor: '9007199254740993' },
+        { sku: 'CC', unitCostMinor: null, expectedMinor: null, consumedMinor: null, varianceMinor: null },
+      ],
+      pricedSubtotals: { expectedMinor: '36028797018963972', consumedMinor: '45035996273704965', varianceMinor: '9007199254740993' },
+    };
+    const partialCost = await previewProductionInputCost(client, planner, original.id, partialCostAssumptions);
+    assert.deepEqual(partialCost.costVariance, costVariance);
+    assert.equal(partialCost.complete, true);
+    const fullExport = await exportProductionInputCostPreview(client, planner, original.id, {
+      ...partialCostAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'cc', unitCostMinor: '10' }],
+    });
+    assert.deepEqual(fullExport.preview.costVariance, {
+      complete: true,
+      inputs: [costVariance.inputs[0], { sku: 'CC', unitCostMinor: '10', expectedMinor: '40', consumedMinor: '0', varianceMinor: '-40' }],
+      pricedSubtotals: { expectedMinor: '36028797018964012', consumedMinor: '45035996273704965', varianceMinor: '9007199254740953' },
+    });
+    assert.deepEqual(fullExport.assumptions, { currency: 'BRL', includeCostVariance: true,
+      unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }, { sku: 'CC', unitCostMinor: '10' }] });
     throw rollbackComparison;
   }), rollbackComparison);
   await assert.rejects(costPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });

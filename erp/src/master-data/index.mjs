@@ -119,21 +119,36 @@ export async function exportPartnerRegistry(pool, actor, { cursor = null, ...sel
   return { schemaVersion: 1, filters: { ...metadataFilters, ...(name === undefined ? {} : { nameSearchApplied: true }) }, ...page };
 }
 
-function productRegistryFilters(cursor, { sku, name, active }) {
+function productRegistryFilters(cursor, { sku, name, active, unit, limit }) {
   if (typeof name === 'string' && name.includes('\0')) fail(400, 'Informe um trecho de nome válido.', 'INVALID_MASTER_DATA');
+  if (typeof unit === 'string' && unit.includes('\0')) fail(400, 'Informe uma unidade válida.', 'INVALID_MASTER_DATA');
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (limit !== undefined && (!Number.isInteger(size) || size < 1 || size > 100)) {
+    fail(400, 'Informe um limite de 1 a 100 produtos.', 'INVALID_CATALOG_PRODUCT_LIMIT');
+  }
   return { cursor: cursor === null ? null : validateSku(cursor), ...(sku === undefined ? {} : { sku: validateSku(sku) }),
     ...(name === undefined ? {} : { name: text(name, 'um trecho do nome', 160) }),
-    ...(active === undefined ? {} : { active: catalogActive(active) }) };
+    ...(active === undefined ? {} : { active: catalogActive(active) }),
+    ...(unit === undefined ? {} : { unit: text(unit, 'a unidade', 12) }), ...(limit === undefined ? {} : { limit: size }) };
 }
 
-async function readProductPage(pool, actor, { cursor, sku, name, active }) {
+async function readProductPage(pool, actor, { cursor, sku, name, active, unit, limit }) {
+  const size = limit ?? 100;
   const { rows } = await pool.query(
-    `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND ($2::text IS NULL OR sku > $2)
-     AND ($3::text IS NULL OR sku = $3) AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
-     AND ($5::boolean IS NULL OR active = $5)
-     ORDER BY sku LIMIT 101`, [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null],
+    `WITH filtered AS NOT MATERIALIZED (
+       SELECT ${productFields} FROM erp_product WHERE company_id = $1
+         AND ($3::text IS NULL OR sku = $3) AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
+         AND ($5::boolean IS NULL OR active = $5) AND ($6::text IS NULL OR lower(unit) = lower($6))
+     ), page AS (
+       SELECT * FROM filtered WHERE $2::text IS NULL OR sku > $2 ORDER BY sku LIMIT $7
+     ) SELECT page.*, counts.total FROM (
+       SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+     ) counts LEFT JOIN page ON true ORDER BY sku`,
+    [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null, unit ?? null, size + 1, limit !== undefined],
   );
-  return { products: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].sku : null };
+  const products = rows[0].sku ? rows.slice(0, size).map(({ total, ...product }) => product) : [];
+  return { products, nextCursor: rows.length > size ? products.at(-1).sku : null,
+    ...(limit === undefined ? {} : { total: rows[0].total }) };
 }
 
 export async function listProducts(pool, actor, cursor = null, selection = {}) {

@@ -54,6 +54,15 @@ test('exporta a página do cadastro de produtos com o mesmo cursor e escopo da e
   assert.deepEqual((await listProducts(db, actor, 'ITEM-101', filters)).products, []);
   assert.deepEqual((await listProducts(db, { companyId: 'other' }, null, filters)).products, []);
   assert.deepEqual((await listProducts(db, actor, null, { name: '%' })).products, []);
+  const counted = await listProducts(db, actor, 'ITEM-099', { unit: ' un ', active: 'true', limit: '1' });
+  assert.deepEqual(counted.products.map(row => row.sku), ['ITEM-100']);
+  assert.equal(counted.total, '100');
+  assert.deepEqual(await exportProductRegistry(db, actor, { unit: 'un', active: 'true', limit: '1', cursor: 'ITEM-099' }), {
+    schemaVersion: 1, filters: { cursor: 'ITEM-099', unit: 'un', active: true, limit: 1 }, ...counted,
+  });
+  assert.deepEqual(await listProducts(db, actor, 'ITEM-101', { unit: 'UN', limit: '1' }), { products: [], nextCursor: null, total: '101' });
+  assert.deepEqual(await listProducts(db, actor, null, { unit: 'U', limit: '1' }), { products: [], nextCursor: null, total: '0' });
+  await assert.rejects(listProducts(db, actor, null, { limit: '101' }), { code: 'INVALID_CATALOG_PRODUCT_LIMIT' });
   await assert.rejects(listProducts(db, actor, null, { active: 'not-a-boolean' }), { code: 'INVALID_CATALOG_ACTIVE' });
   assert.equal((await exportProductRegistry(db, { companyId: 'other' })).products[0].name, 'Outro produto');
   await assert.rejects(exportProductRegistry(db, actor, { cursor: 'inválido' }), { code: 'INVALID_SKU' });

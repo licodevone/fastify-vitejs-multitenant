@@ -12,3 +12,5 @@ Os dossiês incluem autoria e data em até 100 versões registradas, da mais rec
 As listas de `/api/catalog/products` e `/api/catalog/partners` aplicam os filtros ao cadastro da empresa antes da paginação. Ambas aceitam `active=true` ou `active=false`. A lista de produtos combina SKU exato (`sku`) e trecho literal do nome (`name`, sem distinção de maiúsculas). A lista de parceiros combina UUID (`id`), tipo exato (`kind`) e país fiscal (`taxCountry`). Os downloads de `/export` preservam o recorte, o cursor e os metadados permitidos.
 
 O cadastro de parceiros também aceita `name` para buscar um trecho literal da razão social, sem distinção de maiúsculas. Com `limit` de 1 a 100, a lista e o JSON informam `total` antes do cursor. A exportação sinaliza a busca com `nameSearchApplied`, sem incluir o trecho consultado.
+
+O cadastro de produtos aceita `unit` para consultar a unidade de medida completa, sem distinção de maiúsculas. Quando `limit` está presente (1 a 100), a consulta e a exportação informam `total` como texto decimal para todo o recorte da empresa, inclusive quando a página está vazia.

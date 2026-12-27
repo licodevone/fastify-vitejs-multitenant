@@ -614,6 +614,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${productCatalogExport}?${productFilterQuery}`, otherBranch), {
     schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true }, ...selectedProducts,
   });
+  const countedProductQuery = `${productFilterQuery}&unit=un&limit=1`;
+  const countedProduct = await get(`/api/catalog/products?${countedProductQuery}`, otherBranch);
+  assert.deepEqual(countedProduct, { ...selectedProducts, total: '1' });
+  assert.deepEqual(await get(`${productCatalogExport}?${countedProductQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true, unit: 'un', limit: 1 }, ...countedProduct,
+  });
   const productUpdate = await post(masterData, '/api/catalog/products/CX-01/revisions', { version: 1, name: 'Caixa revisada' });
   assert.equal(productUpdate.statusCode, 200, productUpdate.payload);
   const productComparisonPath = '/api/catalog/products/CX-01/comparison?fromVersion=1&toVersion=2';
@@ -1941,6 +1947,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inputCostDownload.headers['content-disposition'], 'attachment; filename="previa-custo-insumos.json"');
   assert.equal(inputCostDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(inputCostDownload.json(), { schemaVersion: 1, assumptions: inputCostScenario, preview: inputCost.json() });
+  const varianceInputScenario = { ...inputCostScenario, includeCostVariance: true };
+  const varianceInputPreview = await post(productionManager, inputCostPath, varianceInputScenario);
+  assert.equal(varianceInputPreview.statusCode, 200, varianceInputPreview.payload);
+  assert.deepEqual(varianceInputPreview.json().costVariance, { complete: true,
+    inputs: [{ sku: 'CAIXA', unitCostMinor: '125', expectedMinor: '375', consumedMinor: '375', varianceMinor: '0' }],
+    pricedSubtotals: { expectedMinor: '375', consumedMinor: '375', varianceMinor: '0' },
+  });
+  assert.deepEqual((await post(productionManager, inputCostExportPath, varianceInputScenario)).json(), {
+    schemaVersion: 1, assumptions: varianceInputScenario, preview: varianceInputPreview.json(),
+  });
   const tracedInputScenario = { ...inputCostScenario, includeLotTrace: true };
   const tracedInputPreview = await post(productionManager, inputCostPath, tracedInputScenario);
   assert.equal(tracedInputPreview.statusCode, 200, tracedInputPreview.payload);
@@ -5443,6 +5459,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${parallelRunPath}/export?${parallelQuery}`, rolloutApprover), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: parallelFilters, ...slicedParallel,
   });
+  const metricParallelFilters = { ...parallelFilters, metric: 'CONFERIDOS', metricResult: 'MATCHED' };
+  const metricParallelQuery = new URLSearchParams(metricParallelFilters);
+  const metricParallelPage = await get(`${parallelRunPath}?${metricParallelQuery}`, rolloutApprover);
+  assert.deepEqual(metricParallelPage.observations, slicedParallel.observations);
+  assert.deepEqual(metricParallelPage.readiness, slicedParallel.readiness);
+  assert.deepEqual(await get(`${parallelRunPath}/export?${metricParallelQuery}`, rolloutApprover), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: metricParallelFilters, ...metricParallelPage,
+  });
   const divergentParallel = await get(`${parallelRunPath}?reconciliation=DIVERGENT`, rolloutApprover);
   assert.deepEqual(divergentParallel.observations, []);
   assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);
@@ -6367,6 +6391,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(companyClosingDownload.headers['content-disposition'], 'attachment; filename="prontidao-fechamento-2027-01.json"');
   assert.equal(companyClosingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(companyClosingDownload.json(), { schemaVersion: 1, ...companyClosingReport });
+  const blockedCompanyClosingQuery = '?period=2027-01&branchStatus=BLOCKED';
+  const blockedCompanyClosing = await get(`${companyClosingPath}${blockedCompanyClosingQuery}`, localAccountingManager);
+  assert.deepEqual(blockedCompanyClosing.branches, companyClosingReport.branches.filter(row => row.blockers.length));
+  assert.equal(blockedCompanyClosing.ready, companyClosingReport.ready);
+  assert.equal(blockedCompanyClosing.filteredCount, blockedCompanyClosing.branches.length);
+  assert.equal(blockedCompanyClosing.branchSummary.total, companyClosingReport.branches.length);
+  assert.deepEqual(await get(`${companyClosingPath}/export${blockedCompanyClosingQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...blockedCompanyClosing });
   const branchReconciliationPath = `${companyClosingPath}/branches/${reversedClosingBranch.branchId}/reconciliation`;
   await get(`${branchReconciliationPath}?period=2027-01`, controller, 403);
   await get(`${companyClosingPath}/branches/vertice-pr/reconciliation?period=2027-01`, localAccountingManager, 404);

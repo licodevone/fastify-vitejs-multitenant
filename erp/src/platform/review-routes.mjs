@@ -447,8 +447,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       client => reviewEvidenceAttestation(client, actor, id, attestationId, payload));
     return { attestation };
   });
-  const parallelRunFilters = ({ query: { from, to, status, revision, reconciliation, cursor, limit } }) =>
-    ({ from, to, status, revision, reconciliation, cursor, limit });
+  const parallelRunFilters = ({ query: { from, to, status, revision, reconciliation, metric, metricResult, cursor, limit } }) =>
+    ({ from, to, status, revision, reconciliation, metric, metricResult, cursor, limit });
   app.get('/api/rollout/waves/:id/parallel-run', async request =>
     getParallelRun(pool, requireActor(request), request.params.id, parallelRunFilters(request)));
   app.get('/api/rollout/waves/:id/parallel-run/export', async (request, reply) => {

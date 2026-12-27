@@ -53,7 +53,11 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
   return { schemaVersion: 1, ...report };
 }
 
-export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
+export async function inspectCompanyPeriodClosing(db, actor, { period, branchStatus } = {}) {
+  requireCompanyClosingPeriod(actor, period);
+  if (branchStatus !== undefined && !['ALL', 'BLOCKED', 'CLEAR'].includes(branchStatus)) {
+    fail(400, 'Selecione todas as filiais, filiais com bloqueios ou filiais sem bloqueios.', 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS');
+  }
   const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
   const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
   const { rows: [policy] } = await db.query(`
@@ -89,12 +93,23 @@ export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
 
   const ledgerBalanced = branches.every(branch => branch.ledgerBalanced);
   const { periodStatus } = policy;
-  return { period, periodStatus, ready: periodStatus !== 'CLOSED' && resultClosing.ready && ledgerBalanced,
+  const report = { period, periodStatus, ready: periodStatus !== 'CLOSED' && resultClosing.ready && ledgerBalanced,
     resultClosingReady: resultClosing.ready, ledgerBalanced, branches };
+  if (branchStatus === undefined) return report;
+
+  const blockers = { LEDGER_RECONCILIATION_REQUIRED: 0, RESULT_CLOSING_POSTING_REQUIRED: 0, RESULT_CLOSING_RESIDUAL_BALANCES: 0 };
+  const blocked = branches.filter(branch => branch.blockers.length > 0);
+  for (const branch of blocked) {
+    for (const blocker of branch.blockers) blockers[blocker] += 1;
+  }
+  const filteredBranches = branchStatus === 'BLOCKED' ? blocked
+    : branchStatus === 'CLEAR' ? branches.filter(branch => branch.blockers.length === 0) : branches;
+  return { ...report, branches: filteredBranches, filters: { branchStatus }, filteredCount: filteredBranches.length,
+    branchSummary: { total: branches.length, blocked: blocked.length, clear: branches.length - blocked.length, byBlocker: blockers } };
 }
 
-export async function exportCompanyPeriodClosing(db, actor, { period } = {}) {
-  const report = await inspectCompanyPeriodClosing(db, actor, { period });
+export async function exportCompanyPeriodClosing(db, actor, filters) {
+  const report = await inspectCompanyPeriodClosing(db, actor, filters);
   return { schemaVersion: 1, ...report };
 }
 

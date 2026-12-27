@@ -125,6 +125,11 @@ WITH wave AS (
      AND ($6::text IS NULL OR status = $6)
      AND ($7::text IS NULL OR ($7 = 'LATEST' AND priority = 1) OR ($7 = 'SUPERSEDED' AND priority > 1))
      AND ($8::boolean IS NULL OR has_difference = $8)
+     AND (($11::text IS NULL AND $12::boolean IS NULL) OR EXISTS (
+       SELECT 1 FROM jsonb_array_elements(checks) AS entry(value)
+       WHERE ($11::text IS NULL OR strpos(lower(entry.value->>'metric'), lower($11)) > 0)
+         AND ($12::boolean IS NULL OR (entry.value->>'difference' <> '0') = $12)
+     ))
 ), anchor AS (
   SELECT "businessDate", revision FROM revisions WHERE id = $9::uuid
 ), displayed AS (
@@ -153,10 +158,11 @@ function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
-async function snapshot(db, params, { from, to, status, revision, reconciliation, cursor, limit = maximumPageSize } = {}) {
+async function snapshot(db, params, { from, to, status, revision, reconciliation, metric, metricResult, cursor, limit = maximumPageSize } = {}) {
   const { rows: [result] } = await db.query(runSnapshot, [
     ...params, from ?? null, to ?? null, status ?? null, revision ?? null,
     reconciliation === undefined ? null : reconciliation === 'DIVERGENT', cursor ?? null, limit + 1,
+    metric ?? null, metricResult === undefined ? null : metricResult === 'DIVERGENT',
   ]);
   if (!result) waveNotFound();
   if (!result.cursorFound) fail(400, 'Informe um cursor do histórico desta onda.', 'INVALID_PARALLEL_RUN_CURSOR');
@@ -187,7 +193,9 @@ function pagination({ cursor, limit }) {
   return { cursor: cursor?.toLowerCase(), limit: size };
 }
 
-export async function getParallelRun(db, actor, waveId, { from, to, status, revision, reconciliation, cursor, limit } = {}) {
+export async function getParallelRun(db, actor, waveId, {
+  from, to, status, revision, reconciliation, metric, metricResult, cursor, limit,
+} = {}) {
   const keys = [...scope(actor), identifier(waveId)];
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
     || (from !== undefined && to !== undefined && from > to)
@@ -200,18 +208,25 @@ export async function getParallelRun(db, actor, waveId, { from, to, status, revi
   if (reconciliation !== undefined && !['MATCHED', 'DIVERGENT'].includes(reconciliation)) {
     fail(400, 'Informe um resultado válido para a conciliação da comparação.', 'INVALID_PARALLEL_RUN_FILTERS');
   }
+  if (metricResult !== undefined && !['MATCHED', 'DIVERGENT'].includes(metricResult)) {
+    fail(400, 'Informe um resultado válido para filtrar as métricas.', 'INVALID_PARALLEL_RUN_FILTERS');
+  }
+  const term = metric === undefined ? undefined : text(metric, 'o trecho da métrica', 120);
   const page = pagination({ cursor, limit });
-  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status, revision, reconciliation, ...page });
+  const { observationIds, ...result } = await snapshot(db, keys, {
+    from, to, status, revision, reconciliation, metric: term, metricResult, ...page,
+  });
   return result;
 }
 
 export async function exportParallelRun(db, actor, waveId, filters = {}) {
   const result = await getParallelRun(db, actor, waveId, filters);
-  const { from, to, status, revision, reconciliation, cursor, limit } = filters;
+  const { from, to, status, revision, reconciliation, metric, metricResult, cursor, limit } = filters;
   return {
     schemaVersion: 1, waveId: waveId.toLowerCase(),
     filters: { from: from ?? null, to: to ?? null, status: status ?? null, ...(revision === undefined ? {} : { revision }),
       ...(reconciliation === undefined ? {} : { reconciliation }),
+      ...(metric === undefined ? {} : { metric: metric.trim() }), ...(metricResult === undefined ? {} : { metricResult }),
       ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(limit === undefined ? {} : { limit: Number(limit) }) },
     ...result,
   };

@@ -1168,7 +1168,7 @@ function renderProductionInputCost(order, path) {
       const unitCostMinor = values.get(`cost-${sku}`).trim();
       return unitCostMinor ? [{ sku, unitCostMinor }] : [];
     });
-    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true, includeLotTrace: true };
+    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true, includeLotTrace: true, includeCostVariance: true };
     submit.disabled = true;
     const inputs = form.querySelectorAll("input");
     for (const input of inputs) input.disabled = true;
@@ -1181,7 +1181,8 @@ function renderProductionInputCost(order, path) {
       const unit = `unidades mínimas de ${preview.currency}`;
       message.textContent = preview.complete ? `Total estimado de insumos: ${format(preview.totalMinor)} ${unit}.`
         : `Subtotal com preços informados: ${format(preview.pricedSubtotalMinor)} ${unit}. Informe os preços dos demais insumos para calcular o total.`;
-      const costs = new Map(preview.inputs.map(row => [row.sku, row]));
+      const { inputs: varianceInputs, pricedSubtotals, complete: varianceComplete } = preview.costVariance;
+      const costs = new Map(varianceInputs.map(row => [row.sku, row]));
       const { processedQuantity, inputs: comparison } = preview.comparison;
       for (const { sku } of preview.inputs) {
         if (knownSkus.has(sku)) continue;
@@ -1190,12 +1191,17 @@ function renderProductionInputCost(order, path) {
       }
       result.append(element("p", `Quantidade apontada após estornos, incluindo perdas: ${format(processedQuantity)}.`));
       if (comparison.length) {
-        result.append(makeTable(["Insumo", "Consumo de referência", "Consumo líquido", "Diferença", "Preço unitário", "Custo estimado"],
+        result.append(makeTable(["Insumo", "Consumo de referência", "Consumo líquido", "Diferença", "Preço unitário",
+          "Custo de referência", "Custo do consumo", "Desvio de custo"],
           comparison.map(row => {
             const cost = costs.get(row.sku);
             return [row.sku, format(row.expectedQuantity), format(row.consumedQuantity), format(row.varianceQuantity),
-              cost ? format(cost.unitCostMinor) : "—", cost ? format(cost.costMinor) : "—"];
+              ...["unitCostMinor", "expectedMinor", "consumedMinor", "varianceMinor"].map(key => cost ? format(cost[key]) : "—")];
           })));
+      }
+      if (varianceInputs.length) {
+        const label = varianceComplete ? "Desvio total" : "Desvio parcial dos insumos com preço";
+        result.append(element("p", `${label}: ${format(pricedSubtotals.varianceMinor)} ${unit}.`));
       }
       if (preview.movementTrace?.length) {
         const origins = {
@@ -3803,7 +3809,6 @@ function renderTrialBalanceComparison(month) {
 function renderCompanyPeriodClosingReadiness(month) {
   const section = element("section", undefined, "accounting-section");
   const path = "/api/accounting/period-closing-readiness";
-  const query = new URLSearchParams({ period: month });
   const message = element("p");
   message.setAttribute("role", "status");
   const result = element("div");
@@ -3912,8 +3917,22 @@ function renderCompanyPeriodClosingReadiness(month) {
     details.append(element("summary", "Ver divergências do razão"), form, notice, content);
     return details;
   }
-  const consult = button("Consultar prontidão das filiais", async () => {
+  const controls = element("form", undefined, "filter");
+  const consult = element("button", "Consultar prontidão das filiais", "secondary");
+  consult.type = "submit";
+  const download = element("a", "Baixar diagnóstico em JSON", "secondary");
+  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL" })}`;
+  download.download = `prontidao-fechamento-${month}.json`;
+  controls.append(field("branchStatus", "Situação das filiais", {
+    choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
+  }), consult, download);
+  controls.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (consult.disabled) return;
+    const branchStatus = new FormData(controls).get("branchStatus");
+    const query = new URLSearchParams({ period: month, branchStatus });
     consult.disabled = true;
+    download.hidden = true;
     result.replaceChildren();
     message.textContent = "Consultando as filiais.";
     try {
@@ -3925,7 +3944,16 @@ function renderCompanyPeriodClosingReadiness(month) {
         message.textContent = report.periodStatus === "UNREGISTERED"
           ? `Competência ainda sem registro. ${readiness}` : readiness;
       }
-      if (!report.branches.length) return;
+      const { total, blocked, clear, byBlocker } = report.branchSummary;
+      result.append(element("p", `${report.filteredCount} de ${total} filiais no recorte. Na empresa, ${blocked} com bloqueios e ${clear} sem bloqueios.`));
+      if (blocked) result.append(makeTable(["Bloqueio", "Filiais na empresa"],
+        Object.entries(byBlocker).filter(([, count]) => count > 0).map(([blocker, count]) => [blockerLabels[blocker], count])));
+      download.href = `${path}/export?${query}`;
+      download.hidden = false;
+      if (!report.branches.length) {
+        result.append(element("p", "Nenhuma filial na situação selecionada."));
+        return;
+      }
       const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais",
         NOT_PARTICIPATING: "Sem efetivação registrada" };
       result.append(makeTable(["Filial", "Encerramento do resultado", "Saldos em contas de resultado", "Bloqueios",
@@ -3940,11 +3968,6 @@ function renderCompanyPeriodClosingReadiness(month) {
       consult.disabled = false;
     }
   });
-  const download = element("a", "Baixar diagnóstico em JSON", "secondary");
-  download.href = `${path}/export?${query}`;
-  download.download = `prontidao-fechamento-${month}.json`;
-  const controls = element("div", undefined, "filter");
-  controls.append(consult, download);
   section.append(element("h3", "Prontidão para fechamento da competência"), controls, message, result);
   return section;
 }
@@ -4436,7 +4459,7 @@ const partnerKinds = { supplier: "Fornecedor", customer: "Cliente", both: "Forne
 
 async function loadCatalog(version) {
   const result = await Promise.all(Object.keys(catalogTypes).map(async type => {
-    const filters = type === "partners" ? { limit: "50" } : {};
+    const filters = { limit: "50" };
     return [type, { ...await api(`/api/catalog/${type}${catalogPageQuery(filters)}`), filters }];
   }));
   if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
@@ -4476,7 +4499,8 @@ function renderCatalogSection(type) {
       field("taxCountry", "País fiscal", { optional: true, choices: [["", "Todos"], ["BR", "Brasil"], ["PT", "Portugal"]], value: filters.taxCountry ?? "" }));
   } else {
     form.append(field("sku", "SKU exato", { optional: true, maxLength: 80, value: filters.sku ?? "" }),
-      field("name", "Trecho do nome", { optional: true, maxLength: 160, value: filters.name ?? "" }));
+      field("name", "Trecho do nome", { optional: true, maxLength: 160, value: filters.name ?? "" }),
+      field("unit", "Unidade de medida", { optional: true, maxLength: 12, value: filters.unit ?? "" }));
   }
   const search = element("button", `Consultar ${label.toLowerCase()}`, "secondary");
   search.type = "submit";
@@ -4505,7 +4529,7 @@ function renderCatalogSection(type) {
     event.preventDefault();
     const selection = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (selection.sku) selection.sku = selection.sku.toUpperCase();
-    if (partner) selection.limit = "50";
+    selection.limit = "50";
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
@@ -4521,7 +4545,7 @@ function renderCatalogSection(type) {
   });
   section.append(heading, form, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
-  if (data.total !== undefined) section.append(element("p", `${data.total} parceiros no recorte.`));
+  if (data.total !== undefined) section.append(element("p", `${data.total} ${label.toLowerCase()} no recorte.`));
   const downloads = element("div", undefined, "filter");
   const exportLabel = partner ? "metadados de parceiros" : "produtos";
   for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {

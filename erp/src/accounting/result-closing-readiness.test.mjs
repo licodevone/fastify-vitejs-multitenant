@@ -15,6 +15,8 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(exportCompanyPeriodClosing(null, manager, { period: '2035-13' }),
     { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, branchStatus: 'UNKNOWN' }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS' });
 });
 
 test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
@@ -29,7 +31,7 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   await admin.query(`CREATE SCHEMA ${schema}`);
   await migrate(db);
 
-  const inspect = () => transaction(db, client => inspectCompanyPeriodClosing(client, manager, { period }),
+  const inspect = branchStatus => transaction(db, client => inspectCompanyPeriodClosing(client, manager, { period, branchStatus }),
     { consistentSnapshot: true });
   const initial = await inspect();
   assert.equal(initial.periodStatus, 'UNREGISTERED');
@@ -69,6 +71,16 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual(pending.branches[1].ledgerDifferences, []);
   assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period }),
     { consistentSnapshot: true }), { schemaVersion: 1, ...pending });
+  const withBlocked = await inspect('BLOCKED');
+  const branchSummary = { total: 2, blocked: 1, clear: 1, byBlocker: {
+    LEDGER_RECONCILIATION_REQUIRED: 1, RESULT_CLOSING_POSTING_REQUIRED: 0, RESULT_CLOSING_RESIDUAL_BALANCES: 0,
+  } };
+  assert.deepEqual(withBlocked, { ...pending, branches: [pending.branches[0]],
+    filters: { branchStatus: 'BLOCKED' }, filteredCount: 1, branchSummary });
+  assert.deepEqual(await inspect('CLEAR'), { ...withBlocked, branches: [pending.branches[1]], filters: { branchStatus: 'CLEAR' } });
+  assert.deepEqual(await inspect('ALL'), { ...withBlocked, branches: pending.branches, filters: { branchStatus: 'ALL' }, filteredCount: 2 });
+  assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period, branchStatus: 'BLOCKED' }),
+    { consistentSnapshot: true }), { schemaVersion: 1, ...withBlocked });
 
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));
   const reconciled = await inspect();
@@ -76,6 +88,10 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(reconciled.ready, true);
   assert.deepEqual(reconciled.branches[0].blockers, []);
   assert.deepEqual(reconciled.branches[0].ledgerDifferences, []);
+  const withoutBlocked = await inspect('BLOCKED');
+  assert.equal(withoutBlocked.filteredCount, 0);
+  assert.equal(withoutBlocked.ready, true);
+  assert.deepEqual(withoutBlocked.branches, []);
   await transaction(db, client => changePeriod(client, manager, { period, action: 'close', reason: 'Conferência sintética' }));
   const closed = await inspect();
   assert.equal(closed.periodStatus, 'CLOSED');
