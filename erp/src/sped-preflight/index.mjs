@@ -113,12 +113,23 @@ async function readLedgerIntegrity(client, params, { issue, currency, entryId, l
     ...(paged || truncated ? { nextCursor: truncated ? issues.at(-1).entryId : null } : {}) };
 }
 
-export async function buildCompanyEcdPreflight(client, actor, { period } = {}) {
+async function readBalanceContinuity(client, actor, period, currentBalances) {
+  const previousPeriod = priorPeriod(period);
+  if (!previousPeriod) return compareBalanceContinuity(null, [], []);
+  const balances = currentBalances ?? (await listPeriodBalances(client, actor, { period })).balances;
+  const previousBalances = (await listPeriodBalances(client, actor, { period: previousPeriod })).balances;
+  return compareBalanceContinuity(previousPeriod, previousBalances, balances);
+}
+
+export async function buildCompanyEcdPreflight(client, actor, { period, continuity } = {}) {
   if (actor?.role !== 'accounting_manager' || !actor.companyId || !actor.branchId) {
     fail(403, 'Somente a gestão contábil pode consultar a conferência da empresa.', 'ECD_PREFLIGHT_ACCESS_DENIED');
   }
   if (typeof period !== 'string' || period.length !== 7 || !validPeriod.test(period)) {
     fail(400, 'Informe o mês contábil no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  if (continuity !== undefined && continuity !== '1') {
+    fail(400, 'Use continuity=1 para conferir a continuidade dos saldos por filial.', 'INVALID_ECD_COMPANY_CONTINUITY');
   }
   const { rows: [dataset] } = await client.query(`WITH per_entry AS (
       SELECT entry.branch_id, entry.currency, count(line.entry_id) AS line_count,
@@ -150,18 +161,22 @@ export async function buildCompanyEcdPreflight(client, actor, { period } = {}) {
   if (!dataset) fail(404, 'Empresa não encontrada no escopo contábil.', 'ECD_PREFLIGHT_SCOPE_NOT_FOUND');
   const branches = [];
   for (const branch of dataset.branches) {
-    const reconciliation = await reconcileLedger(client, { ...actor, branchId: branch.id }, { period });
+    const branchActor = { ...actor, branchId: branch.id };
+    const reconciliation = await reconcileLedger(client, branchActor, { period });
+    const balanceContinuity = continuity === '1' ? await readBalanceContinuity(client, branchActor, period) : undefined;
     const blockers = [];
     if (branch.issueCount !== '0') blockers.push('ENTRY_TOTALS');
     if (!reconciliation.balanced) blockers.push('SOURCE_RECONCILIATION');
+    if (balanceContinuity?.status === 'DIVERGENT') blockers.push('BALANCE_CONTINUITY');
     branches.push({ ...branch, movement: branch.entryCount === '0' ? 'NO_MOVEMENTS' : 'AVAILABLE',
-      reconciliationBalanced: reconciliation.balanced, reconciliationSummary: reconciliation.summary, blockers });
+      reconciliationBalanced: reconciliation.balanced, reconciliationSummary: reconciliation.summary, blockers,
+      ...(balanceContinuity ? { balanceContinuity } : {}) });
   }
   const ready = dataset.periodStatus === 'CLOSED' && branches.some(branch => branch.entryCount !== '0')
     && branches.every(branch => !branch.blockers.length);
   return { schemaVersion: 1, kind: 'ECD_COMPANY_INTERNAL_PREFLIGHT', company: { id: actor.companyId, name: dataset.name },
     period, periodStatus: dataset.periodStatus, status: ready ? 'INTERNAL_REVIEW' : 'BLOCKED', readyForSubmission: false,
-    currencyTotals: dataset.currencyTotals, branches };
+    currencyTotals: dataset.currencyTotals, branches, ...(continuity === '1' ? { previousPeriod: priorPeriod(period) } : {}) };
 }
 
 async function assemble(client, actor, period, selection) {
@@ -177,9 +192,7 @@ async function assemble(client, actor, period, selection) {
 
   const ledger = await listLedger(client, actor, { period });
   const { balances } = await listPeriodBalances(client, actor, { period });
-  const previousPeriod = priorPeriod(period);
-  const previousBalances = previousPeriod ? (await listPeriodBalances(client, actor, { period: previousPeriod })).balances : [];
-  const balanceContinuity = compareBalanceContinuity(previousPeriod, previousBalances, balances);
+  const balanceContinuity = await readBalanceContinuity(client, actor, period, balances);
   const reconciliation = await reconcileLedger(client, actor, { period });
   const ledgerIntegrity = await readLedgerIntegrity(client, params, selection);
   const currencyTotals = summarizeLedgerMovements(ledger.balances);

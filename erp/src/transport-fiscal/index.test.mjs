@@ -145,6 +145,21 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
       nextCursor: unfiltered.at(-1).id,
     });
     const firstPage = await exportTransportFiscalPreviews(db, reviewer, { transportId: actual.id, model: 'CTE' });
+    const reviewedDay = new Date(approved.reviewedAt).toISOString().slice(0, 10);
+    const reviewedSelection = { transportId: actual.id, status: 'APPROVED', reviewedFrom: reviewedDay, reviewedTo: reviewedDay };
+    const reviewedExport = await exportTransportFiscalPreviews(db, reviewer, reviewedSelection);
+    assert.deepEqual(reviewedExport, { schemaVersion: 1, filters: reviewedSelection, previews: approvedPreviews, truncated: false, filteredCount: '1' });
+    const reviewedAfter = await exportTransportFiscalPreviews(db, reviewer, { ...reviewedSelection, cursor: revised.id });
+    assert.deepEqual(reviewedAfter.previews, []);
+    assert.equal(reviewedAfter.filteredCount, '1');
+    const afterReviewedDay = new Date(Date.parse(reviewedDay) + 86_400_000).toISOString().slice(0, 10);
+    assert.deepEqual(await listTransportFiscalPreviews(db, reviewer, { ...reviewedSelection, reviewedFrom: afterReviewedDay, reviewedTo: undefined }), []);
+    assert.deepEqual(await listTransportFiscalPreviews(db, reviewer, { ...reviewedSelection, status: 'DRAFT' }), []);
+    assert.equal((await exportTransportFiscalPreviews(db, other, reviewedSelection)).filteredCount, '0');
+    await assert.rejects(listTransportFiscalPreviews(null, reviewer, { reviewedFrom: afterReviewedDay, reviewedTo: reviewedDay }),
+      { code: 'INVALID_TRANSPORT_FISCAL_REVIEW_RANGE' });
+    await assert.rejects(listTransportFiscalPreviews(null, reviewer, { reviewedFrom: '2026-02-30' }),
+      { code: 'INVALID_TRANSPORT_FISCAL_REVIEW_RANGE' });
     const nextPage = await exportTransportFiscalPreviews(db, reviewer, {
       transportId: actual.id, model: 'CTE', cursor: firstPage.nextCursor.toUpperCase(),
     });

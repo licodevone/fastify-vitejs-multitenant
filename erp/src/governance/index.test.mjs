@@ -174,6 +174,18 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(ineffective.summary, { total: '1', effective: '0', ineffective: '1', approvedIneffective: '1', failedSamples: '1' });
     assert.deepEqual(ineffective.checks.map(row => row.id), [otherMonth.id]);
     assert.deepEqual(await exportControlCheckQueue(db, reviewer, followUp), { schemaVersion: 1, ...ineffective });
+    const minimumFailures = { status: 'APPROVED', minFailedSamples: '1', limit: '1' };
+    const minimumPage = await listControlCheckQueue(db, reviewer, minimumFailures);
+    assert.equal(minimumPage.minFailedSamples, 1);
+    assert.equal(minimumPage.summary.total, '1');
+    assert.deepEqual(minimumPage.checks.map(row => row.id), [otherMonth.id]);
+    assert.deepEqual(await exportControlCheckQueue(db, reviewer, minimumFailures), { schemaVersion: 1, ...minimumPage });
+    assert.equal((await listControlCheckQueue(db, reviewer, { ...minimumFailures, minFailedSamples: '2' })).summary.total, '0');
+    assert.equal((await listControlCheckQueue(db, outsider, minimumFailures)).summary.total, '0');
+    for (const minFailedSamples of ['-1', '1.5', '1000001', ['0', '1']]) {
+      await assert.rejects(listControlCheckQueue(null, reviewer, { minFailedSamples }),
+        { code: 'CONTROL_CHECK_INVALID_QUEUE_MIN_FAILED_SAMPLES' });
+    }
     assert.deepEqual((await listControlCheckQueue(db, reviewer, { ...followUp, status: 'OPEN' })).checks, []);
     const evidenceSelection = { ...filters, evidenceReference: ' evid-002 ', limit: '1' };
     const evidencePage = await listControlCheckQueue(db, reviewer, evidenceSelection);

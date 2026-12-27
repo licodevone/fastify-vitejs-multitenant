@@ -13,6 +13,7 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     field('outcome', 'Resultado da amostra', { choices: [['', 'Todos'], ...Object.entries(outcomes)], optional: true }),
     field('controlCode', 'Código completo do controle', { maxLength: 60, optional: true }),
     field('evidenceReference', 'Trecho da referência de evidência', { maxLength: 160, optional: true }),
+    field('minFailedSamples', 'Mínimo de itens da amostra com falha', { type: 'number', min: 0, max: 1000000, optional: true }),
     submit);
   let loaded = false;
 

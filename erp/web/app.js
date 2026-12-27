@@ -3090,14 +3090,17 @@ function renderAnalyticsHistory() {
   result.setAttribute("aria-live", "polite");
   form.append(field("from", "Mês inicial", { type: "month", value: first }), field("to", "Mês final", { type: "month", value: month }),
     field("baselineMonth", "Mês base da comparação", { type: "month", optional: true }),
-    field("targetMonth", "Mês final da comparação", { type: "month", optional: true }), submit);
+    field("targetMonth", "Mês final da comparação", { type: "month", optional: true }),
+    field("productSku", "SKU de produção e qualidade", { optional: true, maxLength: 120 }),
+    field("cashCurrency", "Moeda dos movimentos de caixa", { optional: true, maxLength: 3 }), submit);
   section.append(element("h3", "Histórico mensal da filial"), form, result);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
     result.textContent = "Consultando histórico…";
     try {
-      const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      if (query.has("cashCurrency")) query.set("cashCurrency", query.get("cashCurrency").toUpperCase());
       query.set("compare", "1");
       const { history } = await api(`/api/analytics/operations/history?${query}`);
       const download = element("a", "Baixar histórico em JSON", "secondary");

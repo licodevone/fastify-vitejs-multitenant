@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['transport_fiscal_preparer', 'transport_fiscal_reviewer']);
@@ -86,7 +87,9 @@ export async function listTransportFiscalSources(db, actor) {
     carrierName: row.carrier_name, status: row.status, originJurisdiction: row.jurisdiction }));
 }
 
-export async function readTransportFiscalPreviews(db, actor, { transportId, status, model, revision, previewId, cursor } = {}) {
+export async function readTransportFiscalPreviews(db, actor, {
+  transportId, status, model, revision, previewId, cursor, reviewedFrom, reviewedTo,
+} = {}) {
   authorize(actor);
   if (status !== undefined && !previewStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a pré-conferência.', 'INVALID_TRANSPORT_FISCAL_STATUS');
@@ -95,6 +98,11 @@ export async function readTransportFiscalPreviews(db, actor, { transportId, stat
   if (revision !== undefined && !['LATEST', 'SUPERSEDED'].includes(revision)) {
     fail(400, 'Selecione versões mais recentes ou substituídas.', 'INVALID_TRANSPORT_FISCAL_REVISION');
   }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+      || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido para as datas UTC da revisão.', 'INVALID_TRANSPORT_FISCAL_REVIEW_RANGE');
+  }
+  const reviewedWindow = reviewedFrom !== undefined || reviewedTo !== undefined;
   const selectedTransport = transportId === undefined ? null : identifier(transportId, 'um transporte').toLowerCase();
   const selectedLatest = revision === undefined ? null : revision === 'LATEST';
   const selectedPreview = previewId === undefined ? null : identifier(previewId, 'uma prévia').toLowerCase();
@@ -102,20 +110,25 @@ export async function readTransportFiscalPreviews(db, actor, { transportId, stat
   const { rows } = await db.query(
     `WITH anchor AS (
        SELECT id, created_at FROM erp_transport_fiscal_preview WHERE company_id = $1 AND branch_id = $2 AND id = $9
-     ), page AS (
+     ), filtered AS NOT MATERIALIZED (
        SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
        WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
          AND ($4::text IS NULL OR p.status = $4)
          AND ($6::text IS NULL OR p.model = $6)
          AND ($7::boolean IS NULL OR (${latest}) = $7)
          AND ($8::uuid IS NULL OR p.id = $8)
-         AND ($9::uuid IS NULL OR (p.created_at, p.id) < (SELECT created_at, id FROM anchor))
-       ORDER BY p.created_at DESC, p.id DESC LIMIT $5
+         AND ($10::date IS NULL OR p.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($11::date IS NULL OR p.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ), page AS (
+       SELECT * FROM filtered WHERE ($9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+       ORDER BY created_at DESC, id DESC LIMIT $5
      )
-     SELECT page.*, validation.cursor_found FROM (
-       SELECT $9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS cursor_found
+     SELECT page.*, validation.cursor_found, validation.filtered_count FROM (
+       SELECT $9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS cursor_found,
+         CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM filtered) END AS filtered_count
      ) validation LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
-    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest, selectedPreview, selectedCursor],
+    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest, selectedPreview, selectedCursor,
+      reviewedFrom ?? null, reviewedTo ?? null, reviewedWindow],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor de prévia desta filial.', 'INVALID_TRANSPORT_FISCAL_CURSOR');
   const previews = rows[0].id ? rows.slice(0, previewLimit).map(serialize) : [];
@@ -123,9 +136,11 @@ export async function readTransportFiscalPreviews(db, actor, { transportId, stat
   return {
     filters: { transportId: selectedTransport, status: status ?? null,
       ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }),
+      ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(selectedPreview ? { previewId: selectedPreview } : {}), ...(selectedCursor ? { cursor: selectedCursor } : {}) },
     previews,
     truncated,
+    ...(reviewedWindow ? { filteredCount: rows[0].filtered_count } : {}),
     ...(truncated ? { nextCursor: previews.at(-1).id } : {}),
   };
 }

@@ -3410,6 +3410,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const ineffectiveQueue = await get(`${controlQueuePath}&status=ALL&outcome=INEFFECTIVE`, controller);
   assert.ok(ineffectiveQueue.checks.some(row => row.id === checkDraft.json().check.id && row.status === 'APPROVED'));
   assert.ok(BigInt(ineffectiveQueue.summary.approvedIneffective) >= 1n);
+  const failedSampleQueue = await get(`${controlQueuePath}&status=ALL&outcome=INEFFECTIVE&minFailedSamples=1`, controller);
+  assert.equal(failedSampleQueue.minFailedSamples, 1);
+  assert.ok(failedSampleQueue.checks.some(row => row.id === checkDraft.json().check.id));
+  assert.deepEqual(await get('/api/governance/control-check-queue/export?period=2026-12&status=ALL&outcome=INEFFECTIVE&minFailedSamples=1', controller),
+    { schemaVersion: 1, ...failedSampleQueue });
   assert.deepEqual(await get('/api/governance/control-check-queue/export?period=2026-12&status=ALL&outcome=INEFFECTIVE', controller),
     { schemaVersion: 1, ...ineffectiveQueue });
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
@@ -4901,6 +4906,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(companyPreflightDownload.statusCode, 200, companyPreflightDownload.payload);
   assert.equal(companyPreflightDownload.headers['content-disposition'], `attachment; filename="conferencia-empresa-${date}.json"`);
   assert.deepEqual(companyPreflightDownload.json(), companyPreflight);
+  const companyContinuityPath = `${companyPreflightPath}&continuity=1`;
+  const companyContinuity = await get(companyContinuityPath, localAccountingManager);
+  assert.equal(companyContinuity.report.previousPeriod, ecdReport.balanceContinuity.previousPeriod);
+  assert.ok(companyContinuity.report.branches.find(branch => branch.id === 'horizonte-sp').balanceContinuity);
+  assert.deepEqual(await get(`${companyContinuityPath}&download=1`, localAccountingManager), companyContinuity);
 
   const serviceUrl = '/api/fiscal/services';
   const serviceProfile = await post(fiscalReviewer, `${serviceUrl}/profiles`, { municipalityCode: '3550308', municipalityName: 'São Paulo',
@@ -5600,6 +5610,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalPreviewFile.headers['content-disposition'], 'attachment; filename="previas-fiscais-transporte.json"');
   assert.equal(fiscalPreviewFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fiscalPreviewFile.json(), { schemaVersion: 1, filters: { transportId, status: 'APPROVED' }, ...approvedFiscalPreviews, truncated: false });
+  const transportReviewDay = approvedTransport.reviewedAt.slice(0, 10);
+  const reviewedTransportQuery = `?previewId=${approvedTransport.id}&reviewedFrom=${transportReviewDay}&reviewedTo=${transportReviewDay}`;
+  const datedFiscalPreview = await get(`${fiscalPreviewsPath}${reviewedTransportQuery}`, transportFiscalReviewer);
+  assert.equal(datedFiscalPreview.filteredCount, '1');
+  assert.deepEqual(datedFiscalPreview.previews.map(row => row.id), [approvedTransport.id]);
+  const datedFiscalPreviewFile = await get(`${fiscalPreviewsPath}/export${reviewedTransportQuery}`, transportFiscalReviewer);
+  assert.equal(datedFiscalPreviewFile.filters.reviewedFrom, transportReviewDay);
+  assert.deepEqual(datedFiscalPreviewFile.previews, datedFiscalPreview.previews);
   const fiscalPreviewSelection = { transportId, status: 'APPROVED', model: approvedTransport.model, revision: 'LATEST' };
   const fiscalPreviewQuery = new URLSearchParams(fiscalPreviewSelection);
   const currentFiscalPreviews = await get(`${fiscalPreviewsPath}?${fiscalPreviewQuery}`, transportFiscalReviewer);
@@ -7617,6 +7635,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${historicalPath}${explicitAnalyticsQuery}`, controller), { history: comparedAnalytics });
   assert.deepEqual(await get(`${analyticsExportPath}${explicitAnalyticsQuery}`, controller), { schemaVersion: 1, history: comparedAnalytics });
   assert.equal((await get(`${historicalPath}&baselineMonth=2025-01`, controller, 400)).code, 'INVALID_ANALYTICS_HISTORY_COMPARISON');
+  const analyticsDimensions = '&productSku=KIT&cashCurrency=BRL';
+  const { history: scopedAnalytics } = await get(`${historicalPath}${analyticsDimensions}`, controller);
+  assert.deepEqual(scopedAnalytics.filters, { productSku: 'KIT', cashCurrency: 'BRL' });
+  assert.deepEqual(await get(`${analyticsExportPath}${analyticsDimensions}`, controller), { schemaVersion: 1, history: scopedAnalytics });
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
   const integrationCoveragePath = `${operationalAlertsPath}/integration-coverage`;

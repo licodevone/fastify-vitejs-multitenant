@@ -109,11 +109,15 @@ function renderCompanyEcdPreflight({ api, element, field, makeTable, accountingM
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const states = { OPEN: 'Aberta', CLOSED: 'Fechada', UNREGISTERED: 'Sem registro' };
-  const labels = { ENTRY_TOTALS: 'Integridade das partidas', SOURCE_RECONCILIATION: 'Conciliação das origens' };
+  const labels = { ENTRY_TOTALS: 'Integridade das partidas', SOURCE_RECONCILIATION: 'Conciliação das origens',
+    BALANCE_CONTINUITY: 'Continuidade dos saldos' };
+  const continuityStates = { MATCHED: 'Conferida', DIVERGENT: 'Divergente', NO_DATA: 'Sem saldos',
+    FIRST_SUPPORTED_PERIOD: 'Sem competência anterior no sistema' };
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
     const params = new URLSearchParams(new FormData(form));
+    params.set('continuity', '1');
     submit.disabled = true;
     output.textContent = 'Conferindo a escrituração interna das filiais…';
     try {
@@ -128,6 +132,22 @@ function renderCompanyEcdPreflight({ api, element, field, makeTable, accountingM
             branch.reconciliationBalanced ? 'Conferida' : 'Divergente', branch.blockers.map(code => labels[code]).join(', ') || '—'])));
       if (report.currencyTotals.length) output.append(makeTable(['Moeda', 'Débito', 'Crédito', 'Movimento líquido'], report.currencyTotals.map(row =>
         [row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency))])));
+      const continuity = element('details');
+      continuity.append(element('summary', 'Continuidade dos saldos por filial'));
+      if (report.previousPeriod) continuity.append(element('p', `Fechamento de ${report.previousPeriod} e saldo anterior de ${report.period}.`));
+      continuity.append(makeTable(['Filial', 'Conferência', 'Saldos comparados', 'Saldos divergentes'], report.branches.map(branch => {
+          const row = branch.balanceContinuity;
+          return [branch.name, continuityStates[row.status], row.comparedCount, row.differenceCount];
+        })));
+      for (const branch of report.branches) {
+        const { differences, truncated } = branch.balanceContinuity;
+        if (!differences.length) continue;
+        continuity.append(element('h4', branch.name), makeTable(['Conta', 'Moeda', 'Fechamento anterior', 'Saldo anterior do mês atual', 'Diferença'],
+          differences.map(row => [row.account, row.currency,
+            ...[row.previousClosingMinor, row.currentPreviousMinor, row.differenceMinor].map(value => accountingMoney(value, row.currency))])));
+        if (truncated) continuity.append(element('p', 'Exibindo as primeiras 100 diferenças da filial.'));
+      }
+      output.append(continuity);
       output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

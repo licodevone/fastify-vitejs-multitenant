@@ -1655,8 +1655,8 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/fiscal/transport/sources', async request => ({ sources: await listTransportFiscalSources(pool, requireActor(request)) }));
   app.get('/api/fiscal/transport/previews', async request => {
-    const { previews, truncated, nextCursor } = await readTransportFiscalPreviews(pool, requireActor(request), request.query);
-    return { previews, truncated, ...(nextCursor ? { nextCursor } : {}) };
+    const { filters, ...report } = await readTransportFiscalPreviews(pool, requireActor(request), request.query);
+    return report;
   });
   app.get('/api/fiscal/transport/previews/export', async (request, reply) => {
     const report = await exportTransportFiscalPreviews(pool, requireActor(request), request.query);

@@ -174,6 +174,18 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
       { currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' },
     ] });
   assert.deepEqual(await exportHistoricalAnalytics(db, actor, compareFilter), { schemaVersion: 1, history: compared });
+  const dimensions = { ...compareFilter, productSku: ' OUTRO ', cashCurrency: 'BRL' };
+  const scoped = await getHistoricalAnalytics(db, actor, dimensions);
+  assert.deepEqual(scoped.filters, { productSku: 'OUTRO', cashCurrency: 'BRL' });
+  assert.deepEqual(scoped.months.map(row => row.month), historical.months.map(row => row.month));
+  assert.ok(scoped.months.every(row => row.production.length === 0 && row.quality.inspections === '0'));
+  assert.deepEqual(scoped.months[1].cash, historical.months[1].cash);
+  assert.deepEqual(scoped.months[2].cash, []);
+  assert.equal(scoped.months[2].maintenance.requestedOrders, '1');
+  assert.deepEqual(scoped.comparison.cash, [compared.comparison.cash[0]]);
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, dimensions), { schemaVersion: 1, history: scoped });
+  await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, cashCurrency: 'BRLL' }),
+    { code: 'INVALID_ANALYTICS_HISTORY_CURRENCY' });
   const selectedFilter = { ...filter, baselineMonth: '2025-11', targetMonth: '2026-01' };
   const selected = await getHistoricalAnalytics(db, actor, selectedFilter);
   assert.deepEqual(selected.months, historical.months);

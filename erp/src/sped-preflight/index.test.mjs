@@ -141,6 +141,17 @@ test('conferência determinística do razão por filial inclui saldos acumulados
     { currency: 'BRL', debitMinor: '9007199254741023', creditMinor: '9007199254741023', netMinor: '0', balanced: true },
     { currency: 'USD', debitMinor: '17', creditMinor: '17', netMinor: '0', balanced: true },
   ]);
+  const companyWithContinuity = await transaction(db, client => buildCompanyEcdPreflight(client, manager,
+    { period, continuity: '1' }), { consistentSnapshot: true });
+  assert.equal(companyWithContinuity.previousPeriod, '2026-03');
+  assert.deepEqual(companyWithContinuity.branches.map(row => [row.id, row.balanceContinuity.status]),
+    [['mg', 'MATCHED'], ['pr', 'NO_DATA'], ['sp', 'MATCHED']]);
+  assert.deepEqual(companyWithContinuity.branches.find(row => row.id === 'sp').balanceContinuity, readyForReview.balanceContinuity);
+  assert.ok(company.branches.every(row => !('balanceContinuity' in row)));
+  const firstSupported = await buildCompanyEcdPreflight(db, manager, { period: '0001-01', continuity: '1' });
+  assert.equal(firstSupported.previousPeriod, null);
+  assert.ok(firstSupported.branches.every(row => row.balanceContinuity.status === 'FIRST_SUPPORTED_PERIOD'));
+  await assert.rejects(buildCompanyEcdPreflight(null, manager, { period, continuity: '0' }), { code: 'INVALID_ECD_COMPANY_CONTINUITY' });
 
   await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
     SELECT id, 3, 'INVENTORY', 1, 0 FROM erp_ledger_entry WHERE document_id = $1`, [id]);

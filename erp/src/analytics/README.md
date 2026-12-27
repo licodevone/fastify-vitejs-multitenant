@@ -32,3 +32,5 @@ A série usa contagens e valores inteiros exatos em strings. Um mês com `hasEve
 Com `compare=1`, a consulta e o JSON incluem `comparison` com a variação entre os dois meses completos mais recentes do intervalo. Cada medida é o valor do mês mais recente menos o anterior. As quantidades produzidas permanecem separadas por SKU e os movimentos de caixa por moeda. Valores ausentes em um dos meses entram como zero. Se a seleção tiver menos de duas competências completas, `comparison` é nulo.
 
 Para escolher as bases da comparação, informe `baselineMonth` e `targetMonth` juntos. Devem ser meses completos no fuso da filial, dentro do intervalo e em ordem crescente. Os meses podem ser não consecutivos. O painel e o JSON apresentam a mesma seleção.
+
+`productSku` restringe produção e qualidade ao código exato do produto. `cashCurrency` restringe os movimentos de caixa à moeda selecionada. Os filtros preservam o calendário da consulta e os indicadores de manutenção da filial e são aplicados também à comparação e ao JSON.

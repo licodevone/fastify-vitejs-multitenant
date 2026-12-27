@@ -603,11 +603,13 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   form.append(field('status', 'Situação da prévia', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('model', 'Modelo', { optional: true, choices: [['', 'Todos'], ['CTE', 'CT-e'], ['MDFE', 'MDF-e']] }),
     field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }),
-    field('previewId', 'UUID da prévia', { optional: true, maxLength: 36 }), submit);
+    field('previewId', 'UUID da prévia', { optional: true, maxLength: 36 }),
+    field('reviewedFrom', 'Revisada a partir de (UTC)', { type: 'date', optional: true }),
+    field('reviewedTo', 'Revisada até (UTC)', { type: 'date', optional: true }), submit);
   const output = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
-  function show({ previews, nextCursor }, params = new URLSearchParams()) {
+  function show({ previews, nextCursor, filteredCount }, params = new URLSearchParams()) {
     const query = params.size ? `?${params}` : '';
     const download = element('a', 'Baixar esta página de prévias em JSON', 'secondary');
     download.href = `${base}/export${query}`;
@@ -627,7 +629,8 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     }
     controls.append(download);
     output.append(controls);
-    notice.textContent = nextCursor ? 'Há mais prévias neste recorte.' : '';
+    notice.textContent = filteredCount !== undefined ? `${filteredCount} prévias no recorte.`
+      : nextCursor ? 'Há mais prévias neste recorte.' : '';
   }
   async function load(params) {
     if (submit.disabled) return;

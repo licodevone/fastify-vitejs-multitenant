@@ -7,6 +7,7 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
+const maxSampleCount = 1000000;
 const checkStatuses = new Set(['PENDING', 'CHANGES_REQUESTED', 'APPROVED']);
 const queueStatuses = new Set(['OPEN', ...checkStatuses, 'ALL']);
 const outcomes = new Set(['EFFECTIVE', 'INEFFECTIVE']);
@@ -81,7 +82,9 @@ export async function listControlChecks(db, actor, riskId, { period, status } = 
   return { checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listControlCheckQueue(db, actor, { period, status = 'OPEN', outcome, controlCode, evidenceReference, limit, cursor } = {}) {
+export async function listControlCheckQueue(db, actor, {
+  period, status = 'OPEN', outcome, controlCode, evidenceReference, minFailedSamples, limit, cursor,
+} = {}) {
   const scope = branchScope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_STATUS');
@@ -91,6 +94,11 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
     fail(400, 'Informe o código completo do controle.', 'CONTROL_CHECK_INVALID_QUEUE_CODE');
   }
   const evidence = evidenceReference === undefined ? undefined : requiredText(evidenceReference, 'a referência da evidência', 160);
+  const minimum = typeof minFailedSamples === 'string' && /^(?:0|[1-9]\d{0,6})$/.test(minFailedSamples)
+    ? Number(minFailedSamples) : minFailedSamples;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > maxSampleCount)) {
+    fail(400, 'Informe um mínimo de itens com falha entre 0 e 1000000.', 'CONTROL_CHECK_INVALID_QUEUE_MIN_FAILED_SAMPLES');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 verificações.', 'CONTROL_CHECK_INVALID_QUEUE_LIMIT');
@@ -125,6 +133,7 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
       WHERE ($4 = 'ALL' OR status = $4 OR ($4 = 'OPEN' AND status IN ('PENDING', 'CHANGES_REQUESTED')))
         AND ($7::text IS NULL OR outcome = $7)
         AND ($8::text IS NULL OR strpos(lower("evidenceReference"), lower($8)) > 0)
+        AND ($13::int IS NULL OR "sampleCount" - "passedCount" >= $13)
     ), page AS (
       SELECT *, to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time FROM filtered
       WHERE $9::text IS NULL OR period < $9 OR (period = $9 AND (review_priority, "createdAt", id) > ($10::int, $11::timestamptz, $12::uuid))
@@ -139,13 +148,14 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
     ) AS summary,
     ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, review_priority, "createdAt", id) AS checks
     FROM filtered`, [...scope, date, status, size + 1, code || null, outcome ?? null, evidence ?? null,
-    afterPeriod ?? null, afterPriority ?? null, afterTime ?? null, afterId ?? null]);
+    afterPeriod ?? null, afterPriority ?? null, afterTime ?? null, afterId ?? null, minimum ?? null]);
   const rows = report.checks.slice(0, size);
   const checks = rows.map(({ review_priority, cursor_time, ...check }) => ({ ...check, createdAt: new Date(check.createdAt) }));
   const truncated = report.checks.length > size;
   const last = rows.at(-1);
   return { period: period ?? null, status, ...(outcome === undefined ? {} : { outcome }),
     ...(code ? { controlCode: code } : {}), ...(evidence === undefined ? {} : { evidenceReference: evidence }),
+    ...(minimum === undefined ? {} : { minFailedSamples: minimum }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }),
     summary: report.summary, checks, truncated,
     ...(limit !== undefined || cursor !== undefined || truncated
@@ -162,7 +172,7 @@ export async function createControlCheck(client, actor, riskId, input = {}) {
   const { period, sampleCount, passedCount, method, evidenceReference } = input;
   const controlCode = requiredText(input.controlCode, 'o código do controle', 60).toUpperCase();
   const date = periodDate(period);
-  if (!codePattern.test(controlCode) || !Number.isInteger(sampleCount) || sampleCount < 1 || sampleCount > 1000000
+  if (!codePattern.test(controlCode) || !Number.isInteger(sampleCount) || sampleCount < 1 || sampleCount > maxSampleCount
     || !Number.isInteger(passedCount) || passedCount < 0 || passedCount > sampleCount) {
     fail(400, 'Informe código válido e quantidades inteiras de testes executados e aprovados.', 'CONTROL_CHECK_INVALID_RESULT');
   }

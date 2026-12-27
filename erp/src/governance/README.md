@@ -29,6 +29,8 @@ O histórico e a fila oferecem o dossiê JSON da revisão escolhida em `GET /api
 
 `GET /api/governance/control-check-queue/export` baixa a fila em JSON com `schemaVersion: 1`, a competência, a situação, as verificações e a indicação de truncamento. A exportação consulta os dados vigentes no momento do download e reaplica os filtros, a ordenação, o limite de 100 verificações e as permissões da fila. O painel usa os filtros da última consulta bem-sucedida.
 
+`minFailedSamples` aceita um inteiro de 0 a 1000000 e seleciona revisões vigentes com pelo menos essa quantidade de itens da amostra com falha. O painel e o JSON aplicam o limite antes dos totais e da paginação e permitem combinar o filtro com a situação da revisão, inclusive para verificações aprovadas.
+
 `evidenceReference` busca um trecho literal da referência da revisão mais recente, sem distinguir maiúsculas e minúsculas. `limit` aceita de 1 a 100 verificações. Quando a página tiver `nextCursor`, consulte a próxima com `cursor` e os mesmos filtros. A fila mantém a ordem por competência, prioridade de revisão, data de criação e UUID. O resumo continua abrangendo todo o recorte e o JSON inclui a página solicitada. A fila reflete revisões e decisões vigentes em cada consulta.
 ## Programação de testes
 

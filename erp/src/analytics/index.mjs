@@ -136,6 +136,7 @@ WITH scope AS MATERIALIZED (
   CROSS JOIN bounds span
   WHERE production.company_id = $1 AND production.branch_id = $2 AND $4::date <= span.current_month
     AND report.reported_at >= span.first_instant AND report.reported_at < span.after_last_instant
+    AND ($5::text IS NULL OR production.sku = $5)
   GROUP BY 1, production.sku
 ), produced AS (
   SELECT month, jsonb_agg(jsonb_build_object('sku', sku, 'producedQuantity', "producedQuantity") ORDER BY sku) AS items
@@ -146,6 +147,7 @@ WITH scope AS MATERIALIZED (
   FROM erp_quality_inspection inspection CROSS JOIN bounds span
   WHERE inspection.company_id = $1 AND inspection.branch_id = $2 AND $4::date <= span.current_month
     AND inspection.inspected_at >= span.first_instant AND inspection.inspected_at < span.after_last_instant
+    AND ($5::text IS NULL OR inspection.sku = $5)
   GROUP BY 1
 ), maintenance AS (
   SELECT date_trunc('month', work.requested_at AT TIME ZONE span.zone) AS month, count(*)::text AS requested
@@ -162,6 +164,7 @@ WITH scope AS MATERIALIZED (
   CROSS JOIN bounds span
   WHERE entry.company_id = $1 AND entry.branch_id = $2 AND $4::date <= span.current_month
     AND entry.occurred_at >= span.first_instant AND entry.occurred_at < span.after_last_instant AND entry.reversal_of IS NULL
+    AND ($6::text IS NULL OR entry.currency = $6)
     AND ((entry.module = 'purchase' AND entry.source_type = 'payment')
       OR (entry.module = 'sales' AND entry.source_type IN ('COLLECTION', 'REFUND')))
   GROUP BY 1, entry.currency
@@ -207,7 +210,7 @@ function compareMonthlyHistory(previous, latest) {
   };
 }
 
-export async function getHistoricalAnalytics(db, actor, { from, to, compare, baselineMonth, targetMonth } = {}) {
+export async function getHistoricalAnalytics(db, actor, { from, to, compare, baselineMonth, targetMonth, productSku, cashCurrency } = {}) {
   if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso aos indicadores operacionais.', 'ANALYTICS_ACCESS_DENIED');
   if (typeof from !== 'string' || typeof to !== 'string' || !monthPattern.test(from) || !monthPattern.test(to)
     || from > to || monthIndex(to) - monthIndex(from) >= 24) {
@@ -222,7 +225,15 @@ export async function getHistoricalAnalytics(db, actor, { from, to, compare, bas
     || baselineMonth < from || targetMonth > to || baselineMonth >= targetMonth)) {
     fail(400, 'Informe duas competências distintas, em ordem crescente e dentro do intervalo.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
   }
-  const { rows: [report] } = await db.query(historyQuery, [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`]);
+  const sku = typeof productSku === 'string' ? productSku.trim() : '';
+  if (productSku !== undefined && (!sku || sku.length > 120 || sku.includes('\0'))) {
+    fail(400, 'Informe o código completo do produto.', 'INVALID_ANALYTICS_HISTORY_PRODUCT');
+  }
+  if (cashCurrency !== undefined && (typeof cashCurrency !== 'string' || cashCurrency.length !== 3 || !/^[A-Z]{3}$/.test(cashCurrency))) {
+    fail(400, 'Informe a moeda dos movimentos de caixa com três letras maiúsculas.', 'INVALID_ANALYTICS_HISTORY_CURRENCY');
+  }
+  const { rows: [report] } = await db.query(historyQuery,
+    [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`, sku || null, cashCurrency ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'ANALYTICS_BRANCH_NOT_FOUND');
   if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
   const complete = report.months.filter(row => row.complete);
@@ -231,6 +242,9 @@ export async function getHistoricalAnalytics(db, actor, { from, to, compare, bas
     fail(400, 'Selecione competências já concluídas no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
   }
   return { from, to, timeZone: report.timeZone, months: report.months,
+    ...(productSku !== undefined || cashCurrency !== undefined ? { filters: {
+      ...(productSku === undefined ? {} : { productSku: sku }), ...(cashCurrency === undefined ? {} : { cashCurrency }),
+    } } : {}),
     ...(explicit || compare === '1' ? { comparison: compareMonthlyHistory(...selected) } : {}) };
 }
 
