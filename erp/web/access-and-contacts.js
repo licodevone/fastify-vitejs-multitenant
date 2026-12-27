@@ -110,6 +110,9 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   submit.type = "submit";
   form.append(field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ["PENDING", "Pendentes"], ["REVIEWED", "Revisadas"]] }),
     field("decision", "Parecer", { optional: true, choices: [["", "Todos"], ...Object.entries(decisionLabels)] }),
+    field("removalEvidence", "Evidência das retiradas recomendadas", { optional: true,
+      choices: [["", "Qualquer revisão"], ["ALL", "Todas as recomendações de retirada"],
+        ["PENDING", "Sem evidência registrada"], ["RECORDED", "Com evidência registrada"]] }),
     field("id", "UUID da revisão", { optional: true, maxLength: 36 }),
     field("openedFrom", "Abertas a partir de (UTC)", { optional: true, type: "date" }),
     field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }),
@@ -118,13 +121,16 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ reviews, total, nextCursor }, params) {
+  function show({ reviews, total, nextCursor, removalSummary }, params) {
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(reviews.length
       ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(reviewRow))
       : element("p", "Nenhuma revisão neste recorte da filial."), download);
     notice.textContent = `${total} revisões no recorte.`;
+    if (removalSummary) {
+      notice.textContent += ` Entre as recomendações de retirada que atendem aos demais filtros, ${removalSummary.pending} aguardam evidência e ${removalSummary.recorded} têm evidência registrada.`;
+    }
     if (params.has("cursor")) output.append(button("Primeira página", () => {
       const first = new URLSearchParams(params);
       first.delete("cursor");

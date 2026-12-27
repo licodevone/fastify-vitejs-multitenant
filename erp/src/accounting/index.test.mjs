@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
@@ -633,6 +633,22 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const bankOnly = await readCashMovements(pool, actor, { ...filters, accounts: 'BANK' });
     assert.equal(bankOnly.currencies[0].totals.outflowMinor, '25');
     assert.equal(bankOnly.currencies[0].totals.zeroNetEntryCount, '0');
+    const first = await listCashMovementEntries(pool, actor, { ...filters, limit: '2' });
+    assert.deepEqual(first.entries.map(({ sourceEntryId, effect, netMinor }) => [sourceEntryId, effect, netMinor]),
+      [['opening', 'OPENING', '7'], ['in', 'INFLOW', '11']]);
+    const second = await listCashMovementEntries(pool, actor, { ...filters, limit: '2', cursor: first.nextCursor });
+    assert.equal(first.total, '4');
+    assert.equal(second.total, first.total);
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual(second.entries.map(({ sourceEntryId, effect, debitMinor, creditMinor, netMinor }) =>
+      [sourceEntryId, effect, debitMinor, creditMinor, netMinor]),
+    [['out', 'OUTFLOW', '0', '5', '-5'], ['transfer', 'ZERO_NET', '20', '20', '0']]);
+    const zero = await listCashMovementEntries(pool, actor, { ...filters, effect: 'ZERO_NET', module: 'purchase' });
+    assert.deepEqual(zero.entries, [second.entries[1]]);
+    assert.deepEqual((await listCashMovementEntries(pool, { ...actor, branchId: 'mg' }, filters)).entries, []);
+    await assert.rejects(listCashMovementEntries(pool, { ...actor, branchId: 'mg' }, { ...filters, cursor: first.nextCursor }),
+      { code: 'INVALID_CASH_MOVEMENT_CURSOR' });
+    await assert.rejects(listCashMovementEntries(null, actor, { ...filters, effect: 'ABR' }), { code: 'INVALID_CASH_MOVEMENT_EFFECT' });
     assert.deepEqual((await readCashMovements(pool, { ...actor, branchId: 'mg' }, filters)).currencies, []);
     await assert.rejects(readCashMovements(pool, actor, { ...filters, accounts: 'RECEIPT_CLEARING' }),
       { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });

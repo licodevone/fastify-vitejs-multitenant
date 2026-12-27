@@ -158,6 +158,8 @@ Selecione uma faixa no quadro ou use `reviewAgeBand` para restringir a fila a co
 
 O quadro `totalsByCurrency` agrupa as conferências e as bases documentais distintas pela moeda da base. Os campos `shortageMinor` e `surplusMinor` usam magnitudes não negativas nas unidades monetárias mínimas. Cada base contribui apenas uma vez, inclusive quando o recorte contém uma declaração rejeitada e sua sucessora. Valores e contagens usam strings decimais exatas e cobrem todo o recorte, antes do cursor e do limite.
 
+Cada conferência informa `amountVarianceMinor`, calculado como o valor declarado menos o da base documental. A diferença é nula quando as moedas divergem. Antes do cursor e do limite, `varianceByCurrency` totaliza as diferenças positivas, a magnitude das negativas e o saldo líquido, por moeda da base. O quadro conta declarações feitas na mesma moeda e em outra moeda. Cada declaração do recorte contribui individualmente, inclusive revisões rejeitadas quando elas estão incluídas nos filtros.
+
 Cada linha inclui `declared` e `documented` com o movimento, a moeda, a quantidade e o valor usados na comparação. Movimento, quantidade e valor são strings, o que preserva a precisão também na exportação JSON. A mesa permite conferir os dois lados na própria fila.
 
 O filtro opcional `reference` seleciona por trecho literal da referência declarada, sem distinção entre maiúsculas e minúsculas. A consulta remove espaços nas pontas e aplica o filtro ao recorte inteiro antes dos totais e do cursor. A exportação mantém o mesmo recorte e inclui o valor em `filters.reference`.

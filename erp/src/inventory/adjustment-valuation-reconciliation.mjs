@@ -193,6 +193,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   ), compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       basis.id AS basis_id, basis.currency, basis.value_delta_minor,
+      CASE WHEN record.currency = basis.currency THEN record.value_delta_minor - basis.value_delta_minor END AS amount_variance,
       record.status, review_clock.as_of - (record.created_at AT TIME ZONE review_clock.zone)::date AS age_days,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
       array_remove(ARRAY[${mismatchCases}], NULL) AS mismatches
@@ -221,7 +222,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ${inventoryAdjustmentTraceJoin}
   ), verified AS (
     SELECT documented.id, documented.sequence, documented.sku, documented.mismatches, traced.status AS trace_status,
-      documented.basis_id, documented.currency, documented.value_delta_minor, documented.status, documented.age_days,
+      documented.basis_id, documented.currency, documented.value_delta_minor, documented.amount_variance,
+      documented.status, documented.age_days,
       (traced.status = 'TRACE_CONFIRMED' AND traced.movement_id = documented.movement_id) AS movement_confirmed
     FROM documented JOIN traced USING ("countId")
   ), review_bands AS (
@@ -242,13 +244,21 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
       coalesce(sum(-value_delta_minor) FILTER (WHERE value_delta_minor < 0), 0)::text AS "shortageMinor",
       coalesce(sum(value_delta_minor) FILTER (WHERE value_delta_minor > 0), 0)::text AS "surplusMinor"
     FROM bases GROUP BY currency
+  ), variance_by_currency AS (
+    SELECT currency, count(amount_variance)::text AS "sameCurrencyCount",
+      (count(*) FILTER (WHERE amount_variance IS NULL))::text AS "differentCurrencyCount",
+      coalesce(sum(amount_variance) FILTER (WHERE amount_variance > 0), 0)::text AS "aboveDocumentedMinor",
+      coalesce(sum(-amount_variance) FILTER (WHERE amount_variance < 0), 0)::text AS "belowDocumentedMinor",
+      coalesce(sum(amount_variance), 0)::text AS "netMinor"
+    FROM filtered GROUP BY currency
   ), counts AS (
     SELECT json_build_object('total', count(*)::text, 'matched', (count(*) FILTER (WHERE cardinality(mismatches) = 0))::text,
       'mismatched', (count(*) FILTER (WHERE cardinality(mismatches) > 0))::text,
       'traceConfirmed', (count(*) FILTER (WHERE movement_confirmed))::text,
       'traceUnconfirmed', (count(*) FILTER (WHERE NOT movement_confirmed))::text,
       'byMismatch', json_build_object(${mismatchTotals})) AS summary,
-      coalesce((SELECT json_agg(by_currency ORDER BY currency) FROM by_currency), '[]'::json) AS "totalsByCurrency"
+      coalesce((SELECT json_agg(by_currency ORDER BY currency) FROM by_currency), '[]'::json) AS "totalsByCurrency",
+      coalesce((SELECT json_agg(variance_by_currency ORDER BY currency) FROM variance_by_currency), '[]'::json) AS "varianceByCurrency"
     FROM filtered
   ), aging AS (
     SELECT json_build_object(
@@ -268,13 +278,15 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
     record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
     record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
+    page.amount_variance::text AS "amountVarianceMinor",
     CASE WHEN page.status = 'PENDING' AND page.age_days >= 0 THEN page.age_days END AS "reviewAgeDays",
     json_build_object('movementId', record.movement_id::text, 'currency', record.currency,
       'quantityDelta', record.quantity_delta::text, 'valueDeltaMinor', record.value_delta_minor::text) AS declared,
     json_build_object('movementId', basis.movement_id::text, 'currency', basis.currency,
       'quantityDelta', basis.quantity_delta::text, 'valueDeltaMinor', basis.value_delta_minor::text) AS documented,
     json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace",
-    counts.summary, counts."totalsByCurrency", aging."pendingAging", (SELECT zone FROM branch_clock) AS "timeZone"
+    counts.summary, counts."totalsByCurrency", counts."varianceByCurrency",
+    aging."pendingAging", (SELECT zone FROM branch_clock) AS "timeZone"
   FROM counts CROSS JOIN aging
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
@@ -283,12 +295,12 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
     createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null, reviewedFrom ?? null, reviewedTo ?? null]);
-  const { summary, totalsByCurrency, pendingAging, timeZone } = result[0];
+  const { summary, totalsByCurrency, varianceByCurrency, pendingAging, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
-    reconciliations: page.map(({ sequence, summary, totalsByCurrency, pendingAging, timeZone, ...entry }) => entry),
-    filters, summary, totalsByCurrency, pendingAging,
+    reconciliations: page.map(({ sequence, summary, totalsByCurrency, varianceByCurrency, pendingAging, timeZone, ...entry }) => entry),
+    filters, summary, totalsByCurrency, varianceByCurrency, pendingAging,
     ...(createdFrom || createdTo || reviewedFrom || reviewedTo ? { timeZone } : {}),
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,

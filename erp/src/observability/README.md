@@ -36,6 +36,8 @@ Rejeições de publicações do catálogo tributário em homologação entram na
 
 Rejeições de referências fiscais de faturamento de projetos entram na cobertura pela data do parecer, na fonte `PROJECT_BILLING_FISCAL_REFERENCE`. O alerta identifica a evidência por `PROJECT-BILLING-FISCAL-REFERENCE:<UUID>` e preserva o conteúdo da referência e do parecer no histórico do projeto.
 
+Prévias de CT-e e MDF-e devolvidas na revisão interna entram na fonte `TRANSPORT_FISCAL_PREVIEW` na data do parecer. A fila e o JSON identificam a evidência pelo UUID interno da prévia em `TRANSPORT-FISCAL-PREVIEW:<UUID>`. Dados do transporte e o conteúdo do parecer ficam no dossiê fiscal.
+
 Ao selecionar `detailSource` (`NFE_PREVIEW`, `MASTER_IMPORT` ou `OPENING_STOCK_RECONCILIATION`) ou `detailStatus` (`PENDING` ou `MATERIALIZED`), a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
 
 O filtro `detailReference` busca a referência interna completa exibida na tabela, com prefixo da origem e UUID, antes do limite de 100 registros. Pode ser usado sozinho ou com fonte e situação e integra os mesmos filtros na exportação JSON. A busca aceita diferenças entre maiúsculas e minúsculas e preserva os totais da filial no período selecionado.

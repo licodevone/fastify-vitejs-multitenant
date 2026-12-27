@@ -139,6 +139,8 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 
 O painel permite informar uma competência base para comparar dois meses com as mesmas contas e o mesmo recorte de moeda. `GET /api/accounting/cash-movements/comparison` aceita `from`, `to`, `accounts`, `currency` e `download=1`. Os totais por moeda e os fluxos por origem incluem os valores de cada competência e a variação entre eles. Origens ausentes em uma competência contribuem com zero para o cálculo.
 
+**Conferir partidas do caixa** abre o recorte mensal com as mesmas contas e moeda, referências de origem e débitos, créditos e líquidos das contas selecionadas. `GET /api/accounting/cash-movements/entries` aceita `period`, `accounts`, `currency`, `module` e `effect` com os valores `OPENING`, `INFLOW`, `OUTFLOW` ou `ZERO_NET`. Avance com `cursor` e `limit` de 1 a 100. A contagem considera todo o recorte antes da paginação, e `download=1` baixa a página consultada.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
 
 ## Regras de receita de vendas

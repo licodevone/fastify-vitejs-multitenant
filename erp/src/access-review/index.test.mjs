@@ -313,5 +313,18 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     recorded.recordedAt.getTime());
   assert.deepEqual((await exportAccessReview(db, reviewer, withdrawal.id)).removalEvidence, recorded);
   assert.doesNotMatch(JSON.stringify(await exportAccessReviewRegistry(db, reviewer, { id: withdrawal.id })), /IAM-EXT|recordedBy/);
+  const recommendations = await listAccessReviews(db, reviewer, { removalEvidence: 'ALL', limit: '1' });
+  assert.deepEqual(recommendations.reviews.map(row => row.id), [withdrawal.id]);
+  assert.equal(recommendations.total, '2');
+  assert.deepEqual(recommendations.removalSummary, { pending: '1', recorded: '1' });
+  const pendingRemoval = await listAccessReviews(db, reviewer, { removalEvidence: 'PENDING', limit: '1' });
+  assert.deepEqual(pendingRemoval.reviews.map(row => row.id), [removal.id]);
+  assert.deepEqual(pendingRemoval.removalSummary, recommendations.removalSummary);
+  const recordedRemoval = await exportAccessReviewRegistry(db, reviewer, { removalEvidence: 'RECORDED', limit: '1' });
+  assert.equal(recordedRemoval.reviews[0].removalRecordedAt.getTime(), recorded.recordedAt.getTime());
+  assert.deepEqual(recordedRemoval.removalSummary, recommendations.removalSummary);
+  assert.doesNotMatch(JSON.stringify(recordedRemoval), /IAM-EXT|recordedBy/);
+  assert.deepEqual((await listAccessReviews(db, remote, { removalEvidence: 'ALL' })).removalSummary, { pending: '0', recorded: '0' });
+  await assert.rejects(listAccessReviews(null, reviewer, { removalEvidence: 'UNKNOWN' }), { code: 'INVALID_ACCESS_REMOVAL_EVIDENCE_FILTER' });
   await assert.rejects(db.query('DELETE FROM erp_access_removal_evidence WHERE review_id = $1', [withdrawal.id]), { code: '23514' });
 });

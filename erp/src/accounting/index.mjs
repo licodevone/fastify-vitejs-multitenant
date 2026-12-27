@@ -700,17 +700,21 @@ export function readLiabilityAccountMovements(db, actor, selection = {}) {
   return readBalanceAccountMovements(db, actor, selection, 'LIABILITY');
 }
 
+function cashMovementEntries(includePreviousPeriods) {
+  return `SELECT entry.id, entry.currency, entry.period, entry.module, entry.document_id, entry.source_entry_id,
+      entry.source_reference, entry.reversal_of, entry.occurred_at, sum(line.debit_minor - line.credit_minor) AS net,
+      sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period ${includePreviousPeriods ? '<=' : '='} $3
+      AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+    GROUP BY entry.id`;
+}
+
 export async function readCashMovements(db, actor, { period, accounts, currency } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
-  const { rows } = await db.query(`WITH entry_movements AS (
-    SELECT entry.currency, entry.period, entry.module, sum(line.debit_minor - line.credit_minor) AS net
-    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
-    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
-      AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
-    GROUP BY entry.id, entry.currency, entry.period, entry.module
-  )
+  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)})
   SELECT currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END AS module,
     coalesce(sum(net) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
     coalesce(sum(net) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
@@ -743,6 +747,53 @@ export async function readCashMovements(db, actor, { period, accounts, currency 
     } };
   });
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, currencies };
+}
+
+const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);
+
+export async function listCashMovementEntries(db, actor, { period, accounts, currency, module, effect, cursor, limit } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  if (module !== undefined && !entryModules.has(module)) {
+    fail(400, 'Informe um módulo válido para consultar partidas de caixa.', 'INVALID_CASH_MOVEMENT_MODULE');
+  }
+  if (effect !== undefined && !cashEntryEffects.has(effect)) {
+    fail(400, 'Informe um efeito válido para consultar partidas de caixa.', 'INVALID_CASH_MOVEMENT_EFFECT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor)
+    || cursor !== cursor.trim() || BigInt(cursor) > 9223372036854775807n)) {
+    fail(400, 'Informe um cursor válido para partidas de caixa.', 'INVALID_CASH_MOVEMENT_CURSOR');
+  }
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? 50;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite entre 1 e 100 lançamentos.', 'INVALID_ACCOUNTING_LEDGER_LIMIT');
+  }
+  const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
+  const { rows: [{ entries, total, cursorFound }] } = await db.query(`
+    WITH entry_movements AS (${cashMovementEntries(false)}), classified AS (
+      SELECT *, CASE WHEN module = 'opening_balance' THEN 'OPENING' WHEN net > 0 THEN 'INFLOW'
+        WHEN net < 0 THEN 'OUTFLOW' ELSE 'ZERO_NET' END AS effect
+      FROM entry_movements WHERE ($6::text IS NULL OR module = $6)
+    ), scoped AS (
+      SELECT * FROM classified WHERE ($7::text IS NULL OR effect = $7)
+    ), anchor AS (
+      SELECT occurred_at, id FROM scoped WHERE id = $8::bigint
+    ), page AS (
+      SELECT * FROM scoped WHERE ($8::bigint IS NULL OR (occurred_at, id) > (SELECT occurred_at, id FROM anchor))
+      ORDER BY occurred_at, id LIMIT $9
+    )
+    SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('id', id::text, 'currency', currency, 'module', module,
+        'documentId', document_id, 'sourceEntryId', source_entry_id, 'sourceReference', source_reference,
+        'reversalOf', reversal_of, 'effect', effect,
+        'occurredAt', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+        'debitMinor', debit::text, 'creditMinor', credit::text, 'netMinor', net::text) ORDER BY occurred_at, id) FROM page), '[]') AS entries,
+      (SELECT count(*)::text FROM scoped) AS total,
+      ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
+  [actor.companyId, actor.branchId, date, codes, currency ?? null, module ?? null, effect ?? null, cursor ?? null, size + 1]);
+  if (!cursorFound) fail(400, 'Informe um cursor do recorte consultado.', 'INVALID_CASH_MOVEMENT_CURSOR');
+  const rows = entries.slice(0, size);
+  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, module: module ?? null, effect: effect ?? null,
+    total, entries: rows, nextCursor: entries.length > size ? rows.at(-1).id : null };
 }
 
 function compareCashAmounts(earlier, later, fields) {

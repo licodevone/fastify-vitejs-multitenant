@@ -173,7 +173,7 @@ export async function readAccessReviewFollowUp(db, actor, {
 }
 
 async function readAccessReviewRegistry(db, actor, {
-  status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, limit, cursor,
+  status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, removalEvidence, limit, cursor,
 } = {}, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
@@ -181,6 +181,9 @@ async function readAccessReviewRegistry(db, actor, {
   }
   if (decision !== undefined && !decisions.includes(decision)) {
     fail(400, 'Informe um parecer válido para filtrar a revisão de acesso.', 'INVALID_ACCESS_REVIEW_DECISION_FILTER');
+  }
+  if (removalEvidence !== undefined && !['ALL', 'PENDING', 'RECORDED'].includes(removalEvidence)) {
+    fail(400, 'Informe uma situação válida para a evidência de retirada.', 'INVALID_ACCESS_REMOVAL_EVIDENCE_FILTER');
   }
   if (id !== undefined && (typeof id !== 'string' || id.length !== 36 || !uuid.test(id))) {
     fail(400, 'Informe o UUID completo da revisão de acesso.', 'INVALID_ACCESS_REVIEW_ID_FILTER');
@@ -205,14 +208,21 @@ async function readAccessReviewRegistry(db, actor, {
   const anchor = cursor?.toLowerCase();
   const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `WITH filtered AS (
-      SELECT * FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
+    `WITH eligible AS (
+      SELECT review.*, evidence.recorded_at AS removal_recorded_at FROM erp_access_review review
+      LEFT JOIN erp_access_removal_evidence evidence ON evidence.review_id = review.id
+      WHERE company_id = $1 AND branch_id = $2
        AND ($3::boolean IS NULL OR (decision IS NULL) = $3)
        AND ($5::text IS NULL OR decision = $5) AND ($6::uuid IS NULL OR id = $6)
        AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
        AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($11::date IS NULL OR decided_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
        AND ($12::date IS NULL OR decided_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND ($13::text IS NULL OR decision = 'remove')
+    ), filtered AS (
+      SELECT * FROM eligible
+      WHERE ($13::text IS DISTINCT FROM 'PENDING' OR removal_recorded_at IS NULL)
+        AND ($13::text IS DISTINCT FROM 'RECORDED' OR removal_recorded_at IS NOT NULL)
     ), anchor AS (
       SELECT created_at, id FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
     ), page AS (
@@ -221,29 +231,37 @@ async function readAccessReviewRegistry(db, actor, {
       ORDER BY pending_priority DESC, created_at DESC, id DESC LIMIT $4
     )
     SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found,
-      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+      CASE WHEN $13::text IS NOT NULL THEN (
+        SELECT jsonb_build_object('pending', count(*) FILTER (WHERE removal_recorded_at IS NULL)::text,
+          'recorded', count(removal_recorded_at)::text) FROM eligible
+      ) END AS removal_summary
     FROM (SELECT 1) scope LEFT JOIN page ON true
     ORDER BY pending_priority DESC, "createdAt" DESC, id DESC`,
     [...scope(actor), pending, size + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null, anchor ?? null, paged,
-      decidedFrom ?? null, decidedTo ?? null]);
+      decidedFrom ?? null, decidedTo ?? null, removalEvidence ?? null]);
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ACCESS_REVIEW_PAGE_CURSOR');
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo,
-    decidedFrom, decidedTo, limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
-  const reviews = rows[0].id ? rows.slice(0, size).map(({ pending_priority, cursor_found, total, ...row }) => serialize(row)) : [];
+    decidedFrom, decidedTo, removalEvidence, limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
+  const reviews = rows[0].id ? rows.slice(0, size)
+    .map(({ pending_priority, cursor_found, total, removal_summary, ...row }) => serialize(row)) : [];
   const truncated = rows.length > size;
   return { filters, reviews, truncated,
+    ...(removalEvidence === undefined ? {} : { removalSummary: rows[0].removal_summary }),
     ...(paged ? { total: rows[0].total, nextCursor: truncated ? reviews.at(-1).id : null } : {}) };
 }
 
 export async function listAccessReviews(db, actor, selection) {
-  const projection = `${columns}, (SELECT recorded_at FROM erp_access_removal_evidence WHERE review_id = filtered.id) AS "removalRecordedAt"`;
+  const projection = `${columns}, removal_recorded_at AS "removalRecordedAt"`;
   const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, projection, ({ removalRecordedAt, ...row }) =>
     ({ ...expose(row), ...(removalRecordedAt ? { removalRecordedAt } : {}) }));
   return registry;
 }
 
 export async function exportAccessReviewRegistry(db, actor, selection) {
-  const registry = await readAccessReviewRegistry(db, actor, selection, registryColumns, withStatus);
+  const projection = selection?.removalEvidence === undefined ? registryColumns
+    : `${registryColumns}, removal_recorded_at AS "removalRecordedAt"`;
+  const registry = await readAccessReviewRegistry(db, actor, selection, projection, withStatus);
   return { schemaVersion: 1, ...registry };
 }
 

@@ -45,7 +45,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../migration/100-master-import-reconciliation.sql', '../opening-stock/103-opening-stock-reconciliation.sql',
     '../projects/014-projects.sql', '../projects/104-project-contracts.sql', '../projects/106-project-billing.sql',
     '../projects/183-project-billing-fiscal-reference.sql',
-    './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql']) {
+    '../transport/017-transport.sql', '../transport-fiscal/032-transport-fiscal.sql',
+    './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql',
+    './210-transport-fiscal-preview-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -111,6 +113,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '0', '1'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
+    evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -138,6 +141,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
       evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
       evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
+      evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -183,6 +187,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '1', '0'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
+    evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -190,6 +195,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
     evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
+    evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -306,4 +312,46 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const taxAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === taxReference);
   assert.equal(coveredTax.detail.entries[0].alertId, taxAlert.id);
   assert.ok(!JSON.stringify({ coveredTax, taxAlert }).includes('RESERVAD'));
+
+  const returnedPreview = randomUUID();
+  const historicalPreview = randomUUID();
+  await db.query(`WITH sale AS (
+      INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot)
+      VALUES (gen_random_uuid(), 'co', 'main', '{}') RETURNING id
+    ), partner AS (
+      INSERT INTO erp_partner (id, company_id, name, tax_id, kind)
+      VALUES (gen_random_uuid(), 'co', 'Transportadora reservada', '12345678901234', 'supplier') RETURNING id, name
+    ), transport AS (
+      INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id, shipped_at,
+        carrier_id, carrier_name, carrier_version, status, created_by)
+      SELECT gen_random_uuid(), 'co', 'main', sale.id, 'EXP-RESERVADA', now(), partner.id, partner.name, 1, 'READY', 'operator'
+      FROM sale CROSS JOIN partner RETURNING id
+    )
+    INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version, status,
+      origin_jurisdiction, snapshot, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+    SELECT preview.id, 'co', 'main', transport.id, preview.model, preview.version, preview.status,
+      'BR-SP', '{"shipmentId":"EXP-RESERVADA"}', 'operator', preview.reviewed_at - interval '9 days', 'reviewer',
+      preview.reviewed_at, 'PARECER-RESERVADO'
+    FROM transport CROSS JOIN (VALUES
+      ($1::uuid, 'CTE', 1, 'RETURNED', now()),
+      (gen_random_uuid(), 'CTE', 2, 'APPROVED', now()),
+      ($2::uuid, 'MDFE', 1, 'RETURNED', '2020-03-29T03:00:00Z'::timestamptz)
+    ) preview(id, model, version, status, reviewed_at)`, [returnedPreview, historicalPreview]);
+  const transportSource = 'TRANSPORT_FISCAL_PREVIEW';
+  const transportReference = `TRANSPORT-FISCAL-PREVIEW:${returnedPreview}`;
+  const transportHistory = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: transportSource });
+  assert.deepEqual(transportHistory.detail.entries.map(row => row.evidenceReference),
+    [`TRANSPORT-FISCAL-PREVIEW:${historicalPreview}`]);
+  const transportSelection = { detailSource: transportSource, detailReference: transportReference.toLowerCase() };
+  const pendingTransport = await getIntegrationAlertCoverage(db, actor, transportSelection);
+  assert.deepEqual(pendingTransport.sources.find(row => row.source === transportSource), evidenceCounts(transportSource, '1', '0', '1'));
+  assert.deepEqual(pendingTransport.detail.entries.map(row => row.evidenceReference), [transportReference]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, transportSelection)).detail.entries, []);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  const coveredTransport = await getIntegrationAlertCoverage(db, actor, transportSelection);
+  assert.deepEqual(coveredTransport.sources.find(row => row.source === transportSource), evidenceCounts(transportSource, '1', '1', '0'));
+  const transportAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === transportReference);
+  assert.equal(coveredTransport.detail.entries[0].alertId, transportAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredTransport, transportAlert }), /EXP-RESERVADA|PARECER-RESERVADO/);
 });

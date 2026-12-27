@@ -3052,7 +3052,8 @@ function renderIntegrationAlertCoverage() {
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
-    PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto" };
+    PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto",
+    TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -3819,6 +3820,57 @@ function renderFinancialPositionComparison(path, month, statuses) {
   return panel;
 }
 
+function renderCashMovementEntries(params, origins) {
+  const path = "/api/accounting/cash-movements/entries";
+  const effects = { OPENING: "Ajuste de abertura", INFLOW: "Entrada", OUTFLOW: "Saída", ZERO_NET: "Sem efeito líquido" };
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar partidas", "secondary");
+  submit.type = "submit";
+  form.append(field("module", "Origem no razão", {
+    choices: [["", "Todas"], ["opening_balance", "Abertura"], ...Object.entries(origins)], optional: true,
+  }), field("effect", "Efeito sobre as contas selecionadas", {
+    choices: [["", "Todos"], ...Object.entries(effects)], optional: true,
+  }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  async function load(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando partidas de caixa…";
+    try {
+      const { entries, nextCursor, total } = await api(`${path}?${query}`);
+      const download = element("a", "Baixar página em JSON", "secondary");
+      download.href = `${path}?${query}&download=1`;
+      output.replaceChildren(element("p", `${total} partida(s) no recorte.`));
+      if (entries.length) output.append(makeTable(["Data", "Origem no razão", "Referência", "Efeito", "Débito", "Crédito", "Líquido"],
+        entries.map(row => [activityDate(row.occurredAt), origins[row.module] ?? (row.module === "opening_balance" ? "Abertura" : row.module),
+          row.sourceReference || row.sourceEntryId || row.id, effects[row.effect],
+          ...["debitMinor", "creditMinor", "netMinor"].map(key => accountingMoney(row[key], row.currency))])));
+      output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(query);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = new URLSearchParams(params);
+    for (const [key, value] of new FormData(form)) if (value) query.set(key, value);
+    void load(query);
+  });
+  section.append(element("summary", "Conferir partidas do caixa"), form, output);
+  return section;
+}
+
 function renderBalanceAccountMovements(month, kind = "asset") {
   const cash = kind === "cash";
   const nature = kind === "liability" ? "passivo" : "ativo";
@@ -3888,6 +3940,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
       if (modules.length) output.append(makeTable(["Origem no razão", "Moeda", ...flowHeaders, "Movimento líquido",
         ...(cash ? ["Partidas sem efeito líquido"] : [])], modules));
       output.append(download);
+      if (cash && !baseline && currencies.length) output.append(renderCashMovementEntries(params, origins));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

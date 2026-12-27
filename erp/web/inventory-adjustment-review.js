@@ -317,6 +317,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
             ['Valor', accountingMoney(declared.valueDeltaMinor, declared.currency),
               accountingMoney(documented.valueDeltaMinor, documented.currency)],
           ]));
+        comparison.append(element('p', row.amountVarianceMinor === null ? 'Diferença monetária indisponível para moedas distintas.'
+          : `O valor declarado menos a base documental resulta em ${accountingMoney(row.amountVarianceMinor, documented.currency)}.`));
         const trace = row.currentTrace.status === 'TRACE_CONFIRMED' && !row.currentTrace.movementConfirmed
           ? 'Movimento declarado difere do atual' : traceLabels[row.currentTrace.status];
         return [
@@ -349,6 +351,13 @@ export function renderInventoryValuationReconciliationQueue(context) {
         makeTable(['Moeda', 'Conferências', 'Bases distintas', 'Valor das faltas', 'Valor das sobras'],
           report.totalsByCurrency.map(row => [row.currency, row.reconciliationCount, row.basisCount,
             accountingMoney(row.shortageMinor, row.currency), accountingMoney(row.surplusMinor, row.currency)])));
+      if (report.varianceByCurrency.length) output.append(
+        element('h4', 'Diferença entre os valores declarados e as bases documentais'),
+        makeTable(['Moeda da base', 'Declarações na mesma moeda', 'Declarações em outra moeda',
+          'Acima da base', 'Abaixo da base', 'Diferença líquida'],
+        report.varianceByCurrency.map(row => [row.currency, row.sameCurrencyCount, row.differentCurrencyCount,
+          accountingMoney(row.aboveDocumentedMinor, row.currency), accountingMoney(row.belowDocumentedMinor, row.currency),
+          accountingMoney(row.netMinor, row.currency)])));
       output.append(
         rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências documentais', 'Rastreio atual', 'Declaração',
           'Dias em revisão', 'Data de revisão', 'Conferências'], rows)

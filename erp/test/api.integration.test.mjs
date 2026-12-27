@@ -2618,6 +2618,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     traceConfirmed: '1', traceUnconfirmed: '0' });
   assert.deepEqual(valuationQueue.totalsByCurrency, [{ currency: 'BRL', reconciliationCount: '1', basisCount: '1',
     shortageMinor: '2500', surplusMinor: '0' }]);
+  assert.deepEqual(valuationQueue.varianceByCurrency, [{ currency: 'BRL', sameCurrencyCount: '1', differentCurrencyCount: '0',
+    aboveDocumentedMinor: '0', belowDocumentedMinor: '0', netMinor: '0' }]);
+  assert.equal(valuationQueue.reconciliations[0].amountVarianceMinor, '0');
   assert.deepEqual(valuationQueue.reconciliations[0].currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: true });
   assert.deepEqual(valuationQueue.reconciliations[0].declared, valuationQueue.reconciliations[0].documented);
   assert.equal(typeof valuationQueue.reconciliations[0].documented.valueDeltaMinor, 'string');
@@ -6860,6 +6863,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashMovementsDownload.statusCode, 200, cashMovementsDownload.payload);
   assert.equal(cashMovementsDownload.headers['content-disposition'], 'attachment; filename="movimentos-caixa.json"');
   assert.deepEqual(cashMovementsDownload.json(), cashMovements);
+  const cashEntriesPath = '/api/accounting/cash-movements/entries?period=2027-01&accounts=BANK&currency=BRL';
+  await get(cashEntriesPath, warehouse, 403);
+  const cashEntries = await get(cashEntriesPath, controller);
+  assert.equal(cashEntries.nextCursor, null);
+  const netCashEntries = cashEntries.entries.filter(entry => entry.effect !== 'OPENING')
+    .reduce((sum, entry) => sum + BigInt(entry.netMinor), 0n);
+  assert.equal(String(netCashEntries), cashMovements.currencies[0].totals.netMinor);
+  const cashEntriesDownload = await app.inject({ url: `${cashEntriesPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(cashEntriesDownload.statusCode, 200, cashEntriesDownload.payload);
+  assert.equal(cashEntriesDownload.headers['content-disposition'], 'attachment; filename="partidas-caixa.json"');
+  assert.deepEqual(cashEntriesDownload.json(), cashEntries);
   const cashComparisonPath = '/api/accounting/cash-movements/comparison?from=2026-12&to=2027-01&accounts=BANK&currency=BRL';
   await get(cashComparisonPath, warehouse, 403);
   const cashComparison = await get(cashComparisonPath, controller);
@@ -7737,6 +7751,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
   const removalEvidencePath = `${accessUrl}/${review.id}/removal-evidence`;
   const removalEvidenceInput = { reference: 'IAM-EXT-ERP-1001' };
+  const removalRegistryPath = `${accessUrl}?id=${review.id}&removalEvidence=PENDING&limit=1`;
+  const pendingRemovalRegistry = await get(removalRegistryPath, accessReviewer);
+  assert.deepEqual(pendingRemovalRegistry.removalSummary, { pending: '1', recorded: '0' });
+  assert.equal(pendingRemovalRegistry.total, '1');
   assert.equal((await post(accessReviewer, removalEvidencePath, removalEvidenceInput)).statusCode, 403);
   const removalEvidenceResponse = await post(accessRequester, removalEvidencePath, removalEvidenceInput);
   assert.equal(removalEvidenceResponse.statusCode, 201, removalEvidenceResponse.payload);
@@ -7744,6 +7762,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(removalEvidence.reference, removalEvidenceInput.reference);
   assert.deepEqual((await get(reviewedAccessPath, accessReviewer)).removalEvidence, removalEvidence);
   assert.equal((await get(`${accessUrl}?id=${review.id}`, accessReviewer)).reviews[0].removalRecordedAt, removalEvidence.recordedAt);
+  const completedRemovalRegistry = await get(removalRegistryPath, accessReviewer);
+  assert.deepEqual(completedRemovalRegistry.removalSummary, { pending: '0', recorded: '1' });
+  assert.equal(completedRemovalRegistry.total, '0');
+  const removalRegistryExport = await get(`${accessUrl}/export?id=${review.id}&removalEvidence=RECORDED&limit=1`, accessReviewer);
+  assert.equal(removalRegistryExport.reviews[0].removalRecordedAt, removalEvidence.recordedAt);
+  assert.doesNotMatch(JSON.stringify(removalRegistryExport), /IAM-EXT|recordedBy/);
   assert.equal((await post(accessRequester, removalEvidencePath, removalEvidenceInput)).statusCode, 409);
 
   const lossOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
@@ -8980,10 +9004,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
   const integrationCoveragePath = `${operationalAlertsPath}/integration-coverage`;
+  const returnedTransport = await post(transportFiscalPreparer, fiscalPreviewsPath, {
+    transportId, model: 'CTE', reason: 'Nova conferência de transporte',
+  });
+  assert.equal(returnedTransport.statusCode, 201, returnedTransport.payload);
+  const returnedTransportId = returnedTransport.json().preview.id;
+  const reviewedTransportReturn = await post(transportFiscalReviewer, `${fiscalPreviewsPath}/${returnedTransportId}/review`, {
+    decision: 'RETURNED', reason: 'PARECER-TRANSPORTE-RESERVADO',
+  });
+  assert.equal(reviewedTransportReturn.statusCode, 200, reviewedTransportReturn.payload);
   await get(integrationCoveragePath, warehouse, 403);
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
-    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE']);
+    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
+      'TRANSPORT_FISCAL_PREVIEW']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -9055,6 +9089,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const projectFiscalAlert = await get(`${operationalAlertsPath}/${projectFiscalAlertId}/export`, controller);
   assert.ok(JSON.stringify(projectFiscalAlert).includes(projectFiscalAlertReference));
   assert.ok(!JSON.stringify({ projectFiscalExport, projectFiscalAlert }).includes('FISCAL-RESERVAD'));
+  const transportAlertSource = 'TRANSPORT_FISCAL_PREVIEW';
+  const transportAlertReference = `TRANSPORT-FISCAL-PREVIEW:${returnedTransportId}`;
+  const transportAlertQuery = new URLSearchParams({ detailSource: transportAlertSource, detailReference: transportAlertReference.toLowerCase() });
+  const transportAlertCoverage = await get(`${integrationCoveragePath}?${transportAlertQuery}`, technicalActor);
+  assert.deepEqual(transportAlertCoverage.sources.find(row => row.source === transportAlertSource),
+    { source: transportAlertSource, eligible: '1', materialized: '1', pending: '0' });
+  assert.deepEqual(transportAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
+    [[transportAlertReference, 'MATERIALIZED']]);
+  const transportAlertExport = await get(`${integrationCoveragePath}/export?${transportAlertQuery}`, controller);
+  assert.deepEqual(transportAlertExport.detail, transportAlertCoverage.detail);
+  const [{ alertId: transportAlertId }] = transportAlertExport.detail.entries;
+  const transportAlert = await get(`${operationalAlertsPath}/${transportAlertId}/export`, controller);
+  assert.ok(JSON.stringify(transportAlert).includes(transportAlertReference));
+  assert.doesNotMatch(JSON.stringify({ transportAlertExport, transportAlert }), /PARECER-TRANSPORTE-RESERVADO|EXP-1/);
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);

@@ -8,9 +8,9 @@ const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
-  'PROJECT_BILLING_FISCAL_REFERENCE'];
+  'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -73,6 +73,14 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     FROM erp_project_billing_fiscal_reference fiscal CROSS JOIN bounds
     WHERE ${when('fiscal.reviewed_at')}
       AND fiscal.status = 'REJECTED' ${scope('fiscal')}
+    UNION ALL
+    SELECT 'TRANSPORT_FISCAL_PREVIEW', transport.company_id, transport.branch_id,
+      'AUTO-INTEGRATION:TRANSPORT-FISCAL-PREVIEW:' || transport.id,
+      'TRANSPORT-FISCAL-PREVIEW:' || transport.id, transport.reviewed_at,
+      'Uma prévia fiscal de transporte foi devolvida na revisão interna.'
+    FROM erp_transport_fiscal_preview transport CROSS JOIN bounds
+    WHERE ${when('transport.reviewed_at')}
+      AND transport.status = 'RETURNED' ${scope('transport')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert
