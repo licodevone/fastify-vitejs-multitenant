@@ -7,6 +7,7 @@ const requester = 'access_review_requester';
 const reviewers = ['access_review_reviewer', 'risk_reviewer'];
 const decisions = ['retain', 'remove', 'investigate'];
 const grantRoles = new Set(personas.map(persona => persona.role));
+const grantComparisonFields = ['role', 'approvalLimitMinor'];
 const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
   'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
 const millisecondsPerDay = 86_400_000;
@@ -102,7 +103,7 @@ function ageFilter(value, message, code) {
 }
 
 export async function readAccessReviewFollowUp(db, actor, {
-  minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, limit, cursor,
+  minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, changedField, limit, cursor,
 } = {}) {
   authorize(actor);
   const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
@@ -117,6 +118,9 @@ export async function readAccessReviewFollowUp(db, actor, {
   if (latestDecision !== undefined && latestDecision !== 'NONE' && !decisions.includes(latestDecision)) {
     fail(400, 'Informe uma decisão válida para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_LATEST_DECISION');
   }
+  if (changedField !== undefined && !grantComparisonFields.includes(changedField)) {
+    fail(400, 'Selecione papel ou alçada para consultar alterações na concessão.', 'INVALID_ACCESS_FOLLOW_UP_CHANGED_FIELD');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 concessões.', 'INVALID_ACCESS_FOLLOW_UP_LIMIT');
@@ -127,6 +131,7 @@ export async function readAccessReviewFollowUp(db, actor, {
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
   const { companyId, branchId, coverage } = await readCoverage(db, actor, true);
   const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
+  const byChangedField = Object.fromEntries(grantComparisonFields.map(field => [field, 0]));
   const pending = [];
   for (const row of coverage) {
     const { latestDecision, changedFields, pendingReviewId, pendingOpenedAt } = row;
@@ -141,11 +146,13 @@ export async function readAccessReviewFollowUp(db, actor, {
     if (pendingReviewId) reasons.push('PENDING_REVIEW');
     if (!reasons.length) continue;
     for (const code of reasons) byReason[code] += 1;
+    for (const field of changedFields) byChangedField[field] += 1;
     pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons });
   }
   const matching = pending.filter(row => (!reason || row.reasons.includes(reason))
     && (grantRole === undefined || row.grant.role === grantRole)
     && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
+    && (changedField === undefined || row.changedFields.includes(changedField))
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit))).sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
     || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
@@ -158,8 +165,10 @@ export async function readAccessReviewFollowUp(db, actor, {
   return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null,
     ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }),
     ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }),
+    ...(changedField === undefined ? {} : { changedField }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }) },
-    summary: { grants: coverage.length, followUp: pending.length, matching: matching.length, byReason }, entries,
+    summary: { grants: coverage.length, followUp: pending.length, matching: matching.length, byReason,
+      ...(changedField === undefined ? {} : { byChangedField }) }, entries,
     ...(paged ? { nextCursor } : {}) };
 }
 
@@ -246,7 +255,7 @@ export async function exportAccessReview(db, actor, id) {
 }
 
 function grantDifferences(recordedGrant, currentGrant) {
-  return ['role', 'approvalLimitMinor'].filter(key => recordedGrant[key] !== currentGrant[key]);
+  return grantComparisonFields.filter(key => recordedGrant[key] !== currentGrant[key]);
 }
 
 export async function compareAccessReview(db, actor, id, { includePrevious } = {}) {

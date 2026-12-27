@@ -825,6 +825,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     }],
   });
   assert.deepEqual((await get(`${fiscalUrl}/export?${nfeRegistryQuery}`, remoteController)).documents, []);
+  const productNfeQuery = `${nfeRegistryQuery}&productCode=CAIXA&limit=1`;
+  const productNfePage = await get(`${fiscalUrl}?${productNfeQuery}`, accounts);
+  assert.deepEqual(productNfePage.documents.map(row => row.id), [incoming.id]);
+  assert.equal(productNfePage.filteredCount, '1');
+  const productNfeExport = await get(`${fiscalUrl}/export?${productNfeQuery}`, accounts);
+  assert.deepEqual(productNfeExport.documents.map(row => row.id), [incoming.id]);
+  assert.equal(productNfeExport.filters.productCode, 'CAIXA');
+  assert.equal((await get(`${fiscalUrl}?${productNfeQuery}&issue=ZERO_QUANTITY`, accounts)).filteredCount, '0');
   const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
   assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
   assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
@@ -1100,6 +1108,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scenarioDownload.headers['content-disposition'], 'attachment; filename="comparacao-cenarios-liquidez.json"');
   assert.equal(scenarioDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(scenarioDownload.json(), { schemaVersion: 1, ...scenarioComparison });
+  const monthlyLiquidityScenario = await get(`${scenarioPath}&monthly=1`, treasury);
+  assert.equal(monthlyLiquidityScenario.months[0].month, '2026-12');
+  assert.equal(monthlyLiquidityScenario.months[0].variation.openingMinor, '2000');
+  assert.equal(monthlyLiquidityScenario.months[0].variation.closingMinor, '2000');
+  assert.deepEqual(await get(`${scenarioExportPath}&monthly=1`, controller), { schemaVersion: 1, ...monthlyLiquidityScenario });
   const adjustmentQuery = '&adjustmentDate=2026-12-20&adjustmentDirection=OUTFLOW&adjustmentMinor=1200';
   const adjustedLiquidity = await get(`${scenarioPath}${adjustmentQuery}`, treasury);
   assert.deepEqual(adjustedLiquidity.projection, cashProjection);
@@ -7032,6 +7045,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(accessDecisionReport.entries, accessFollowUp.entries);
   assert.equal(accessDecisionReport.filters.latestDecision, 'remove');
   assert.deepEqual(await get(`${accessFollowUpPath}${accessDecisionQuery}&download=1`, accessReviewer), accessDecisionReport);
+  const accessChangedFieldPath = `${accessFollowUpPath}&changedField=approvalLimitMinor`;
+  const accessChangedField = await get(accessChangedFieldPath, accessReviewer);
+  assert.equal(accessChangedField.filters.changedField, 'approvalLimitMinor');
+  assert.deepEqual(accessChangedField.entries, []);
+  assert.deepEqual(accessChangedField.summary.byChangedField, { role: 0, approvalLimitMinor: 0 });
+  assert.deepEqual(await get(`${accessChangedFieldPath}&download=1`, accessReviewer), accessChangedField);
   const accessFollowUpDownload = await app.inject({ url: `${accessFollowUpPath}&download=1`, headers: { cookie: accessReviewer } });
   assert.equal(accessFollowUpDownload.statusCode, 200, accessFollowUpDownload.payload);
   assert.equal(accessFollowUpDownload.headers['content-disposition'], 'attachment; filename="acompanhamento-revisoes-acesso.json"');
@@ -7958,6 +7977,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(custodyOriginPage.filters, custodyOriginFilters);
   assert.deepEqual(custodyOriginPage.lots, [retainedCustodyTrace]);
   assert.deepEqual(await get(`${custodyTraceExportPath}&${custodyOriginQuery}`, receivingWarehouse), { schemaVersion: 1, ...custodyOriginPage });
+  const custodyDispatchQuery = `${custodyOriginQuery}&reconcileDispatches=1`;
+  const custodyDispatchTrace = await get(`${custodyTracePath}&${custodyDispatchQuery}`, receivingWarehouse);
+  assert.deepEqual(custodyDispatchTrace.lots[0].dispatches.map(row => row.reconciliation), [
+    { documentedReceivedQuantity: '1', custodyReceivedQuantity: '1', pendingReceiptQuantity: '0', issues: [] },
+  ]);
+  assert.deepEqual(await get(`${custodyTraceExportPath}&${custodyDispatchQuery}`, receivingWarehouse),
+    { schemaVersion: 1, ...custodyDispatchTrace });
   const releasedCustodyPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT');
   assert.equal(releasedCustodyPosition.onHand, 1);
   assert.equal(releasedCustodyPosition.lotTracked ?? 0, 0);

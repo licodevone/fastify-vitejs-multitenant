@@ -5,6 +5,7 @@ import pg from 'pg';
 import { migrate } from '../platform/store.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from './custody-reconciliation.mjs';
 import { exportCustodyIssueReversals, listCustodyIssueReversals } from './custody-issue-reversal.mjs';
+import { exportTransferredLotTrace, getTransferredLotTrace } from './transferred-lot-trace.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const destination = { companyId: 'horizonte', branchId: 'horizonte-mg', role: 'warehouse' };
@@ -20,6 +21,8 @@ test('conciliação de custódia confere o cursor e o perfil antes da consulta',
     { code: 'INVALID_CUSTODY_RECONCILIATION_PAGINATION' });
   await assert.rejects(listCustodyReconciliation(db, destination, { sku: 'AAA', details: '1', cursor: '0|AAA' }),
     { code: 'INVALID_CUSTODY_RECONCILIATION_DETAILS' });
+  await assert.rejects(getTransferredLotTrace(db, destination, { sku: 'AAA', lotCode: 'LOT-01', reconcileDispatches: '0' }),
+    { code: 'INVALID_CUSTODY_TRACE_RECONCILIATION' });
 });
 
 test('conciliação de custódia pagina por situação e SKU com total e exportação de todo o recorte', { skip: !url }, async t => {
@@ -132,5 +135,33 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
     assert.deepEqual(scoped.eligibleIssues, []);
     await assert.rejects(listCustodyIssueReversals(db, { ...actor, branchId: origin.branchId }, nextSelection),
       { code: 'INVALID_CUSTODY_ISSUE_REVERSAL_CURSOR' });
+  });
+
+  await t.test('confere os comprovantes de cada despacho, mesmo com diferenças compensadas', async () => {
+    const transferId = '40000000-0000-4000-8000-000000000001';
+    await db.query(`INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id)
+      VALUES ($1, 'dispatch', 'Despacho conferido', 'expedidor')`, [transferId]);
+    const lot = { sku: 'AAA', lotCode: 'LOT-01' };
+    const options = { ...lot, reconcileDispatches: '1' };
+    const matched = await getTransferredLotTrace(db, destination, options);
+    assert.deepEqual(matched.lots[0].dispatches[0].reconciliation, {
+      documentedReceivedQuantity: '1', custodyReceivedQuantity: '1', pendingReceiptQuantity: '0', issues: [],
+    });
+    assert.equal((await getTransferredLotTrace(db, destination, lot)).lots[0].dispatches[0].reconciliation, undefined);
+    assert.deepEqual((await getTransferredLotTrace(db, origin, options)).lots, []);
+    for (const [documented, recorded] of [[2, 1], [1, 2]]) {
+      await db.query(`WITH delivery AS (
+        INSERT INTO erp_stock_transfer_receipt (transfer_id, items, reason, actor_id)
+        VALUES ($1, $2, 'Fixture com diferença', 'estoque') RETURNING id, transfer_id
+      ) INSERT INTO erp_transferred_lot_custody (receipt_id, transfer_id, company_id, branch_id, sku, lot_code, quantity)
+      SELECT id, transfer_id, 'horizonte', 'horizonte-mg', 'AAA', 'LOT-01', $3 FROM delivery`,
+      [transferId, JSON.stringify([{ ...lot, quantity: documented }]), recorded]);
+    }
+    const divergent = await getTransferredLotTrace(db, destination, options);
+    assert.deepEqual(divergent.lots[0].dispatches[0].reconciliation, {
+      documentedReceivedQuantity: '4', custodyReceivedQuantity: '4', pendingReceiptQuantity: '0',
+      issues: ['RECEIPT_OVER_DISPATCH', 'CUSTODY_RECEIPT_MISMATCH'],
+    });
+    assert.deepEqual(await exportTransferredLotTrace(db, destination, options), { schemaVersion: 1, ...divergent });
   });
 });

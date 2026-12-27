@@ -54,6 +54,8 @@ Cada recebimento confirma a combinação de SKU e lote. O saldo recebido entra e
 
 `GET /api/stock/transferred-lots/trace/export` baixa a rastreabilidade por `sku` e `lotCode` em JSON com `schemaVersion: 1`. O arquivo usa os filtros da última consulta do painel e os dados vigentes na filial de destino. Preserva as quantidades em texto, até 25 origens e até 50 eventos de cada tipo por origem, com os indicadores de truncamento e os totais do histórico.
 
+Use `reconcileDispatches=1` na consulta e no JSON para conferir cada despacho exibido. O campo `reconciliation` compara a quantidade documentada nos comprovantes com a registrada na custódia por recebimento e informa o que ainda aguarda recebimento. Os códigos `RECEIPT_OVER_DISPATCH` e `CUSTODY_RECEIPT_MISMATCH` identificam, respectivamente, recebimento acima da quantidade despachada e diferença entre comprovante e custódia, mesmo quando as diferenças se compensam no total.
+
 A consulta e o JSON também aceitam `originBranchId` (identificador exato da filial de origem) e `reportId` (UUID do apontamento de produção). Os filtros são opcionais e combináveis e selecionam as origens antes do limite. O dossiê preserva todo o histórico de cada origem selecionada dentro do escopo da filial de destino.
 
 ### Liberação revisada de custódia

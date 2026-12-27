@@ -44,6 +44,8 @@ O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/t
 
 `monthly=1` agrupa os dias projetados por mês do calendário. Cada mês informa os limites efetivos do recorte, inclusive nos meses parciais, e abre com o fechamento do mês anterior ou com a abertura do plano. O painel e o JSON incluem valores exatos de entradas, saídas, saldos e insuficiências.
 
+Na comparação de cenários, `monthly=1` também acrescenta `months` ao painel e ao JSON. Cada mês compara a projeção aprovada à alternativa e informa as diferenças de saldos, fluxos e dias abaixo do mínimo. Os valores monetários usam as unidades mínimas da moeda do plano.
+
 O painel e o JSON da projeção e dos cenários agrupam em `shortfallPeriods` os dias consecutivos cujo saldo de fechamento fica abaixo do mínimo. Cada período inclui início e fim inclusivos, número de dias, maior insuficiência e sua primeira ocorrência em caso de empate. `recoveryDate` mostra o primeiro dia seguinte cujo fechamento atinge o mínimo. O valor é nulo quando o horizonte termina com o saldo abaixo do mínimo.
 
 O detalhamento `GET /api/treasury/liquidity-plans/:id/days/:date` apresenta os documentos que compõem as entradas e saídas de um dia dentro do horizonte aprovado. Os valores exatos do dia cobrem todos os documentos do recorte e usam o mesmo retrato da carteira que a página de detalhes. `carriedForward` identifica vencimentos anteriores à abertura que entram no primeiro dia. A consulta aceita `limit` de 1 a 100 e `offset` a partir de zero. O painel baixa a página em `GET /api/treasury/liquidity-plans/:id/days/:date/export`, que aplica o mesmo escopo e consulta a carteira vigente.

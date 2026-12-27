@@ -154,6 +154,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
   const labels = { REMOVAL_RECOMMENDED: "Retirada recomendada", INVESTIGATION_RECOMMENDED: "Investigação recomendada",
     GRANT_CHANGED: "Concessão alterada", WITHOUT_DECISION: "Sem decisão", REVIEW_AGE: "Idade mínima atingida",
     PENDING_REVIEW: "Revisão pendente" };
+  const changedFieldLabels = { role: "Papel", approvalLimitMinor: "Alçada" };
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar acompanhamento", "secondary");
@@ -164,6 +165,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     field("minimumPendingAge", "Idade mínima da revisão pendente em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
     field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }),
     field("grantRole", "Papel vigente", { optional: true, choices: [["", "Todos"], ...roles] }),
+    field("changedField", "Campo alterado", { optional: true, choices: [["", "Todos"], ...Object.entries(changedFieldLabels)] }),
     field("latestDecision", "Última decisão", { optional: true, choices: [["", "Todas"], ["NONE", "Sem decisão"], ...Object.entries(decisionLabels)] }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
@@ -186,12 +188,17 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren(makeTable(["Motivo", "Concessões na filial"],
         Object.entries(labels).map(([code, label]) => [label, summary.byReason[code]])),
-      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Dias desde a decisão", "Última decisão", "Dias em revisão", "Revisão pendente"],
-        entries.map(({ grant, reasons, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays }) => [
-          personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "), decisionAgeDays ?? "—",
+      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Campos alterados", "Dias desde a decisão", "Última decisão", "Dias em revisão", "Revisão pendente"],
+        entries.map(({ grant, reasons, changedFields, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays }) => [
+          personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "),
+          changedFields.map(field => changedFieldLabels[field]).join(", ") || "—", decisionAgeDays ?? "—",
           latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
           pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
+      if (summary.byChangedField) {
+        output.prepend(makeTable(["Campo alterado", "Concessões na filial"],
+          Object.entries(changedFieldLabels).map(([field, label]) => [label, summary.byChangedField[field]])));
+      }
       const visit = cursor => {
         const page = new URLSearchParams(params);
         if (cursor) page.set("cursor", cursor);

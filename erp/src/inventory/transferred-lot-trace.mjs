@@ -6,7 +6,7 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const lotLimit = 25;
 const eventLimit = 50;
 
-export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBranchId, reportId } = {}) {
+export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBranchId, reportId, reconcileDispatches } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à rastreabilidade da custódia.', 'CUSTODY_TRACE_ACCESS_DENIED');
   }
@@ -21,6 +21,9 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBr
   }
   if (reportId !== undefined && (typeof reportId !== 'string' || reportId.length !== 36 || !uuid.test(reportId))) {
     fail(400, 'Informe o UUID completo do apontamento de produção.', 'INVALID_CUSTODY_TRACE_REPORT');
+  }
+  if (reconcileDispatches !== undefined && reconcileDispatches !== '1') {
+    fail(400, 'Use reconcileDispatches=1 para conferir os recebimentos por despacho.', 'INVALID_CUSTODY_TRACE_RECONCILIATION');
   }
   const report = reportId?.toLowerCase();
   const { rows } = await db.query(`WITH dispatched AS (
@@ -72,9 +75,29 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBr
       FROM receipts WHERE report_id = source.report_id
     ) totals
     CROSS JOIN LATERAL (
-      SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry."dispatchedAt" DESC, entry."transferId" DESC), '[]') AS events
+      SELECT coalesce(jsonb_agg(to_jsonb(entry)${reconcileDispatches ? ` || jsonb_build_object('reconciliation', jsonb_build_object(
+          'documentedReceivedQuantity', check_totals.documented::text, 'custodyReceivedQuantity', check_totals.custody::text,
+          'pendingReceiptQuantity', greatest(entry.quantity::numeric - check_totals.documented, 0)::text,
+          'issues', array_remove(ARRAY[
+            CASE WHEN check_totals.documented > entry.quantity::numeric THEN 'RECEIPT_OVER_DISPATCH' END,
+            CASE WHEN check_totals.mismatch THEN 'CUSTODY_RECEIPT_MISMATCH' END
+          ], NULL)))` : ''}
+        ORDER BY entry."dispatchedAt" DESC, entry."transferId" DESC), '[]') AS events
       FROM (SELECT id AS "transferId", reference, "dispatchedAt", "dispatchedBy", quantity::text
             FROM dispatched WHERE report_id = source.report_id ORDER BY "dispatchedAt" DESC, id DESC LIMIT $6) entry
+      ${reconcileDispatches ? `CROSS JOIN LATERAL (
+        WITH documented AS (
+          SELECT receipt.id AS receipt_id, sum((item->>'quantity')::numeric) AS quantity
+          FROM erp_stock_transfer_receipt receipt CROSS JOIN LATERAL jsonb_array_elements(receipt.items) item
+          WHERE receipt.transfer_id = entry."transferId" AND item->>'sku' = $3 AND item->>'lotCode' = $4
+          GROUP BY receipt.id
+        ), recorded AS (
+          SELECT receipt_id, quantity FROM receipts WHERE "transferId" = entry."transferId"
+        )
+        SELECT coalesce(sum(documented.quantity), 0) AS documented, coalesce(sum(recorded.quantity), 0) AS custody,
+          bool_or(documented.quantity IS DISTINCT FROM recorded.quantity) AS mismatch
+        FROM documented FULL JOIN recorded USING (receipt_id)
+      ) check_totals` : ''}
     ) dispatch_history
     CROSS JOIN LATERAL (
       SELECT coalesce(jsonb_agg(to_jsonb(entry) - 'receipt_id' ORDER BY entry."receivedAt" DESC, entry.receipt_id DESC), '[]') AS events
@@ -111,7 +134,8 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBr
     issues: issues.slice(0, eventLimit), reversals: reversals.slice(0, eventLimit),
     historyTruncated: [dispatches, receipts, releases, issues, reversals].some(events => events.length > eventLimit),
   }));
-  const filters = { ...(origin === undefined ? {} : { originBranchId: origin }), ...(report === undefined ? {} : { reportId: report }) };
+  const filters = { ...(origin === undefined ? {} : { originBranchId: origin }), ...(report === undefined ? {} : { reportId: report }),
+    ...(reconcileDispatches === undefined ? {} : { reconcileDispatches }) };
   return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit,
     ...(Object.keys(filters).length ? { filters } : {}) };
 }

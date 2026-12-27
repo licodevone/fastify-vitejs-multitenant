@@ -28,4 +28,6 @@ Use `limit` de 1 a 100 para paginar o acompanhamento e informe `nextCursor` como
 
 `grantRole` seleciona o papel vigente da concessão. `latestDecision` seleciona `retain`, `remove`, `investigate` ou `NONE` para concessões sem decisão. Os filtros se combinam com motivo e idade, e o campo `summary.matching` conta as concessões do recorte. As contagens gerais da filial permanecem disponíveis no painel e no JSON.
 
+`changedField=role|approvalLimitMinor` localiza concessões cujo papel ou alçada vigente difere do registro do último parecer. O filtro se combina com os demais e se aplica antes do cursor. Quando informado, `summary.byChangedField` apresenta a contagem integral da filial para cada campo. Uma concessão pode contar nos dois campos. O painel identifica quais campos mudaram em cada concessão exibida.
+
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

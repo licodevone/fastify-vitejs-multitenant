@@ -435,6 +435,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(await exportLiquidityPlanProjection(pool, treasury, extended.id, { summary: '1', monthly: '1' }),
       { schemaVersion: 1, ...perMonth });
     await assert.rejects(projectLiquidityPlan(pool, treasury, extended.id, { monthly: '0' }), { code: 'INVALID_LIQUIDITY_PROJECTION_MONTHLY' });
+    const monthlyScenarioInput = { openingMinor: scenario.openingMinor, minimumMinor: scenario.minimumMinor, monthly: '1',
+      adjustments: [{ date: '2027-01-01', direction: 'INFLOW', amountMinor: '9007199254740999' }] };
+    const comparedMonths = await compareLiquidityPlanScenario(pool, treasury, extended.id, monthlyScenarioInput);
+    assert.deepEqual(comparedMonths.months.map(row => [row.month, row.from, row.to, row.variation.inflowMinor, row.variation.closingMinor]), [
+      ['2026-12', '2026-12-20', '2026-12-31', '0', '0'],
+      ['2027-01', '2027-01-01', '2027-01-02', '9007199254740999', '9007199254740999'],
+    ]);
+    assert.equal(comparedMonths.months[1].baseline.openingMinor, comparedMonths.months[0].baseline.closingMinor);
+    assert.equal(comparedMonths.months[1].alternative.openingMinor, comparedMonths.months[0].alternative.closingMinor);
+    assert.deepEqual(await exportLiquidityPlanScenario(pool, treasury, extended.id, monthlyScenarioInput), { schemaVersion: 1, ...comparedMonths });
+    await assert.rejects(compareLiquidityPlanScenario(pool, treasury, extended.id, { ...monthlyScenarioInput, monthly: '0' }),
+      { code: 'INVALID_LIQUIDITY_SCENARIO_MONTHLY' });
   } finally {
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

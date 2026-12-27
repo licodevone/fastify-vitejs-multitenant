@@ -353,6 +353,16 @@ function monthlyCashProjection(days, plan) {
   });
 }
 
+function compareMonthlyCashProjections(baseMonths, alternativeMonths) {
+  const fields = ['openingMinor', 'inflowMinor', 'outflowMinor', 'netMinor', 'closingMinor', 'lowestClosingMinor', 'additionalOpeningMinor'];
+  return baseMonths.map(({ month, from, to, ...baseline }, index) => {
+    const { month: alternativeMonth, from: alternativeFrom, to: alternativeTo, ...alternative } = alternativeMonths[index];
+    const variation = Object.fromEntries(fields.map(field => [field, String(BigInt(alternative[field]) - BigInt(baseline[field]))]));
+    return { month, from, to, baseline, alternative,
+      variation: { ...variation, daysBelowMinimum: alternative.daysBelowMinimum - baseline.daysBelowMinimum } };
+  });
+}
+
 export async function projectLiquidityPlan(db, actor, id, { summary, monthly } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (summary !== undefined && summary !== '1') {
@@ -490,9 +500,12 @@ function scenarioAdjustmentList(plan, input, hasSingleAdjustment) {
 
 export async function compareLiquidityPlanScenario(db, actor, id, {
   openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays, shiftedLimit, shiftedOffset,
-  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments,
+  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments, monthly,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
+  if (monthly !== undefined && monthly !== '1') {
+    fail(400, 'Use monthly=1 para comparar os cenários por mês.', 'INVALID_LIQUIDITY_SCENARIO_MONTHLY');
+  }
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
   const hasSingleAdjustment = [adjustmentDate, adjustmentDirection, adjustmentMinor].some(value => value !== undefined);
   const adjustment = hasSingleAdjustment && adjustments === undefined
@@ -509,7 +522,8 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
   const projection = projectDays(plan, flows);
   const receiptDelay = { days: delay, count: 0, amount: 0n, beyond: 0n };
   const outflowAdvance = { days: advance, count: 0, amount: 0n };
-  const alternative = projectDays({ ...plan, ...scenario },
+  const alternativePlan = { ...plan, ...scenario };
+  const alternative = projectDays(alternativePlan,
     delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance, shiftedDocuments }) : flows,
     listedAdjustments ?? (adjustment ? [adjustment] : []));
   return { plan, projection, scenario: { ...scenario, projection: alternative,
@@ -520,7 +534,10 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
     ...(adjustment ? { adjustment } : {}),
     ...(listedAdjustments ? { adjustments: listedAdjustments } : {}),
     ...(includeShifted ? { shiftedDocuments: documentPage(shiftedDocuments, size, start) } : {}) },
-    shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
+    shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) },
+    ...(monthly === '1' ? { months: compareMonthlyCashProjections(
+      monthlyCashProjection(projection.days, plan), monthlyCashProjection(alternative.days, alternativePlan),
+    ) } : {}) };
 }
 
 export async function exportLiquidityPlanScenario(db, actor, id, assumptions) {

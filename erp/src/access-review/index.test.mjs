@@ -267,4 +267,28 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(unavailable.currentGrant, null);
   await assert.rejects(compareAccessReview(db, remote, unavailableId), { code: 'ACCESS_REVIEW_NOT_FOUND' });
   await assert.rejects(compareAccessReview(db, { ...reviewer, role: 'controller' }, changedId), { code: 'ACCESS_REVIEW_DENIED' });
+
+  const roleOnlyGrant = listAccessGrants(null, reviewer).grants.find(grant =>
+    grant.role !== 'controller' && grant.approvalLimitMinor === null && ![reviewer.id, requester.id].includes(grant.personaId));
+  await db.query(`INSERT INTO erp_access_review
+    (id, company_id, branch_id, persona_id, grant_role, reference, reason, created_by, decision, decision_reason, decided_by, decided_at)
+    VALUES ($1, $2, $3, $4, 'controller', 'PILOTO-ACESSO-PAPEL', 'Concessão anterior', $5, 'retain', 'Parecer histórico', $6, now())`,
+  [randomUUID(), requester.companyId, requester.branchId, roleOnlyGrant.personaId, requester.id, reviewer.id]);
+
+  const approvalLimitChanges = await readAccessReviewFollowUp(db, reviewer, { changedField: 'approvalLimitMinor', limit: '1' });
+  assert.equal(approvalLimitChanges.filters.changedField, 'approvalLimitMinor');
+  assert.deepEqual(approvalLimitChanges.entries.map(row => row.grant.personaId), [input.personaId]);
+  assert.deepEqual(approvalLimitChanges.summary.byChangedField, { role: 2, approvalLimitMinor: 1 });
+  assert.equal(approvalLimitChanges.nextCursor, null);
+
+  const roleChanges = await readAccessReviewFollowUp(db, reviewer, { changedField: 'role', limit: '1' });
+  assert.equal(roleChanges.summary.matching, 2);
+  assert.equal(roleChanges.nextCursor, input.personaId);
+  const roleChangesNext = await readAccessReviewFollowUp(db, reviewer, { changedField: 'role', limit: '1', cursor: roleChanges.nextCursor });
+  assert.deepEqual(roleChangesNext.entries.map(row => row.grant.personaId), [roleOnlyGrant.personaId]);
+  assert.deepEqual(roleChangesNext.summary, roleChanges.summary);
+  const remoteChanges = await readAccessReviewFollowUp(db, remote, { changedField: 'role' });
+  assert.deepEqual(remoteChanges.entries, []);
+  assert.deepEqual(remoteChanges.summary.byChangedField, { role: 0, approvalLimitMinor: 0 });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { changedField: 'UNKNOWN' }), { code: 'INVALID_ACCESS_FOLLOW_UP_CHANGED_FIELD' });
 });

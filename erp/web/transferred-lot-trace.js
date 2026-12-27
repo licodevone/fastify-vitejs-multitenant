@@ -10,6 +10,10 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { APPROVED: 'Aprovada', REJECTED: 'Rejeitada', PENDING: 'Pendente' };
+  const dispatchIssues = {
+    RECEIPT_OVER_DISPATCH: 'Recebimentos acima do despacho',
+    CUSTODY_RECEIPT_MISMATCH: 'Custódia diverge dos comprovantes',
+  };
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
@@ -18,6 +22,7 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
     output.textContent = 'Consultando a custódia do lote…';
     try {
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      params.set('reconcileDispatches', '1');
       const { sku, lotCode, lots, truncated, filters } = await api(`${path}?${params}`);
       output.replaceChildren();
       if (!lots.length) output.append(element('p', 'Nenhum lote expedido para esta filial corresponde aos filtros.'));
@@ -29,8 +34,14 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
             lot.inTransitQuantity, lot.receivedQuantity, lot.releasedQuantity, lot.issuedQuantity, lot.reversedQuantity, lot.protectedQuantity]]));
         if (lot.expiresOn) history.append(element('p', `Validade registrada na origem até ${lot.expiresOn}.`));
         if (lot.qualityHeld) history.append(element('p', 'Lote com bloqueio de qualidade ativo.'));
-        history.append(element('h4', 'Despachos'), makeTable(['Transferência', 'Quantidade', 'Data', 'Responsável'],
-          lot.dispatches.map(row => [row.reference, row.quantity, activityDate(row.dispatchedAt), row.dispatchedBy])));
+        history.append(element('h4', 'Conferência dos despachos'), makeTable([
+          'Transferência', 'Despachado', 'Recebido nos comprovantes', 'Recebido na custódia', 'Pendente de recebimento',
+          'Conferência', 'Data', 'Responsável',
+        ], lot.dispatches.map(row => [
+          row.reference, row.quantity, row.reconciliation.documentedReceivedQuantity, row.reconciliation.custodyReceivedQuantity,
+          row.reconciliation.pendingReceiptQuantity, row.reconciliation.issues.map(issue => dispatchIssues[issue]).join(' · ') || 'Conferido',
+          activityDate(row.dispatchedAt), row.dispatchedBy,
+        ])));
         if (lot.receipts.length) history.append(element('h4', 'Recebimentos'), makeTable(['Transferência', 'Comprovante', 'Quantidade', 'Saldo protegido', 'Data', 'Responsável'],
           lot.receipts.map(row => [row.transferReference, row.receiptReference ?? row.receiptId, row.quantity, row.protectedQuantity, activityDate(row.receivedAt), row.receivedBy])));
         for (const [title, rows] of [['Liberações de custódia', lot.releases], ['Baixas identificadas', lot.issues], ['Estornos de baixas', lot.reversals]]) {

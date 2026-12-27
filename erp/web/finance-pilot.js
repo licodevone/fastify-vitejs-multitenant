@@ -1365,7 +1365,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       result.textContent = "Comparando saldos diários…";
       try {
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
-        const { projection, scenario, shortfall } = await api(`${scenarioPath}?${params}`);
+        const { projection, scenario, shortfall, months } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
         const amount = value => accountingMoney(value, plan.currency);
         const download = element("a", "Baixar comparação em JSON", "secondary");
@@ -1386,6 +1386,17 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             const alternate = scenario.projection.days[index];
             return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
           })), download);
+        if (months?.length) {
+          const monthly = element("details");
+          monthly.append(element("summary", "Comparação mensal"),
+            makeTable(["Período", "Fechamento no plano", "Fechamento no cenário", "Variação do saldo",
+              "Variação das entradas", "Variação das saídas", "Variação dos dias abaixo do mínimo"], months.map(row => [
+              `${row.from} a ${row.to}`,
+              ...[row.baseline.closingMinor, row.alternative.closingMinor, row.variation.closingMinor,
+                row.variation.inflowMinor, row.variation.outflowMinor].map(amount), row.variation.daysBelowMinimum,
+            ])));
+          result.prepend(monthly);
+        }
         if (scenario.receiptDelay) {
           const { days, affectedDocumentCount, affectedMinor, deferredBeyondHorizonMinor } = scenario.receiptDelay;
           result.prepend(makeTable(["Atraso em dias", "Recebimentos deslocados", "Valor deslocado", "Valor deslocado para fora do horizonte"],
@@ -1433,6 +1444,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         if (!params.get(key)?.trim()) params.delete(key);
       }
       if (params.has("receiptDelayDays") || params.has("outflowAdvanceDays")) params.set("shiftedLimit", "25");
+      params.set("monthly", "1");
       void loadScenario(params);
     });
     const section = element("section");

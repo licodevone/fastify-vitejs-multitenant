@@ -5316,7 +5316,8 @@ function incomingNfeSection(purchase) {
     ["", "Todas"], ["ZERO_QUANTITY", "Quantidade zero"], ["UNMAPPED_PRODUCT_CODE", "Produto sem vínculo com o pedido"],
     ["CURRENCY_REVIEW_REQUIRED", "Moeda a conferir"], ["UNIT_PRICE_MISMATCH", "Preço unitário divergente"],
     ["PRODUCT_TOTAL_MISMATCH", "Total do produto divergente"], ["EXCEEDS_ORDER", "Quantidade acima do pedido"],
-  ] }), field("from", "Data inicial da importação (UTC)", { type: "date", optional: true }),
+  ] }), field("productCode", "Código exato do produto no XML", { optional: true, maxLength: 60 }),
+  field("from", "Data inicial da importação (UTC)", { type: "date", optional: true }),
   field("to", "Data final da importação (UTC)", { type: "date", optional: true }), submit);
   filters.addEventListener("submit", event => {
     event.preventDefault();
