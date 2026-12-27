@@ -6,6 +6,7 @@ const readers = ['master_data', 'controller'];
 const pageSize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const cutoverIssues = ['AUDIT_MISSING', 'RECORD_MISSING', 'RECORD_INACTIVE', 'RECORD_REVISED'];
+const importCollections = ['partners', 'products'];
 const comparableFields = ['active', 'kind', 'name', 'taxCountry', 'taxId', 'unit'];
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END";
 const registryColumns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
@@ -246,7 +247,7 @@ export async function compareMasterImportBatch(db, actor, id, { status, collecti
   if (status !== undefined && !['UNCHANGED', 'REVISED', 'MISSING'].includes(status)) {
     fail(400, 'Informe uma situação válida para a comparação cadastral.', 'INVALID_MASTER_IMPORT_COMPARISON_STATUS');
   }
-  if (collection !== undefined && !['partners', 'products'].includes(collection)) {
+  if (collection !== undefined && !importCollections.includes(collection)) {
     fail(400, 'Informe uma coleção válida para a comparação cadastral.', 'INVALID_MASTER_IMPORT_COMPARISON_COLLECTION');
   }
   const activity = active === 'true' ? true : active === 'false' ? false : active;
@@ -393,7 +394,7 @@ async function readCutoverReport(db, actor, id, {
       const delta = counts.imported - counts.expected;
       return { ...counts, delta, countStatus: delta === 0 ? 'MATCHES' : delta < 0 ? 'SHORTFALL' : 'EXCESS' };
     });
-    return { schemaVersion: 1, batchId: batch.id, cutoffDate, batchStatus, collections,
+    const report = { schemaVersion: 1, batchId: batch.id, cutoffDate, batchStatus, collections,
       checks: {
         countsMatch: collections.every(counts => counts.delta === 0),
         originEvidenceComplete: audit.matched === batch.total,
@@ -401,6 +402,7 @@ async function readCutoverReport(db, actor, id, {
         independentReviewApproved: batchStatus === 'APPROVED',
       },
     };
+    return { report, batchRows: batch.rows };
   }
   const selected = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
     && (!identifier || line.entityId === (line.collection === 'partners' ? identifier.toLowerCase() : identifier.toUpperCase())));
@@ -421,15 +423,59 @@ async function readCutoverReport(db, actor, id, {
     ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
 }
 
-export async function readMasterImportSourceCount(db, actor, id, { cutoffDate, expectedPartners, expectedProducts } = {}) {
-  scope(actor);
+function sourceCountSelection({ cutoffDate, expectedPartners, expectedProducts }) {
   const parseCount = value => typeof value === 'string' && /^(0|[1-9]\d{0,15})$/.test(value) ? Number(value) : value;
   const counts = { partners: parseCount(expectedPartners), products: parseCount(expectedProducts) };
   if (!isBusinessDate(cutoffDate) || Object.values(counts).some(count => !Number.isSafeInteger(count) || count < 0)) {
     fail(400, 'Informe a data de corte em UTC e as duas quantidades inteiras de origem, incluindo zero quando aplicável.',
       'INVALID_MASTER_IMPORT_SOURCE_COUNTS');
   }
-  return readCutoverReport(db, actor, id, { cutoffDate }, counts);
+  return { cutoffDate, counts };
+}
+
+export async function readMasterImportSourceCount(db, actor, id, selection = {}) {
+  scope(actor);
+  const { cutoffDate, counts } = sourceCountSelection(selection);
+  const { report } = await readCutoverReport(db, actor, id, { cutoffDate }, counts);
+  return report;
+}
+
+export async function readMasterImportGroupSourceCount(db, actor, selection = {}) {
+  scope(actor);
+  const { cutoffDate, counts } = sourceCountSelection(selection);
+  const { batchIds } = selection;
+  const ids = typeof batchIds === 'string' && batchIds.length <= 380
+    ? batchIds.split(',').map(id => id.trim().toLowerCase()) : [];
+  if (ids.length < 2 || ids.length > 10 || ids.some(id => id.length !== 36 || !uuid.test(id)) || new Set(ids).size !== ids.length) {
+    fail(400, 'Informe de dois a dez identificadores de lotes distintos, separados por vírgula.', 'INVALID_MASTER_IMPORT_SOURCE_BATCH_IDS');
+  }
+  const batchReports = [];
+  const distinctIds = Object.fromEntries(importCollections.map(collection => [collection, new Set()]));
+  for (const id of ids) {
+    const { report, batchRows } = await readCutoverReport(db, actor, id, { cutoffDate }, counts);
+    const { batchId, batchStatus, collections, checks } = report;
+    for (const row of batchRows) distinctIds[row.collection].add(row.entityId);
+    batchReports.push({ batchId, batchStatus, collections: collections.map(({ collection, imported, affected, byIssue }) =>
+      ({ collection, imported, affected, byIssue })), originEvidenceComplete: checks.originEvidenceComplete });
+  }
+  const collections = importCollections.map(collection => {
+    const rows = batchReports.flatMap(batch => batch.collections.filter(row => row.collection === collection));
+    const importedRows = rows.reduce((total, row) => total + row.imported, 0);
+    const uniqueRecords = distinctIds[collection].size;
+    const expected = counts[collection];
+    const delta = uniqueRecords - expected;
+    const byIssue = Object.fromEntries(cutoverIssues.map(code => [code, rows.reduce((total, row) => total + row.byIssue[code], 0)]));
+    return { collection, expected, importedRows, uniqueRecords, repeatedRows: importedRows - uniqueRecords, delta,
+      countStatus: delta === 0 ? 'MATCHES' : delta < 0 ? 'SHORTFALL' : 'EXCESS',
+      affectedRows: rows.reduce((total, row) => total + row.affected, 0), byIssue };
+  });
+  return { schemaVersion: 1, cutoffDate, collections, batches: batchReports, checks: {
+    countsMatch: collections.every(row => row.delta === 0),
+    noRepeatedRecords: collections.every(row => row.repeatedRows === 0),
+    originEvidenceComplete: batchReports.every(batch => batch.originEvidenceComplete),
+    recordsWithoutOccurrences: collections.every(row => row.affectedRows === 0),
+    independentReviewApproved: batchReports.every(batch => batch.batchStatus === 'APPROVED'),
+  } };
 }
 
 export async function compareMasterImportCutovers(db, actor, id, {

@@ -866,6 +866,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(sourceCountsDownload.json(), sourceCounts);
   await get(sourceCountPath, requester, 403);
   await get(sourceCountPath, remoteController, 404);
+  const groupCountPath = `/api/catalog/imports/batches/source-count?cutoffDate=${qualityDate}&expectedPartners=0&expectedProducts=2&batchIds=${imported.json().imported.batchId},${comparisonBatchId}`;
+  const groupCounts = await get(groupCountPath, controller);
+  assert.deepEqual(groupCounts.checks, { countsMatch: true, noRepeatedRecords: true, originEvidenceComplete: true,
+    recordsWithoutOccurrences: false, independentReviewApproved: false });
+  assert.deepEqual(groupCounts.collections.map(row => row.uniqueRecords), [0, 2]);
+  assert.deepEqual(await get(`${groupCountPath}&download=1`, masterData), groupCounts);
+  await get(groupCountPath, requester, 403);
+  await get(groupCountPath, remoteController, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -951,6 +959,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeSummary.filteredCount, '1');
   assert.deepEqual((await get(`${fiscalUrl}/export?${nfeSummaryQuery}`, accounts)).issueCounts, nfeSummary.issueCounts);
   await get(`${fiscalUrl}?${nfeSummaryQuery}`, warehouse, 403);
+  const nfeCoveragePath = `${fiscalUrl}/purchase-coverage?purchaseId=${linkedPurchase.id}`;
+  const nfeCoverage = await get(nfeCoveragePath, controller);
+  assert.equal(nfeCoverage.verification, 'unverified');
+  assert.equal(nfeCoverage.documentCount, '1');
+  assert.deepEqual(nfeCoverage.items[0].units, [{ unit: 'UN', quantityScaled4: '1000000', documentCount: '1' }]);
+  const nfeCoverageDownload = await app.inject({ url: `${nfeCoveragePath}&download=1`, headers: { cookie: controller } });
+  assert.equal(nfeCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-pre-entradas-nfe.json"');
+  assert.deepEqual(nfeCoverageDownload.json(), nfeCoverage);
+  await get(nfeCoveragePath, remoteController, 404);
   const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
   assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
   assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
@@ -4539,12 +4556,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(purchaseCandidates.candidates.some(row =>
     row.source === 'SUPPLIER_PAYMENT' && row.documentId === linkedPurchase.id && row.reference === 'P-EXTRATO'));
   const candidateCoverageQuery = new URLSearchParams({ asOf: '2027-01-31', documentId: linkedPurchase.id,
-    source: 'SUPPLIER_PAYMENT', candidateCoverage: '1' });
+    invoiceId: 'NOTA-COM-VENCIMENTO', source: 'SUPPLIER_PAYMENT', candidateCoverage: '1' });
   const candidateCoverageReport = await get(`/api/bank/reconciliation-worklist?${candidateCoverageQuery}`, controller);
   const coveredPayment = candidateCoverageReport.lines.find(row => row.reference === 'P-EXTRATO');
+  assert.equal(coveredPayment?.invoiceId, 'NOTA-COM-VENCIMENTO');
   assert.ok(BigInt(coveredPayment.candidateCount) >= 1n);
   assert.ok(['UNIQUE', 'MULTIPLE'].includes(coveredPayment.candidateState));
   const candidateCoverageExport = await get(`/api/bank/reconciliation-worklist/export?${candidateCoverageQuery}`, controller);
+  assert.equal(candidateCoverageExport.filters.invoiceId, 'NOTA-COM-VENCIMENTO');
   assert.deepEqual(candidateCoverageExport.candidateSummary, candidateCoverageReport.candidateSummary);
   assert.deepEqual(candidateCoverageExport.lines, candidateCoverageReport.lines);
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
@@ -7716,6 +7735,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(decidedWithPendingFilter.summary.byReason, accessFollowUp.summary.byReason);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
+  const removalEvidencePath = `${accessUrl}/${review.id}/removal-evidence`;
+  const removalEvidenceInput = { reference: 'IAM-EXT-ERP-1001' };
+  assert.equal((await post(accessReviewer, removalEvidencePath, removalEvidenceInput)).statusCode, 403);
+  const removalEvidenceResponse = await post(accessRequester, removalEvidencePath, removalEvidenceInput);
+  assert.equal(removalEvidenceResponse.statusCode, 201, removalEvidenceResponse.payload);
+  const { removalEvidence } = removalEvidenceResponse.json();
+  assert.equal(removalEvidence.reference, removalEvidenceInput.reference);
+  assert.deepEqual((await get(reviewedAccessPath, accessReviewer)).removalEvidence, removalEvidence);
+  assert.equal((await get(`${accessUrl}?id=${review.id}`, accessReviewer)).reviews[0].removalRecordedAt, removalEvidence.recordedAt);
+  assert.equal((await post(accessRequester, removalEvidencePath, removalEvidenceInput)).statusCode, 409);
 
   const lossOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(lossOrder.statusCode, 201, lossOrder.payload);

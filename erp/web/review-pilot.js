@@ -233,6 +233,7 @@ export function renderBank(container, context) {
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section,
     renderBankReconciliationEvents(context));
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
+  if (context.worklistSelection) worklist.openInvoice(context.worklistSelection);
 }
 
 function renderBankReconciliationEvents({ api, element, field, button, makeTable, accountingMoney, activityDate }) {
@@ -615,6 +616,7 @@ function renderBankWorklist(context) {
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
     field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), receiptField,
     field("documentId", "ID do pedido de compra ou venda", { optional: true, maxLength: 36 }),
+    field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120 }),
     field("minAmountMinor", "Valor mínimo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
     field("maxAmountMinor", "Valor máximo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
     field("sort", "Ordenação", { optional: true, choices: [["", "Mais antigas primeiro"], ["HIGHEST_AMOUNT", "Maior valor (selecione uma moeda)"]] }),
@@ -625,13 +627,13 @@ function renderBankWorklist(context) {
   output.setAttribute("aria-live", "polite");
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   const canMatch = actor.role === "controller";
-  const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor", "Dossiê do lançamento"];
+  const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Nota ou fatura", "Data", "Dias", "Direção", "Valor", "Dossiê do lançamento"];
   if (canMatch) columns.push("Conciliação");
   function worklistRow(row, candidateCutoff) {
     const dossier = row.statementEntryId ? bankEntryDossierLink(element, row.statementEntryId, row.reference) : "—";
-    const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays,
+    const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.invoiceId ?? "—", row.recordedOn, row.ageDays,
       direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
-    if (candidateCutoff) cells.splice(8, 0, row.candidateCount ?? "—");
+    if (candidateCutoff) cells.splice(9, 0, row.candidateCount ?? "—");
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato", () => openMatchingStatements(row, candidateCutoff))];
     return [...cells, renderBankMatchCandidates({
@@ -649,11 +651,13 @@ function renderBankWorklist(context) {
     const reference = fields.get("reference").trim();
     const receiptId = fields.get("receiptId").trim();
     const documentId = fields.get("documentId").trim();
+    const invoiceId = fields.get("invoiceId").trim();
     if (currency) params.set("currency", currency);
     if (accountCode) params.set("accountCode", accountCode);
     if (reference) params.set("reference", reference);
     if (receiptId) params.set("receiptId", receiptId);
     if (documentId) params.set("documentId", documentId);
+    if (invoiceId) params.set("invoiceId", invoiceId);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
@@ -710,7 +714,7 @@ function renderBankWorklist(context) {
       }
       if (data.lines.length) {
         const shownColumns = [...columns];
-        if (data.candidateSummary) shownColumns.splice(8, 0, "Candidatos no extrato");
+        if (data.candidateSummary) shownColumns.splice(9, 0, "Candidatos no extrato");
         const candidateCutoff = data.candidateSummary ? data.asOf : null;
         output.append(element("h4", "Pendências da página"), makeTable(shownColumns, data.lines.map(row => worklistRow(row, candidateCutoff))));
       } else {
@@ -724,10 +728,16 @@ function renderBankWorklist(context) {
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   section.append(element("h3", "Pendências de conciliação"),
-    element("p", "A idade considera a data de referência. Conta, referência e recibo filtram linhas de extrato. O ID do pedido filtra pagamentos, recebimentos e reembolsos."),
+    element("p", "A idade considera a data de referência. Conta, referência e recibo filtram linhas de extrato. Pedido e nota ou fatura filtram pagamentos, recebimentos e reembolsos."),
     form, output);
   return {
     section,
+    openInvoice(selection) {
+      form.reset();
+      for (const [name, value] of Object.entries(selection)) form.elements.namedItem(name).value = value;
+      form.elements.namedItem("invoiceId").focus();
+      void load();
+    },
     openReceipt(id, reference = "") {
       form.reset();
       form.elements.namedItem("asOf").value = today;

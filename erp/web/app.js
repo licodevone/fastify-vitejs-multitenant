@@ -510,7 +510,9 @@ function renderAlternate() {
     const options = { actor: state.actor, data: state.reviewData, api, element, field, button, makeTable, activityDate,
       openOperationalForm, accountingMoney, openBankMatch };
     if (state.view === "extratos") {
-      renderBank(container, options);
+      const worklistSelection = state.bankWorklistSelection;
+      state.bankWorklistSelection = null;
+      renderBank(container, { ...options, worklistSelection });
       container.append(renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }));
       return;
     }
@@ -5127,15 +5129,30 @@ function renderTreasury(container) {
     container.append(summary);
   }
   const details = element("section", undefined, "accounting-section");
+  const bankSources = { payableMinor: "SUPPLIER_PAYMENT", blockedPayableMinor: "SUPPLIER_PAYMENT",
+    collectibleMinor: "CUSTOMER_RECEIPT", refundableMinor: "CUSTOMER_REFUND" };
+  const showBankWorklist = canReadBank();
+  function bankWorklistButton({ documentId, invoiceId, field, currency }) {
+    if (!invoiceId) return "—";
+    const link = button("Ver pendências", () => {
+      state.bankWorklistSelection = { asOf, documentId, invoiceId, source: bankSources[field], currency: currency ?? "", candidateState: "ALL" };
+      location.hash = "extratos";
+    });
+    link.setAttribute("aria-label", `Consultar pendências de conciliação de ${invoiceId} no pedido ${documentId}`);
+    return link;
+  }
   const invoiceReference = ({ documentId, invoiceId }) => {
     if (!invoiceId || (documentId === filters.documentId && invoiceId === filters.invoiceId)) return invoiceId ?? "—";
     const view = button(invoiceId, () => loadPage({ asOf, ...filters, documentId, invoiceId }, view));
     view.setAttribute("aria-label", `Filtrar pela nota ou fatura ${invoiceId} do pedido ${documentId}`);
     return view;
   };
-  details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Contraparte", "Tipo", "Vencimento", "Faixa", "Valor"],
+  const documentColumns = ["Pedido", "Documento", "Contraparte", "Tipo", "Vencimento", "Faixa", "Valor"];
+  if (showBankWorklist) documentColumns.push("Conciliação");
+  details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(documentColumns,
     documents.map((record) => [record.documentId, invoiceReference(record), counterpartyLabel(record.counterparty, record.counterpartyOrdinal), forecastAmounts[record.field],
-      record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
+      record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency),
+      ...(showBankWorklist ? [bankWorklistButton(record)] : [])])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {
     const navigation = element("div", undefined, "filter");
@@ -5523,13 +5540,14 @@ function renderMasterImportQuality(path, statuses) {
   } };
 }
 
-function renderMasterImportSourceCount(path, statuses) {
+function renderMasterImportSourceCount(path, statuses, { consolidated = false } = {}) {
   const panel = element("details");
   const form = element("form", undefined, "filter");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Conferir contagens", "secondary");
   submit.type = "submit";
+  if (consolidated) form.append(field("batchIds", "Identificadores de 2 a 10 lotes separados por vírgula", { maxLength: 380 }));
   form.append(field("cutoffDate", "Data de corte (UTC)", { type: "date", value: new Date().toISOString().slice(0, 10) }),
     field("expectedPartners", "Parceiros declarados no legado", { maxLength: 16 }),
     field("expectedProducts", "Produtos declarados no legado", { maxLength: 16 }), submit);
@@ -5545,7 +5563,15 @@ function renderMasterImportSourceCount(path, statuses) {
       const download = element("a", "Baixar conferência de contagens em JSON", "secondary");
       params.set("download", "1");
       download.href = `${path}?${params}`;
-      output.replaceChildren(element("p", `Revisão no corte de ${report.cutoffDate} UTC · ${statuses[report.batchStatus]}`),
+      if (consolidated) {
+        output.replaceChildren(element("p", `Corte de ${report.cutoffDate} UTC · ${report.batches.length} lotes`),
+          makeTable(["Cadastro", "Declarados", "Registros distintos", "Linhas repetidas", "Diferença", "Resultado", "Linhas com ocorrências"],
+            report.collections.map(row => [catalogTypes[row.collection].label, row.expected, row.uniqueRecords, row.repeatedRows,
+              row.delta, comparison[row.countStatus], row.affectedRows])),
+          makeTable(["Lote", "Revisão no corte", "Parceiros", "Produtos", "Trilha de origem"],
+            report.batches.map(batch => [batch.batchId, statuses[batch.batchStatus], ...batch.collections.map(row => row.imported),
+              batch.originEvidenceComplete ? "Completa" : "Incompleta"])), download);
+      } else output.replaceChildren(element("p", `Revisão no corte de ${report.cutoffDate} UTC · ${statuses[report.batchStatus]}`),
         makeTable(["Cadastro", "Declarados", "Importados", "Diferença", "Resultado", "Com ocorrências", "Sem trilha de origem"],
           report.collections.map(row => [catalogTypes[row.collection].label, row.expected, row.imported, row.delta,
             comparison[row.countStatus], row.affected, row.byIssue.AUDIT_MISSING])),
@@ -5553,8 +5579,20 @@ function renderMasterImportSourceCount(path, statuses) {
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  panel.append(element("summary", "Conferir contagens declaradas do legado"), form, output);
-  return panel;
+  panel.append(element("summary", consolidated ? "Conferir contagens do legado em vários lotes" : "Conferir contagens declaradas do legado"), form, output);
+  return { panel, useBatch(id) {
+    const input = form.elements.namedItem("batchIds");
+    const ids = input.value.split(",").map(value => value.trim()).filter(Boolean);
+    if (!ids.some(value => value.toLowerCase() === id)) {
+      if (ids.length >= 10) {
+        output.textContent = "Remova um lote da seleção antes de adicionar outro.";
+      } else {
+        input.value = [...ids, id].join(",");
+      }
+    }
+    panel.open = true;
+    input.focus();
+  } };
 }
 
 function renderMasterImportBatches() {
@@ -5564,6 +5602,7 @@ function renderMasterImportBatches() {
   output.setAttribute("aria-live", "polite");
   const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
   const quality = renderMasterImportQuality(path, labels);
+  const groupCount = renderMasterImportSourceCount(`${path}/source-count`, labels, { consolidated: true });
   const evidenceLabels = { COMPLETE: "Completa", PARTIAL: "Parcial", MISSING: "Sem evidência" };
   const originIssues = { NON_INITIAL_VERSION: "Versão importada não inicial", INSERTION_NOT_FOUND: "Inserção não localizada",
     INITIAL_EVENT_NOT_INSERTION: "Evento inicial sem inserção", AUTHOR_MISMATCH: "Autoria divergente" };
@@ -5581,7 +5620,7 @@ function renderMasterImportBatches() {
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
     field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }), submit);
-  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel);
+  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel, groupCount.panel);
   function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     if (params.get("evidenceStatus") === "ALL") {
@@ -5631,7 +5670,8 @@ function renderMasterImportBatches() {
         });
         const evidence = element("div");
         evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`),
-          renderMasterImportSourceCount(`${batchPath}/source-count`, labels),
+          renderMasterImportSourceCount(`${batchPath}/source-count`, labels).panel,
+          button("Adicionar à conferência de contagens", () => groupCount.useBatch(batch.id)),
           button("Usar na comparação de lotes", () => quality.useBatch(batch.id)));
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
@@ -6211,6 +6251,39 @@ const nfeLabels = {
   PRODUCT_TOTAL_MISMATCH: "Total do produto divergente",
 };
 
+function renderIncomingNfeCoverage(purchaseId) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const query = new URLSearchParams({ purchaseId });
+  const endpoint = `/api/fiscal/nfe/incoming/purchase-coverage?${query}`;
+  const quantity = value => value === null ? "—" : value.replace(/^(-?)(\d+)$/, (_, sign, digits) => {
+    const padded = digits.padStart(5, "0");
+    return `${sign}${padded.slice(0, -4)},${padded.slice(-4)}`;
+  });
+  const unitAmounts = units => units.map(row => `${quantity(row.quantityScaled4)} ${row.unit ?? "sem unidade"}`).join(" · ");
+  const labels = { ...nfeLabels, NO_DECLARATION: "Sem declaração", UNIT_REVIEW_REQUIRED: "Unidade a conferir" };
+  const refresh = button("Consultar cobertura das pré-entradas", async () => {
+    if (refresh.disabled) return;
+    refresh.disabled = true;
+    output.textContent = "Consultando quantidades declaradas…";
+    try {
+      const report = await api(endpoint);
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      download.href = `${endpoint}&download=1`;
+      output.replaceChildren(element("p", `Revisão do pedido ${report.revision ?? "indisponível"}. ${report.documentCount} pré-entrada(s), ${report.reviewRequiredCount} com divergência registrada.`),
+        makeTable(["SKU", "Unidade cadastral vigente", "Pedido", "Declarado por unidade", "Diferença", "Conferência"],
+          report.items.map(row => [row.sku, row.unit ?? "—", quantity(row.orderedScaled4), unitAmounts(row.units) || "—",
+            quantity(row.differenceScaled4), labels[row.status]])), download);
+      if (report.unmapped.length) download.before(makeTable(["Código sem SKU no pedido", "Declarado por unidade"],
+        report.unmapped.map(row => [row.productCode, unitAmounts(row.units)])));
+    } catch (error) { output.textContent = error.message; }
+    finally { refresh.disabled = false; }
+  });
+  panel.append(element("summary", "Cobertura das quantidades declaradas"), refresh, output);
+  return panel;
+}
+
 function incomingNfeSection(purchase) {
   const section = element("details");
   section.id = "incoming-nfe";
@@ -6235,7 +6308,7 @@ function incomingNfeSection(purchase) {
   });
   section.append(element("summary", "Pré-entrada de NF-e"),
     element("p", "Vincule um XML de homologação para comparar os dados declarados com o pedido. O registro não valida a NF-e nem movimenta estoque ou financeiro."),
-    button("Vincular XML de NF-e", () => openNfeCommand(purchase)), filters, documents);
+    button("Vincular XML de NF-e", () => openNfeCommand(purchase)), renderIncomingNfeCoverage(purchase.id), filters, documents);
   section.addEventListener("toggle", () => {
     if (section.open) void loadIncomingNfe(section, documents, purchase.id);
   });
@@ -7190,6 +7263,7 @@ select("persona").addEventListener("change", async (event) => {
     state.accounting = null;
     state.accountingPeriod = null;
     state.treasury = null;
+    state.bankWorklistSelection = null;
     state.catalog = null;
     renderDetail();
     renderList();

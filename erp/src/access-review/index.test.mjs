@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
-  listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp } from './index.mjs';
+  listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -33,7 +33,7 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './041-access-review.sql']) {
+  for (const file of ['../platform/001-initial.sql', './041-access-review.sql', './209-access-removal-evidence.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('horizonte','Horizonte'), ('vertice','Vértice');
@@ -291,4 +291,27 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(remoteChanges.entries, []);
   assert.deepEqual(remoteChanges.summary.byChangedField, { role: 0, approvalLimitMinor: 0 });
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { changedField: 'UNKNOWN' }), { code: 'INVALID_ACCESS_FOLLOW_UP_CHANGED_FIELD' });
+
+  const removal = await create(requester, { ...input, personaId: requester.id, reference: 'DESLIGAMENTO-SOLICITANTE' });
+  const evidenceInput = { reference: 'IAM-EXT-123' };
+  const record = (actor, id, payload = evidenceInput) =>
+    transaction(db, client => recordAccessRemovalEvidence(client, actor, id, payload));
+  await assert.rejects(record(requester, removal.id), { code: 'ACCESS_REMOVAL_RECOMMENDATION_REQUIRED' });
+  await decide(reviewer, removal.id, 'remove');
+  await assert.rejects(record(requester, removal.id), { code: 'ACCESS_REMOVAL_SEGREGATION' });
+  const withdrawal = await create(requester, { ...input, personaId: backup.id, reference: 'DESLIGAMENTO-EXTERNO' });
+  await decide(reviewer, withdrawal.id, 'remove');
+  await assert.rejects(record(reviewer, withdrawal.id), { code: 'ACCESS_REVIEW_DENIED' });
+  await assert.rejects(record({ ...requester, branchId: remote.branchId }, withdrawal.id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(record(requester, withdrawal.id, { ...evidenceInput, recordedBy: 'forged' }), { code: 'INVALID_ACCESS_REMOVAL_EVIDENCE' });
+  const writes = await Promise.allSettled([record(requester, withdrawal.id), record(requester, withdrawal.id)]);
+  const recorded = writes.find(result => result.status === 'fulfilled').value;
+  assert.equal(writes.find(result => result.status === 'rejected').reason.code, 'ACCESS_REMOVAL_EVIDENCE_EXISTS');
+  assert.equal(recorded.reference, evidenceInput.reference);
+  assert.equal(recorded.recordedBy, requester.id);
+  assert.equal((await listAccessReviews(db, reviewer, { id: withdrawal.id })).reviews[0].removalRecordedAt.getTime(),
+    recorded.recordedAt.getTime());
+  assert.deepEqual((await exportAccessReview(db, reviewer, withdrawal.id)).removalEvidence, recorded);
+  assert.doesNotMatch(JSON.stringify(await exportAccessReviewRegistry(db, reviewer, { id: withdrawal.id })), /IAM-EXT|recordedBy/);
+  await assert.rejects(db.query('DELETE FROM erp_access_removal_evidence WHERE review_id = $1', [withdrawal.id]), { code: '23514' });
 });

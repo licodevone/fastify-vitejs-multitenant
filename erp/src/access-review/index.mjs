@@ -236,7 +236,9 @@ async function readAccessReviewRegistry(db, actor, {
 }
 
 export async function listAccessReviews(db, actor, selection) {
-  const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, columns, expose);
+  const projection = `${columns}, (SELECT recorded_at FROM erp_access_removal_evidence WHERE review_id = filtered.id) AS "removalRecordedAt"`;
+  const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, projection, ({ removalRecordedAt, ...row }) =>
+    ({ ...expose(row), ...(removalRecordedAt ? { removalRecordedAt } : {}) }));
   return registry;
 }
 
@@ -248,10 +250,39 @@ export async function exportAccessReviewRegistry(db, actor, selection) {
 export async function exportAccessReview(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(
-    `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    `SELECT ${columns}, evidence.evidence_reference AS "removalReference", evidence.recorded_by AS "removalRecordedBy",
+      evidence.recorded_at AS "removalRecordedAt"
+      FROM erp_access_review review LEFT JOIN (
+        SELECT review_id, reference AS evidence_reference, recorded_by, recorded_at FROM erp_access_removal_evidence
+      ) evidence ON evidence.review_id = review.id
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
     [...scope(actor), reviewId(id)]);
   if (!row) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
-  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(row) };
+  const { removalReference, removalRecordedBy, removalRecordedAt, ...review } = row;
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(review),
+    ...(removalRecordedAt ? { removalEvidence: { reference: removalReference, recordedBy: removalRecordedBy, recordedAt: removalRecordedAt } } : {}) };
+}
+
+export async function recordAccessRemovalEvidence(client, actor, id, input) {
+  authorize(actor, [requester]);
+  if (Object.keys(input).some(key => key !== 'reference')) {
+    fail(400, 'Informe somente a referência da evidência de retirada.', 'INVALID_ACCESS_REMOVAL_EVIDENCE');
+  }
+  const reference = text(input.reference, 'a referência da evidência de retirada', 120);
+  const { rows: [review] } = await client.query(`SELECT decision, persona_id, decided_by FROM erp_access_review
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, [...scope(actor), reviewId(id)]);
+  if (!review) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  if (review.decision !== 'remove') {
+    fail(409, 'O registro exige uma recomendação de retirada.', 'ACCESS_REMOVAL_RECOMMENDATION_REQUIRED');
+  }
+  if (actor.id === review.persona_id || actor.id === review.decided_by) {
+    fail(403, 'O registro exige uma pessoa distinta do titular e de quem emitiu o parecer.', 'ACCESS_REMOVAL_SEGREGATION');
+  }
+  const { rows: [evidence] } = await client.query(`INSERT INTO erp_access_removal_evidence (review_id, reference, recorded_by)
+    VALUES ($1, $2, $3) ON CONFLICT (review_id) DO NOTHING
+    RETURNING reference, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`, [id, reference, actor.id]);
+  if (!evidence) fail(409, 'A revisão já tem evidência de retirada.', 'ACCESS_REMOVAL_EVIDENCE_EXISTS');
+  return evidence;
 }
 
 function grantDifferences(recordedGrant, currentGrant) {

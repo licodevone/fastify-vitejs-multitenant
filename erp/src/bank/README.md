@@ -141,3 +141,5 @@ A consulta de extratos aceita `ledgerStatus=ALL|CONSISTENT|DIVERGENT|MISSING_ENT
 ## Disponibilidade de candidatos na fila
 
 Com `candidateCoverage=1`, a fila informa quantas linhas bancárias atualmente livres na filial correspondem à moeda, direção e valor exato de cada documento pendente até a data de referência. `candidateState=NONE|UNIQUE|MULTIPLE` filtra os documentos pela quantidade de candidatos e mantém o resumo por situação antes desse filtro e da paginação. A contagem não associa documentos a linhas ou reserva candidatos. O painel e o JSON mostram a mesma cobertura.
+
+`invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.

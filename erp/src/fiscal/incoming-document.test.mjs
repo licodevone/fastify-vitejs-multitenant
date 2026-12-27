@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
-  listIncomingNfe, listIncomingNfePage, registerIncomingNfe } from './incoming-document.mjs';
+  listIncomingNfe, listIncomingNfePage, readIncomingNfeCoverage, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -72,6 +72,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
     await db.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('../master-data/005-master-data.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('./006-incoming-nfe.sql', import.meta.url), 'utf8'));
     await db.query("INSERT INTO erp_company VALUES ('a', 'Companhia A'); INSERT INTO erp_branch VALUES ('a', 'sp', 'Filial SP', 'BR-SP'), ('a', 'mg', 'Filial MG', 'BR-MG')");
     await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, 'a', 'sp', $3), ($2, 'a', 'mg', $3)", [purchaseId, otherId, purchase]);
@@ -198,6 +199,29 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual((await db.query('SELECT snapshot FROM erp_purchase WHERE id = $1', [purchaseId])).rows[0].snapshot, revised);
     await assert.rejects(compareIncomingNfeWithCurrentPurchase(db, other, stored.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(compareIncomingNfeWithCurrentPurchase(db, { ...actor, role: 'warehouse' }, stored.id), { code: 'FISCAL_ACCESS_DENIED' });
+    await db.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('a', 'VALVE', 'Válvula', 'UN')");
+    const empty = await readIncomingNfeCoverage(db, other, otherId);
+    assert.equal(empty.documentCount, '0');
+    assert.equal(empty.items[0].status, 'NO_DECLARATION');
+    await assert.rejects(readIncomingNfeCoverage(db, other, purchaseId), { code: 'PURCHASE_NOT_FOUND' });
+    await assert.rejects(readIncomingNfeCoverage(db, { ...actor, role: 'warehouse' }, purchaseId), { code: 'FISCAL_ACCESS_DENIED' });
+    await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
+      { ...revised, supplierPartner: { taxId: issuer } }]);
+    const upload = (details, suffix) => ({ purchaseId, xml: xmlDocument(details).replaceAll(accessKey, accessKey.slice(0, -1) + suffix) });
+    await registerIncomingNfe(db, actor, upload(xmlLine(1, 'VALVE', '0.0001', '0.00') + xmlLine(2, 'UNKNOWN'), '1'));
+    const matchedUnits = await readIncomingNfeCoverage(db, actor, purchaseId.toUpperCase());
+    assert.equal(matchedUnits.revision, 3);
+    assert.equal(matchedUnits.documentCount, '103');
+    assert.deepEqual(matchedUnits.items[0], { sku: 'VALVE', unit: 'UN', status: 'EXCEEDS_ORDER', orderedScaled4: '20000',
+      declaredScaled4: '3060001', differenceScaled4: '3040001', units: [{ unit: 'UN', quantityScaled4: '3060001', documentCount: '103' }] });
+    assert.deepEqual(matchedUnits.unmapped, [{ productCode: 'UNKNOWN',
+      units: [{ unit: 'UN', quantityScaled4: '15000', documentCount: '1' }] }]);
+    await registerIncomingNfe(db, actor, upload(xmlLine(1).replace('<uCom>UN</uCom>', '<uCom>CX</uCom>'), '2'));
+    const mixedUnits = await readIncomingNfeCoverage(db, actor, purchaseId);
+    assert.equal(mixedUnits.items[0].status, 'UNIT_REVIEW_REQUIRED');
+    assert.equal(mixedUnits.items[0].differenceScaled4, null);
+    assert.deepEqual(mixedUnits.items[0].units.map(row => row.unit), ['CX', 'UN']);
+    assert.doesNotMatch(JSON.stringify(mixedUnits), /accessKey|preview|issuer|provenance|<nfeProc/);
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

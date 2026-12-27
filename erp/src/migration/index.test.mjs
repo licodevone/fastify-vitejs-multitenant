@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
-  readMasterImportSourceCount, reviewMasterImportBatch } from './reconciliation.mjs';
+  readMasterImportGroupSourceCount, readMasterImportSourceCount, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -342,6 +342,26 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
     { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
   await assert.rejects(readMasterImportSourceCount(db, reviewer, batchId, { ...sourceSelection, expectedPartners: '9007199254740992' }),
     { code: 'INVALID_MASTER_IMPORT_SOURCE_COUNTS' });
+  const repeatedBatchId = randomUUID();
+  await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by, created_at)
+    SELECT $2, company_id, branch_id, partner_count, product_count, lines, created_by, created_at
+    FROM erp_master_import_batch WHERE id = $1`, [batchId, repeatedBatchId]);
+  const groupSelection = { cutoffDate: '2026-04-11', expectedPartners: '0', expectedProducts: '1',
+    batchIds: `${batchId.toUpperCase()}, ${repeatedBatchId}` };
+  const group = await readMasterImportGroupSourceCount(db, reviewer, groupSelection);
+  assert.deepEqual(group.checks, { countsMatch: true, noRepeatedRecords: false, originEvidenceComplete: true,
+    recordsWithoutOccurrences: false, independentReviewApproved: false });
+  assert.deepEqual(group.collections[1], { collection: 'products', expected: 1, importedRows: 2, uniqueRecords: 1,
+    repeatedRows: 1, delta: 0, countStatus: 'MATCHES', affectedRows: 2,
+    byIssue: { AUDIT_MISSING: 0, RECORD_MISSING: 0, RECORD_INACTIVE: 0, RECORD_REVISED: 2 } });
+  assert.deepEqual(group.batches.map(batch => [batch.batchId, batch.batchStatus]), [[batchId, 'APPROVED'], [repeatedBatchId, 'PENDING']]);
+  assert.doesNotMatch(JSON.stringify(group), /MOTOR-CORTE|entityId|reviewReason/);
+  await assert.rejects(readMasterImportGroupSourceCount(null, reviewer, { ...groupSelection, batchIds: `${batchId},${batchId.toUpperCase()}` }),
+    { code: 'INVALID_MASTER_IMPORT_SOURCE_BATCH_IDS' });
+  await assert.rejects(readMasterImportGroupSourceCount(db, { ...reviewer, branchId: 'mg' }, groupSelection),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(readMasterImportGroupSourceCount(db, reviewer, { ...groupSelection, cutoffDate: '2026-04-08' }),
+    { code: 'MASTER_IMPORT_BATCH_AFTER_CUTOFF' });
   const laterDetail = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', detail: '1' });
   assert.deepEqual(laterDetail.lines, [{ ...later.lines[0], changedFields: [] }]);
   const laterField = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', changedField: 'active' });

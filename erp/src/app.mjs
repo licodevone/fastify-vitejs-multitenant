@@ -18,7 +18,7 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  readIncomingNfeCoverage, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -85,7 +85,7 @@ import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } 
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry,
-  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, readMasterImportSourceCount,
+  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, readMasterImportGroupSourceCount, readMasterImportSourceCount,
   reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -863,6 +863,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contagens-origem-cadastral.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get(`${masterImportBatchPath}/source-count`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readMasterImportGroupSourceCount(client, actor, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contagens-origem-consolidadas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -1116,6 +1123,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportIncomingNfeRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registro-pre-entradas-nfe.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/purchase-coverage', async (request, reply) => {
+    const report = await readIncomingNfeCoverage(pool, requireActor(request), request.query.purchaseId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-pre-entradas-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/:id', async request => ({
     document: await getIncomingNfe(pool, requireActor(request), request.params.id),

@@ -5,7 +5,7 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalancePage, readOpeningBalanceCoverage, reconcileOpeningBalance } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
-  readAccessReviewCoverage, readAccessReviewFollowUp } from '../access-review/index.mjs';
+  readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale, readQuotationSaleReadiness } from '../crm/quotations.mjs';
@@ -1056,6 +1056,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const review = await mutate(request, actor, { module: 'access-review', action: 'decide', id, payload },
       client => decideAccessReview(client, actor, id, payload));
     return { review };
+  });
+  app.post('/api/access-review/reviews/:id/removal-evidence', async (request, reply) => {
+    const actor = requireActor(request, { accessReview: true });
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const removalEvidence = await mutate(request, actor, { module: 'access-review', action: 'record-removal-evidence', id, payload },
+      client => recordAccessRemovalEvidence(client, actor, id, payload));
+    return reply.code(201).send({ removalEvidence });
   });
 
   const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku,

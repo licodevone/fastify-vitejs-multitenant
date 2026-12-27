@@ -24,6 +24,16 @@ export function renderAccessReviews(container, { actor, grants, registry, person
         { name: "reason", label: "Justificativa" },
       ], "O parecer fica no histórico. A lista de perfis continua a ser administrada separadamente.")));
     }
+    if (review.decision === "remove") {
+      if (review.removalRecordedAt) {
+        controls.append(element("p", `Evidência declarada em ${new Date(review.removalRecordedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} UTC`));
+      } else if (actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
+        controls.append(button("Registrar evidência de retirada", () => openOperationalForm("Registrar evidência de retirada",
+          `${base}/${encodeURIComponent(review.id)}/removal-evidence`, [
+            { name: "reference", label: "Referência da evidência externa", options: { maxLength: 120 } },
+          ], "Informe a referência que documenta a retirada no sistema responsável.")));
+      }
+    }
     const download = element("a", "Baixar dossiê em JSON", "secondary");
     download.href = `${base}/${encodeURIComponent(review.id)}/export`;
     download.download = "dossie-revisao-acesso.json";

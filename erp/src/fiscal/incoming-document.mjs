@@ -179,6 +179,54 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
     lines: evidence.map(line => ({ ...line, recordedIssues: recordedIssues.get(line.number) ?? [] })), quantities };
 }
 
+export async function readIncomingNfeCoverage(db, actor, purchaseId) {
+  requireRole(actor);
+  checkId(purchaseId);
+  const { rows: [coverage] } = await db.query(`WITH purchase AS (
+      SELECT snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), documents AS (
+      SELECT id, preview->'items' AS items, comparison->>'status' AS status
+      FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3
+    ), declarations AS (
+      SELECT item->>'productCode' AS "productCode", item->>'unit' AS unit,
+        trunc(sum((item->>'quantity')::numeric) * 10000)::text AS "quantityScaled4",
+        count(DISTINCT document.id)::text AS "documentCount"
+      FROM documents document CROSS JOIN LATERAL jsonb_array_elements(document.items) AS entry(item)
+      GROUP BY item->>'productCode', item->>'unit'
+    )
+    SELECT snapshot->'revision' AS revision,
+      (SELECT count(*)::text FROM documents) AS "documentCount",
+      (SELECT count(*)::text FROM documents WHERE status = 'REVIEW_REQUIRED') AS "reviewRequiredCount",
+      coalesce((SELECT jsonb_agg(to_jsonb(declarations) ORDER BY "productCode", unit) FROM declarations), '[]') AS declarations,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('sku', item->>'sku', 'quantity', item->>'quantity', 'unit', product.unit)
+        ORDER BY ordinal)
+        FROM jsonb_array_elements(snapshot->'items') WITH ORDINALITY AS entry(item, ordinal)
+        LEFT JOIN erp_product product ON product.company_id = $1 AND product.sku = item->>'sku'), '[]') AS "orderItems"
+    FROM purchase`, [actor.companyId, actor.branchId, purchaseId]);
+  if (!coverage) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+  const { revision, documentCount, reviewRequiredCount, declarations, orderItems } = coverage;
+  const byCode = new Map();
+  for (const { productCode, ...declaration } of declarations) {
+    if (!byCode.has(productCode)) byCode.set(productCode, []);
+    byCode.get(productCode).push(declaration);
+  }
+  const items = orderItems.map(({ sku, quantity, unit }) => {
+    const units = byCode.get(sku) ?? [];
+    byCode.delete(sku);
+    const ordered = BigInt(quantity) * 10000n;
+    const comparable = unit !== null && units.every(row => row.unit === unit);
+    const declared = comparable ? BigInt(units[0]?.quantityScaled4 ?? '0') : null;
+    const status = units.length === 0 ? 'NO_DECLARATION' : !comparable ? 'UNIT_REVIEW_REQUIRED'
+      : declared > ordered ? 'EXCEEDS_ORDER' : declared < ordered ? 'BELOW_ORDER' : 'MATCHES_ORDER';
+    return { sku, unit, status, orderedScaled4: String(ordered),
+      declaredScaled4: declared === null ? null : String(declared),
+      differenceScaled4: declared === null ? null : String(declared - ordered), units };
+  });
+  const unmapped = Array.from(byCode, ([productCode, units]) => ({ productCode, units }));
+  return { schemaVersion: 1, verification: 'unverified', purchaseId: purchaseId.toLowerCase(),
+    revision, documentCount, reviewRequiredCount, items, unmapped };
+}
+
 const comparisonStatuses = new Set(['REVIEW_REQUIRED', 'PARTIAL_ORDER_QUANTITY', 'MATCHES_ORDER_FIELDS']);
 const comparisonIssues = new Set(['ZERO_QUANTITY', 'UNMAPPED_PRODUCT_CODE', 'CURRENCY_REVIEW_REQUIRED',
   'UNIT_PRICE_MISMATCH', 'PRODUCT_TOTAL_MISMATCH', 'EXCEEDS_ORDER']);

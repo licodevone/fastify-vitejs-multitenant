@@ -981,7 +981,7 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   await upload({ ...remote, role: 'treasury' }, [{ ...base, reference: 'OUTRA-FILIAL' }]);
   const purchase = {
     id: randomUUID(), companyId: treasury.companyId, branchId: treasury.branchId, currency: 'BRL', payments: [
-      { id: 'P-01', status: 'RECORDED', amountMinor: 50, occurredAt: '2026-12-20T01:00:00Z' },
+      { id: 'P-01', invoiceId: 'FAT-1', status: 'RECORDED', amountMinor: 50, occurredAt: '2026-12-20T01:00:00Z' },
       { id: 'P-QUITADO', status: 'RECORDED', amountMinor, occurredAt: '2026-12-20T01:00:00Z' },
       { id: 'P-ESTORNADO', status: 'REVERSED', amountMinor: 100, occurredAt: '2026-12-18T17:00:00Z' },
     ],
@@ -993,7 +993,7 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   purchase.payments[1].status = 'RECONCILED';
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, purchase]);
   const receipts = [
-    { id: 'C-ERP', amountMinor: 500, occurredAt: '2026-12-19T02:30:00Z' },
+    { id: 'C-ERP', invoiceId: 'FAT-1', amountMinor: 500, occurredAt: '2026-12-19T02:30:00Z' },
     { id: 'C-CONCILIADO', amountMinor: 400, occurredAt: '2026-12-19T10:00:00Z', reconciliation: { statementEntryId: randomUUID() } },
     { id: 'C-FUTURO', amountMinor: 999, occurredAt: '2026-12-20T03:00:00Z' },
   ];
@@ -1108,6 +1108,17 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   });
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf, documentId: purchase.id })).lines, []);
   assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id, source: 'STATEMENT' })).lines, []);
+  const invoiceSelection = { asOf, documentId: purchase.id, invoiceId: 'FAT-1', candidateCoverage: '1' };
+  const invoicePage = await listBankReconciliationWorklist(db, treasury, invoiceSelection);
+  assert.deepEqual(invoicePage.lines.map(row => [row.reference, row.invoiceId, row.candidateState]), [['P-01', 'FAT-1', 'NONE']]);
+  assert.deepEqual(invoicePage.candidateSummary, { none: '1', unique: '0', multiple: '0' });
+  assert.equal((await exportBankReconciliationWorklist(db, treasury, invoiceSelection)).filters.invoiceId, 'FAT-1');
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { ...invoiceSelection, invoiceId: 'FAT' })).lines, []);
+  assert.deepEqual((await listBankReconciliationWorklist(db, remote, invoiceSelection)).lines, []);
+  const customerInvoice = await listBankReconciliationWorklist(db, treasury, { asOf, invoiceId: 'FAT-1', source: 'CUSTOMER_RECEIPT' });
+  assert.deepEqual(customerInvoice.lines.map(row => row.reference), ['C-ERP']);
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, invoiceId: '  ' }),
+    { code: 'INVALID_BANK_WORKLIST_FILTER' });
   assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, day), {
     schemaVersion: 1, ...singleDay, filters: { ...day, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 },
   });

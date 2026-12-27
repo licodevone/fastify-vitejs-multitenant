@@ -90,9 +90,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(dossier);
   });
   const bankWorklistFilters =
-    ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket,
+    ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
       minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState } }) =>
-      ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket,
+      ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
         minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState });
   app.get('/api/bank/reconciliation-events', async (request, reply) => {
     const report = await listBankReconciliationEvents(pool, requireActor(request), request.query);

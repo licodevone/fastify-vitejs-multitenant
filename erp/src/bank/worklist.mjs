@@ -51,7 +51,7 @@ WITH receipt_scope AS (
 ), source_rows AS (
   SELECT 'STATEMENT' AS source, line.direction, line.currency, line.amount_minor::numeric AS amount,
          line.posted_on AS recorded_on, line.reference, line.id AS statement_entry_id,
-         account.code AS account_code, NULL::uuid AS document_id
+         account.code AS account_code, NULL::uuid AS document_id, NULL::text AS invoice_id
   FROM erp_bank_statement_entry line
   JOIN erp_bank_statement_account account ON account.company_id = line.company_id
     AND account.branch_id = line.branch_id AND account.id = line.account_id
@@ -65,7 +65,7 @@ WITH receipt_scope AS (
   UNION ALL
   SELECT 'CUSTOMER_RECEIPT', 'CREDIT', sale.snapshot->>'currency',
          (receipt->>'amountMinor')::numeric, (timezone(policy.time_zone, (receipt->>'occurredAt')::timestamptz))::date,
-         receipt->>'id', NULL::uuid, NULL::text, sale.id
+         receipt->>'id', NULL::uuid, NULL::text, sale.id, receipt->>'invoiceId'
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'receipts') receipt
@@ -74,7 +74,7 @@ WITH receipt_scope AS (
   UNION ALL
   SELECT 'CUSTOMER_REFUND', 'DEBIT', sale.snapshot->>'currency',
          (refund->>'amountMinor')::numeric, (timezone(policy.time_zone, (refund->>'occurredAt')::timestamptz))::date,
-         refund->>'id', NULL::uuid, NULL::text, sale.id
+         refund->>'id', NULL::uuid, NULL::text, sale.id, refund->>'invoiceId'
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'refunds') refund
@@ -83,7 +83,7 @@ WITH receipt_scope AS (
   UNION ALL
   SELECT 'SUPPLIER_PAYMENT', 'DEBIT', purchase.snapshot->>'currency',
          (payment->>'amountMinor')::numeric, (timezone(policy.time_zone, (payment->>'occurredAt')::timestamptz))::date,
-         payment->>'id', NULL::uuid, NULL::text, purchase.id
+         payment->>'id', NULL::uuid, NULL::text, purchase.id, payment->>'invoiceId'
   FROM erp_purchase purchase
   JOIN erp_accounting_policy policy ON policy.company_id = purchase.company_id
   CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
@@ -94,6 +94,7 @@ WITH receipt_scope AS (
     AND ($12::date IS NULL OR recorded_on >= $12::date)
     AND ($14::date IS NULL OR recorded_on <= $14::date)
     AND ($13::uuid IS NULL OR document_id = $13)
+    AND ($26::text IS NULL OR invoice_id = $26)
     AND ($6::text IS NULL OR source = $6)
     AND ($7::text IS NULL OR account_code = $7)
     AND ($10::text IS NULL OR (source = 'STATEMENT' AND strpos(lower(reference), lower($10)) > 0))
@@ -143,7 +144,7 @@ WITH receipt_scope AS (
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId",
          COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount,
-         candidate_count, candidate_state
+         candidate_count, candidate_state, invoice_id
   FROM filtered
   WHERE $15::date IS NULL OR (priority_amount, recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
     > (-$22::numeric, $15::date, $16::text, $17::text, $18::uuid)
@@ -161,14 +162,15 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
            'multiple', count(*) FILTER (WHERE candidate_state = 'MULTIPLE')::text)
          FROM assessed WHERE $8::text IS NULL OR bucket = $8
        ) END AS "candidateSummary",
-       coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state'])
+       coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state', 'invoice_id'])
+         || CASE WHEN invoice_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('invoiceId', invoice_id) END
          || CASE WHEN candidate_state IS NULL THEN '{}'::jsonb
            ELSE jsonb_build_object('candidateCount', candidate_count, 'candidateState', candidate_state) END
          ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
-  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId,
+  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
   minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
@@ -176,6 +178,7 @@ async function readBankReconciliationWorklist(db, actor, {
   }
   const limitText = typeof limit === 'number' || typeof limit === 'string' ? String(limit) : '';
   const referenceTerm = typeof reference === 'string' ? reference.trim().normalize('NFC') : '';
+  const invoiceTerm = typeof invoiceId === 'string' ? invoiceId.trim() : '';
   if (!isBusinessDate(asOf) || (from !== undefined && (!isBusinessDate(from) || from > asOf))
     || (to !== undefined && (!isBusinessDate(to) || to > asOf || (from !== undefined && from > to)))) {
     fail(400, 'Informe datas válidas em ordem e um intervalo de lançamentos que termine até a data de referência.', 'INVALID_BANK_WORKLIST_FILTER');
@@ -186,6 +189,7 @@ async function readBankReconciliationWorklist(db, actor, {
     || (reference !== undefined && (typeof reference !== 'string' || referenceTerm.length > 120 || /[\u0000-\u001f\u007f]/.test(reference)))
     || (receiptId !== undefined && (typeof receiptId !== 'string' || !uuid.test(receiptId)))
     || (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId)))
+    || (invoiceId !== undefined && (!invoiceTerm || invoiceTerm.length > 120 || /[\u0000-\u001f\u007f]/.test(invoiceId)))
     || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
@@ -214,7 +218,7 @@ async function readBankReconciliationWorklist(db, actor, {
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
-      currencyTotals === '1', includeCandidates, candidateState ?? null]);
+      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -237,6 +241,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(minimumAmount === null ? {} : { minAmountMinor: minimumAmount }),
       ...(maximumAmount === null ? {} : { maxAmountMinor: maximumAmount }),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
+      ...(invoiceTerm ? { invoiceId: invoiceTerm } : {}),
       ...(sort ? { sort } : {}),
       ...(currencyTotals ? { currencyTotals } : {}),
       ...(candidateCoverage === undefined ? {} : { candidateCoverage }),
