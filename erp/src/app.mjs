@@ -819,7 +819,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(`${masterImportBatchPath}/:id/comparison`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => compareMasterImportBatch(client, actor, request.params.id), { consistentSnapshot: true });
+    const report = await transaction(pool, client => compareMasterImportBatch(client, actor, request.params.id, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-importacao-cadastral.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1366,7 +1366,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
-    inspectionId: query.inspectionId, specification: query.specification,
+    inspectionId: query.inspectionId, specification: query.specification, sampleCoverage: query.sampleCoverage,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
     resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo,

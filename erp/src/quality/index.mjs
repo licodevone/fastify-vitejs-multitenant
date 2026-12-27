@@ -250,10 +250,13 @@ function inspectionCriterion(specification) {
 
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
-  pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification,
+  pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
+  if (sampleCoverage !== undefined && !['AT_MINIMUM', 'ABOVE_MINIMUM'].includes(sampleCoverage)) {
+    fail(400, 'Selecione um recorte válido de tamanho da amostra.', 'INVALID_QUALITY_SAMPLE_COVERAGE');
+  }
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
   }
@@ -308,6 +311,7 @@ async function readInspectionList(db, actor, {
     ...(inspectionId === undefined ? {} : { inspectionId: identifier(inspectionId).toLowerCase() }),
     ...(selectedSku === undefined ? {} : { sku: selectedSku }),
     ...(criterion === undefined ? {} : { specification: criterion }),
+    ...(sampleCoverage === undefined ? {} : { sampleCoverage }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
@@ -342,6 +346,9 @@ async function readInspectionList(db, actor, {
        AND ($19::date IS NULL OR t.resolved_at < (($19::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($20::date IS NULL OR t.assigned_at >= ($20::date::timestamp AT TIME ZONE 'UTC'))
        AND ($21::date IS NULL OR t.assigned_at < (($21::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND ($22::text IS NULL
+         OR ($22 = 'AT_MINIMUM' AND i.inspected_quantity = coalesce(i.min_sample_quantity, 1))
+         OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
     ), page AS (
       SELECT id FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
@@ -361,7 +368,7 @@ async function readInspectionList(db, actor, {
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
-      assignedFrom ?? null, assignedTo ?? null],
+      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

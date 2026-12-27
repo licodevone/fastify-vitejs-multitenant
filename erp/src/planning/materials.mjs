@@ -11,6 +11,8 @@ const comparisonObjectives = new Map([
 ]);
 const maxPolicyCandidates = 8;
 const maxPoliciesPerCandidate = 8;
+const materialReceiptPageSize = 100;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 function authorize(actor) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
@@ -26,7 +28,9 @@ function summarizePurchaseCoverage(demand, receipts) {
   };
 }
 
-export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity, timeline, requiredBy } = {}) {
+export async function listMaterialPurchaseReceipts(db, actor, {
+  sku, asOf, through, window, demandQuantity, timeline, requiredBy, limit, cursor,
+} = {}) {
   authorize(actor);
   const itemSku = typeof sku === 'string' ? sku.trim() : '';
   if (!itemSku || itemSku.length > 120 || itemSku.includes('\0') || !isBusinessDate(asOf)
@@ -44,6 +48,16 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
   if (requiredBy !== undefined && (demand === undefined || !isBusinessDate(requiredBy) || requiredBy < asOf || requiredBy > through)) {
     fail(400, 'Informe a quantidade de demanda e uma data de necessidade dentro do horizonte.', 'INVALID_MATERIAL_RECEIPT_REQUIRED_BY');
   }
+  const paged = limit !== undefined || cursor !== undefined;
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit)
+    : limit === undefined ? materialReceiptPageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > materialReceiptPageSize) {
+    fail(400, 'Informe um limite de 1 a 100 pedidos.', 'INVALID_MATERIAL_RECEIPT_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para os recebimentos pendentes.', 'INVALID_MATERIAL_RECEIPT_CURSOR');
+  }
+  const anchorId = cursor?.toLowerCase();
   const { rows: [report] } = await db.query(`
     WITH pending AS (
       SELECT purchase.id AS "purchaseId", (purchase.snapshot->>'revision')::integer AS "purchaseRevision",
@@ -84,13 +98,22 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
       SELECT "dueDate" AS date, quantity::text AS "expectedQuantity", cumulative::text AS "cumulativeQuantity",
         greatest($7::numeric - cumulative, 0)::text AS "uncoveredQuantity"
       FROM cumulative_receipts WHERE $8::boolean ORDER BY "dueDate" LIMIT 100
+    ), matching AS (
+      SELECT * FROM classified WHERE $6::text IS NULL OR status = $6
+    ), anchor AS (
+      SELECT "dueDate", "purchaseId" FROM matching WHERE "purchaseId" = $10::uuid
     ), page AS (
       SELECT "purchaseId", "purchaseRevision", "dueDate", status, ordered::text AS "orderedQuantity",
         received::text AS "receivedQuantity", remaining::text AS "remainingQuantity"
-      FROM classified WHERE ($6::text IS NULL OR status = $6)
-      ORDER BY "dueDate" NULLS LAST, "purchaseId" LIMIT 101
+      FROM matching
+      WHERE $10::uuid IS NULL OR ("dueDate" IS NULL, coalesce("dueDate", ''), "purchaseId") > (
+        SELECT "dueDate" IS NULL, coalesce("dueDate", ''), "purchaseId" FROM anchor
+      )
+      ORDER BY "dueDate" NULLS LAST, "purchaseId" LIMIT $11
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
+      ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM matching) END AS "filteredCount",
       (SELECT to_jsonb(coverage_date) FROM coverage_date) AS "coverageDate",
       CASE WHEN $9::text IS NOT NULL THEN (SELECT coalesce(sum(quantity), 0)::text
         FROM daily_receipts WHERE "dueDate" <= $9) END AS "requiredDateQuantity",
@@ -99,7 +122,13 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
         'dates', coalesce((SELECT jsonb_agg(to_jsonb(timeline_page) ORDER BY date) FROM timeline_page), '[]')
       ) FROM cumulative_receipts) END AS "coverageTimeline",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
-  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1', requiredBy ?? null]);
+  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1', requiredBy ?? null,
+    anchorId ?? null, size + 1, paged]);
+  if (!report.cursorFound) {
+    fail(400, 'Use um cursor do recorte de recebimentos consultado.', 'INVALID_MATERIAL_RECEIPT_CURSOR');
+  }
+  const orders = report.orders.slice(0, size);
+  const truncated = report.orders.length > size;
   let coverage;
   let coverageByRequiredDate;
   if (demand !== undefined) {
@@ -112,7 +141,8 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
     }
   }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
-    summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100,
+    summary: report.summary, orders, truncated, ...(paged ? { filteredCount: report.filteredCount,
+      nextCursor: truncated ? orders.at(-1).purchaseId : null } : {}),
     ...(coverage && { coverage, coverageDate: report.coverageDate }),
     ...(coverageByRequiredDate && { coverageByRequiredDate }),
     ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}) };

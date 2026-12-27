@@ -721,6 +721,25 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       { status: 'OVERDUE', orderCount: '1', remainingQuantity: '7' },
       { status: 'UNDATED', orderCount: '1', remainingQuantity: '7' },
     ]);
+    const firstPage = await listMaterialPurchaseReceipts(pool, manager, { ...scope, limit: '100' });
+    assert.deepEqual(firstPage.orders, result.orders);
+    assert.equal(firstPage.filteredCount, '104');
+    assert.equal(firstPage.nextCursor, firstPage.orders.at(-1).purchaseId);
+    const secondPage = await listMaterialPurchaseReceipts(pool, manager, { ...scope, limit: '100', cursor: firstPage.nextCursor.toUpperCase() });
+    assert.equal(secondPage.orders.length, 4);
+    assert.deepEqual(secondPage.orders.slice(-2).map(row => [row.purchaseId === id, row.dueDate]), [[true, through], [false, null]]);
+    assert.equal(new Set([...firstPage.orders, ...secondPage.orders].map(row => row.purchaseId)).size, 104);
+    assert.equal(secondPage.nextCursor, null);
+    assert.equal(secondPage.filteredCount, '104');
+    assert.deepEqual(secondPage.summary, result.summary);
+    const undatedId = secondPage.orders.at(-1).purchaseId;
+    const terminal = await listMaterialPurchaseReceipts(pool, manager, { ...scope, window: 'UNDATED', cursor: undatedId, limit: '1' });
+    assert.deepEqual(terminal, { ...result, window: 'UNDATED', orders: [], truncated: false, filteredCount: '1', nextCursor: null });
+    await assert.rejects(listMaterialPurchaseReceipts(pool, manager, { ...scope, window: 'OVERDUE', cursor: undatedId }),
+      { code: 'INVALID_MATERIAL_RECEIPT_CURSOR' });
+    await assert.rejects(listMaterialPurchaseReceipts(pool, { ...manager, branchId: 'horizonte-mg' }, { ...scope, cursor: undatedId }),
+      { code: 'INVALID_MATERIAL_RECEIPT_CURSOR' });
+    await assert.rejects(listMaterialPurchaseReceipts(null, manager, { ...scope, limit: '101' }), { code: 'INVALID_MATERIAL_RECEIPT_LIMIT' });
     assert.equal(result.coverage, undefined);
     assert.equal(result.coverageDate, undefined);
     assert.equal(result.coverageTimeline, undefined);

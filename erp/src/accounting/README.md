@@ -81,6 +81,8 @@ Cada filial lista em `blockers` os controles pendentes, como divergências no ra
 
 Use `GET /api/accounting/period-closing-readiness/branches/:branchId/reconciliation?period=AAAA-MM` para detalhar a conciliação de uma filial da empresa. A gestão contábil pode usar `nextOffset` como `offset` para avançar pelas divergências de 100 em 100. Os filtros `documentId` (UUID completo do documento), `sourceEntryId` (identificador exato do lançamento de origem) e `status` podem ser combinados. A seleção é aplicada antes da paginação. A rota `/export` baixa a página no mesmo recorte, incluindo os totais da filial. Cada consulta recalcula os dados vigentes.
 
+`mismatchField` seleciona divergências entre lançamentos correspondentes na origem e no razão. Os valores aceitos são `period`, `occurredAt`, `currency`, `sourceType`, `sourceReference`, `reversalOf` e `lines`. O filtro é combinado com a seleção existente antes da paginação, preserva as demais evidências de cada lançamento e mantém os totais gerais da filial.
+
 Os filtros `account` e `currency` aceitam códigos completos do lançamento de origem ou do razão. Em conjunto, ambos precisam corresponder no mesmo lado da divergência. O resultado preserva a evidência completa de cada divergência selecionada e os totais da filial.
 
 Os detalhes de cada partida em `lineDifferences` identificam os campos divergentes e exibem os dados de origem e do razão em `source` e `ledger`. A conta e a moeda acompanham os valores exatos de débito e crédito em unidades monetárias mínimas. O lado ausente é representado por `null`. Use **Comparar partidas** no painel para consultar os dois lados.

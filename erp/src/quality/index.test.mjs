@@ -384,6 +384,15 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       schemaVersion: 1, filters: { ...criteriaSelection, productionOrderId: null, specification: specification.id, limit: 1 },
       ...criteriaPage,
     });
+    assert.deepEqual(await listInspectionPage(db, manager, { ...criteriaSelection, sampleCoverage: 'AT_MINIMUM' }), criteriaPage);
+    assert.deepEqual((await listInspectionPage(db, manager, { ...criteriaSelection, sampleCoverage: 'ABOVE_MINIMUM' })).inspections, []);
+    const aboveMinimum = { specification: strict.id, sampleCoverage: 'ABOVE_MINIMUM', limit: '1' };
+    const abovePage = await listInspectionPage(db, manager, aboveMinimum);
+    assert.deepEqual(abovePage.inspections.map(row => row.id), [failed.id]);
+    assert.deepEqual(await exportQualityInspections(db, manager, aboveMinimum), {
+      schemaVersion: 1, filters: { ...aboveMinimum, productionOrderId: null, result: null, limit: 1 }, ...abovePage,
+    });
+    await assert.rejects(listInspectionPage(null, manager, { sampleCoverage: 'UNKNOWN' }), { code: 'INVALID_QUALITY_SAMPLE_COVERAGE' });
     const defaultCriteria = await listInspectionPage(db, manager, { sku: 'AA', specification: 'default', limit: '1' });
     assert.ok(defaultCriteria.inspections.every(row => row.specification === null));
     assert.ok(defaultCriteria.nextCursor);

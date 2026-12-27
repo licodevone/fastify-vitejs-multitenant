@@ -759,13 +759,8 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
   form.append(field("through", "Fim do horizonte", { type: "date", min: asOf, value: dueDate }),
     field("requiredBy", "Data de necessidade", { type: "date", min: asOf, value: dueDate, optional: true }),
     field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }), submit);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadPage(selection) {
     if (submit.disabled) return;
-    const { through, requiredBy, window } = Object.fromEntries(new FormData(form));
-    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1" });
-    if (requiredBy) selection.set("requiredBy", requiredBy);
-    if (window) selection.set("window", window);
     outcome.textContent = "Consultando recebimentos…";
     submit.disabled = true;
     try {
@@ -791,7 +786,17 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
           report.orders.map(row => [row.purchaseId, row.purchaseRevision, row.dueDate ?? "—",
             row.orderedQuantity, row.receivedQuantity, row.remainingQuantity]))
           : element("p", "Nenhum recebimento pendente no recorte."), download);
-      if (report.truncated) outcome.append(element("p", "Exibindo os primeiros 100 pedidos. Os totais cobrem todo o horizonte."));
+      outcome.append(element("p", `${report.filteredCount} pedidos no recorte. Os totais cobrem todo o horizonte.`));
+      if (selection.has("cursor")) {
+        const first = new URLSearchParams(selection);
+        first.delete("cursor");
+        outcome.append(button("Primeira página de pedidos", () => loadPage(first)));
+      }
+      if (report.nextCursor) {
+        const next = new URLSearchParams(selection);
+        next.set("cursor", report.nextCursor);
+        outcome.append(button("Próxima página de pedidos", () => loadPage(next)));
+      }
       if (report.coverageTimeline.dates.length) {
         const timeline = element("details");
         timeline.append(element("summary", "Cobertura por data prevista"),
@@ -802,6 +807,14 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
       }
     } catch (error) { outcome.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const { through, requiredBy, window } = Object.fromEntries(new FormData(form));
+    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1", limit: "50" });
+    if (requiredBy) selection.set("requiredBy", requiredBy);
+    if (window) selection.set("window", window);
+    void loadPage(selection);
   });
   details.append(element("summary", `Conferir compras em aberto de ${sku}`),
     element("p", "A cobertura compara a demanda informada com as compras previstas no horizonte. O saldo de estoque e os pedidos sem data ou em atraso ficam fora desse cálculo."), form, outcome);
@@ -1599,7 +1612,7 @@ function renderQuality(container) {
       ])));
     }
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
-      inspection.inspectedQuantity, inspection.defectiveQuantity,
+      inspection.inspectedQuantity, inspection.specification?.minSampleQuantity ?? 1, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
@@ -1615,7 +1628,7 @@ function renderQuality(container) {
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
-      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Responsável", "Registros", "Ações"],
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Responsável", "Registros", "Ações"],
         records.map(inspectionRow))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
@@ -1648,6 +1661,9 @@ function renderQuality(container) {
   field("productionOrderId", "UUID da ordem de produção", { optional: true, maxLength: 36 }),
   field("inspectionId", "UUID da inspeção", { optional: true, maxLength: 36 }),
   field("specification", "UUID da revisão ou DEFAULT para o critério padrão", { optional: true, maxLength: 36 }),
+  field("sampleCoverage", "Tamanho da amostra", { optional: true, choices: [
+    ["", "Todas"], ["AT_MINIMUM", "No mínimo registrado"], ["ABOVE_MINIMUM", "Acima do mínimo registrado"],
+  ] }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
@@ -3858,7 +3874,9 @@ function renderCompanyPeriodClosingReadiness(month) {
     submit.type = "submit";
     form.append(field("status", "Situação no razão", {
       choices: [["", "Todas"], ...Object.entries(differenceLabels)], optional: true,
-    }), field("module", "Código do módulo de origem", { maxLength: 40, optional: true }),
+    }), field("mismatchField", "Campo divergente", { optional: true, choices: [["", "Todos"],
+      ...["period", "occurredAt", "currency", "sourceType", "sourceReference", "reversalOf", "lines"].map(key => [key, fieldLabels[key]])] }),
+    field("module", "Código do módulo de origem", { maxLength: 40, optional: true }),
     field("documentId", "ID do documento", { maxLength: 36, optional: true }),
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
@@ -4663,6 +4681,59 @@ function renderMasterImportCutover(path) {
   return details;
 }
 
+function renderMasterImportComparison(path) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const states = { UNCHANGED: "Inalterado", REVISED: "Revisado", MISSING: "Ausente" };
+  const submit = element("button", "Consultar comparação", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da comparação", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }),
+    field("active", "Atividade atual", { optional: true, choices: [["", "Todas"], ["true", "Ativo"], ["false", "Inativo"]] }), submit);
+  details.append(element("summary", "Comparar com cadastro atual"), form, output);
+  function readFilters() {
+    return new URLSearchParams([["limit", "50"], ...[...new FormData(form)].filter(([, value]) => value)]);
+  }
+  async function load(params = readFilters()) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando versões atuais dos cadastros…";
+    try {
+      const { counts, lines, filteredCount, nextCursor } = await api(`${path}?${params}`);
+      const download = element("a", "Baixar comparação cadastral em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(
+        element("p", `Lote completo · ${counts.unchanged} inalterado(s) · ${counts.revised} revisado(s) · ${counts.missing} ausente(s)`),
+        element("p", `${filteredCount} linhas no recorte.`),
+        lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", "Versão atual", "Atividade", "Comparação"],
+          lines.map(row => [catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
+            row.currentVersion ?? "—", row.active === null ? "—" : row.active ? "Ativo" : "Inativo", states[row.status]]))
+          : element("p", "Nenhum cadastro nesta página."),
+        download);
+      if (params.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor !== null) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
+  return details;
+}
+
 function renderMasterImportBatches() {
   const path = "/api/catalog/imports/batches";
   const details = element("details", undefined, "accounting-section");
@@ -4716,28 +4787,8 @@ function renderMasterImportBatches() {
           } catch (error) { lines.textContent = error.message; }
           finally { delete audit.dataset.loading; }
         });
-        const comparison = element("details");
-        const comparisonOutput = element("div");
-        comparisonOutput.setAttribute("aria-live", "polite");
-        comparison.append(element("summary", "Comparar com cadastro atual"), comparisonOutput);
-        comparison.addEventListener("toggle", async () => {
-          if (!comparison.open || comparison.dataset.loading) return;
-          comparison.dataset.loading = "true";
-          comparisonOutput.textContent = "Consultando versões atuais dos cadastros…";
-          try {
-            const { counts, lines: currentLines } = await api(`${batchPath}/comparison`);
-            const states = { UNCHANGED: "Inalterado", REVISED: "Revisado", MISSING: "Ausente" };
-            const download = element("a", "Baixar comparação cadastral em JSON", "secondary");
-            download.href = `${batchPath}/comparison?download=1`;
-            comparisonOutput.replaceChildren(element("p", `${counts.unchanged} inalterado(s) · ${counts.revised} revisado(s) · ${counts.missing} ausente(s)`),
-              makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", "Versão atual", "Atividade", "Comparação"],
-                currentLines.map(row => [catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
-                  row.currentVersion ?? "—", row.active === null ? "—" : row.active ? "Ativo" : "Inativo", states[row.status]])), download);
-          } catch (error) { comparisonOutput.textContent = error.message; }
-          finally { delete comparison.dataset.loading; }
-        });
         const evidence = element("div");
-        evidence.append(audit, comparison, renderMasterImportCutover(`${batchPath}/cutover`));
+        evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`));
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
           for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,

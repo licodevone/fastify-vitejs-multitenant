@@ -754,6 +754,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(importEntityCutover.lines.map(row => [row.entityId, row.issues, row.changedFields]),
     [['IMPORT-01', ['RECORD_REVISED'], ['name']]]);
   assert.deepEqual(await get(`${importEntityPath}&download=1`, masterData), importEntityCutover);
+  const revisedImportComparisonPath = `${importComparisonPath}?status=REVISED&collection=products&active=true&limit=1`;
+  const revisedImportComparison = await get(revisedImportComparisonPath, controller);
+  assert.deepEqual(revisedImportComparison.counts, { unchanged: 0, revised: 1, missing: 0 });
+  assert.deepEqual(revisedImportComparison.lines.map(row => [row.entityId, row.status]), [['IMPORT-01', 'REVISED']]);
+  assert.equal(revisedImportComparison.filteredCount, '1');
+  assert.deepEqual(await get(`${revisedImportComparisonPath}&download=1`, masterData), revisedImportComparison);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -1350,6 +1356,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     window: 'IN_HORIZON', summary: [], orders: [], truncated: false });
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}`, planner),
     { schemaVersion: 1, ...purchaseReceipts });
+  const pagedPurchaseReceipts = await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}&limit=1`, planner);
+  assert.deepEqual(pagedPurchaseReceipts, { ...purchaseReceipts, filteredCount: '0', nextCursor: null });
+  assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&limit=1`, planner),
+    { schemaVersion: 1, ...pagedPurchaseReceipts });
   const demandReceiptsPath = `${purchaseReceiptsPath}${purchaseReceiptsQuery}&demandQuantity=4`;
   const demandReceipts = await get(demandReceiptsPath, planner);
   assert.deepEqual(demandReceipts.coverage,
@@ -2061,6 +2071,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
   const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
   assert.deepEqual(qualityPageExport, { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL', limit: 1 }, ...qualityPage });
+  const sampleCoverageQuery = `productionOrderId=${production.id}&sampleCoverage=ABOVE_MINIMUM&limit=1`;
+  const sampleCoveragePage = await get(`${qualityUrl}?${sampleCoverageQuery}`, inspector);
+  assert.deepEqual(sampleCoveragePage.inspections.map(row => row.id), [inspected.id]);
+  assert.deepEqual(await get(`${qualityUrl}/export?${sampleCoverageQuery}`, inspector), {
+    schemaVersion: 1, filters: { productionOrderId: production.id, result: null, sampleCoverage: 'ABOVE_MINIMUM', limit: 1 }, ...sampleCoveragePage,
+  });
   const recordedQualityQuery = `productionOrderId=${production.id}&result=FAIL&limit=1&specification=${specificationId}`;
   const recordedQualityInspections = await get(`${qualityUrl}?${recordedQualityQuery}`, inspector);
   assert.deepEqual(recordedQualityInspections.inspections.map(row => row.id), [inspected.id]);
@@ -6458,6 +6474,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(moduleReconciliation.filteredCount, 0);
   assert.deepEqual(await get(`${branchReconciliationPath}/export${moduleQuery}`, localAccountingManager),
     { schemaVersion: 1, ...moduleReconciliation });
+  const mismatchFieldQuery = '?period=2027-01&mismatchField=lines';
+  const mismatchFieldReport = await get(`${branchReconciliationPath}${mismatchFieldQuery}`, localAccountingManager);
+  assert.deepEqual(mismatchFieldReport.summary, branchReconciliation.summary);
+  assert.equal(mismatchFieldReport.filters.mismatchField, 'lines');
+  assert.ok(mismatchFieldReport.differences.every(row => row.status === 'MISMATCH' && row.fields.includes('lines')));
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${mismatchFieldQuery}`, localAccountingManager), {
+    schemaVersion: 1, ...mismatchFieldReport,
+  });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });

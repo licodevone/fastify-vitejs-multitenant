@@ -161,10 +161,39 @@ async function compareBatchLines(db, companyId, batch) {
   return { counts, lines };
 }
 
-export async function compareMasterImportBatch(db, actor, id) {
+export async function compareMasterImportBatch(db, actor, id, { status, collection, active, limit, cursor } = {}) {
   const keys = scope(actor);
+  if (status !== undefined && !['UNCHANGED', 'REVISED', 'MISSING'].includes(status)) {
+    fail(400, 'Informe uma situação válida para a comparação cadastral.', 'INVALID_MASTER_IMPORT_COMPARISON_STATUS');
+  }
+  if (collection !== undefined && !['partners', 'products'].includes(collection)) {
+    fail(400, 'Informe uma coleção válida para a comparação cadastral.', 'INVALID_MASTER_IMPORT_COMPARISON_COLLECTION');
+  }
+  const activity = active === 'true' ? true : active === 'false' ? false : active;
+  if (activity !== undefined && typeof activity !== 'boolean') {
+    fail(400, 'Informe uma situação de atividade válida.', 'INVALID_MASTER_IMPORT_COMPARISON_ACTIVITY');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_MASTER_IMPORT_COMPARISON_LIMIT');
+  }
+  const anchor = typeof cursor === 'string' && /^[1-9]\d*$/.test(cursor) ? Number(cursor) : cursor;
+  if (anchor !== undefined && (!Number.isSafeInteger(anchor) || anchor < 1)) {
+    fail(400, 'Informe uma posição válida no lote para avançar.', 'INVALID_MASTER_IMPORT_COMPARISON_CURSOR');
+  }
   const batch = await readBatch(db, keys, id);
-  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, ...await compareBatchLines(db, keys[0], batch) };
+  if (anchor > batch.rows.length) fail(400, 'Informe uma posição válida no lote para avançar.', 'INVALID_MASTER_IMPORT_COMPARISON_CURSOR');
+  const report = { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, ...await compareBatchLines(db, keys[0], batch) };
+  if (status === undefined && collection === undefined && activity === undefined && limit === undefined && anchor === undefined) return report;
+  const matching = report.lines.map((line, index) => ({ line, position: index + 1 }))
+    .filter(({ line }) => (status === undefined || line.status === status) && (collection === undefined || line.collection === collection)
+      && (activity === undefined || line.active === activity));
+  const remaining = anchor === undefined ? matching : matching.filter(line => line.position > anchor);
+  const page = remaining.slice(0, size);
+  const filters = { status: status ?? null, collection: collection ?? null, active: activity ?? null, limit: size,
+    ...(anchor === undefined ? {} : { cursor: anchor }) };
+  return { ...report, filters, lines: page.map(({ line }) => line), filteredCount: String(matching.length),
+    nextCursor: remaining.length > size ? page.at(-1).position : null };
 }
 
 async function readBatchLinesAtCutoff(db, companyId, batch, cutoffDate) {

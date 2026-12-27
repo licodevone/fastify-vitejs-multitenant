@@ -258,17 +258,33 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   const revisedComparison = await compareMasterImportBatch(db, actor, batchId);
   assert.deepEqual(revisedComparison.counts, { unchanged: 1, revised: 1, missing: 0 });
   assert.deepEqual(revisedComparison.lines[1], { ...detail.rows[1], currentVersion: 2, active: false, status: 'REVISED' });
+  const firstPage = await compareMasterImportBatch(db, reviewer, batchId, { limit: '1' });
+  assert.deepEqual(firstPage, { ...revisedComparison, filters: { status: null, collection: null, active: null, limit: 1 },
+    lines: [revisedComparison.lines[0]], filteredCount: '2', nextCursor: 1 });
+  assert.deepEqual(await compareMasterImportBatch(db, reviewer, batchId, { limit: '1', cursor: String(firstPage.nextCursor) }),
+    { ...firstPage, filters: { ...firstPage.filters, cursor: 1 }, lines: [revisedComparison.lines[1]], nextCursor: null });
+  const productFilters = { status: 'REVISED', collection: 'products', active: 'false' };
+  assert.deepEqual(await compareMasterImportBatch(db, reviewer, batchId, productFilters),
+    { ...revisedComparison, filters: { ...productFilters, active: false, limit: 100 },
+      lines: [revisedComparison.lines[1]], filteredCount: '1', nextCursor: null });
+  assert.deepEqual((await compareMasterImportBatch(db, reviewer, batchId, { ...productFilters, active: 'true' })).lines, []);
+  for (const [filters, code] of [[{ status: 'PENDING' }, 'STATUS'], [{ collection: 'orders' }, 'COLLECTION'],
+    [{ active: 'yes' }, 'ACTIVITY'], [{ limit: '101' }, 'LIMIT'], [{ cursor: '3' }, 'CURSOR']]) {
+    await assert.rejects(compareMasterImportBatch(db, reviewer, batchId, filters), { code: `INVALID_MASTER_IMPORT_COMPARISON_${code}` });
+  }
   await withTransaction(db, client => createProduct(client, { ...actor, companyId: 'b' }, product('MOTOR-01')));
   await db.query("DELETE FROM erp_product WHERE company_id = 'a' AND sku = 'MOTOR-01'");
   const missingComparison = await compareMasterImportBatch(db, actor, batchId);
   assert.deepEqual(missingComparison.counts, { unchanged: 1, revised: 0, missing: 1 });
   assert.deepEqual(missingComparison.lines[1], { ...detail.rows[1], currentVersion: null, active: null, status: 'MISSING' });
+  assert.deepEqual((await compareMasterImportBatch(db, reviewer, batchId, { status: 'MISSING', active: false })).lines, []);
   const foreignBranch = { ...reviewer, branchId: 'mg' };
   assert.deepEqual(await listMasterImportBatches(db, foreignBranch), { batches: [], truncated: false });
   for (const outsider of [foreignBranch, { ...reviewer, companyId: 'b' }]) {
     await assert.rejects(getMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
     await assert.rejects(exportMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
     await assert.rejects(compareMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+    await assert.rejects(compareMasterImportBatch(db, outsider, batchId, productFilters), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
   }
   await assert.rejects(exportMasterImportBatch(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
   await assert.rejects(compareMasterImportBatch(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
