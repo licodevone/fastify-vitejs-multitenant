@@ -183,7 +183,7 @@ function summarizeHours(buckets, partialStart, requestedIntervals) {
     requestCount: String(row.requestCount), clientErrorCount: String(row.clientErrorCount), serverErrorCount: String(row.serverErrorCount) }));
 }
 
-export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly } = {}, maxHours = defaultRetentionDays * 24) {
+export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly, httpAlertStatus } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
   }
@@ -193,6 +193,9 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
   }
   if (hourly !== undefined && hourly !== '1') {
     fail(400, 'Use hourly=1 para consultar o resumo por hora.', 'INVALID_OPERATIONAL_METRICS_HISTORY_HOURLY');
+  }
+  if (httpAlertStatus !== undefined && !['MISSING', 'RECORDED'].includes(httpAlertStatus)) {
+    fail(400, 'Informe uma situação válida para a cobertura de alertas HTTP.', 'INVALID_OPERATIONAL_METRICS_HTTP_ALERT_STATUS');
   }
   const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
   const { rows: [report] } = await db.query(`WITH samples AS (
@@ -213,6 +216,8 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
       AND lower(alert.reference) = lower($7 || to_char(samples.window_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
       AND alert.category = 'HTTP' AND alert.created_by = $8
     WHERE samples.eligible_instances > 0 AND samples.window_start < current_window.start
+  ), selected_windows AS (
+    SELECT * FROM eligible_windows WHERE $10::text IS NULL OR (alert_id IS NULL) = ($10 = 'MISSING')
   ) SELECT now() AS "asOf", current_window.start AS "partialStart",
     COUNT(samples.window_start) FILTER (WHERE samples.window_start < current_window.start)::int AS "observedIntervals",
     COALESCE(bool_or(samples.window_start = current_window.start), false) AS "partialObserved",
@@ -226,20 +231,25 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
       'eligibleCount', COUNT(*)::int,
       'recordedCount', COUNT(alert_id)::int,
       'missingCount', COUNT(*) FILTER (WHERE alert_id IS NULL)::int,
-      'truncated', COUNT(*) > $9,
+      'truncated', (SELECT COUNT(*) > $9 FROM selected_windows),
       'recent', (SELECT COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'eligibleInstances', eligible_instances,
         'alertId', alert_id) ORDER BY window_start DESC), '[]'::jsonb)
-        FROM (SELECT * FROM eligible_windows ORDER BY window_start DESC LIMIT $9) recent)
+        FROM (SELECT * FROM selected_windows ORDER BY window_start DESC LIMIT $9) recent)
     ) FROM eligible_windows) AS "httpAlertCoverage",
     COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', request_count::text,
       'clientErrorCount', client_error_count::text, 'serverErrorCount', server_error_count::text) ORDER BY window_start)
       FILTER (WHERE samples.window_start IS NOT NULL), '[]'::jsonb) AS buckets
     FROM current_window LEFT JOIN samples ON true GROUP BY current_window.start`,
   [actor.companyId, actor.branchId, hours, minimumRequests, minimumFailures, failureRateDenominator,
-    referencePrefix, creator, httpAlertCoverageLimit]);
+    referencePrefix, creator, httpAlertCoverageLimit, httpAlertStatus ?? null]);
   const { asOf, buckets, completeTotals, httpAlertCoverage, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
-  return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
+  const selectedCoverage = httpAlertStatus === undefined ? httpAlertCoverage : {
+    ...httpAlertCoverage, status: httpAlertStatus,
+    filteredCount: httpAlertStatus === 'MISSING' ? httpAlertCoverage.missingCount : httpAlertCoverage.recordedCount,
+  };
+  return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage: selectedCoverage,
+    failureStreaks: summarizeFailureStreaks(buckets, partialStart),
     ...(hourly === '1' ? { hourly: summarizeHours(buckets, partialStart, requestedIntervals) } : {}),
     trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),
     coverageGaps: summarizeCoverageGaps(buckets, partialStart, requestedIntervals), coverage: {

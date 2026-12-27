@@ -3110,7 +3110,11 @@ function renderOperationalMetricsHistory() {
   submit.type = "submit";
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 720, value: 24 }), submit);
+  const alertStatuses = { MISSING: "Sem registro", RECORDED: "Com alerta registrado" };
+  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 720, value: 24 }),
+    field("httpAlertStatus", "Situação do alerta automático 5xx", {
+      optional: true, choices: [["", "Todas"], ...Object.entries(alertStatuses)],
+    }), submit);
   section.append(element("h3", "Histórico de respostas HTTP da filial"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -3120,6 +3124,7 @@ function renderOperationalMetricsHistory() {
     try {
       const query = new URLSearchParams(new FormData(form));
       query.set("hourly", "1");
+      if (!query.get("httpAlertStatus")) query.delete("httpAlertStatus");
       const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
         await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
@@ -3139,10 +3144,14 @@ function renderOperationalMetricsHistory() {
         makeTable(["Início (UTC)", "Término exclusivo (UTC)", "Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com amostra", "Intervalos sem amostra"],
           hourly.map(row => [row.startAt, row.endBefore, row.requestCount, row.clientErrorCount, row.serverErrorCount, row.observedIntervals, row.missingIntervals])));
       output.append(hours);
-      const { eligibleCount, recordedCount, missingCount, recent, truncated } = httpAlertCoverage;
+      const { eligibleCount, recordedCount, missingCount, recent, truncated, status, filteredCount } = httpAlertCoverage;
       const alertCoverage = element("details");
       alertCoverage.append(element("summary", `Cobertura dos alertas automáticos 5xx (${recordedCount} de ${eligibleCount})`),
         element("p", `${missingCount} intervalos completos atingiram o limiar nas amostras persistidas e estão sem registro de alerta.`));
+      if (status) {
+        alertCoverage.open = true;
+        alertCoverage.append(element("p", `${alertStatuses[status]} · ${filteredCount} intervalo(s) no recorte.`));
+      }
       if (recent.length) {
         if (truncated) alertCoverage.append(element("p", `Exibindo os ${recent.length} intervalos elegíveis mais recentes.`));
         alertCoverage.append(makeTable(["Início do intervalo", "Instâncias que atingiram o limiar", "Alerta"], recent.map(row => {
@@ -4237,6 +4246,7 @@ function renderAccounts() {
   const search = element("button", "Consultar contas", "secondary");
   search.type = "submit";
   form.append(field("code", "Código completo", { optional: true, maxLength: 40, value: selection.code ?? "" }),
+    field("subtreeCode", "Conta inicial da hierarquia", { optional: true, maxLength: 40, value: selection.subtreeCode ?? "" }),
     field("type", "Tipo", { optional: true, choices: [["", "Todos"], ...Object.entries(accountTypes)], value: selection.type ?? "" }),
     field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativa"], ["false", "Inativa"]], value: selection.active ?? "" }),
     field("postable", "Aceita lançamentos", { optional: true, choices: [["", "Todas"], ["true", "Sim"], ["false", "Não"]], value: selection.postable ?? "" }),
@@ -4266,6 +4276,7 @@ function renderAccounts() {
     event.preventDefault();
     const filters = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     if (filters.code) filters.code = filters.code.toUpperCase();
+    if (filters.subtreeCode) filters.subtreeCode = filters.subtreeCode.toUpperCase();
     void loadAccounts(filters);
   });
   section.append(heading, form, chart.accounts.length ? makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
@@ -4566,15 +4577,18 @@ function renderMasterImportCutover(path) {
   output.setAttribute("aria-live", "polite");
   const labels = { AUDIT_MISSING: "Evento de origem ausente", RECORD_MISSING: "Cadastro ausente",
     RECORD_INACTIVE: "Cadastro inativo", RECORD_REVISED: "Cadastro revisado" };
+  const fieldLabels = { active: "Atividade", kind: "Tipo de parceiro", name: "Nome", taxCountry: "País fiscal", taxId: "Identificador fiscal", unit: "Unidade" };
   const submit = element("button", "Consultar ocorrências", "secondary");
   submit.type = "submit";
   form.append(field("issue", "Ocorrência no corte", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }),
+    field("entityId", "UUID do parceiro ou SKU completo", { optional: true, maxLength: 80 }),
     field("cutoffDate", "Data de corte em UTC", { type: "date", optional: true }), submit);
   details.append(element("summary", "Ocorrências de corte"), form, output);
   function readFilters() {
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     params.set("limit", "50");
+    params.set("detail", "1");
     return params;
   }
   async function load(params = readFilters()) {
@@ -4591,10 +4605,11 @@ function renderMasterImportCutover(path) {
         output.prepend(element("p", `Trilha até o fim de ${cutoffDate} em UTC · ${statuses[batchStatus]}`));
       }
       const versionColumns = cutoffDate ? ["Versão no corte", "Evento no corte"] : ["Versão atual"];
-      output.append(lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", ...versionColumns, "Evento de origem", "Ocorrências"],
+      output.append(lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", ...versionColumns, "Evento de origem", "Ocorrências", "Campos alterados"],
         lines.map(line => [catalogTypes[line.collection]?.label ?? line.collection, line.row, line.entityId, line.recordVersion,
           ...(cutoffDate ? [line.cutoffVersion ?? "—", line.cutoffEventId ?? "—"] : [line.currentVersion ?? "—"]),
-          line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · ")]))
+          line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · "),
+          line.changedFields ? line.changedFields.map(key => fieldLabels[key]).join(" · ") || "Sem campos alterados" : "Evidência indisponível"]))
         : element("p", "Nenhuma ocorrência neste recorte."));
       const download = element("a", "Baixar ocorrências de corte em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;

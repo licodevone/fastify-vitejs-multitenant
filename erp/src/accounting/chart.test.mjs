@@ -16,6 +16,7 @@ test('restringe o acesso antes de consultar o banco', async () => {
   await assert.rejects(exportChartAccounts(null, manager, { cursor: 'código inválido' }), { code: 'INVALID_ACCOUNT_CODE' });
   await assert.rejects(listAccounts(null, manager, { type: 'OTHER' }), { code: 'INVALID_ACCOUNT_TYPE' });
   await assert.rejects(listAccounts(null, manager, { postable: 'yes' }), { code: 'INVALID_ACCOUNT' });
+  await assert.rejects(listAccounts(null, manager, { subtreeCode: 'código inválido' }), { code: 'INVALID_ACCOUNT_CODE' });
   await assert.rejects(createAccount(null, { ...manager, role: 'controller' }, draft), { code: 'ACCOUNTING_ACCESS_DENIED' });
 });
 
@@ -65,6 +66,14 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
   await assert.rejects(revise(leaf.code, { version: 2, type: 'EXPENSE' }), { code: 'IMMUTABLE_ACCOUNT_FIELDS' });
   assert.equal((await revise(group.code, { version: 1, active: false })).active, false);
   await assert.rejects(revise(leaf.code, { version: 2, active: true }), { code: 'INVALID_ACCOUNT_PARENT' });
+  const scopedPage = await listAccounts(pool, manager, { subtreeCode: group.code });
+  assert.deepEqual(scopedPage.accounts.map(row => row.code), [group.code, leaf.code]);
+  const subtreeSelection = { subtreeCode: '1', postable: true, active: false, cursor: group.code };
+  assert.deepEqual(await exportChartAccounts(pool, manager, subtreeSelection), {
+    schemaVersion: 1, filters: subtreeSelection, accounts: [disabled], nextCursor: null,
+  });
+  assert.deepEqual(await listAccounts(pool, { ...manager, companyId: 'b' }, { subtreeCode: group.code }),
+    { accounts: [], nextCursor: null });
 
   const history = await listAccountHistory(pool, manager, leaf.code);
   assert.deepEqual(history.history.map(item => [item.version, item.actorId, item.snapshot.name]), [

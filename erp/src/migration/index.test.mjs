@@ -150,6 +150,18 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   assert.deepEqual(filtered, { ...report, filters, lines: [report.lines[1]] });
   const empty = await readMasterImportCutover(db, reviewer, batchId, { ...filters, collection: 'partners' });
   assert.deepEqual(empty.lines, []);
+  const entityFilters = { ...filters, entityId: 'inactive', detail: '1', limit: 1 };
+  assert.deepEqual(await readMasterImportCutover(db, reviewer, batchId, entityFilters), {
+    ...report, filters: entityFilters, lines: [{ ...report.lines[1], changedFields: ['active'] }],
+    filteredCount: '1', nextCursor: null,
+  });
+  const partnerLine = report.lines[0];
+  const byPartnerId = await readMasterImportCutover(db, reviewer, batchId,
+    { collection: 'partners', entityId: partnerLine.entityId.toUpperCase(), detail: '1' });
+  assert.deepEqual(byPartnerId.lines, [{ ...partnerLine, changedFields: null }]);
+  const prefix = await readMasterImportCutover(db, reviewer, batchId, { entityId: 'INACT', limit: 1 });
+  assert.deepEqual(prefix.lines, []);
+  assert.equal(prefix.filteredCount, '0');
   const firstPage = await readMasterImportCutover(db, reviewer, batchId, { collection: 'products', limit: '1' });
   assert.deepEqual(firstPage, { ...report, filters: { issue: null, collection: 'products', limit: 1 },
     lines: [report.lines[1]], filteredCount: '2', nextCursor: 2 });
@@ -162,6 +174,9 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cursor: '4' }), { code: 'INVALID_MASTER_IMPORT_CUTOFF_CURSOR' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { issue: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { collection: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION' });
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { collection: 'partners', entityId: 'NOT-UUID' }),
+    { code: 'INVALID_MASTER_IMPORT_CUTOVER_ENTITY_ID' });
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { detail: '0' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_DETAIL' });
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, branchId: 'mg' }, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
 });
@@ -193,6 +208,8 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
     cutoffVersion: 2, cutoffEventId: eventId(2), auditEventId: eventId(1), issues: ['RECORD_INACTIVE', 'RECORD_REVISED'] }]);
   const historicalPage = await readMasterImportCutover(db, reviewer, batchId, { ...filters, limit: '1' });
   assert.deepEqual(historicalPage, { ...historical, filters: { ...filters, limit: 1 }, filteredCount: '1', nextCursor: null });
+  const historicalDetail = await readMasterImportCutover(db, reviewer, batchId, { ...filters, detail: '1' });
+  assert.deepEqual(historicalDetail.lines, [{ ...historical.lines[0], changedFields: ['active'] }]);
   const earlier = await readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-09' });
   assert.equal(earlier.summary.affected, 0);
   assert.equal(earlier.batchStatus, 'PENDING');
@@ -201,6 +218,8 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
   assert.equal(later.lines[0].cutoffVersion, 3);
   assert.equal(later.lines[0].cutoffEventId, eventId(3));
   assert.deepEqual(later.lines[0].issues, ['RECORD_REVISED']);
+  const laterDetail = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', detail: '1' });
+  assert.deepEqual(laterDetail.lines, [{ ...later.lines[0], changedFields: [] }]);
   assert.equal((await readMasterImportCutover(db, reviewer, batchId)).lines[0].currentVersion, 3);
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-08' }),
     { statusCode: 409, code: 'MASTER_IMPORT_BATCH_AFTER_CUTOFF' });

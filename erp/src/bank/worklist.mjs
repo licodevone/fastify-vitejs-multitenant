@@ -15,7 +15,7 @@ function amountBound(value) {
   return value;
 }
 
-function readCursor(cursor) {
+function readCursor(cursor, priorityCurrency) {
   if (cursor === undefined) return null;
   const invalid = () => fail(400, 'Informe um cursor válido para a fila de conciliação.', 'INVALID_BANK_WORKLIST_CURSOR');
   if (typeof cursor !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/.test(cursor)) invalid();
@@ -27,11 +27,12 @@ function readCursor(cursor) {
   } catch {
     invalid();
   }
-  if (!Array.isArray(fields) || fields.length !== 4) invalid();
-  const [date, source, reference, id] = fields;
+  if (!Array.isArray(fields) || fields.length !== (priorityCurrency ? 6 : 4)) invalid();
+  const [date, source, reference, id, amount, currency] = fields;
   if (!isBusinessDate(date) || !sources.has(source) || typeof reference !== 'string'
     || reference.length > 120 || reference.includes('\0') || typeof id !== 'string' || !uuid.test(id)) invalid();
-  return [date, source, reference, id.toLowerCase()];
+  if (priorityCurrency && (currency !== priorityCurrency || typeof amount !== 'string' || !/^(?:0|[1-9]\d{0,18})$/.test(amount))) invalid();
+  return [date, source, reference, id.toLowerCase(), ...(priorityCurrency ? [amount, currency] : [])];
 }
 
 function writeCursor(fields) {
@@ -104,7 +105,8 @@ WITH receipt_scope AS (
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
 ), filtered AS (
-  SELECT * FROM pending WHERE $8::text IS NULL OR bucket = $8
+  SELECT *, CASE WHEN $21::boolean THEN -amount ELSE 0 END AS priority_amount
+  FROM pending WHERE $8::text IS NULL OR bucket = $8
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
   FROM filtered GROUP BY currency, direction, source
@@ -116,23 +118,24 @@ WITH receipt_scope AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId",
-         COALESCE(statement_entry_id, document_id) AS cursor_id
+         COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount
   FROM filtered
-  WHERE $15::date IS NULL OR (recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
-    > ($15::date, $16::text, $17::text, $18::uuid)
-  ORDER BY recorded_on, source, reference, cursor_id
+  WHERE $15::date IS NULL OR (priority_amount, recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
+    > (-$22::numeric, $15::date, $16::text, $17::text, $18::uuid)
+  ORDER BY priority_amount, recorded_on, source, reference, cursor_id
   LIMIT $9::integer
 )
 SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
        EXISTS (SELECT 1 FROM receipt_scope WHERE line_evidence IS NOT NULL) AS "receiptEvidenceRecorded",
        coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
-       coalesce((SELECT jsonb_agg(to_jsonb(lines) - 'cursor_id' ORDER BY "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
+       coalesce((SELECT jsonb_agg(to_jsonb(lines) - 'cursor_id' - 'priority_amount'
+         ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId,
-  minAmountMinor, maxAmountMinor, cursor, limit = defaultLimit,
+  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -152,8 +155,11 @@ async function readBankReconciliationWorklist(db, actor, {
     || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
+  if (sort !== undefined && (sort !== 'HIGHEST_AMOUNT' || currency === undefined)) {
+    fail(400, 'Selecione uma única moeda para ordenar as pendências pelo maior valor.', 'INVALID_BANK_WORKLIST_SORT');
+  }
   const pageSize = Number(limitText);
-  const position = readCursor(cursor);
+  const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
   const normalizedDocumentId = documentId?.toLowerCase() ?? null;
   const minimumAmount = amountBound(minAmountMinor);
@@ -164,7 +170,7 @@ async function readBankReconciliationWorklist(db, actor, {
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
-      ...(position ?? [null, null, null, null]), minimumAmount, maximumAmount]);
+      ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0']);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -176,7 +182,8 @@ async function readBankReconciliationWorklist(db, actor, {
   const last = page.at(-1);
   return {
     report: { asOf, summary, agingBuckets, lines: page, truncated,
-      ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId]) } : {}) },
+      ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
+        ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
@@ -184,6 +191,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(minimumAmount === null ? {} : { minAmountMinor: minimumAmount }),
       ...(maximumAmount === null ? {} : { maxAmountMinor: maximumAmount }),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
+      ...(sort ? { sort } : {}),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

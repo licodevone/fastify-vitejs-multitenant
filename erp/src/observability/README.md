@@ -58,4 +58,6 @@ O campo `httpAlertCoverage` compara os intervalos completos do histórico com os
 
 Para investigar um intervalo sem registro, confira a persistência das métricas da filial, os reinícios do serviço e os registros internos de indisponibilidade no horário indicado. O relatório usa as contagens persistidas da janela. Um alerta registrado durante um pico pode ter sido gerado antes de a proporção final cair abaixo de 20%.
 
+`httpAlertStatus=MISSING|RECORDED` filtra os detalhes de cobertura de alertas HTTP no painel e no JSON. O filtro é aplicado antes do limite de 20 intervalos e informa `httpAlertCoverage.status` e `httpAlertCoverage.filteredCount`. Os totais de elegibilidade, alertas registrados e ausentes continuam abrangendo toda a janela consultada.
+
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.

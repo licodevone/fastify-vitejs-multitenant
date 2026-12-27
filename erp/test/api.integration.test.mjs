@@ -732,6 +732,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${datedCutover}&limit=1&download=1`, masterData), pagedCutover);
   await get(`${importCutoverPath}&cutoffDate=2000-01-01`, controller, 409);
   assert.equal((await get(`${importCutoverPath}&cutoffDate=2026-02-30`, controller, 400)).code, 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
+  const importedProductRevision = await post(masterData, '/api/catalog/products/IMPORT-01/revisions',
+    { version: 1, name: 'Produto legado revisado' });
+  assert.equal(importedProductRevision.statusCode, 200, importedProductRevision.payload);
+  const importEntityPath = `${importBatchPath}/cutover?collection=products&entityId=IMPORT-01&detail=1&limit=1`;
+  const importEntityCutover = await get(importEntityPath, controller);
+  assert.equal(importEntityCutover.filteredCount, '1');
+  assert.deepEqual(importEntityCutover.lines.map(row => [row.entityId, row.issues, row.changedFields]),
+    [['IMPORT-01', ['RECORD_REVISED'], ['name']]]);
+  assert.deepEqual(await get(`${importEntityPath}&download=1`, masterData), importEntityCutover);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -1261,6 +1270,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(selectedChart.accounts.map(row => row.code), [accountCode]);
   assert.deepEqual(await get(`${accountsUrl}/export${chartFilterQuery}`, controller), {
     schemaVersion: 1, filters: { cursor: null, code: accountCode, type: 'ASSET', active: true, postable: false }, ...selectedChart,
+  });
+  const chartSubtreeQuery = '?subtreeCode=1&postable=true';
+  const chartSubtree = await get(`${accountsUrl}${chartSubtreeQuery}`, controller);
+  assert.ok(chartSubtree.accounts.some(row => row.code === 'INVENTORY'));
+  assert.ok(chartSubtree.accounts.every(row => row.postable && row.type === 'ASSET'));
+  assert.deepEqual(await get(`${accountsUrl}/export${chartSubtreeQuery}`, controller), {
+    schemaVersion: 1, filters: { cursor: null, subtreeCode: '1', postable: true }, ...chartSubtree,
   });
 
   const [planner, productionManager] = await Promise.all(['horizonte-sp-manufacturing_planner', 'horizonte-sp-manufacturing_manager'].map(login));
@@ -6775,8 +6791,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   const paginationAccount = 'TES-PAGINA';
   const paginationImport = await post(treasury, bankUrl, { accountCode: paginationAccount, accountLabel: 'Teste de paginação',
-    entries: ['PAGINA-A', 'PAGINA-B'].map(reference => ({
-      reference, currency: 'BRL', amountMinor: 50, direction: 'DEBIT', postedOn: '2026-12-19',
+    entries: ['PAGINA-A', 'PAGINA-B'].map((reference, index) => ({
+      reference, currency: 'BRL', amountMinor: index ? 80 : 50, direction: 'DEBIT', postedOn: '2026-12-19',
     })),
   }, randomUUID());
   assert.equal(paginationImport.statusCode, 201, paginationImport.payload);
@@ -6792,6 +6808,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?')}${bankCursorQuery}`, controller), {
     schemaVersion: 1, ...nextBankPage, filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT',
       source: null, accountCode: paginationAccount, ageBucket: null, limit: 1, cursor: bankPage.nextCursor },
+  });
+  const priorityBankQuery = `${paginationQuery}&sort=HIGHEST_AMOUNT`;
+  const priorityBankPage = await get(`${worklistUrl}${priorityBankQuery}`, controller);
+  assert.deepEqual(priorityBankPage.lines.map(row => row.reference), ['PAGINA-B']);
+  const priorityBankCursorQuery = `${priorityBankQuery}&cursor=${encodeURIComponent(priorityBankPage.nextCursor)}`;
+  const nextPriorityBankPage = await get(`${worklistUrl}${priorityBankCursorQuery}`, controller);
+  assert.deepEqual(nextPriorityBankPage.lines.map(row => row.reference), ['PAGINA-A']);
+  assert.deepEqual(nextPriorityBankPage.summary, priorityBankPage.summary);
+  const priorityBankExportPath = worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?');
+  assert.deepEqual(await get(`${priorityBankExportPath}${priorityBankCursorQuery}`, controller), {
+    schemaVersion: 1, ...nextPriorityBankPage, filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT',
+      source: null, accountCode: paginationAccount, ageBucket: null, limit: 1, sort: 'HIGHEST_AMOUNT', cursor: priorityBankPage.nextCursor },
   });
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
@@ -8247,6 +8275,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(httpAlertCoverage.eligibleCount, httpAlertCoverage.recordedCount + httpAlertCoverage.missingCount);
   assert.equal(httpAlertCoverage.recent.length, Math.min(httpAlertCoverage.eligibleCount, 20));
   assert.ok(httpAlertCoverage.recent.every(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart)));
+  for (const path of [metricsHistoryPath, metricsHistoryExportPath]) {
+    const filteredHttpAlerts = (await get(`${path}&httpAlertStatus=MISSING`, technicalActor)).httpAlertCoverage;
+    assert.equal(filteredHttpAlerts.status, 'MISSING');
+    assert.equal(filteredHttpAlerts.filteredCount, filteredHttpAlerts.missingCount);
+    assert.equal(filteredHttpAlerts.eligibleCount, filteredHttpAlerts.missingCount + filteredHttpAlerts.recordedCount);
+    assert.ok(filteredHttpAlerts.recent.every(row => row.alertId === null));
+  }
   const completeBuckets = exportedHistory.buckets.filter(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart));
   const { busiest, highestServerErrorRate } = exportedHistory.trafficPeaks;
   assert.equal(busiest === null, !completeBuckets.some(row => BigInt(row.requestCount) > 0n));

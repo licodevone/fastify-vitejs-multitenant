@@ -123,6 +123,8 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [old])).rows[0].remaining, 0);
   await assert.rejects(listOperationalMetricsHistory(db, actor), { code: 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED' });
   await assert.rejects(listOperationalMetricsHistory(db, controller, { hours: '169' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });
+  await assert.rejects(listOperationalMetricsHistory(null, controller, { httpAlertStatus: 'CLOSED' }),
+    { code: 'INVALID_OPERATIONAL_METRICS_HTTP_ALERT_STATUS' });
 
   await t.test('agrupa janelas completas consecutivas e interrompe a sequência quando falta uma amostra', async () => {
     const client = await db.connect();
@@ -244,6 +246,14 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
       assert.equal(coverage.truncated, true);
       assert.equal(coverage.recent.length, 20);
       assert.equal(Date.parse(coverage.recent.at(-1).windowStart), Date.parse(at(30)));
+      const totals = { eligibleCount: 23, recordedCount: 1, missingCount: 22 };
+      const recorded = (await listOperationalMetricsHistory(client, outside, { hours: 3, httpAlertStatus: 'RECORDED' })).httpAlertCoverage;
+      assert.deepEqual(recorded, { ...totals, status: 'RECORDED', filteredCount: 1, truncated: false,
+        recent: coverage.recent.filter(row => row.alertId) });
+      const missing = (await listOperationalMetricsHistory(client, outside, { hours: 3, httpAlertStatus: 'MISSING' })).httpAlertCoverage;
+      assert.deepEqual(missing, { ...totals, status: 'MISSING', filteredCount: 22, truncated: true,
+        recent: [...coverage.recent.filter(row => !row.alertId), { ...missing.recent.at(-1), eligibleInstances: 1, alertId: null }] });
+      assert.equal(Date.parse(missing.recent.at(-1).windowStart), Date.parse(at(31)));
     } finally {
       await client.query('ROLLBACK');
       client.release();

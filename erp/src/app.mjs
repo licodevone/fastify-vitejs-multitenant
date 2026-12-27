@@ -291,7 +291,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const metricHistoryPath = '/api/ops/metrics/history';
-  const metricHistory = request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours, hourly: request.query.hourly });
+  const metricHistory = request => operationalMetricsHistory.list(alertActor(request), {
+    hours: request.query.hours, hourly: request.query.hourly, httpAlertStatus: request.query.httpAlertStatus,
+  });
   app.get(metricHistoryPath, async (request, reply) => {
     const history = await metricHistory(request);
     return reply.header('Cache-Control', 'private, no-store').send(history);

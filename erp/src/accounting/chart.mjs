@@ -65,10 +65,11 @@ async function recordRevision(client, actor, account, reason) {
   return account;
 }
 
-async function readChartPage(db, actor, { cursor = null, code, type, active, postable } = {}) {
+async function readChartPage(db, actor, { cursor = null, code, subtreeCode, type, active, postable } = {}) {
   requireRead(actor);
   const filters = { cursor: cursor === null ? null : parseCode(cursor) };
   if (code !== undefined) filters.code = parseCode(code);
+  if (subtreeCode !== undefined) filters.subtreeCode = parseCode(subtreeCode);
   if (type !== undefined) {
     if (!accountTypes.has(type)) fail(400, 'Selecione um tipo válido de conta.', 'INVALID_ACCOUNT_TYPE');
     filters.type = type;
@@ -78,12 +79,21 @@ async function readChartPage(db, actor, { cursor = null, code, type, active, pos
     filters[key] = value === 'true' ? true : value === 'false' ? false : flag(value);
   }
   const { rows } = await db.query(
-    `SELECT ${accountColumns} FROM erp_chart_account
+    `WITH RECURSIVE subtree(code) AS (
+       SELECT code FROM erp_chart_account WHERE company_id = $1 AND code = $8
+       UNION
+       SELECT child.code FROM erp_chart_account child
+       JOIN subtree parent ON child.parent_code = parent.code
+       WHERE child.company_id = $1
+     )
+     SELECT ${accountColumns} FROM erp_chart_account
      WHERE company_id = $1 AND ($2::text IS NULL OR code > $2)
        AND ($3::text IS NULL OR code = $3) AND ($4::text IS NULL OR type = $4)
        AND ($5::boolean IS NULL OR active = $5) AND ($6::boolean IS NULL OR postable = $6)
+       AND ($8::text IS NULL OR code IN (SELECT code FROM subtree))
      ORDER BY code LIMIT $7`,
-    [actor.companyId, filters.cursor, filters.code ?? null, filters.type ?? null, filters.active ?? null, filters.postable ?? null, pageSize + 1],
+    [actor.companyId, filters.cursor, filters.code ?? null, filters.type ?? null, filters.active ?? null, filters.postable ?? null,
+      pageSize + 1, filters.subtreeCode ?? null],
   );
   return { filters, accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
 }

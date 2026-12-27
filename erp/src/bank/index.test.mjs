@@ -997,6 +997,43 @@ test('as faixas da conciliação cobrem seus dias limite sem depender da página
   assert.equal(page2.truncated, false);
 });
 
+test('a fila prioriza valores na mesma moeda sem alterar totais ou perder empates entre páginas', { skip: !url }, async t => {
+  const { db, treasury } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'CREDIT', amountMinor: 100 };
+  const entries = [
+    { ...base, reference: 'ANTIGA', postedOn: '2026-12-10' },
+    { ...base, reference: 'MAIOR-B', amountMinor: Number.MAX_SAFE_INTEGER },
+    { ...base, reference: 'MAIOR-A', amountMinor: Number.MAX_SAFE_INTEGER },
+    { ...base, reference: 'OUTRA-MOEDA', currency: 'USD', amountMinor: Number.MAX_SAFE_INTEGER },
+  ];
+  await transaction(db, client => importBankStatement(client, treasury, { accountCode: 'B01', accountLabel: 'Conta de teste', entries }));
+  const filters = { asOf: base.postedOn, currency: base.currency, limit: 1 };
+  const byDate = await listBankReconciliationWorklist(db, treasury, filters);
+  assert.deepEqual(byDate.lines.map(row => row.reference), ['ANTIGA']);
+  const priority = { ...filters, sort: 'HIGHEST_AMOUNT' };
+  const first = await listBankReconciliationWorklist(db, treasury, priority);
+  const second = await listBankReconciliationWorklist(db, treasury, { ...priority, cursor: first.nextCursor });
+  const last = await listBankReconciliationWorklist(db, treasury, { ...priority, cursor: second.nextCursor });
+  assert.deepEqual([first, second, last].map(page => page.lines[0].reference), ['MAIOR-A', 'MAIOR-B', 'ANTIGA']);
+  assert.equal(last.nextCursor, undefined);
+  assert.equal(last.summary[0].amountMinor, '18014398509482082');
+  for (const page of [first, second, last]) {
+    assert.deepEqual(page.summary, byDate.summary);
+    assert.deepEqual(page.agingBuckets, byDate.agingBuckets);
+  }
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, { ...priority, cursor: first.nextCursor }), {
+    schemaVersion: 1, ...second, filters: { ...priority, cursor: first.nextCursor,
+      direction: null, source: null, accountCode: null, ageBucket: null },
+  });
+  await assert.rejects(listBankReconciliationWorklist(db, treasury, { ...priority, currency: undefined }),
+    { code: 'INVALID_BANK_WORKLIST_SORT' });
+  for (const selection of [{ ...priority, cursor: byDate.nextCursor }, { ...priority, currency: 'USD', cursor: first.nextCursor },
+    { ...filters, cursor: first.nextCursor }]) {
+    await assert.rejects(listBankReconciliationWorklist(db, treasury, selection), { code: 'INVALID_BANK_WORKLIST_CURSOR' });
+  }
+});
+
 test('prévia do extrato confere referências, totaliza exatamente e preserva a filial sem gravar', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);
   const account = { accountCode: 'TES-01', accountLabel: 'Conta de teste' };

@@ -45,4 +45,6 @@ Com `cutoffDate=AAAA-MM-DD`, a conferência usa o último evento de cada cadastr
 
 `limit` aceita de 1 a 100 linhas com ocorrências. A resposta paginada inclui `filteredCount`, com o total do recorte em texto, e `nextCursor`, a posição da última linha no lote quando houver outra página. Use essa posição em `cursor` mantendo `collection`, `issue` e `cutoffDate`. O resumo integral do lote e a posição da página são preservados no download.
 
+`entityId` localiza um UUID de parceiro ou SKU completo, sem distinção de maiúsculas e antes da paginação. Combine com `collection` para distinguir identificadores dos dois tipos. O painel solicita `detail=1` para incluir `changedFields` com os nomes dos campos que diferem entre o evento de origem e o evento da versão consultada. O valor é uma lista vazia quando os campos são iguais e `null` se algum dos eventos estiver ausente. Os valores cadastrais não saem na resposta ou no download.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.

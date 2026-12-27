@@ -181,7 +181,22 @@ async function readBatchLinesAtCutoff(db, companyId, batch, cutoffDate) {
   return rows.map(({ row, ...evidence }) => ({ ...row, ...evidence }));
 }
 
-export async function readMasterImportCutover(db, actor, id, { issue, collection, cutoffDate, limit, cursor } = {}) {
+async function readCutoverChangedFields(db, companyId, lines, cutoffDate) {
+  const versions = lines.map(line => ({ origin: line.auditEventId, version: cutoffDate ? line.cutoffVersion : line.currentVersion }));
+  const { rows } = await db.query(`SELECT CASE WHEN evaluated.id IS NULL THEN NULL ELSE ARRAY(
+      SELECT field FROM unnest(ARRAY['active', 'kind', 'name', 'taxCountry', 'taxId', 'unit']) AS fields(field)
+      WHERE (origin.after_snapshot -> field) IS DISTINCT FROM (evaluated.after_snapshot -> field)
+      ORDER BY field
+    ) END AS "changedFields"
+    FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS selection(data, position)
+    LEFT JOIN erp_master_change origin ON origin.company_id = $1 AND origin.id = (selection.data->>'origin')::bigint
+    LEFT JOIN erp_master_change evaluated ON evaluated.company_id = origin.company_id AND evaluated.entity = origin.entity
+      AND evaluated.entity_id = origin.entity_id AND evaluated.version = (selection.data->>'version')::int
+    ORDER BY selection.position`, [companyId, JSON.stringify(versions)]);
+  return lines.map((line, index) => ({ ...line, changedFields: rows[index].changedFields }));
+}
+
+export async function readMasterImportCutover(db, actor, id, { issue, collection, entityId, cutoffDate, detail, limit, cursor } = {}) {
   const keys = scope(actor);
   if (issue !== undefined && !cutoverIssues.includes(issue)) {
     fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
@@ -189,8 +204,15 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
   if (collection !== undefined && !['partners', 'products'].includes(collection)) {
     fail(400, 'Informe uma coleção válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION');
   }
+  const identifier = typeof entityId === 'string' ? entityId.trim() : '';
+  if (entityId !== undefined && (collection === 'partners' ? !uuid.test(identifier) : !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/.test(identifier))) {
+    fail(400, 'Informe o SKU completo ou um UUID válido do parceiro.', 'INVALID_MASTER_IMPORT_CUTOVER_ENTITY_ID');
+  }
   if (cutoffDate !== undefined && !isBusinessDate(cutoffDate)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
+  }
+  if (detail !== undefined && detail !== '1') {
+    fail(400, 'Use detail=1 para incluir os campos alterados.', 'INVALID_MASTER_IMPORT_CUTOVER_DETAIL');
   }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -224,15 +246,18 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
     affected.push({ position: index + 1, collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
       ...(cutoffDate ? { cutoffVersion: version, cutoffEventId: line.cutoffEventId } : { currentVersion: version }), auditEventId, issues });
   }
-  const matching = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection));
+  const matching = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
+    && (!identifier || line.entityId === (line.collection === 'partners' ? identifier.toLowerCase() : identifier.toUpperCase())));
   const remaining = anchor === undefined ? matching : matching.filter(line => line.position > anchor);
   const page = paged ? remaining.slice(0, size) : remaining;
   const lines = page.map(({ position, ...line }) => line);
   const batchStatus = cutoffDate && batch.reviewedAt?.toISOString().slice(0, 10) > cutoffDate ? 'PENDING' : batch.status;
   return { schemaVersion: 1, batchId: batch.id, batchStatus,
-    filters: { issue: issue ?? null, collection: collection ?? null, ...(cutoffDate ? { cutoffDate } : {}),
+    filters: { issue: issue ?? null, collection: collection ?? null, ...(identifier ? { entityId: identifier } : {}),
+      ...(cutoffDate ? { cutoffDate } : {}), ...(detail ? { detail } : {}),
       ...(limit === undefined ? {} : { limit: size }), ...(anchor === undefined ? {} : { cursor: anchor }) },
-    summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue }, lines,
+    summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue },
+    lines: detail && lines.length ? await readCutoverChangedFields(db, keys[0], lines, cutoffDate) : lines,
     ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
 }
 
