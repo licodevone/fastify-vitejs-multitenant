@@ -317,24 +317,56 @@ export async function listBankReconciliationEvents(db, actor, {
   nextCursor: truncated ? events.at(-1).id : null };
 }
 
-function auditStatementLink(entry, latestEvent) {
+function linkedStatementDocument(entry) {
   const documentType = entry.matchedPurchaseId ? 'PURCHASE_PAYMENT'
     : entry.matchedSaleId ? (entry.matchedRefundId ? 'SALE_REFUND' : 'SALE_RECEIPT') : null;
-  const current = { documentType, orderId: entry.matchedPurchaseId ?? entry.matchedSaleId,
+  return { documentType, orderId: entry.matchedPurchaseId ?? entry.matchedSaleId,
     documentId: entry.matchedPaymentId ?? entry.matchedReceiptId ?? entry.matchedRefundId };
+}
+
+function auditStatementLink(entry, latestEvent) {
+  const current = linkedStatementDocument(entry);
   if (!latestEvent) return { status: 'NO_HISTORY', latestEventId: null, differences: [] };
   const expected = latestEvent.action === 'MATCHED' ? latestEvent : { documentType: null, orderId: null, documentId: null };
   const differences = Object.keys(current).filter(field => current[field] !== expected[field]);
   return { status: differences.length ? 'DIVERGENT' : 'CONSISTENT', latestEventId: latestEvent.id, differences };
 }
 
-export async function getBankStatementEntryDossier(db, actor, id, { auditLink, historyAction, historyLimit, historyCursor } = {}) {
+function auditStatementDocument(entry, document) {
+  const link = linkedStatementDocument(entry);
+  if (!link.documentType) return { status: 'UNMATCHED', document: null, differences: [] };
+  if (!document) return { status: 'DOCUMENT_MISSING', document: link, differences: [] };
+  const expected = { currency: entry.currency, direction: entry.direction, amountMinor: String(entry.amountMinor),
+    statementEntryId: entry.id, ...(link.documentType === 'PURCHASE_PAYMENT' ? { paymentStatus: 'RECONCILED' } : {}) };
+  const differences = Object.entries(expected).filter(([field, value]) => value !== document[field])
+    .map(([field, value]) => ({ field, statement: value, document: document[field] }));
+  return { status: differences.length ? 'DIVERGENT' : 'CONSISTENT', document: link, differences };
+}
+
+const matchedDocumentEvidence = `SELECT purchase.snapshot->>'currency' AS currency, 'DEBIT' AS direction,
+    payment->>'amountMinor' AS "amountMinor", payment->'reconciliation'->'bankStatement'->>'id' AS "statementEntryId",
+    payment->>'status' AS "paymentStatus"
+  FROM erp_purchase purchase CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
+  WHERE purchase.id = target.matched_purchase_id AND purchase.company_id = target.company_id
+    AND purchase.branch_id = target.branch_id AND payment->>'id' = target.matched_payment_id
+  UNION ALL
+  SELECT sale.snapshot->>'currency', CASE WHEN target.matched_refund_id IS NULL THEN 'CREDIT' ELSE 'DEBIT' END,
+    record->>'amountMinor', record->'reconciliation'->>'statementEntryId', NULL::text
+  FROM erp_sales_order sale CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN target.matched_refund_id IS NULL
+    THEN sale.snapshot->'receipts' ELSE sale.snapshot->'refunds' END) record
+  WHERE sale.id = target.matched_sale_id AND sale.company_id = target.company_id
+    AND sale.branch_id = target.branch_id AND record->>'id' = coalesce(target.matched_receipt_id, target.matched_refund_id)`;
+
+export async function getBankStatementEntryDossier(db, actor, id, { auditLink, auditDocument, historyAction, historyLimit, historyCursor } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   }
   if (auditLink !== undefined && auditLink !== '1') {
     fail(400, 'Use auditLink=1 para conferir o vínculo com a trilha.', 'INVALID_BANK_STATEMENT_LINK_AUDIT');
+  }
+  if (auditDocument !== undefined && auditDocument !== '1') {
+    fail(400, 'Use auditDocument=1 para conferir o documento conciliado.', 'INVALID_BANK_STATEMENT_DOCUMENT_AUDIT');
   }
   const receiptLimit = 100;
   const size = typeof historyLimit === 'string' && /^[1-9]\d{0,2}$/.test(historyLimit) ? Number(historyLimit)
@@ -377,10 +409,11 @@ export async function getBankStatementEntryDossier(db, actor, id, { auditLink, h
       WHERE event.statement_entry_id = target.id ORDER BY event.id DESC LIMIT 1) END AS "latestEvent",
     CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND ($5::text IS NULL OR event.action = $5)) END AS "historyTotal",
+    CASE WHEN $10::boolean THEN (SELECT to_jsonb(document) FROM (${matchedDocumentEvidence}) document LIMIT 1) END AS "linkedDocument",
     ($6::bigint IS NULL OR EXISTS (SELECT 1 FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND event.id = $6 AND ($5::text IS NULL OR event.action = $5))) AS "cursorFound"
     FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1, historyAction ?? null, historyCursor ?? null,
-    size + 1, auditLink === '1', paged]);
+    size + 1, auditLink === '1', paged, auditDocument === '1']);
   if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   if (!row.cursorFound) fail(400, 'Use um cursor do histórico deste lançamento e recorte.', 'INVALID_BANK_STATEMENT_HISTORY_CURSOR');
   const entry = expose(row);
@@ -393,7 +426,8 @@ export async function getBankStatementEntryDossier(db, actor, id, { auditLink, h
     reconciliationHistory, reconciliationHistoryTruncated: truncated,
     ...(paged ? { historyPage: { action: historyAction ?? null, limit: size, cursor: historyCursor ?? null,
       total: row.historyTotal, nextCursor: truncated ? reconciliationHistory.at(-1).id : null } } : {}),
-    ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.latestEvent) } : {}) };
+    ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.latestEvent) } : {}),
+    ...(auditDocument === '1' ? { documentAudit: auditStatementDocument(entry, row.linkedDocument) } : {}) };
 }
 
 function readBankStatementImport(payload) {

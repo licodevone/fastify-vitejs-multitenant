@@ -83,7 +83,7 @@ function accumulatedStageMinutes(issue, measuredAt) {
 
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole } = {}) {
+    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -122,7 +122,11 @@ async function readRolloutSupport(db, actor, waveId,
     fail(400, 'Use stageTiming=1 ou selecione um perfil válido para a próxima ação.',
       'INVALID_ROLLOUT_SUPPORT_STAGE_TIMING');
   }
+  if (triageSummary !== undefined && triageSummary !== '1') {
+    fail(400, 'Use triageSummary=1 para consultar o resumo de triagem.', 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY');
+  }
   const includeIdle = idleHours === '1' || minimumIdle !== undefined;
+  const includeTriage = triageSummary === '1';
   const { rows } = await db.query(`WITH scoped_wave AS (
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
@@ -158,6 +162,13 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($16::integer IS NULL OR idle_hours >= $16)
         AND ($17::text IS NULL OR pending_role = $17)
+    ), triage AS (
+      SELECT DISTINCT ON (severity, status) severity, status, pending_role,
+        count(*) OVER (PARTITION BY severity, status) AS issue_count,
+        id, reference, last_activity_at, idle_hours
+      FROM filtered
+      WHERE $18::boolean AND status <> 'CLOSED'
+      ORDER BY severity, status, last_activity_at, created_at, id
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $4
@@ -173,15 +184,24 @@ async function readRolloutSupport(db, actor, waveId,
     )
     SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt",
       issue.idle_hours::text AS "idleHours", issue.pending_role AS "pendingRole", statement_timestamp() AS "measuredAt", counts.counts,
+      CASE WHEN $18::boolean THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('severity', severity, 'status', status, 'pendingRole', pending_role,
+          'count', issue_count::text, 'leastRecentIssueId', id, 'leastRecentReference', reference,
+          'leastRecentActivityAt', last_activity_at, 'maxIdleHours', idle_hours::text)
+          ORDER BY array_position(ARRAY['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'], severity),
+            array_position(ARRAY['OPEN', 'IN_PROGRESS', 'RESOLVED'], status)), '[]'::jsonb)
+        FROM triage
+      ) END AS "triageSummary",
       ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
-    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle, minimumIdle ?? null, pendingRole ?? null]);
+    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle || includeTriage,
+    minimumIdle ?? null, pendingRole ?? null, includeTriage]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
-  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, lastActivityAt, idleHours,
+  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, triageSummary, cursorFound, reopenCount, lastActivityAt, idleHours,
     pendingRole: nextRole, measuredAt, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
     ...(activityFiltered || includeIdle ? { lastActivityAt } : {}),
@@ -191,10 +211,11 @@ async function readRolloutSupport(db, actor, waveId,
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
-    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole })
+    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary })
     .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
-  return { filters, report: { issues, truncated, counts: rows[0].counts, ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
+  return { filters, report: { issues, truncated, counts: rows[0].counts,
+    ...(includeTriage ? { triageSummary: rows[0].triageSummary } : {}), ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }
 
 export async function listRolloutSupport(db, actor, waveId, selection) {

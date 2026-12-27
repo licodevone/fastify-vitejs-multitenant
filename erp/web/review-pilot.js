@@ -1,6 +1,6 @@
 function bankEntryDossierLink(element, id, reference) {
   const dossier = element("a", "Baixar dossiê JSON", "secondary");
-  dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export?auditLink=1`;
+  dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export?auditLink=1&auditDocument=1`;
   dossier.setAttribute("aria-label", `Baixar dossiê JSON do lançamento ${reference}`);
   return dossier;
 }
@@ -55,16 +55,23 @@ export function renderBank(container, context) {
       history.dataset.loading = "true";
       historySubmit.disabled = true;
       evidence.textContent = "Consultando histórico…";
-      const query = new URLSearchParams({ auditLink: "1", historyLimit: "25" });
+      const query = new URLSearchParams({ auditLink: "1", auditDocument: "1", historyLimit: "25" });
       if (action) query.set("historyAction", action);
       if (cursor) query.set("historyCursor", cursor);
       try {
-        const { reconciliationHistory: events, historyPage, linkAudit } = await api(`${historyPath}?${query}`);
+        const { reconciliationHistory: events, historyPage, linkAudit, documentAudit } = await api(`${historyPath}?${query}`);
         const types = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
         const fields = { documentType: "tipo de documento", orderId: "pedido", documentId: "identificador do documento" };
         const status = { CONSISTENT: "O vínculo atual confere com o último evento registrado.", NO_HISTORY: "Conferência indisponível sem eventos na trilha.",
           DIVERGENT: `O vínculo atual diverge do último evento em ${linkAudit.differences.map(field => fields[field]).join(", ")}.` };
-        evidence.replaceChildren(element("p", status[linkAudit.status]), events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
+        const documentStatus = { CONSISTENT: "O documento e o extrato conferem.", DIVERGENT: "O documento tem divergências com o extrato.",
+          DOCUMENT_MISSING: "O documento conciliado está ausente nesta filial.", UNMATCHED: "Lançamento sem documento conciliado." };
+        const auditFields = { currency: "Moeda", direction: "Direção", amountMinor: "Valor em unidades mínimas",
+          statementEntryId: "Vínculo com o lançamento", paymentStatus: "Situação do pagamento" };
+        evidence.replaceChildren(element("p", status[linkAudit.status]), element("p", documentStatus[documentAudit.status]));
+        if (documentAudit.differences.length) evidence.append(makeTable(["Campo", "Esperado", "Documento"],
+          documentAudit.differences.map(row => [auditFields[row.field], row.statement, row.document ?? "—"])));
+        evidence.append(events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
           event.action === "MATCHED" ? "Conciliado" : "Desconciliado", `${types[event.documentType]} · ${event.documentId}`,
           event.orderId, event.actorId, context.activityDate(event.occurredAt),
         ])) : element("p", "Nenhum evento neste recorte."));

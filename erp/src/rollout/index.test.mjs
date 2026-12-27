@@ -964,8 +964,35 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         const closedStage = await listRolloutSupport(client, approver, id, { stageTiming: '1', reference: 'RECENTE' });
         assert.deepEqual(closedStage.issues[0].stageMinutes, { open: '270', inProgress: '90', resolved: '40' });
         assert.equal(closedStage.issues[0].pendingRole, null);
+        const { rows: [critical, newest] } = await client.query(`
+          INSERT INTO erp_rollout_support_issue
+            (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+          VALUES
+            (gen_random_uuid(), $1, 'OPERATIONAL', 'CRITICAL', 'CRITICA', 'Aguardando atendimento', $2,
+              statement_timestamp() - interval '24 hours 30 minutes'),
+            (gen_random_uuid(), $1, 'OPERATIONAL', 'HIGH', 'NOVA', 'Aguardando atendimento', $2,
+              statement_timestamp() - interval '12 hours 30 minutes')
+          RETURNING id, created_at`, [cutover.id, planner.id]);
+        const triageSelection = { triageSummary: '1', category: 'OPERATIONAL', limit: '1' };
+        const triage = await listRolloutSupport(client, planner, id, triageSelection);
+        assert.equal(triage.issues[0].id, newest.id);
+        assert.deepEqual(triage.triageSummary.map(group => ({
+          ...group, leastRecentActivityAt: new Date(group.leastRecentActivityAt),
+        })), [
+          { severity: 'CRITICAL', status: 'OPEN', pendingRole: 'rollout_planner', count: '1',
+            leastRecentIssueId: critical.id, leastRecentReference: 'CRITICA', leastRecentActivityAt: critical.created_at, maxIdleHours: '24' },
+          { severity: 'HIGH', status: 'OPEN', pendingRole: 'rollout_planner', count: '2',
+            leastRecentIssueId: older.id, leastRecentReference: 'ATRASADA', leastRecentActivityAt: older.created_at, maxIdleHours: '25' },
+        ]);
+        const nextTriage = await listRolloutSupport(client, planner, id, { ...triageSelection, cursor: triage.nextCursor });
+        assert.deepEqual(nextTriage.triageSummary, triage.triageSummary);
+        assert.deepEqual(await exportRolloutSupport(client, planner, id, triageSelection),
+          { schemaVersion: 1, waveId: id, filters: { category: 'OPERATIONAL', limit: 1, triageSummary: '1' }, ...triage });
+        assert.deepEqual((await listRolloutSupport(client, planner, id, { ...triageSelection, status: 'CLOSED' })).triageSummary, []);
         throw undoIdleFixture;
       }), undoIdleFixture);
+      await assert.rejects(listRolloutSupport(null, planner, id, { triageSummary: '0' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY' });
       await assert.rejects(listRolloutSupport(null, planner, id, { pendingRole: 'UNKNOWN' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_STAGE_TIMING' });
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });

@@ -5,7 +5,7 @@ import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements
   readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
-  reviewSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
+  reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
@@ -1270,6 +1270,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(`${salesRevenueRulesPath}/diagnosis`, async (request, reply) => {
     const report = await diagnoseSalesRevenueRules(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="diagnostico-regras-vendas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${salesRevenueRulesPath}/:id/simulation`, async (request, reply) => {
+    const report = await simulateSalesRevenueRule(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="simulacao-regra-vendas.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(salesRevenueRulesPath, async (request, reply) => {

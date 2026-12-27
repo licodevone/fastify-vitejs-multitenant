@@ -63,6 +63,26 @@ function checkPostingAccount(code, account, requiresRevenue) {
   return { code, issues };
 }
 
+const postingAccountColumns = `rule.currency, rule.id AS "ruleId", rule.revenue_account AS "revenueAccount",
+  rule.return_account AS "configuredReturnAccount",
+  to_jsonb(revenue) AS revenue, to_jsonb(returns) AS returns, to_jsonb(receivable) AS receivable`;
+const postingAccountJoins = `
+  LEFT JOIN erp_chart_account revenue ON revenue.company_id = $1 AND revenue.code = rule.revenue_account
+  LEFT JOIN erp_chart_account returns ON returns.company_id = $1 AND returns.code = coalesce(rule.return_account, 'SALES_RETURNS')
+  LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'`;
+
+function postingReadiness(row) {
+  const revenue = checkPostingAccount(row.revenueAccount, row.revenue, Boolean(row.ruleId));
+  const returns = checkPostingAccount(row.configuredReturnAccount ?? 'SALES_RETURNS', row.returns, false);
+  const receivable = checkPostingAccount('ACCOUNTS_RECEIVABLE', row.receivable, false);
+  const returnReady = !returns.issues.length && !receivable.issues.length;
+  const returnTypeBlocksInvoice = row.configuredReturnAccount && row.returns?.type !== 'REVENUE';
+  const invoiceReady = !revenue.issues.length && !receivable.issues.length
+    && (!row.configuredReturnAccount || (!returns.issues.length && !returnTypeBlocksInvoice));
+  if (returnTypeBlocksInvoice && row.returns) returns.issues.push('WRONG_TYPE_ON_INVOICE');
+  return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady };
+}
+
 export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (currency !== undefined && !validCurrency(currency)) {
@@ -76,26 +96,47 @@ export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
     SELECT * FROM current_rules
     UNION ALL
     SELECT $3::text, NULL::uuid, 'SALES', NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
-  ) SELECT rule.currency, rule.id AS "ruleId", rule.revenue_account AS "revenueAccount",
-    rule.return_account AS "configuredReturnAccount",
-    to_jsonb(revenue) AS revenue, to_jsonb(returns) AS returns, to_jsonb(receivable) AS receivable
-  FROM effective_rules rule
-  LEFT JOIN erp_chart_account revenue ON revenue.company_id = $1 AND revenue.code = rule.revenue_account
-  LEFT JOIN erp_chart_account returns ON returns.company_id = $1 AND returns.code = coalesce(rule.return_account, 'SALES_RETURNS')
-  LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'
+  ) SELECT ${postingAccountColumns} FROM effective_rules rule ${postingAccountJoins}
   ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null]);
-  const operations = rows.map(row => {
-    const revenue = checkPostingAccount(row.revenueAccount, row.revenue, Boolean(row.ruleId));
-    const returns = checkPostingAccount(row.configuredReturnAccount ?? 'SALES_RETURNS', row.returns, false);
-    const receivable = checkPostingAccount('ACCOUNTS_RECEIVABLE', row.receivable, false);
-    const returnReady = !returns.issues.length && !receivable.issues.length;
-    const returnTypeBlocksInvoice = row.configuredReturnAccount && row.returns?.type !== 'REVENUE';
-    const invoiceReady = !revenue.issues.length && !receivable.issues.length
-      && (!row.configuredReturnAccount || (!returns.issues.length && !returnTypeBlocksInvoice));
-    if (returnTypeBlocksInvoice && row.returns) returns.issues.push('WRONG_TYPE_ON_INVOICE');
-    return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady };
-  });
-  return { schemaVersion: 1, currency: currency ?? null, operations };
+  return { schemaVersion: 1, currency: currency ?? null, operations: rows.map(postingReadiness) };
+}
+
+export async function simulateSalesRevenueRule(db, actor, id, { amountMinor } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuidFormat.test(id)) {
+    fail(404, 'Regra de receita não encontrada.', 'SALES_REVENUE_RULE_NOT_FOUND');
+  }
+  if (typeof amountMinor !== 'string' || !/^[1-9][0-9]{0,15}$/.test(amountMinor)
+      || !Number.isSafeInteger(Number(amountMinor)) || amountMinor !== String(Number(amountMinor))) {
+    fail(400, 'Informe o valor inteiro positivo em unidades monetárias mínimas.', 'INVALID_SALES_REVENUE_SIMULATION_AMOUNT');
+  }
+  const { rows } = await db.query(`WITH selected AS (
+    SELECT id, currency, revenue_account, return_account, status FROM erp_sales_revenue_rule
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ), scenarios AS (
+    SELECT 'selected' AS scenario, * FROM selected
+    UNION ALL
+    SELECT 'current', approved.id, selected.currency, coalesce(approved.revenue_account, 'SALES'),
+      approved.return_account, approved.status
+    FROM selected LEFT JOIN LATERAL (
+      SELECT id, revenue_account, return_account, status FROM erp_sales_revenue_rule
+      WHERE company_id = $1 AND branch_id = $2 AND currency = selected.currency AND status = 'APPROVED'
+      ORDER BY sequence DESC LIMIT 1
+    ) approved ON true
+  ) SELECT rule.scenario, rule.status, ${postingAccountColumns} FROM scenarios rule ${postingAccountJoins}`, [...keys, id]);
+  if (!rows.length) fail(404, 'Regra de receita não encontrada.', 'SALES_REVENUE_RULE_NOT_FOUND');
+  const pair = (debit, credit) => [
+    { account: debit, debitMinor: amountMinor, creditMinor: '0' },
+    { account: credit, debitMinor: '0', creditMinor: amountMinor },
+  ];
+  const scenarios = Object.fromEntries(rows.map(row => {
+    const readiness = postingReadiness(row);
+    return [row.scenario, { ...readiness, status: row.status,
+      invoiceLines: pair(readiness.receivable.code, readiness.revenue.code),
+      returnLines: pair(readiness.returns.code, readiness.receivable.code) }];
+  }));
+  const { selected, current } = scenarios;
+  return { schemaVersion: 1, ruleId: selected.ruleId, currency: selected.currency, amountMinor, selected, current };
 }
 
 export async function diagnoseHistoricalSalesReturns(db, actor, { from, to, currency } = {}) {

@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
-  reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
+  reviewSalesRevenueRule, simulateSalesRevenueRule } from './sales-revenue-rules.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -45,6 +45,28 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   await assert.rejects(propose('SALES', ['RETURNS-LOCAL']), { code: 'SALES_REVENUE_RULE_INVALID_RETURN_ACCOUNT' });
   const first = await propose('sales-local', 'returns-local');
   assert.equal(first.returnAccount, 'RETURNS-LOCAL');
+  const sampleAmount = { amountMinor: '9007199254740991' };
+  const simulation = await simulateSalesRevenueRule(db, controller, first.id, sampleAmount);
+  assert.equal(simulation.selected.status, 'PENDING');
+  assert.equal(simulation.current.ruleId, null);
+  assert.deepEqual(simulation.current.invoiceLines, [
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: sampleAmount.amountMinor, creditMinor: '0' },
+    { account: 'SALES', debitMinor: '0', creditMinor: sampleAmount.amountMinor },
+  ]);
+  assert.deepEqual(simulation.selected.returnLines, [
+    { account: 'RETURNS-LOCAL', debitMinor: sampleAmount.amountMinor, creditMinor: '0' },
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '0', creditMinor: sampleAmount.amountMinor },
+  ]);
+  assert.equal((await db.query('SELECT * FROM erp_ledger_entry')).rowCount, 0);
+  for (const actor of [{ ...controller, branchId: 'mg' }, { ...controller, companyId: 'b' }]) {
+    await assert.rejects(simulateSalesRevenueRule(db, actor, first.id, sampleAmount), { code: 'SALES_REVENUE_RULE_NOT_FOUND' });
+  }
+  await assert.rejects(simulateSalesRevenueRule(db, { ...manager, role: 'billing' }, first.id, sampleAmount),
+    { code: 'SALES_REVENUE_RULE_DENIED' });
+  for (const invalid of ['0', '9007199254740992', '10\n', '1.0', undefined]) {
+    await assert.rejects(simulateSalesRevenueRule(db, manager, first.id, { amountMinor: invalid }),
+      { code: 'INVALID_SALES_REVENUE_SIMULATION_AMOUNT' });
+  }
   const pendingDiagnosis = await diagnoseSalesRevenueRules(db, manager, { currency: 'BRL' });
   assert.deepEqual(pendingDiagnosis.operations, [{ currency: 'BRL', ruleId: null, invoiceReady: true, returnReady: true,
     revenue: { code: 'SALES', issues: [] }, returns: { code: 'SALES_RETURNS', issues: [] },
@@ -127,6 +149,12 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     WHERE entry.document_id = $1 AND entry.source_reference = 'DEV-FAT-2' AND line.debit_minor > 0`, [order.id]);
   assert.deepEqual(postedReturn, { account: 'RETURNS-LOCAL', debit_minor: '950' });
   await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'RETURNS-LOCAL'");
+  const blockedHistoricalSimulation = await simulateSalesRevenueRule(db, manager, first.id, { amountMinor: '950' });
+  assert.equal(blockedHistoricalSimulation.selected.invoiceReady, false);
+  assert.equal(blockedHistoricalSimulation.selected.returnReady, false);
+  assert.deepEqual(blockedHistoricalSimulation.selected.returns.issues, ['INACTIVE']);
+  assert.equal(blockedHistoricalSimulation.current.ruleId, replacement.id);
+  assert.equal(blockedHistoricalSimulation.current.returnReady, true);
   const invoiceDay = replaced.invoices[2].occurredAt.slice(0, 10);
   const historicalFilters = { currency: 'BRL', from: invoiceDay, to: invoiceDay };
   const historical = await diagnoseHistoricalSalesReturns(db, controller, historicalFilters);

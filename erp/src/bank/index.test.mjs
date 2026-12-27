@@ -270,8 +270,15 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const auditedMatch = await getBankStatementEntryDossier(db, controller, statementEntryId, { auditLink: '1' });
   const latestMatchId = matchedEntryDossier.reconciliationHistory[0].id;
   assert.deepEqual(auditedMatch.linkAudit, { status: 'CONSISTENT', latestEventId: latestMatchId, differences: [] });
+  const auditedDocument = await getBankStatementEntryDossier(db, controller, statementEntryId, { auditDocument: '1' });
+  assert.deepEqual(auditedDocument.documentAudit, { status: 'DIVERGENT',
+    document: { documentType: 'PURCHASE_PAYMENT', orderId: purchase.id, documentId: 'PAY-1' },
+    differences: [{ field: 'statementEntryId', statement: statementEntryId, document: null },
+      { field: 'paymentStatus', statement: 'RECONCILED', document: 'RECORDED' }] });
   await transaction(db, async client => {
     await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-OTHER' WHERE id = $1", [statementEntryId]);
+    assert.equal((await getBankStatementEntryDossier(client, controller, statementEntryId, { auditDocument: '1' }))
+      .documentAudit.status, 'DOCUMENT_MISSING');
     const audit = await getBankStatementEntryDossier(client, controller, statementEntryId, { auditLink: '1' });
     assert.deepEqual(audit.linkAudit, { status: 'DIVERGENT', latestEventId: latestMatchId, differences: ['documentId'] });
     const divergent = await readBankStatementRegistry(client, controller, { status: 'MATCHED', linkStatus: 'DIVERGENT', limit: '1' });
@@ -743,9 +750,12 @@ test('reembolso concilia apenas débito livre com valor exato e retorna para a f
   assert.equal(matchedDebit.matchedSaleId, order.id);
   assert.equal(matchedDebit.matchedRefundId, refundId);
   assert.equal(matchedDebit.matchedReceiptId, null);
-  const auditRefund = await getBankStatementEntryDossier(db, controller, debit.id, { auditLink: '1' });
+  const auditRefund = await getBankStatementEntryDossier(db, controller, debit.id, { auditLink: '1', auditDocument: '1' });
   assert.equal(auditRefund.reconciliationHistory[0].documentType, 'SALE_REFUND');
   assert.equal(auditRefund.linkAudit.status, 'CONSISTENT');
+  assert.equal(auditRefund.documentAudit.status, 'CONSISTENT');
+  assert.equal(auditRefund.documentAudit.document.documentType, 'SALE_REFUND');
+  assert.deepEqual(auditRefund.documentAudit.differences, []);
   const worklist = async () => (await listBankReconciliationWorklist(db, controller, { asOf: '2026-12-20', direction: 'DEBIT' })).lines;
   assert.ok(!(await worklist()).some(line => line.reference === refundId || line.statementEntryId === debit.id));
   const undo = { ...payload, version: 1, reason: 'Conferência refeita' };

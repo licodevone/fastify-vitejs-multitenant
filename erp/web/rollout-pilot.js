@@ -617,7 +617,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   ])));
   try {
     const exceptionPath = `${wavePath}/exceptions`;
-    const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1', stageTiming: '1' });
+    const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1', stageTiming: '1', triageSummary: '1' });
     const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(`${exceptionPath}?limit=100`)]);
     const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
@@ -660,8 +660,15 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
-    function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
-      output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`),
+    function show({ issues, nextCursor, counts, triageSummary }, params = new URLSearchParams()) {
+      output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`));
+      if (triageSummary.length) output.append(element('h5', 'Triagem das ocorrências pendentes'),
+        makeTable(['Gravidade', 'Situação', 'Próxima ação de', 'Pendências no recorte', 'Maior tempo sem atividade (h)',
+          'Ocorrência há mais tempo sem atividade', 'Última atividade'], triageSummary.map(row => [
+          severities[row.severity], statuses[row.status], pendingRoles[row.pendingRole], row.count, row.maxIdleHours,
+          row.leastRecentReference, activityDate(row.leastRecentActivityAt),
+        ])));
+      output.append(
         issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade',
           'Horas sem atividade', 'Próxima ação de', 'Histórico', 'Ações'], issues.map(renderIssue))
           : element('p', 'Nenhuma ocorrência nesta página.'));
@@ -697,6 +704,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       params.set('idleHours', '1');
       params.set('stageTiming', '1');
+      params.set('triageSummary', '1');
       void load(params);
     });
     show(initial, initialFilters);

@@ -4208,6 +4208,7 @@ function renderSalesRevenueRules() {
   const output = element("div");
   const submit = element("button", "Consultar regras", "secondary");
   submit.type = "submit";
+  const simulation = renderSalesRevenueSimulation(path, labels, accountCell);
   output.setAttribute("aria-live", "polite");
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
@@ -4231,6 +4232,7 @@ function renderSalesRevenueRules() {
       ]);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
+        actions.append(button("Simular", () => simulation.selectRule(rule)));
         if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
             actions.append(button(label, () => openOperationalForm(`${label} regra de receita`,
@@ -4262,8 +4264,67 @@ function renderSalesRevenueRules() {
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
-  panel.append(element("summary", "Regras de receita de vendas"), form, output, renderHistoricalSalesReturns(path));
+  panel.append(element("summary", "Regras de receita de vendas"), form, output, simulation.panel, renderHistoricalSalesReturns(path));
   return panel;
+}
+
+function renderSalesRevenueSimulation(path, labels, accountCell) {
+  const panel = element("section", undefined, "accounting-section");
+  const context = element("p");
+  const form = element("form", undefined, "filter");
+  const amountField = field("amountMinor", "Valor em unidades monetárias mínimas", { maxLength: 16, inputMode: "numeric" });
+  const submit = element("button", "Calcular simulação", "secondary");
+  const result = element("div");
+  let ruleId;
+  let version = 0;
+  submit.type = "submit";
+  panel.hidden = true;
+  result.setAttribute("aria-live", "polite");
+  form.append(amountField, submit);
+  panel.append(element("h4", "Simulação de faturamento e devolução integral"), context, form, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled || !ruleId) return;
+    const requestVersion = ++version;
+    submit.disabled = true;
+    result.textContent = "Calculando simulação…";
+    const query = new URLSearchParams({ amountMinor: new FormData(form).get("amountMinor").trim() });
+    const endpoint = `${path}/${encodeURIComponent(ruleId)}/simulation`;
+    try {
+      const report = await api(`${endpoint}?${query}`);
+      if (version !== requestVersion) return;
+      const scenarios = [[`Selecionada · ${labels[report.selected.status]}`, report.selected],
+        [report.current.ruleId ? "Vigente" : "Configuração padrão", report.current]];
+      const rows = scenarios.flatMap(([label, scenario]) => [
+        ...scenario.invoiceLines.map((line, index) => [label, "Faturamento",
+          accountCell(index ? scenario.revenue : scenario.receivable), accountingMoney(line.debitMinor, report.currency),
+          accountingMoney(line.creditMinor, report.currency)]),
+        ...scenario.returnLines.map((line, index) => [label, "Devolução",
+          accountCell(index ? scenario.receivable : scenario.returns), accountingMoney(line.debitMinor, report.currency),
+          accountingMoney(line.creditMinor, report.currency)]),
+      ]);
+      const readiness = scenarios.map(([label, scenario]) => [label,
+        scenario.invoiceReady ? "Contas válidas" : "Contas bloqueadas", scenario.returnReady ? "Contas válidas" : "Contas bloqueadas"]);
+      query.set("download", "1");
+      const download = element("a", "Baixar simulação em JSON", "secondary");
+      download.href = `${endpoint}?${query}`;
+      result.replaceChildren(makeTable(["Cenário", "Operação", "Conta", "Débito", "Crédito"], rows),
+        makeTable(["Cenário", "Faturamento", "Devolução"], readiness), download);
+    } catch (error) {
+      if (version === requestVersion) result.textContent = error.message;
+    } finally {
+      if (version === requestVersion) submit.disabled = false;
+    }
+  });
+  return { panel, selectRule(rule) {
+    ruleId = rule.id;
+    version += 1;
+    submit.disabled = false;
+    result.replaceChildren();
+    context.textContent = `${rule.currency} · ${rule.revenueAccount} · ${rule.returnAccount ?? "SALES_RETURNS"} · ${rule.id}`;
+    panel.hidden = false;
+    amountField.querySelector("input").focus();
+  } };
 }
 
 function renderHistoricalSalesReturns(rulesPath) {
@@ -4422,18 +4483,29 @@ function renderOpeningBalances(initial) {
         evidence.dataset.loading = "true";
         output.textContent = "Consultando lançamento de abertura…";
         try {
-          const { status, reversal, metadataDifferences, lines } = await api(path);
+          const { status, reversal, reversalReconciliation, metadataDifferences, lines } = await api(path);
           const labels = { MATCHED: "Conferido", MISSING_ENTRY: "Lançamento ausente", DIVERGENT: "Divergente",
             MISSING: "Conta ausente", UNEXPECTED: "Conta inesperada", NOT_APPLIED: "Lote sem aplicação" };
-          const metadata = { sourceReference: "Referência", period: "Competência", currency: "Moeda", occurredAt: "Data efetiva" };
+          const metadata = { sourceReference: "Referência", period: "Competência", currency: "Moeda", occurredAt: "Data efetiva",
+            module: "Módulo", documentId: "Documento", sourceEntryId: "Identificador da origem", sourceType: "Tipo da origem" };
           const money = value => accountingMoney(value, batch.currency);
           output.replaceChildren(element("p", labels[status]));
-          if (reversal) output.append(element("p", `Estorno ${reversal.id} aprovado na competência ${reversal.period}.`));
           if (metadataDifferences.length) output.append(makeTable(["Campo", "Esperado", "Lançado"], metadataDifferences
             .map(row => [metadata[row.field], row.expected ?? "—", row.posted ?? "—"])));
           if (lines.length) output.append(makeTable(["Conta", "Débito esperado", "Débito lançado", "Crédito esperado", "Crédito lançado", "Linhas", "Situação"],
             lines.map(row => [row.account, money(row.expectedDebitMinor), money(row.postedDebitMinor),
               money(row.expectedCreditMinor), money(row.postedCreditMinor), row.postedLineCount, labels[row.status]])));
+          if (reversal) output.append(element("p", `Estorno ${reversal.id} aprovado na competência ${reversal.period}.`));
+          if (reversalReconciliation) {
+            const audit = reversalReconciliation;
+            output.append(element("h4", "Conferência do estorno"), element("p", labels[audit.status]));
+            if (!audit.approvalMatchesOriginal) output.append(element("p", "O estorno aprovado diverge do inverso do lançamento original."));
+            if (audit.metadataDifferences.length) output.append(makeTable(["Campo", "Aprovado", "Lançado"], audit.metadataDifferences
+              .map(row => [metadata[row.field], row.expected ?? "—", row.posted ?? "—"])));
+            if (audit.lines.length) output.append(makeTable(["Conta", "Débito aprovado", "Débito lançado", "Crédito aprovado", "Crédito lançado", "Linhas", "Situação"],
+              audit.lines.map(row => [row.account, money(row.expectedDebitMinor), money(row.postedDebitMinor),
+                money(row.expectedCreditMinor), money(row.postedCreditMinor), row.postedLineCount, labels[row.status]])));
+          }
           const download = element("a", "Baixar conferência em JSON", "secondary");
           download.href = `${path}?download=1`;
           output.append(download);

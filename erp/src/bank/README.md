@@ -113,3 +113,7 @@ O filtro `minimumUnmatches` seleciona linhas com pelo menos 1 a 1000 desconcilia
 ## Conferência dos valores de um recibo
 
 O parâmetro `integrity` confere moeda, direção e valor do recibo com o lançamento atual, na conta e filial de origem. Use `ALL` para conferir todas as linhas ou filtre por `CONSISTENT`, `DIVERGENT` ou `MISSING`. A exportação inclui os valores divergentes e as contagens por situação antes do filtro de integridade, mantendo cada posição importada. Recibos históricos sem evidência por linha retornam `integritySummary: null` nessa consulta.
+
+## Conferência do documento conciliado
+
+O parâmetro `auditDocument=1` no dossiê do lançamento compara moeda, direção e valor com o pagamento, recebimento ou reembolso vinculado no ERP. Também verifica se o documento aponta para a mesma linha bancária e se o pagamento de compra está conciliado. O resultado diferencia vínculo consistente, divergência, documento ausente no escopo da filial e lançamento sem conciliação. O histórico no painel e o download do dossiê incluem a conferência.

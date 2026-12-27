@@ -85,6 +85,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `stageTiming=1` inclui `stageMinutes` no painel e no JSON. O relatório acumula os minutos completos aguardando atendimento (`open`), em atendimento (`inProgress`) e aguardando validação (`resolved`), incluindo os ciclos reabertos. Os tempos de ocorrências abertas são calculados na consulta, e os das encerradas param no encerramento. Use `pendingRole=rollout_planner` para as ocorrências abertas ou em atendimento e `pendingRole=rollout_approver` para as resolvidas que aguardam validação. O filtro é aplicado antes dos totais e da página, e o campo `pendingRole` fica nulo para ocorrências encerradas.
 
+Com `triageSummary=1`, a fila e a exportação resumem as pendências filtradas por gravidade, etapa e perfil da próxima ação. Cada grupo inclui a quantidade de ocorrências, o maior tempo em horas completas sem atividade e a referência, o ID e o horário da ocorrência há mais tempo sem atualização. A referência é escolhida pela hora da última transição ou abertura, com desempate pela abertura e pelo ID. O resumo usa o recorte completo antes do cursor e do limite.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

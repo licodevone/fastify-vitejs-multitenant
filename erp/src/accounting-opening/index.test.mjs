@@ -234,5 +234,31 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   const reversed = await reconcileOpeningBalance(pool, manager, appliedBatch.id);
   assert.equal(reversed.status, 'MATCHED');
   assert.deepEqual(reversed.reversal, { id: approved.id, ledgerEntryId: String(approved.postedEntryId), period: draft.period });
+  assert.equal(reversed.reversalReconciliation.status, 'MATCHED');
+  assert.equal(reversed.reversalReconciliation.approvalMatchesOriginal, true);
+  assert.deepEqual(reversed.reversalReconciliation.metadataDifferences, []);
+  assert.deepEqual(reversed.reversalReconciliation.lines.map(line => [line.account, line.postedDebitMinor, line.postedCreditMinor, line.status]),
+    reconciled.lines.map(line => [line.account, line.postedCreditMinor, line.postedDebitMinor, 'MATCHED']));
+  const reversalClient = await pool.connect();
+  try {
+    await reversalClient.query('BEGIN');
+    await reversalClient.query('ALTER TABLE erp_ledger_entry DISABLE TRIGGER erp_ledger_entry_append_only');
+    await reversalClient.query('ALTER TABLE erp_ledger_line DISABLE TRIGGER erp_ledger_line_append_only');
+    await reversalClient.query("UPDATE erp_ledger_entry SET source_reference = 'REFERENCIA-INCORRETA' WHERE id = $1", [approved.postedEntryId]);
+    await reversalClient.query("UPDATE erp_ledger_line SET credit_minor = credit_minor - 1 WHERE entry_id = $1 AND account = 'BANK'",
+      [approved.postedEntryId]);
+    const mismatchedReversal = await reconcileOpeningBalance(reversalClient, manager, appliedBatch.id);
+    assert.equal(mismatchedReversal.status, 'MATCHED');
+    assert.equal(mismatchedReversal.reversalReconciliation.status, 'DIVERGENT');
+    assert.deepEqual(mismatchedReversal.reversalReconciliation.metadataDifferences,
+      [{ field: 'sourceReference', expected: appliedBatch.reference, posted: 'REFERENCIA-INCORRETA' }]);
+    assert.equal(mismatchedReversal.reversalReconciliation.lines.find(line => line.account === 'BANK').creditDeltaMinor, '-1');
+    await reversalClient.query("UPDATE erp_ledger_line SET account = 'UNEXPECTED' WHERE entry_id = $1 AND account = 'BANK'", [entries[0].id]);
+    const mismatchedOriginal = await reconcileOpeningBalance(reversalClient, manager, appliedBatch.id);
+    assert.equal(mismatchedOriginal.reversalReconciliation.approvalMatchesOriginal, false);
+  } finally {
+    await reversalClient.query('ROLLBACK');
+    reversalClient.release();
+  }
   assert.equal((await coverage(coverageFilters)).groups[0].reversed, '1');
 });

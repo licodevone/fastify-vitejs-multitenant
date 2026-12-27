@@ -147,17 +147,31 @@ async function readOpeningBalanceDossier(db, actor, id, includeReconciliation) {
        ) END AS "postedLines",
        CASE WHEN $4 THEN (
          SELECT jsonb_build_object('id', correction.id, 'ledgerEntryId', correction.posted_entry_id::text,
-           'period', to_char(correction.period, 'YYYY-MM'))
-         FROM erp_accounting_correction correction WHERE correction.entry_id = entry.id AND correction.status = 'APPROVED'
+           'period', to_char(correction.period, 'YYYY-MM'), 'currency', correction.currency,
+           'sourceReference', correction.source_reference, 'effectiveAt', correction.effective_at,
+           'approvedLines', correction.lines,
+           'entry', CASE WHEN posted.id IS NOT NULL THEN jsonb_build_object(
+             'module', posted.module, 'documentId', posted.document_id, 'sourceEntryId', posted.source_entry_id,
+             'sourceType', posted.source_type, 'sourceReference', posted.source_reference, 'currency', posted.currency,
+             'period', to_char(posted.period, 'YYYY-MM'), 'occurredAt', posted.occurred_at
+           ) END,
+           'postedLines', (SELECT coalesce(jsonb_agg(jsonb_build_object('account', line.account,
+             'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
+             ORDER BY line.line_number), '[]'::jsonb) FROM erp_ledger_line line WHERE line.entry_id = posted.id)
+         )
+         FROM erp_accounting_correction correction
+         LEFT JOIN erp_ledger_entry posted ON posted.id = correction.posted_entry_id
+           AND posted.company_id = correction.company_id AND posted.branch_id = correction.branch_id
+         WHERE correction.entry_id = entry.id AND correction.status = 'APPROVED'
            AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id
-       ) END AS reversal
+       ) END AS "reversalEvidence"
      FROM erp_accounting_opening batch
      ${openingLedgerJoin}
      WHERE batch.company_id = $1 AND batch.branch_id = $2 AND batch.id = $3`,
     [actor.companyId, actor.branchId, id, includeReconciliation],
   );
   if (!result) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
-  const { ledgerEntry, postedLines, reversal, id: batchId, reference, period, currency, lines, status,
+  const { ledgerEntry, postedLines, reversalEvidence, id: batchId, reference, period, currency, lines, status,
     correctionId, createdBy, createdAt, decidedBy, decidedAt, reason, effectiveAt } = result;
   const batch = { id: batchId, reference, period, currency, lines, status, correctionId, createdBy, createdAt,
     decidedBy, decidedAt, reason, effectiveAt };
@@ -166,17 +180,15 @@ async function readOpeningBalanceDossier(db, actor, id, includeReconciliation) {
   }), { debit: 0n, credit: 0n });
   return { schemaVersion: 1, batch, totals: { debitMinor: totals.debit.toString(), creditMinor: totals.credit.toString() },
     ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null,
-    ...(includeReconciliation ? { postedLines, reversal } : {}) };
+    ...(includeReconciliation ? { postedLines, reversalEvidence } : {}) };
 }
 
 export async function exportOpeningBalanceDossier(db, actor, id) {
   return readOpeningBalanceDossier(db, actor, id, false);
 }
 
-export async function reconcileOpeningBalance(db, actor, id) {
-  const { postedLines, ...dossier } = await readOpeningBalanceDossier(db, actor, id, true);
-  const { batch, ledgerEntry } = dossier;
-  const expected = new Map(batch.lines.map(line => [line.account, line]));
+function compareOpeningLines(expectedLines, postedLines) {
+  const expected = new Map(expectedLines.map(line => [line.account, line]));
   const posted = new Map();
   for (const line of postedLines) {
     const account = posted.get(line.account) ?? { debit: 0n, credit: 0n, count: 0 };
@@ -186,7 +198,7 @@ export async function reconcileOpeningBalance(db, actor, id) {
     posted.set(line.account, account);
   }
   const accounts = [...new Set([...expected.keys(), ...posted.keys()])].sort();
-  const lines = batch.status !== 'APPLIED' ? [] : accounts.map(account => {
+  return accounts.map(account => {
     const target = expected.get(account);
     const actual = posted.get(account);
     const debitDelta = (actual?.debit ?? 0n) - BigInt(target?.debitMinor ?? 0);
@@ -197,14 +209,45 @@ export async function reconcileOpeningBalance(db, actor, id) {
       postedDebitMinor: String(actual?.debit ?? 0n), postedCreditMinor: String(actual?.credit ?? 0n), postedLineCount: actual?.count ?? 0,
       debitDeltaMinor: String(debitDelta), creditDeltaMinor: String(creditDelta) };
   });
-  const metadataDifferences = !ledgerEntry ? [] : [
-    ['sourceReference', batch.reference], ['period', batch.period], ['currency', batch.currency],
-    ['occurredAt', batch.effectiveAt?.toISOString() ?? null],
-  ].filter(([key, value]) => ledgerEntry[key] !== value)
-    .map(([field, value]) => ({ field, expected: value, posted: ledgerEntry[field] }));
+}
+
+function compareOpeningMetadata(entry, fields) {
+  return Object.entries(fields).filter(([field, value]) => entry[field] !== value)
+    .map(([field, expected]) => ({ field, expected, posted: entry[field] }));
+}
+
+function reconcileOpeningReversal(evidence, originalEntry, originalLines) {
+  const { id, sourceReference, period, currency, effectiveAt, entry, approvedLines, postedLines } = evidence;
+  const approved = new Map(approvedLines.map(line => [line.account, line]));
+  const approvalMatchesOriginal = currency === originalEntry.currency && sourceReference === originalEntry.sourceReference
+    && approved.size === new Set(originalLines.map(line => line.account)).size
+    && approved.size === originalLines.length && approved.size === approvedLines.length
+    && originalLines.every(line => {
+      const reversal = approved.get(line.account);
+      return reversal && String(reversal.debitMinor) === line.creditMinor && String(reversal.creditMinor) === line.debitMinor;
+    });
+  const lines = compareOpeningLines(approvedLines, postedLines);
+  const metadataDifferences = !entry ? [] : compareOpeningMetadata({ ...entry, occurredAt: new Date(entry.occurredAt).toISOString() }, {
+    module: 'correction', documentId: id, sourceEntryId: id, sourceType: 'opening_reversal',
+    sourceReference, period, currency, occurredAt: new Date(effectiveAt).toISOString(),
+  });
+  const status = !entry ? 'MISSING_ENTRY'
+    : !approvalMatchesOriginal || metadataDifferences.length || lines.some(line => line.status !== 'MATCHED') ? 'DIVERGENT' : 'MATCHED';
+  return { status, approvalMatchesOriginal, metadataDifferences, lines };
+}
+
+export async function reconcileOpeningBalance(db, actor, id) {
+  const { postedLines, reversalEvidence, ...dossier } = await readOpeningBalanceDossier(db, actor, id, true);
+  const { batch, ledgerEntry } = dossier;
+  const lines = batch.status === 'APPLIED' ? compareOpeningLines(batch.lines, postedLines) : [];
+  const metadataDifferences = !ledgerEntry ? [] : compareOpeningMetadata(ledgerEntry, {
+    sourceReference: batch.reference, period: batch.period, currency: batch.currency, occurredAt: batch.effectiveAt?.toISOString() ?? null,
+  });
   const status = batch.status !== 'APPLIED' ? 'NOT_APPLIED' : !ledgerEntry ? 'MISSING_ENTRY'
     : metadataDifferences.length || lines.some(line => line.status !== 'MATCHED') ? 'DIVERGENT' : 'MATCHED';
-  return { ...dossier, status, metadataDifferences, lines };
+  const reversal = reversalEvidence ? { id: reversalEvidence.id, ledgerEntryId: reversalEvidence.ledgerEntryId, period: reversalEvidence.period } : null;
+  return { ...dossier, reversal, status, metadataDifferences, lines,
+    ...(reversalEvidence ? { reversalReconciliation: reconcileOpeningReversal(reversalEvidence, ledgerEntry, postedLines) } : {}) };
 }
 
 export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency, amounts } = {}) {
