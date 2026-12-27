@@ -617,8 +617,19 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         SELECT id, $1, 'OPERATIONAL', CASE WHEN n <= 13 THEN 'CRITICAL' ELSE 'HIGH' END,
           'PAGINA-' || n, 'Ocorrência do ensaio de paginação', $3, '2026-12-20T00:00:00Z'::timestamptz
         FROM unnest($2::uuid[]) WITH ORDINALITY AS seeded(id, n)`, [cutover.id, Array.from({ length: 26 }, () => randomUUID()), planner.id]);
+      const low = await createRolloutSupportIssue(client, planner, id, {
+        category: 'OPERATIONAL', severity: 'LOW', reference: 'PAGINA-BAIXA', summary: 'Tratativa não grave',
+      });
+      await actOnRolloutSupportIssue(client, planner, id, low.id, { action: 'start', reason: 'Triagem iniciada' });
       const legacy = await getWaveClosureReadiness(client, planner, id);
       const first = await getWaveClosureReadiness(client, planner, id, { severeLimit: '25' });
+      const withSummary = await getWaveClosureReadiness(client, planner, id, { severeLimit: '1', supportSummary: '1' });
+      assert.equal(withSummary.evidence.severeIssues.length, 1);
+      assert.equal(legacy.evidence.supportSummary, undefined);
+      assert.deepEqual(withSummary.evidence.supportSummary.map(({ severity, status, count }) => [severity, status, count]),
+        [['CRITICAL', 'OPEN', '13'], ['HIGH', 'OPEN', '13'], ['LOW', 'IN_PROGRESS', '1']]);
+      assert.equal(new Date(withSummary.evidence.supportSummary[0].oldestOpenedAt).toISOString(), '2026-12-20T00:00:00.000Z');
+      assert.equal(withSummary.summary.openIssues, '27');
       assert.equal(first.summary.openSevereIssues, '26');
       assert.deepEqual(first.blockers, ['SEVERE_ISSUES_OPEN']);
       assert.deepEqual(first.evidence.severeIssues, legacy.evidence.severeIssues);
@@ -630,13 +641,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
           action, reason: 'Tratativa no ensaio de paginação', ...(action === 'resolve' ? { evidenceReference: 'PAGINA-CORRECAO' } : {}),
         });
       }
-      const last = await getWaveClosureReadiness(client, approver, id, { severeLimit: 25, severeCursor: cursor });
+      const last = await getWaveClosureReadiness(client, approver, id, { severeLimit: 25, severeCursor: cursor, supportSummary: '1' });
       assert.equal(last.summary.openSevereIssues, '25');
       assert.deepEqual(last.blockers, first.blockers);
       assert.equal(last.evidence.severeIssues.length, 1);
       assert.ok(!first.evidence.severeIssues.some(item => item.id === last.evidence.severeIssues[0].id));
       assert.equal(last.evidence.severeIssuesTruncated, false);
       assert.equal(last.evidence.nextSevereCursor, null);
+      assert.deepEqual(last.evidence.supportSummary.map(row => row.count), ['13', '12', '1']);
+      await assert.rejects(getWaveClosureReadiness(client, planner, id, { supportSummary: '0' }), { code: 'INVALID_ROLLOUT_CLOSURE_SUPPORT_SUMMARY' });
       await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeLimit: '26' }), { code: 'INVALID_ROLLOUT_CLOSURE_LIMIT' });
       await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeCursor: randomUUID() }), { code: 'INVALID_ROLLOUT_CLOSURE_CURSOR' });
       await assert.rejects(getWaveClosureReadiness(client, other, id, { severeCursor: cursor }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

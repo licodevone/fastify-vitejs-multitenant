@@ -61,6 +61,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   WHERE purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
     AND ($3::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $3)
     AND ($6::uuid IS NULL OR purchase.id = $6)
+    AND ($12::text IS NULL OR due.day >= $12) AND ($13::text IS NULL OR due.day <= $13)
 ), filtered AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
     order_row."deliveryStatus", order_row."daysOverdue", progress."receiptProgress", details."activeReceiptCount",
@@ -196,7 +197,9 @@ export async function exportSupplierDeliveryPerformance(db, actor, selection) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, receiptProgress, minOverdueDays, limit = pageSize, cursor } = {}) {
+async function readSupplierDeliveryWorklist(db, actor, {
+  supplierId, status, orderId, sku, receiptProgress, minOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
+} = {}) {
   authorize(actor);
   validateSupplier(supplierId);
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
@@ -207,6 +210,10 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   if (receiptProgress !== undefined && !receiptProgressStates.has(receiptProgress)) {
     fail(400, 'Informe uma etapa de recebimento válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS');
+  }
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+      || (dueFrom && dueTo && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido de datas de entrega previstas.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_DUE_RANGE');
   }
   const minimumDays = typeof minOverdueDays === 'string' && /^[1-9]\d{0,6}$/.test(minOverdueDays) ? Number(minOverdueDays) : minOverdueDays;
   if (minimumDays !== undefined && (!Number.isInteger(minimumDays) || minimumDays < 1 || minimumDays > maxOverdueDays)) {
@@ -225,13 +232,15 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
-      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null]);
+      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null,
+      dueFrom ?? null, dueTo ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
     ...(receiptProgress === undefined ? {} : { receiptProgress }),
     ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
+    ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   const page = orders.slice(0, size);
   const truncated = orders.length > size;

@@ -1307,7 +1307,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/production/orders/:id/yield', async (request, reply) => {
-    const report = await readProductionOrderYield(pool, requireActor(request), request.params.id);
+    const report = await readProductionOrderYield(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="rendimento-ordem-producao.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

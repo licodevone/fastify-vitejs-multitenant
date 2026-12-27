@@ -2,7 +2,7 @@ import { fail } from '../platform/errors.mjs';
 
 const severePageSize = 25;
 
-export async function readCutoverControls(client, waveId, { includeEvidence = false, severeLimit, severeCursor } = {}) {
+export async function readCutoverControls(client, waveId, { includeEvidence = false, severeLimit, severeCursor, includeSupportSummary = false } = {}) {
   const size = severeLimit ?? severePageSize;
   const { rows: [controls] } = await client.query(`SELECT
       cutover.id AS "cutoverId",
@@ -27,7 +27,7 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
         JOIN erp_rollout_exception_review review ON review.exception_id = exception.id
         WHERE exception.cutover_id = cutover.id AND review.status = 'CONFIRMED'
         ORDER BY exception.revision DESC LIMIT 1) AS "effectiveDecision",
-      issue_counts."severeIssues", issue_counts."cursorFound"
+      issue_counts."severeIssues", issue_counts."cursorFound", issue_counts."supportSummary"
     FROM erp_rollout_parallel_cutover cutover
     CROSS JOIN LATERAL (
       WITH anchor AS (
@@ -43,17 +43,23 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
       SELECT ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
         count(*)::text AS "openIssues",
         count(*) FILTER (WHERE severity IN ('HIGH', 'CRITICAL'))::text AS "openSevereIssues",
+        CASE WHEN $5::boolean THEN ARRAY(
+          SELECT jsonb_build_object('severity', severity, 'status', status, 'count', count(*)::text, 'oldestOpenedAt', min(created_at))
+          FROM active GROUP BY severity, status
+          ORDER BY array_position(ARRAY['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'], severity),
+            array_position(ARRAY['OPEN', 'IN_PROGRESS', 'RESOLVED'], status)
+        ) END AS "supportSummary",
         ARRAY(SELECT jsonb_build_object('id', id, 'reference', reference, 'severity', severity, 'status', status)
           FROM active WHERE $2::boolean AND severity IN ('HIGH', 'CRITICAL')
             AND ($3::uuid IS NULL OR (priority, created_at, id) > (SELECT priority, created_at, id FROM anchor))
           ORDER BY priority, created_at, id LIMIT $4) AS "severeIssues"
       FROM active
-    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1]);
+    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary]);
   if (severeCursor !== undefined && !controls?.cursorFound) {
     fail(400, 'Use o cursor de uma ocorrência grave desta onda.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
   }
   if (!controls) return null;
-  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision, severeIssues: candidates } = controls;
+  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision, severeIssues: candidates, supportSummary } = controls;
   const severeIssues = candidates.slice(0, size);
   const severeIssuesTruncated = candidates.length > size;
   const gaps = [];
@@ -63,5 +69,6 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
   if (effectiveDecision?.decision === 'INTERRUPT') gaps.push('INTERRUPTION_IN_EFFECT');
   return { summary: { openIssues, openSevereIssues, confirmedRehearsal: Boolean(rehearsal) }, gaps,
     ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated,
+      ...(includeSupportSummary ? { supportSummary } : {}),
       ...(severeLimit !== undefined || severeCursor !== undefined ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };
 }

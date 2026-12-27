@@ -1260,9 +1260,9 @@ function renderProductionOrderYield(path) {
     loading = true;
     output.textContent = "Conferindo o rendimento da ordem…";
     try {
-      const report = await api(path);
+      const report = await api(`${path}?daily=1`);
       const download = element("a", "Baixar rendimento em JSON", "secondary");
-      download.href = `${path}?download=1`;
+      download.href = `${path}?daily=1&download=1`;
       const row = (label, values, share) => [label, values.gross, values.reversed, values.net, values.recorded,
         values.difference, share === null ? "—" : percent.format(share / 10000)];
       output.replaceChildren(element("p", report.status === "MATCHED" ? "Apontamentos conferem com a ordem." : "Apontamentos divergem da ordem."),
@@ -1270,6 +1270,10 @@ function renderProductionOrderYield(path) {
         makeTable(["Tipo", "Bruto", "Estornado", "Líquido", "Na ordem", "Diferença", "Parcela processada"], [
           row("Produzidas", report.output, report.outputShareBasisPoints), row("Perdidas", report.loss, report.lossShareBasisPoints),
         ]), download);
+      if (report.daily.length) output.append(makeTable([
+        "Data do apontamento (UTC)", "Produção bruta", "Produção estornada", "Produção líquida", "Perda bruta", "Perda estornada", "Perda líquida",
+      ], report.daily.map(({ date, output: produced, loss }) => [date, produced.gross, produced.reversed, produced.net,
+        loss.gross, loss.reversed, loss.net])));
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });

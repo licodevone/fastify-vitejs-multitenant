@@ -381,6 +381,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       { plans: [], truncated: false });
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan WHERE id = $1', [plan.id]), /append-only/);
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan_review WHERE plan_id = $1', [plan.id]), /append-only/);
+    const extended = await create({ ...scenario, reference: 'TES-DOIS-MESES', through: '2027-01-02' });
+    await transaction(pool, client => reviewLiquidityPlan(client, controller, extended.id, { decision: 'approve', reason: 'Horizonte conferido' }));
+    const perMonth = await projectLiquidityPlan(pool, treasury, extended.id, { summary: '1', monthly: '1' });
+    assert.deepEqual(perMonth.months.map(({ month, from, to, openingMinor, closingMinor, inflowMinor, outflowMinor, daysBelowMinimum }) =>
+      [month, from, to, openingMinor, closingMinor, inflowMinor, outflowMinor, daysBelowMinimum]), [
+      ['2026-12', '2026-12-20', '2026-12-31', scenario.openingMinor, '9007199254740933', '50', '116', 1],
+      ['2027-01', '2027-01-01', '2027-01-02', '9007199254740933', '9007199254740933', '0', '0', 0],
+    ]);
+    assert.equal(perMonth.summary.closingMinor, perMonth.months.at(-1).closingMinor);
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, treasury, extended.id, { summary: '1', monthly: '1' }),
+      { schemaVersion: 1, ...perMonth });
+    await assert.rejects(projectLiquidityPlan(pool, treasury, extended.id, { monthly: '0' }), { code: 'INVALID_LIQUIDITY_PROJECTION_MONTHLY' });
   } finally {
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

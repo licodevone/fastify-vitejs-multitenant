@@ -181,6 +181,21 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   const dueToday = await listSupplierDeliveryWorklist(db, actor, { status: 'DUE_TODAY' });
   assert.deepEqual(dueToday.orders, [worklist.orders[1]]);
   assert.equal(dueToday.truncated, false);
+  const dueRange = { dueFrom: clock.today, dueTo: clock.tomorrow, sku: 'A', limit: 1 };
+  const dueRangePage = await listSupplierDeliveryWorklist(db, actor, dueRange);
+  assert.deepEqual(dueRangePage.orders.map(order => order.id), [today]);
+  assert.deepEqual(dueRangePage.summary, worklist.summary.slice(1, 3));
+  assert.deepEqual(dueRangePage.skuSummary, { sku: 'A', pendingQuantity: '4', overdueQuantity: '0' });
+  const dueRangeNext = { ...dueRange, cursor: dueRangePage.nextCursor };
+  const dueRangeFile = await exportSupplierDeliveryWorklist(db, actor, dueRangeNext);
+  assert.deepEqual(dueRangeFile.orders.map(order => order.id), [tomorrow]);
+  assert.deepEqual(dueRangeFile.summary, dueRangePage.summary);
+  assert.deepEqual(dueRangeFile.filters, { supplierId: null, status: null, ...dueRangeNext });
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { dueTo: clock.today, status: 'NO_TARGET' })).orders, []);
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { dueFrom: clock.tomorrow, dueTo: clock.today }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_DUE_RANGE' });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { dueTo: '2026-02-30' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_DUE_RANGE' });
   assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, {
     supplierId: supplierId.toUpperCase(), limit: '1',
   }), {

@@ -289,23 +289,46 @@ function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...
   return { ...totals, days, firstShortfallDate: shortfallPeriods[0]?.from ?? null, shortfallPeriods };
 }
 
-export async function projectLiquidityPlan(db, actor, id, { summary } = {}) {
-  const plan = await approvedPlan(db, actor, id);
-  if (summary !== undefined && summary !== '1') {
-    fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
-  }
-  const projection = projectDays(plan, await projectionFlows(db, actor, plan));
-  if (summary === undefined) return { plan, projection };
+function summarizeProjection(days, balances) {
   let inflow = 0n;
   let outflow = 0n;
   let activeDays = 0;
-  for (const day of projection.days) {
+  for (const day of days) {
     inflow += BigInt(day.inflowMinor);
     outflow += BigInt(day.outflowMinor);
     if (day.inflowMinor !== '0' || day.outflowMinor !== '0') activeDays++;
   }
-  return { plan, projection, summary: { inflowMinor: String(inflow), outflowMinor: String(outflow), netMinor: String(inflow - outflow),
-    closingMinor: projection.days.at(-1).closingMinor, activeDays, ...summarizeShortfall(projection, plan) } };
+  return { inflowMinor: String(inflow), outflowMinor: String(outflow), netMinor: String(inflow - outflow),
+    closingMinor: days.at(-1).closingMinor, activeDays, ...summarizeShortfall({ days }, balances) };
+}
+
+function monthlyCashProjection(days, plan) {
+  const months = new Map();
+  for (const day of days) {
+    const month = day.date.slice(0, 7);
+    if (!months.has(month)) months.set(month, []);
+    months.get(month).push(day);
+  }
+  let openingMinor = plan.openingMinor;
+  return [...months].map(([month, dates]) => {
+    const summary = summarizeProjection(dates, { openingMinor, minimumMinor: plan.minimumMinor });
+    const report = { month, from: dates[0].date, to: dates.at(-1).date, openingMinor, ...summary };
+    openingMinor = summary.closingMinor;
+    return report;
+  });
+}
+
+export async function projectLiquidityPlan(db, actor, id, { summary, monthly } = {}) {
+  const plan = await approvedPlan(db, actor, id);
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
+  }
+  if (monthly !== undefined && monthly !== '1') {
+    fail(400, 'Use monthly=1 para consultar a projeção agrupada por mês.', 'INVALID_LIQUIDITY_PROJECTION_MONTHLY');
+  }
+  const projection = projectDays(plan, await projectionFlows(db, actor, plan));
+  return { plan, projection, ...(summary === '1' ? { summary: summarizeProjection(projection.days, plan) } : {}),
+    ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}) };
 }
 
 export async function exportLiquidityPlanProjection(db, actor, id, selection) {

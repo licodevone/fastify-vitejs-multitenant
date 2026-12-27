@@ -145,4 +145,6 @@ Uma onda em andamento exige os quatro critérios do checklist. Se houver corte a
 
 Use `severeLimit` de 1 a 25 e o `evidence.nextSevereCursor` retornado como `severeCursor` para navegar nas ocorrências graves. O painel e o JSON usam a mesma página, com prioridade por gravidade, data de abertura e UUID. Uma ocorrência encerrada pode continuar servindo de referência para a página seguinte. A consulta preserva as contagens e os bloqueios da onda inteira.
 
+Com `supportSummary=1`, o painel e o JSON incluem `evidence.supportSummary` para ocorrências ainda não encerradas de todas as gravidades. Cada grupo mostra a gravidade, a etapa vigente, a contagem em texto e a data de abertura mais antiga. O resumo permanece integral ao navegar nas ocorrências graves.
+
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

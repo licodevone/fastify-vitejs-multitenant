@@ -108,6 +108,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDeliveryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(supplierDeliveryDownload.json(), { schemaVersion: 1, ...supplierWorklist,
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 } });
+  const dueDeliveryQuery = `&orderId=${id}&dueFrom=${pendingDelivery.deliveryDueDate}&dueTo=${pendingDelivery.deliveryDueDate}`;
+  const dueDelivery = await get(`${supplierWorklistPath}${dueDeliveryQuery}`, controller);
+  assert.deepEqual(dueDelivery.orders, [pendingDelivery]);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}${dueDeliveryQuery}`, controller), {
+    schemaVersion: 1, ...dueDelivery, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id,
+      dueFrom: pendingDelivery.deliveryDueDate, dueTo: pendingDelivery.deliveryDueDate },
+  });
   const supplierAfter = `${pendingDelivery.deliveryDueDate}/${id}`;
   const supplierAfterQuery = `&orderId=${id}&cursor=${encodeURIComponent(supplierAfter)}`;
   const supplierNextPage = await get(`${supplierWorklistPath}${supplierAfterQuery}`, controller);
@@ -984,6 +991,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(liquidityWithSummary.projection, cashProjection);
   assert.equal(liquidityWithSummary.summary.closingMinor, cashProjection.days.at(-1).closingMinor);
   assert.deepEqual(await get(`${liquidityExportPath}?summary=1`, treasury), { schemaVersion: 1, ...liquidityWithSummary });
+  const liquidityMonthly = await get(`${liquidityRecordPath}/projection?monthly=1`, treasury);
+  assert.equal(liquidityMonthly.months[0].openingMinor, liquidityReport.plan.openingMinor);
+  assert.equal(liquidityMonthly.months.at(-1).closingMinor, cashProjection.days.at(-1).closingMinor);
+  assert.deepEqual(await get(`${liquidityExportPath}?monthly=1`, treasury), { schemaVersion: 1, ...liquidityMonthly });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -5335,6 +5346,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(severeClosurePage.evidence.nextSevereCursor, null);
   assert.deepEqual(severeClosurePage.evidence.severeIssues, []);
   assert.deepEqual(await get(`${rolloutClosurePath}?severeLimit=1&download=1`, rolloutPlanner), severeClosurePage);
+  const closureWithSupport = await get(`${rolloutClosurePath}?supportSummary=1`, rolloutPlanner);
+  assert.equal(closureWithSupport.evidence.supportSummary.reduce((sum, row) => sum + BigInt(row.count), 0n),
+    BigInt(closureWithSupport.summary.openIssues));
+  assert.deepEqual(await get(`${rolloutClosurePath}?supportSummary=1&download=1`, rolloutPlanner), closureWithSupport);
   const reviewedAttestation = await post(rolloutApprover, `${attestationPath}/${attestationId}/review`, {
     decision: 'confirm', reason: 'O retrato registra corretamente as pendências à época da conferência',
   });
@@ -6580,6 +6595,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(productionYield.loss, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
   assert.equal(productionYield.outputShareBasisPoints, 10000);
   assert.deepEqual(await get(`${productionYieldPath}?download=1`, productionManager), productionYield);
+  const dailyYield = await get(`${productionYieldPath}?daily=1`, productionManager);
+  assert.equal(dailyYield.daily.reduce((sum, day) => sum + BigInt(day.loss.reversed), 0n), BigInt(productionYield.loss.reversed));
+  assert.deepEqual(await get(`${productionYieldPath}?daily=1&download=1`, productionManager), dailyYield);
   await get(productionYieldPath, requester, 403);
   assert.equal((await post(productionManager, lossActions + '/reverse-loss', reverseLossInput)).statusCode, 409);
   const lossDossierPath = `${productionUrl}/${lossOrder.json().order.id}/reports/${reportId}/export`;

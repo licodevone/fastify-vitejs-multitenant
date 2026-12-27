@@ -361,6 +361,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const reversedYield = await readProductionOrderYield(db, planner, order.id);
     assert.deepEqual(reversedYield.output, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
     assert.equal(reversedYield.outputShareBasisPoints, null);
+    const reversedDaily = await readProductionOrderYield(db, planner, order.id, { daily: '1' });
+    assert.deepEqual(reversedDaily.daily, [{ date: new Date(produced.reports[0].reportedAt).toISOString().slice(0, 10),
+      output: { gross: '1', reversed: '1', net: '0' }, loss: { gross: '0', reversed: '0', net: '0' } }]);
+    assert.equal(reversedYield.daily, undefined);
     assert.deepEqual(await preview(), {
       orderId: order.id, currency: 'BRL', inputs: [], pricedSubtotalMinor: '0', totalMinor: '0', complete: true,
       comparison: { processedQuantity: '0', inputs: [
@@ -446,6 +450,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const reopenedYield = await readProductionOrderYield(db, planner, order.id);
     assert.deepEqual(reopenedYield.loss, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
     assert.equal(reopenedYield.outputShareBasisPoints, 10000);
+    const reopenedDaily = await readProductionOrderYield(db, planner, order.id, { daily: '1' });
+    const lossDay = new Date(loss.reports[0].reportedAt).toISOString().slice(0, 10);
+    assert.deepEqual(reopenedDaily.daily.find(row => row.date === lossDay).loss, { gross: '1', reversed: '1', net: '0' });
+    assert.equal(reopenedDaily.daily.reduce((sum, day) => sum + BigInt(day.output.net), 0n), 1n);
+    await assert.rejects(readProductionOrderYield(null, planner, order.id, { daily: '0' }), { code: 'INVALID_PRODUCTION_YIELD_DAILY' });
     const reopenedPreview = await preview();
     assert.equal(reopenedPreview.totalMinor, '30');
     assert.deepEqual(reopenedPreview.comparison, { processedQuantity: '1', inputs: [

@@ -50,6 +50,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
   panel.append(element('summary', 'Prontidão para conclusão da onda'), result);
   const statuses = { READY: 'Controles da conclusão atendidos', BLOCKED: 'Conclusão pendente', CONCLUDED: 'Onda concluída' };
   const issueStatuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em tratamento', RESOLVED: 'Resolvida, aguardando encerramento' };
+  const severities = { CRITICAL: 'Crítica', HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa' };
   const labels = { ...gapLabels, WAVE_NOT_IN_PROGRESS: 'A conclusão exige uma onda em andamento' };
   let loading = false;
   function pageControl(label, cursor) {
@@ -67,7 +68,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     loading = true;
     result.textContent = 'Consultando controles da conclusão…';
     try {
-      const query = new URLSearchParams({ severeLimit: '25' });
+      const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1' });
       if (cursor) query.set('severeCursor', cursor);
       const report = await api(`${path}?${query}`);
       result.replaceChildren(element('p', statuses[report.status]));
@@ -77,7 +78,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
         result.append(list);
       }
       if (report.evidence) {
-        const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor } = report.evidence;
+        const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor, supportSummary } = report.evidence;
         const describe = item => item ? [item.reference, item.reviewedBy, activityDate(item.reviewedAt)] : ['—', '—', '—'];
         result.append(makeTable(['Evidência vigente', 'Referência', 'Revisão', 'Data'], [
           ['Ensaio confirmado', ...describe(rehearsal)],
@@ -85,8 +86,10 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
           [effectiveDecision?.decision === 'INTERRUPT' ? 'Interrupção confirmada'
             : effectiveDecision ? 'Retomada confirmada' : 'Decisão de interrupção ou retomada', ...describe(effectiveDecision)],
         ]), element('p', `${report.summary.openSevereIssues} ocorrências graves aguardam encerramento.`));
+        if (supportSummary.length) result.append(makeTable(['Gravidade', 'Etapa', 'Ocorrências pendentes', 'Abertura mais antiga'],
+          supportSummary.map(row => [severities[row.severity], issueStatuses[row.status], row.count, activityDate(row.oldestOpenedAt)])));
         if (severeIssues.length) result.append(makeTable(['Ocorrência', 'Gravidade', 'Situação'], severeIssues.map(issue => [
-          issue.reference, issue.severity === 'CRITICAL' ? 'Crítica' : 'Alta', issueStatuses[issue.status],
+          issue.reference, severities[issue.severity], issueStatuses[issue.status],
         ])));
         if (cursor) result.append(pageControl('Primeira página de ocorrências'));
         if (nextSevereCursor) result.append(pageControl('Próxima página de ocorrências', nextSevereCursor));

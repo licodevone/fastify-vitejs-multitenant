@@ -152,34 +152,48 @@ export async function exportProductionOrderRegistry(db, actor, selection = {}) {
   return { schemaVersion: 1, filters, orders, truncated, ...pagination };
 }
 
-export async function readProductionOrderYield(db, actor, orderId) {
+export async function readProductionOrderYield(db, actor, orderId, { daily } = {}) {
   authorize(actor, readers);
   if (typeof orderId !== 'string' || orderId.length !== 36 || !validId.test(orderId)) {
     fail(400, 'Informe o identificador completo da ordem de produção.', 'INVALID_PRODUCTION_ORDER_ID');
   }
-  const { rows: [summary] } = await db.query(`SELECT orders.id AS "orderId", orders.sku, orders.quantity::text AS planned,
-      orders.produced_quantity::text AS "recordedOutput", orders.lost_quantity::text AS "recordedLoss",
-      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'OUTPUT'), 0)::text AS "grossOutput",
-      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'LOSS'), 0)::text AS "grossLoss",
-      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'OUTPUT' AND output_reversal.id IS NOT NULL), 0)::text AS "reversedOutput",
-      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'LOSS' AND loss_reversal.id IS NOT NULL), 0)::text AS "reversedLoss"
-    FROM erp_production_order orders
-    LEFT JOIN erp_production_report report ON (report.company_id, report.order_id) = (orders.company_id, orders.id)
+  if (daily !== undefined && daily !== '1') fail(400, 'Use daily=1 para consultar o rendimento por dia.', 'INVALID_PRODUCTION_YIELD_DAILY');
+  const sums = `coalesce(sum(quantity) FILTER (WHERE kind = 'OUTPUT'), 0)::text AS "grossOutput",
+    coalesce(sum(quantity) FILTER (WHERE kind = 'LOSS'), 0)::text AS "grossLoss",
+    coalesce(sum(quantity) FILTER (WHERE kind = 'OUTPUT' AND output_reversed), 0)::text AS "reversedOutput",
+    coalesce(sum(quantity) FILTER (WHERE kind = 'LOSS' AND loss_reversed), 0)::text AS "reversedLoss"`;
+  const { rows: [summary] } = await db.query(`WITH orders AS (
+    SELECT id, company_id, sku, quantity, produced_quantity, lost_quantity FROM erp_production_order
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ), reports AS (
+    SELECT report.quantity, report.kind, report.reported_at,
+      output_reversal.id IS NOT NULL AS output_reversed, loss_reversal.id IS NOT NULL AS loss_reversed
+    FROM orders JOIN erp_production_report report ON (report.company_id, report.order_id) = (orders.company_id, orders.id)
     LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
     LEFT JOIN erp_production_loss_reversal loss_reversal ON loss_reversal.report_id = report.id
-    WHERE orders.company_id = $1 AND orders.branch_id = $2 AND orders.id = $3 GROUP BY orders.id`, [actor.companyId, actor.branchId, orderId]);
+  ), totals AS (
+    SELECT ${sums} FROM reports
+  ), days AS (
+    SELECT to_char(reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date, ${sums}
+    FROM reports WHERE $4::boolean GROUP BY 1
+  ) SELECT orders.id AS "orderId", orders.sku, orders.quantity::text AS planned,
+      orders.produced_quantity::text AS "recordedOutput", orders.lost_quantity::text AS "recordedLoss",
+      totals.*, CASE WHEN $4 THEN ARRAY(SELECT to_jsonb(days) FROM days ORDER BY date) END AS days
+    FROM orders CROSS JOIN totals`, [actor.companyId, actor.branchId, orderId, daily === '1']);
   if (!summary) fail(404, 'Ordem de produção não encontrada nesta filial.', 'PRODUCTION_ORDER_NOT_FOUND');
   const { orderId: id, sku, planned, recordedOutput, recordedLoss, grossOutput, grossLoss, reversedOutput, reversedLoss } = summary;
   const output = BigInt(grossOutput) - BigInt(reversedOutput);
   const loss = BigInt(grossLoss) - BigInt(reversedLoss);
   const processed = output + loss;
   const outputShareBasisPoints = processed === 0n ? null : Number((output * 10000n + processed / 2n) / processed);
-  const tracked = (gross, reversed, net, recorded) => ({ gross, reversed, net: String(net), recorded,
-    difference: String(net - BigInt(recorded)) });
+  const tracked = (gross, reversed) => ({ gross, reversed, net: String(BigInt(gross) - BigInt(reversed)) });
+  const reconciled = (gross, reversed, net, recorded) => ({ ...tracked(gross, reversed), recorded, difference: String(net - BigInt(recorded)) });
   return { schemaVersion: 1, orderId: id, sku, planned, processed: String(processed), pending: String(BigInt(planned) - processed),
     status: output === BigInt(recordedOutput) && loss === BigInt(recordedLoss) ? 'MATCHED' : 'DIVERGENT',
-    output: tracked(grossOutput, reversedOutput, output, recordedOutput), loss: tracked(grossLoss, reversedLoss, loss, recordedLoss),
-    outputShareBasisPoints, lossShareBasisPoints: outputShareBasisPoints === null ? null : 10000 - outputShareBasisPoints };
+    output: reconciled(grossOutput, reversedOutput, output, recordedOutput), loss: reconciled(grossLoss, reversedLoss, loss, recordedLoss),
+    outputShareBasisPoints, lossShareBasisPoints: outputShareBasisPoints === null ? null : 10000 - outputShareBasisPoints,
+    ...(daily === '1' ? { daily: summary.days.map(day => ({ date: day.date,
+      output: tracked(day.grossOutput, day.reversedOutput), loss: tracked(day.grossLoss, day.reversedLoss) })) } : {}) };
 }
 
 export async function exportProductionReportDossier(db, actor, orderId, reportId) {

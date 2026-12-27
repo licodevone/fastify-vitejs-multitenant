@@ -11,7 +11,9 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
     field('receiptProgress', 'Etapa do recebimento', { optional: true, choices: [['', 'Todas'], ...Object.entries(receiptProgressLabels)] }),
     field('supplierId', 'UUID do fornecedor', { optional: true, maxLength: 36 }),
     field('orderId', 'UUID do pedido', { optional: true, maxLength: 36 }), field('sku', 'SKU pendente', { optional: true, maxLength: 120 }),
-    field('minOverdueDays', 'Mínimo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }), submit);
+    field('minOverdueDays', 'Mínimo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }),
+    field('dueFrom', 'Entrega prevista a partir de', { type: 'date', optional: true }),
+    field('dueTo', 'Entrega prevista até', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
