@@ -318,6 +318,17 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     [['BRL', '2', String(2n * BigInt(large)), String(2n * BigInt(large)), String(101n * BigInt(large))], ['USD', '1', '10', '10', '0']]);
   assert.deepEqual(await getBudgetPeriodUsage(db, approver, { period, currency: 'USD' }),
     { period, currency: 'USD', currencies: [portfolio.currencies[1]] });
+  const byCenter = await getBudgetPeriodUsage(db, approver, { period, byCenter: '1' });
+  assert.deepEqual(byCenter.currencies, portfolio.currencies);
+  assert.equal(byCenter.centers.length, 3);
+  const support = await getBudgetPeriodUsage(db, approver, { period, costCenterCode: ' apoio ', byCenter: '1' });
+  assert.equal(support.costCenterCode, 'APOIO');
+  assert.equal(support.centers.length, 1);
+  const [{ costCenterCode, costCenterName, ...supportTotals }] = support.centers;
+  assert.deepEqual([costCenterCode, costCenterName, supportTotals.approvedMinor, supportTotals.releasedMinor], ['APOIO', 'Apoio', String(large), '0']);
+  assert.deepEqual(support.currencies, [supportTotals]);
+  assert.deepEqual(await getBudgetPeriodUsage(db, remote, { period, byCenter: '1' }), { period, currency: null, currencies: [], centers: [] });
+  await assert.rejects(getBudgetPeriodUsage(null, approver, { period, byCenter: '0' }), { code: 'INVALID_BUDGET_PERIOD_DETAIL' });
   assert.deepEqual(await getBudgetPeriodUsage(db, remote, { period }), { period, currency: null, currencies: [] });
   assert.deepEqual(await getBudgetPeriodUsage(db, external, { period }), { period, currency: null, currencies: [] });
   await assert.rejects(getBudgetPeriodUsage(null, requester, { period }), { code: 'BUDGET_ACCESS_DENIED' });

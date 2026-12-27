@@ -765,7 +765,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/crm/quotations/eligible-for-sale', async request => listQuotationsForSale(pool, requireActor(request)));
   app.get('/api/crm/quotations/sale-readiness', async (request, reply) => {
-    const report = await readQuotationSaleReadiness(pool, requireActor(request), { status: request.query.status });
+    const report = await readQuotationSaleReadiness(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-conversao-cotacoes.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

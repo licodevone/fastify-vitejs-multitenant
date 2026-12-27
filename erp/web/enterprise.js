@@ -1,6 +1,6 @@
 export function renderHr(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/hr";
-  const { teams, positions, collaborators } = data;
+  const { teams, positions } = data;
   const manager = actor.role === "hr_manager";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Equipes e posições"));
@@ -92,23 +92,42 @@ export function renderHr(container, { data, actor, api, element, field, button, 
   const notice = element("p");
   notice.setAttribute("role", "status");
   const records = element("div");
-  function showCollaborators(matches) {
+  const pageSize = "50";
+  const firstPage = new URLSearchParams({ limit: pageSize });
+  function showCollaborators({ collaborators: matches, total, nextCursor }, params) {
     records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Posição vigente", "Histórico", "Ações"],
       matches.map(collaboratorRow)) : element("p", "Nenhum colaborador no recorte desta filial.", "empty"));
+    notice.textContent = total === undefined ? `Colaboradores exibidos: ${matches.length}.`
+      : `${total} colaboradores no recorte. ${matches.length} nesta página.`;
+    const navigation = element("div", undefined, "filter");
+    if (params.has("cursor")) navigation.append(button("Primeira página", () => {
+      const previous = new URLSearchParams(params);
+      previous.delete("cursor");
+      void load(previous);
+    }));
+    if (nextCursor) navigation.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void load(next);
+    }));
+    if (navigation.childElementCount) records.append(navigation);
   }
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (search.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     search.disabled = true;
     try {
       const result = await api(`${base}/registry?${params}`);
-      showCollaborators(result.collaborators);
-      notice.textContent = `Colaboradores exibidos: ${result.collaborators.length}.`;
+      showCollaborators(result, params);
     } catch (error) { notice.textContent = error.message; }
     finally { search.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", pageSize);
+    void load(params);
   });
-  showCollaborators(collaborators);
+  showCollaborators(data, firstPage);
   section.append(filters, notice, records);
   container.append(section);
 }

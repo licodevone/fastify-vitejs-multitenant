@@ -410,7 +410,9 @@ export function renderQuotationsForSale(registry, { api, element, field, button,
   const blockers = { OPPORTUNITY_LOST: "Oportunidade perdida", OPPORTUNITY_ALREADY_LINKED: "Oportunidade vinculada a pedido",
     CUSTOMER_UNAVAILABLE: "Cliente indisponível", AMOUNT_UNSUPPORTED: "Preço não positivo ou total acima do limite",
     PRODUCT_UNAVAILABLE: "Produtos indisponíveis" };
-  form.append(field("status", "Prontidão para venda", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  form.append(field("status", "Prontidão para venda", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("partnerId", "UUID do cliente", { optional: true, maxLength: 36 }),
+    field("opportunityId", "UUID da oportunidade", { optional: true, maxLength: 36 }), submit);
   function show(report) {
     const rows = report.quotations.map(quote => {
       let action = quote.blockers.map(code => code === "PRODUCT_UNAVAILABLE"
@@ -423,26 +425,35 @@ export function renderQuotationsForSale(registry, { api, element, field, button,
         accountingMoney(quote.totalMinor, quote.currency), labels[quote.readinessStatus], action];
     });
     const { ready, blocked, converted } = report.summary;
-    output.replaceChildren(element("p", `${ready} prontas, ${blocked} com pendências e ${converted} convertidas na filial.`),
+    output.replaceChildren(element("p", `${ready} prontas, ${blocked} com pendências e ${converted} convertidas.`),
       rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Total", "Prontidão", "Pendências ou venda"], rows)
         : element("p", "Nenhuma cotação neste recorte da filial."));
-    if (report.truncated) output.append(element("p", "Exibindo até 100 cotações do recorte."));
+    if (report.filteredCount !== undefined) output.append(element("p", `${report.filteredCount} cotações no recorte.`));
+    const page = new URLSearchParams(Object.entries(report.filters).filter(([, value]) => value !== null));
+    const visit = cursor => {
+      const next = new URLSearchParams(page);
+      if (cursor) next.set("cursor", cursor);
+      else next.delete("cursor");
+      void load(next);
+    };
+    if (page.has("cursor")) output.append(button("Primeira página", () => visit()));
+    if (report.nextCursor) output.append(button("Próxima página", () => visit(report.nextCursor)));
     const download = element("a", "Baixar prontidão para venda em JSON", "secondary");
-    const query = new URLSearchParams({ download: "1" });
-    if (report.filters.status) query.set("status", report.filters.status);
-    download.href = `${path}?${query}`;
+    download.href = `${path}?${new URLSearchParams([...page, ["download", "1"]])}`;
     output.append(download);
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(query) {
     if (submit.disabled) return;
-    const status = new FormData(form).get("status");
     submit.disabled = true;
     output.textContent = "Consultando cotações…";
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
-    try { show(await api(path + query)); }
+    try { show(await api(`${path}?${query}`)); }
     catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = [...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value);
+    void load(new URLSearchParams([...selection, ["limit", "50"]]));
   });
   show(registry);
   details.append(element("summary", "Prontidão de cotações para venda"), form, output);

@@ -60,13 +60,19 @@ function budgetRow(row) {
 
 const limitPeriod = `to_char(period, 'YYYY-MM') AS period_text`;
 
+function normalizeCostCenterCode(value) {
+  if (value === undefined) return undefined;
+  const code = label(value, 'o código do centro de custo', 32).toUpperCase();
+  if (!codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');
+  return code;
+}
+
 async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency } = {}) {
   authorize(actor, readRoles);
   if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
   }
-  const code = costCenterCode === undefined ? undefined : label(costCenterCode, 'o código do centro de custo', 32).toUpperCase();
-  if (code !== undefined && !codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');
+  const code = normalizeCostCenterCode(costCenterCode);
   const selectedPeriod = period === undefined ? null : periodDate(period);
   const selectedCurrency = currency === undefined ? null : validCurrency(currency);
   const scope = [actor.companyId, actor.branchId];
@@ -105,7 +111,7 @@ export async function exportBudgetRegistry(db, actor, selection) {
 
 function budgetUsageCtes(mode = 'allocation') {
   const budgetSelection = mode === 'period'
-    ? "lim.period = $3 AND lim.status = 'APPROVED' AND ($4::text IS NULL OR lim.currency = $4)"
+    ? "lim.period = $3 AND lim.status = 'APPROVED' AND ($4::text IS NULL OR lim.currency = $4) AND ($5::text IS NULL OR center.code = $5)"
     : 'lim.id = $3';
   const selection = mode === 'revision' ? 'AND allocation.purchase_id = $4 AND allocation.revision = $5' : '';
   return `
@@ -160,32 +166,44 @@ function budgetUsageCtes(mode = 'allocation') {
     )`;
 }
 
-export async function getBudgetPeriodUsage(db, actor, { period, currency } = {}) {
+export async function getBudgetPeriodUsage(db, actor, { period, currency, costCenterCode, byCenter } = {}) {
   authorize(actor, usageRoles);
   const date = periodDate(period);
   const selectedCurrency = currency === undefined ? null : validCurrency(currency);
-  const { rows: currencies } = await db.query(`${budgetUsageCtes('period')}, limits AS (
-    SELECT currency, count(*) AS budget_count, sum(amount_minor) AS approved
-    FROM budget GROUP BY currency
-  ), execution AS (
-    SELECT budget.currency,
+  const code = normalizeCostCenterCode(costCenterCode);
+  if (byCenter !== undefined && byCenter !== '1') {
+    fail(400, 'Use byCenter=1 para detalhar a execução por centro de custo.', 'INVALID_BUDGET_PERIOD_DETAIL');
+  }
+  const { rows } = await db.query(`${budgetUsageCtes('period')}, execution AS (
+    SELECT usage.budget_id,
       sum(usage.amount_minor) FILTER (WHERE usage.status = 'RESERVED') AS reserved,
       sum(usage.amount_minor) FILTER (WHERE usage.status = 'COMMITTED') AS committed,
       sum(usage.amount_minor) FILTER (WHERE usage.status = 'RELEASED') AS released,
       sum(usage.invoiced) AS invoiced, sum(usage.paid) AS paid,
       sum(usage.open_payable) AS open_payable, sum(usage.blocked) AS blocked,
       count(*) FILTER (WHERE usage.source_matches IS FALSE) AS mismatches
-    FROM usage JOIN budget ON budget.id = usage.budget_id GROUP BY budget.currency
+    FROM usage GROUP BY usage.budget_id
+  ), totals AS (
+    SELECT currency, center_code, center_name, count(*) AS budget_count, sum(amount_minor) AS approved,
+      sum(reserved) AS reserved, sum(committed) AS committed, sum(released) AS released, sum(invoiced) AS invoiced,
+      sum(paid) AS paid, sum(open_payable) AS open_payable, sum(blocked) AS blocked, sum(mismatches) AS mismatches
+    FROM budget LEFT JOIN execution ON execution.budget_id = budget.id
+    GROUP BY GROUPING SETS ((currency), (currency, center_code, center_name))
+    HAVING GROUPING(center_code) = 1 OR $6::boolean
   )
-  SELECT limits.currency, budget_count::text AS "budgetCount", approved::text AS "approvedMinor",
+  SELECT currency, center_code AS "costCenterCode", center_name AS "costCenterName",
+    budget_count::text AS "budgetCount", approved::text AS "approvedMinor",
     coalesce(reserved, 0)::text AS "reservedMinor", coalesce(committed, 0)::text AS "committedMinor",
     (approved - coalesce(reserved, 0) - coalesce(committed, 0))::text AS "availableMinor",
     coalesce(released, 0)::text AS "releasedMinor", coalesce(invoiced, 0)::text AS "invoicedMinor",
     coalesce(paid, 0)::text AS "paidMinor", coalesce(open_payable, 0)::text AS "openPayableMinor",
     coalesce(blocked, 0)::text AS "blockedInvoiceMinor", coalesce(mismatches, 0)::text AS "mismatchCount"
-  FROM limits LEFT JOIN execution USING (currency) ORDER BY limits.currency`,
-  [actor.companyId, actor.branchId, date, selectedCurrency]);
-  return { period, currency: selectedCurrency, currencies };
+  FROM totals ORDER BY currency, center_code`,
+  [actor.companyId, actor.branchId, date, selectedCurrency, code ?? null, byCenter === '1']);
+  const currencies = rows.filter(row => row.costCenterCode === null)
+    .map(({ costCenterCode: _code, costCenterName: _name, ...values }) => values);
+  return { period, currency: selectedCurrency, currencies, ...(code === undefined ? {} : { costCenterCode: code }),
+    ...(byCenter === '1' ? { centers: rows.filter(row => row.costCenterCode !== null) } : {}) };
 }
 
 const usageBudget = `jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,

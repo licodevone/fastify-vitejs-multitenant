@@ -361,7 +361,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.operationalAlerts = registry;
   } else if (view === "rh") {
-    const registry = await api("/api/hr/registry");
+    const registry = await api("/api/hr/registry?limit=50");
     if (version !== state.selectionVersion) return;
     state.hr = registry;
   } else if (view === "transporte") {
@@ -1252,17 +1252,23 @@ function renderProductionOrderYield(path) {
   const panel = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  panel.append(element("summary", "Conferir rendimento"), output);
-  let loading = false;
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar apontamentos", "secondary");
+  submit.type = "submit";
+  filters.append(field("from", "Apontamentos a partir de (UTC)", { type: "date", optional: true }),
+    field("to", "Apontamentos até (UTC)", { type: "date", optional: true }), submit);
+  panel.append(element("summary", "Conferir rendimento"), filters, output);
   const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 2 });
-  panel.addEventListener("toggle", async () => {
-    if (!panel.open || loading) return;
-    loading = true;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    query.set("daily", "1");
     output.textContent = "Conferindo o rendimento da ordem…";
     try {
-      const report = await api(`${path}?daily=1`);
+      const report = await api(`${path}?${query}`);
       const download = element("a", "Baixar rendimento em JSON", "secondary");
-      download.href = `${path}?daily=1&download=1`;
+      download.href = `${path}?${query}&download=1`;
       const row = (label, values, share) => [label, values.gross, values.reversed, values.net, values.recorded,
         values.difference, share === null ? "—" : percent.format(share / 10000)];
       output.replaceChildren(element("p", report.status === "MATCHED" ? "Apontamentos conferem com a ordem." : "Apontamentos divergem da ordem."),
@@ -1270,13 +1276,16 @@ function renderProductionOrderYield(path) {
         makeTable(["Tipo", "Bruto", "Estornado", "Líquido", "Na ordem", "Diferença", "Parcela processada"], [
           row("Produzidas", report.output, report.outputShareBasisPoints), row("Perdidas", report.loss, report.lossShareBasisPoints),
         ]), download);
+      if (report.period) output.append(element("p", `No intervalo selecionado, produção líquida ${report.period.output.net} e perda líquida ${report.period.loss.net}.`));
       if (report.daily.length) output.append(makeTable([
         "Data do apontamento (UTC)", "Produção bruta", "Produção estornada", "Produção líquida", "Perda bruta", "Perda estornada", "Perda líquida",
       ], report.daily.map(({ date, output: produced, loss }) => [date, produced.gross, produced.reversed, produced.net,
         loss.gross, loss.reversed, loss.net])));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
-  });
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   return panel;
 }
 

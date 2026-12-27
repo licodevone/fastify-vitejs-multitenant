@@ -44,6 +44,8 @@ A conversão verifica cliente e produtos ativos e copia preços positivos e quan
 
 `GET /api/crm/quotations/sale-readiness` mostra ao vendedor da filial quais cotações aprovadas estão prontas, bloqueadas ou convertidas. O filtro `status=READY|BLOCKED|CONVERTED` é aplicado antes do limite de 100 registros e os totais abrangem toda a filial. A consulta identifica oportunidade perdida ou vinculada a pedido, cliente ou produtos indisponíveis e valores incompatíveis com o pedido. Uma cotação convertida exibe a revisão efetivamente usada e o vínculo registrado. `download=1` retorna o mesmo relatório em JSON. A conversão revalida os requisitos no momento de criar o pedido.
 
+A fila também aceita `partnerId` e `opportunityId` como UUIDs. O resumo totaliza todas as situações para o cliente e a oportunidade selecionados. Com `limit` de 1 a 100 ou `cursor`, `filteredCount` conta as cotações na situação selecionada antes da paginação. Use `nextCursor` com os mesmos filtros para obter a próxima página. O JSON preserva o recorte da página.
+
 ## Atendimento comercial
 
 O agente pode abrir um atendimento para um cliente ativo e vincular opcionalmente um pedido da mesma filial e cliente. O protocolo guarda a identificação do cliente na abertura. A consulta de pedidos elegíveis exclui pedidos cancelados e clientes inativos.

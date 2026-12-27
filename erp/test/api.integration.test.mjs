@@ -3082,6 +3082,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(transfer.statusCode, 200, transfer.payload);
   const registry = await app.inject({ url: `${hr}/registry`, headers: { cookie: hrReader } });
+  const hrRegistryPagePath = `${hr}/registry?code=PILOTO-01&limit=1`;
+  const hrRegistryPage = await get(hrRegistryPagePath, hrReader);
+  assert.equal(hrRegistryPage.total, '1');
+  assert.equal(hrRegistryPage.collaborators[0].id, hire.json().collaborator.id);
+  const hrRegistryEmptyPage = await get(`${hrRegistryPagePath}&cursor=${hire.json().collaborator.id}`, hrReader);
+  assert.equal(hrRegistryEmptyPage.total, '1');
+  assert.deepEqual(hrRegistryEmptyPage.collaborators, []);
   const staffingMovementsPath = `${hr}/staffing-movements?from=2026-12-01&to=2026-12-19&teamId=${teamId}`;
   await get(staffingMovementsPath, controller, 403);
   const staffingMovements = await get(staffingMovementsPath, hrReader);
@@ -3573,6 +3580,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(BigInt(budgetPeriodUsage.currencies[0].committedMinor) >= 1200n);
   assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${budgetPeriodUsageQuery}`, budgetApprover),
     { schemaVersion: 1, ...budgetPeriodUsage });
+  const budgetCenterQuery = `${budgetPeriodUsageQuery}&byCenter=1`;
+  const budgetCenterUsage = await get(`${budgetPeriodUsagePath}?${budgetCenterQuery}`, budgetApprover);
+  assert.deepEqual(budgetCenterUsage.currencies, budgetPeriodUsage.currencies);
+  const budgetCenterCode = budgetCenterUsage.centers[0].costCenterCode;
+  const selectedBudgetCenterQuery = `${budgetCenterQuery}&${new URLSearchParams({ costCenterCode: budgetCenterCode.toLowerCase() })}`;
+  const selectedBudgetCenter = await get(`${budgetPeriodUsagePath}?${selectedBudgetCenterQuery}`, budgetApprover);
+  assert.equal(selectedBudgetCenter.costCenterCode, budgetCenterCode);
+  assert.equal(selectedBudgetCenter.centers.length, 1);
+  assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${selectedBudgetCenterQuery}`, budgetApprover),
+    { schemaVersion: 1, ...selectedBudgetCenter });
   const budgetUsageExportPath = `${budgetUsagePath}/export`;
   await get(budgetUsageExportPath, requester, 403);
   const budgetUsageDownload = await app.inject({ url: budgetUsageExportPath, headers: { cookie: budgetApprover } });
@@ -6685,6 +6702,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const dailyYield = await get(`${productionYieldPath}?daily=1`, productionManager);
   assert.equal(dailyYield.daily.reduce((sum, day) => sum + BigInt(day.loss.reversed), 0n), BigInt(productionYield.loss.reversed));
   assert.deepEqual(await get(`${productionYieldPath}?daily=1&download=1`, productionManager), dailyYield);
+  const productionDay = dailyYield.daily[0].date;
+  const productionDayQuery = `?daily=1&from=${productionDay}&to=${productionDay}`;
+  const productionDayYield = await get(`${productionYieldPath}${productionDayQuery}`, productionManager);
+  assert.deepEqual(productionDayYield.daily, [dailyYield.daily[0]]);
+  assert.deepEqual(productionDayYield.period.loss, dailyYield.daily[0].loss);
+  assert.deepEqual(productionDayYield.output, productionYield.output);
+  assert.deepEqual(await get(`${productionYieldPath}${productionDayQuery}&download=1`, productionManager), productionDayYield);
   await get(productionYieldPath, requester, 403);
   assert.equal((await post(productionManager, lossActions + '/reverse-loss', reverseLossInput)).statusCode, 409);
   const lossDossierPath = `${productionUrl}/${lossOrder.json().order.id}/reports/${reportId}/export`;
@@ -6757,6 +6781,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const readyQuotes = await get(`${quotationReadinessPath}?status=READY`, seller);
   assert.ok(readyQuotes.quotations.some(row => row.id === loadQuote.json().quotation.id && row.blockers.length === 0));
   assert.deepEqual(await get(`${quotationReadinessPath}?status=READY&download=1`, seller), readyQuotes);
+  const pagedQuotationQuery = `?status=READY&limit=1&partnerId=${customerId}&opportunityId=${loadOpportunity.json().opportunity.id}`;
+  const scopedReadyQuotes = await get(`${quotationReadinessPath}${pagedQuotationQuery}`, seller);
+  assert.equal(scopedReadyQuotes.filteredCount, '1');
+  assert.equal(scopedReadyQuotes.quotations[0].id, loadQuote.json().quotation.id);
+  assert.deepEqual(await get(`${quotationReadinessPath}${pagedQuotationQuery}&download=1`, seller), scopedReadyQuotes);
   const saleConversion = { version: loadQuoteApproved.json().quotation.version, reason: 'Criar a venda aprovada' };
   const conversionKey = randomUUID();
   const convertedQuote = await post(seller, loadQuotePath + '/sales-orders', saleConversion, conversionKey);

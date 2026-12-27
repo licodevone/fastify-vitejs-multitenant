@@ -100,7 +100,9 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
   const submit = element("button", "Conferir competência", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência das dotações", { type: "month" }),
-    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("costCenterCode", "Código do centro de custo", { optional: true, maxLength: 32 }),
+    field("byCenter", "Detalhamento", { optional: true, choices: [["", "Por moeda"], ["1", "Por moeda e centro de custo"]] }), submit);
   const result = element("div");
   result.setAttribute("aria-live", "polite");
   const amounts = [["Limite", "approvedMinor"], ["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"],
@@ -113,16 +115,22 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
     const params = new URLSearchParams({ period: data.get("period") });
     const currency = data.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    const center = data.get("costCenterCode").trim().toUpperCase();
+    if (center) params.set("costCenterCode", center);
+    if (data.get("byCenter")) params.set("byCenter", "1");
     submit.disabled = true;
     result.textContent = "Conferindo a execução da competência…";
     try {
       const report = await api(`${path}?${params}`);
       const download = element("a", "Baixar execução da competência em JSON", "secondary");
       download.href = `${path}/export?${params}`;
+      const headers = ["Moeda", "Dotações", ...amounts.map(([label]) => label), "Vínculos divergentes"];
+      const values = row => [row.currency, row.budgetCount, ...amounts.map(([, key]) => accountingMoney(row[key], row.currency)), row.mismatchCount];
       result.replaceChildren(report.currencies.length
-        ? makeTable(["Moeda", "Dotações", ...amounts.map(([label]) => label), "Vínculos divergentes"], report.currencies.map(row =>
-          [row.currency, row.budgetCount, ...amounts.map(([, key]) => accountingMoney(row[key], row.currency)), row.mismatchCount]))
-        : element("p", "Nenhuma dotação aprovada nesta competência."), download);
+        ? makeTable(headers, report.currencies.map(values)) : element("p", "Nenhuma dotação aprovada neste recorte."));
+      if (report.centers?.length) result.append(makeTable(["Centro de custo", ...headers], report.centers.map(row =>
+        [`${row.costCenterCode} · ${row.costCenterName}`, ...values(row)])));
+      result.append(download);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

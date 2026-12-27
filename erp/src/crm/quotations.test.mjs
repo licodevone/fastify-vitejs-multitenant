@@ -21,6 +21,8 @@ test('valida cotação e perfil antes da persistência', async () => {
   await assert.rejects(listQuotations(offline, agent, { status: '' }), { code: 'CRM_QUOTATION_INVALID_STATUS' });
   await assert.rejects(readQuotationSaleReadiness(offline, manager), { code: 'QUOTATION_SALES_ACCESS_DENIED' });
   await assert.rejects(readQuotationSaleReadiness(offline, seller, { status: '' }), { code: 'QUOTATION_INVALID_SALE_READINESS_STATUS' });
+  await assert.rejects(readQuotationSaleReadiness(offline, seller, { limit: '101' }), { code: 'QUOTATION_INVALID_SALE_READINESS_LIMIT' });
+  await assert.rejects(readQuotationSaleReadiness(offline, seller, { partnerId: 'inválido' }), { code: 'QUOTATION_INVALID_ID' });
   await assert.rejects(exportQuotationRevisionDossier(offline, seller, randomUUID(), 1), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(exportQuotationRevisionDossier(offline, agent, randomUUID(), '01'), { code: 'QUOTATION_INVALID_REVISION' });
   await assert.rejects(createQuotation(offline, manager, {}), { code: 'QUOTATION_ACCESS_DENIED' });
@@ -163,6 +165,34 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
     const { rows } = await db.query(`SELECT (SELECT count(*)::int FROM erp_sales_order) AS orders,
       (SELECT count(*)::int FROM erp_stock_movement) AS movements, (SELECT count(*)::int FROM erp_ledger_entry) AS entries`);
     assert.deepEqual(rows[0], { orders: 1, movements: 0, entries: 0 });
+  });
+
+  await t.test('pagina a prontidão por cliente e restringe filtros e cursores à filial', async () => {
+    const readyOpportunity = await transaction(db, client => createOpportunity(client, agent, { partnerId, title: 'Pronta para venda' }));
+    const readyQuote = await transaction(db, async client => {
+      const draft = await createQuotation(client, agent, { ...reference, opportunityId: readyOpportunity.id,
+        lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: '150' }] });
+      const submitted = await actOnQuotation(client, agent, draft.id, 'submit', { ...reference, version: draft.version });
+      return actOnQuotation(client, manager, draft.id, 'approve', { ...reference, version: submitted.version });
+    });
+    const selection = { partnerId: partnerId.toUpperCase(), limit: '1' };
+    const first = await readQuotationSaleReadiness(db, seller, selection);
+    assert.deepEqual(first.filters, { status: null, partnerId, limit: 1 });
+    assert.equal(first.filteredCount, '2');
+    assert.equal(first.nextCursor, readyQuote.id);
+    assert.deepEqual(first.quotations.map(row => row.id), [readyQuote.id]);
+    const next = await readQuotationSaleReadiness(db, seller, { ...selection, cursor: first.nextCursor });
+    assert.deepEqual(next.summary, first.summary);
+    assert.equal(next.filteredCount, '2');
+    assert.equal(next.nextCursor, null);
+    assert.deepEqual(next.quotations.map(row => row.readinessStatus), ['CONVERTED']);
+    const byOpportunity = await readQuotationSaleReadiness(db, seller,
+      { ...selection, opportunityId: readyOpportunity.id, status: 'BLOCKED' });
+    assert.deepEqual(byOpportunity.summary, { ready: '1', blocked: '0', converted: '0' });
+    assert.equal(byOpportunity.filteredCount, '0');
+    assert.deepEqual(byOpportunity.quotations, []);
+    await assert.rejects(readQuotationSaleReadiness(db, { ...seller, branchId: 'other' }, { cursor: first.nextCursor }),
+      { code: 'QUOTATION_INVALID_SALE_READINESS_CURSOR' });
   });
 
   await t.test('filtra situação antes do limite, com oportunidade da filial', async () => {

@@ -102,6 +102,17 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   await assert.rejects(listHrRegistry(db, reader, { assignmentStatus: 'ACTIVE' }), { code: 'INVALID_HR_REGISTRY_ASSIGNMENT_STATUS' });
   await assert.rejects(listHrRegistry(db, reader, { teamId: `${operations.id}\n` }), { code: 'INVALID_HR_REGISTRY_TEAM' });
 
+  const registryPageFilters = { name: 'COLABORADORA', assignmentStatus: 'UNASSIGNED', limit: '1' };
+  const registryFirstPage = await listHrRegistry(db, reader, registryPageFilters);
+  assert.deepEqual(registryFirstPage, { ...registry, collaborators: [ended], total: '2', nextCursor: person.id });
+  const registryNextPage = await listHrRegistry(db, reader, { ...registryPageFilters, cursor: person.id.toUpperCase() });
+  assert.deepEqual(registryNextPage, { ...registry, collaborators: [scheduled], total: '2', nextCursor: null });
+  const registryEndPage = await listHrRegistry(db, reader, { ...registryPageFilters, cursor: scheduled.id });
+  assert.deepEqual(registryEndPage, { ...registry, collaborators: [], total: '2', nextCursor: null });
+  await assert.rejects(listHrRegistry(db, remote, { limit: 1, cursor: person.id }), { code: 'INVALID_HR_REGISTRY_CURSOR' });
+  await assert.rejects(listHrRegistry(null, reader, { cursor: 'inválido' }), { code: 'INVALID_HR_REGISTRY_CURSOR' });
+  await assert.rejects(listHrRegistry(null, reader, { limit: '101' }), { code: 'INVALID_HR_REGISTRY_LIMIT' });
+
   await t.test('resume posições por equipe e conta as atribuições vigentes mesmo com mais de um colaborador na posição', async () => {
     const counts = (positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators) => ({
       positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators,

@@ -66,6 +66,8 @@ O objeto `comparison` informa `processedQuantity`, que soma as unidades boas e a
 
 Com `daily=1`, o relatório inclui `daily` com as quantidades brutas, estornadas e líquidas de produção e perda por data UTC do apontamento original. O estorno reduz o líquido na data do apontamento. O painel e o download usam essa opção para detalhar os totais da ordem.
 
+Com `daily=1`, `from` e `to` definem limites opcionais e inclusivos em UTC, no formato `AAAA-MM-DD`. O filtro recorta os detalhes diários e inclui `period` com as datas aplicadas e seus subtotais de produção e perda. O painel e o JSON mantêm a conferência integral entre os apontamentos e os contadores da ordem.
+
 `POST /api/production/orders/:id/input-cost-preview/export` recebe as mesmas premissas da prévia e aplica os mesmos controles de acesso por perfil e filial. O JSON registra `schemaVersion: 1`, a prévia em `preview` e, em `assumptions`, a moeda normalizada e os custos unitários dos insumos com consumo líquido que entraram no cálculo. Uma premissa de preço zero aparece como `"0"`. Insumos sem preço aparecem em `preview.inputs` com `unitCostMinor: null`. O download usa as premissas da última consulta do painel e recalcula o relatório com o consumo e os estornos vigentes, em uma operação de leitura.
 
 ## Saldo reconciliado por lote

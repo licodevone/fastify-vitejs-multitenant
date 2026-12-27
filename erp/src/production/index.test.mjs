@@ -454,6 +454,19 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const lossDay = new Date(loss.reports[0].reportedAt).toISOString().slice(0, 10);
     assert.deepEqual(reopenedDaily.daily.find(row => row.date === lossDay).loss, { gross: '1', reversed: '1', net: '0' });
     assert.equal(reopenedDaily.daily.reduce((sum, day) => sum + BigInt(day.output.net), 0n), 1n);
+    const lossDateYield = await readProductionOrderYield(db, planner, order.id, { daily: '1', from: lossDay, to: lossDay });
+    const selectedDay = reopenedDaily.daily.find(day => day.date === lossDay);
+    assert.deepEqual(lossDateYield.daily, [selectedDay]);
+    assert.deepEqual(lossDateYield.period, { from: lossDay, to: lossDay, output: selectedDay.output, loss: selectedDay.loss });
+    assert.deepEqual(lossDateYield.output, reopenedYield.output);
+    const emptyPeriodYield = await readProductionOrderYield(db, planner, order.id, { daily: '1', to: '2000-01-01' });
+    const zero = { gross: '0', reversed: '0', net: '0' };
+    assert.deepEqual(emptyPeriodYield.daily, []);
+    assert.deepEqual(emptyPeriodYield.period, { from: null, to: '2000-01-01', output: zero, loss: zero });
+    assert.equal(emptyPeriodYield.status, reopenedYield.status);
+    for (const filter of [{ from: lossDay }, { daily: '1', from: '2025-02-29' }, { daily: '1', from: lossDay, to: '2000-01-01' }]) {
+      await assert.rejects(readProductionOrderYield(null, planner, order.id, filter), { code: 'INVALID_PRODUCTION_YIELD_RANGE' });
+    }
     await assert.rejects(readProductionOrderYield(null, planner, order.id, { daily: '0' }), { code: 'INVALID_PRODUCTION_YIELD_DAILY' });
     const reopenedPreview = await preview();
     assert.equal(reopenedPreview.totalMinor, '30');

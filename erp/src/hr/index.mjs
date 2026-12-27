@@ -75,11 +75,11 @@ const collaboratorAssignments = `ARRAY(SELECT to_jsonb(entry) FROM (
   WHERE assignment.company_id = collaborator.company_id AND assignment.branch_id = collaborator.branch_id
     AND assignment.collaborator_id = collaborator.id ORDER BY starts_on DESC, id DESC
 ) entry)`;
-const lists = `SELECT
-  ARRAY(SELECT to_jsonb(team) FROM erp_hr_team team WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(name), id) AS teams,
-  ARRAY(SELECT to_jsonb(position) FROM erp_hr_position position WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(title), id) AS positions,
-  ARRAY(SELECT to_jsonb(collaborator) || jsonb_build_object('assignments', ${collaboratorAssignments})
-    FROM erp_hr_collaborator collaborator
+const registryPageSize = 100;
+const lists = `WITH anchor AS (
+    SELECT code, id FROM erp_hr_collaborator WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+  ), filtered AS NOT MATERIALIZED (
+    SELECT collaborator.* FROM erp_hr_collaborator collaborator
     LEFT JOIN LATERAL (
       SELECT position.team_id
       FROM erp_hr_assignment assignment
@@ -95,10 +95,18 @@ const lists = `SELECT
       AND ($3::text IS NULL OR collaborator.code = $3) AND ($4::text IS NULL OR strpos(lower(collaborator.name), lower($4)) > 0)
       AND ($6::text IS NULL OR (active_assignment.team_id IS NOT NULL) = ($6 = 'ASSIGNED'))
       AND ($7::uuid IS NULL OR active_assignment.team_id = $7)
-    ORDER BY collaborator.code, collaborator.id LIMIT 100
-  ) AS collaborators`;
+  ), page AS (
+    SELECT * FROM filtered WHERE $9::uuid IS NULL OR (code, id) > (SELECT code, id FROM anchor)
+    ORDER BY code, id LIMIT $8
+  ) SELECT
+    ARRAY(SELECT to_jsonb(team) FROM erp_hr_team team WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(name), id) AS teams,
+    ARRAY(SELECT to_jsonb(position) FROM erp_hr_position position WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(title), id) AS positions,
+    ARRAY(SELECT to_jsonb(collaborator) || jsonb_build_object('assignments', ${collaboratorAssignments})
+      FROM page collaborator ORDER BY collaborator.code, collaborator.id) AS collaborators,
+    CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+    ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`;
 
-export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId } = {}) {
+export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId, limit, cursor } = {}) {
   authorize(actor);
   const selectedCode = code === undefined ? null : label(code, 32, 'o código interno').toUpperCase();
   if (selectedCode !== null && !codeFormat.test(selectedCode)) fail(400, 'Informe um código interno válido.', 'INVALID_HR_CODE');
@@ -109,12 +117,24 @@ export async function listHrRegistry(db, actor, { code, name, assignmentStatus, 
   if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_REGISTRY_TEAM');
   }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? registryPageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > registryPageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 colaboradores.', 'INVALID_HR_REGISTRY_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Use um cursor de colaborador desta filial.', 'INVALID_HR_REGISTRY_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const asOf = today();
   const { rows: [result] } = await db.query(lists, [
     actor.companyId, actor.branchId, selectedCode, selectedName, asOf, assignmentStatus ?? null, teamId ?? null,
+    paged ? size + 1 : size, cursor ?? null, paged,
   ]);
+  if (!result.cursorFound) fail(400, 'Use um cursor de colaborador desta filial.', 'INVALID_HR_REGISTRY_CURSOR');
+  const collaborators = result.collaborators.slice(0, size).map(row => collaboratorRow(row, row.assignments, asOf));
+  const nextCursor = result.collaborators.length > size ? collaborators.at(-1).id : null;
   return { asOf, teams: result.teams.map(teamRow), positions: result.positions.map(positionRow),
-    collaborators: result.collaborators.map(row => collaboratorRow(row, row.assignments, asOf)) };
+    collaborators, ...(paged ? { total: result.total, nextCursor } : {}) };
 }
 
 export async function exportHrCollaborator(db, actor, collaboratorId) {

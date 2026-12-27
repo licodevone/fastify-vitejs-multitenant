@@ -137,7 +137,7 @@ export async function exportQuotationRegistry(db, actor, selection) {
 }
 
 const saleReadinessRows = `WITH candidates AS (
-  SELECT q.id, q.opportunity_id AS "opportunityId", q.updated_at,
+  SELECT q.id, q.opportunity_id AS "opportunityId", q.partner_id, q.updated_at,
     COALESCE(conversion.quotation_version, q.version) AS version, r.revision,
     CASE WHEN conversion.quotation_id IS NULL THEN q.status ELSE 'APPROVED' END AS status,
     q.currency, opportunity.title AS "opportunityTitle", r.partner_name AS "partnerName",
@@ -179,22 +179,49 @@ export async function listQuotationsForSale(db, actor) {
   return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
-export async function readQuotationSaleReadiness(db, actor, { status } = {}) {
+export async function readQuotationSaleReadiness(db, actor, { status, partnerId, opportunityId, cursor, limit } = {}) {
   authorizeSeller(actor);
   if (status !== undefined && !saleReadinessStatuses.has(status)) {
     fail(400, 'Informe uma situação de prontidão válida para a cotação.', 'QUOTATION_INVALID_SALE_READINESS_STATUS');
   }
-  const { rows: [report] } = await db.query(`${saleReadinessRows}, page AS (
-    SELECT * FROM readiness WHERE $4::text IS NULL OR "readinessStatus" = $4
-    ORDER BY (conversion IS NOT NULL), updated_at DESC, id LIMIT 101
-  ) SELECT ARRAY(SELECT to_jsonb(page) - 'updated_at' FROM page
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? 100 : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite de 1 a 100 cotações.', 'QUOTATION_INVALID_SALE_READINESS_LIMIT');
+  }
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ partnerId, opportunityId, cursor })
+    .filter(([, value]) => value !== undefined).map(([key, value]) => [key, recordId(value).toLowerCase()])),
+  ...(limit === undefined ? {} : { limit: size }) };
+  const { rows: [report] } = await db.query(`${saleReadinessRows}, scoped AS (
+    SELECT * FROM readiness
+    WHERE ($5::uuid IS NULL OR partner_id = $5) AND ($6::uuid IS NULL OR "opportunityId" = $6)
+  ), filtered AS (
+    SELECT * FROM scoped WHERE $4::text IS NULL OR "readinessStatus" = $4
+  ), anchor AS (
+    SELECT id, updated_at, conversion IS NOT NULL AS converted FROM scoped WHERE id = $7::uuid
+  ), page AS (
+    SELECT filtered.* FROM filtered WHERE $7::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM anchor WHERE (filtered.conversion IS NOT NULL) > anchor.converted
+        OR ((filtered.conversion IS NOT NULL) = anchor.converted AND (
+          filtered.updated_at < anchor.updated_at OR (filtered.updated_at = anchor.updated_at AND filtered.id > anchor.id)
+        ))
+    )
+    ORDER BY (conversion IS NOT NULL), updated_at DESC, id LIMIT $8
+  ) SELECT ARRAY(SELECT to_jsonb(page) - ARRAY['updated_at', 'partner_id'] FROM page
     ORDER BY (conversion IS NOT NULL), updated_at DESC, id) AS quotations,
+    ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    (SELECT count(*)::text FROM filtered) AS "filteredCount",
     jsonb_build_object('ready', count(*) FILTER (WHERE "readinessStatus" = 'READY')::text,
       'blocked', count(*) FILTER (WHERE "readinessStatus" = 'BLOCKED')::text,
       'converted', count(*) FILTER (WHERE "readinessStatus" = 'CONVERTED')::text) AS summary
-  FROM readiness`, [...scope(actor), maxMinor.toString(), status ?? null]);
-  return { schemaVersion: 1, filters: { status: status ?? null }, summary: report.summary,
-    quotations: report.quotations.slice(0, 100), truncated: report.quotations.length > 100 };
+  FROM scoped`, [...scope(actor), maxMinor.toString(), status ?? null,
+    filters.partnerId ?? null, filters.opportunityId ?? null, filters.cursor ?? null, size + 1]);
+  if (!report.cursorFound) fail(400, 'Use um cursor de cotação do recorte desta filial.', 'QUOTATION_INVALID_SALE_READINESS_CURSOR');
+  const quotations = report.quotations.slice(0, size);
+  const truncated = report.quotations.length > size;
+  const paged = limit !== undefined || cursor !== undefined;
+  return { schemaVersion: 1, filters, summary: report.summary, quotations, truncated,
+    ...(paged ? { filteredCount: report.filteredCount, nextCursor: truncated ? quotations.at(-1).id : null }
+      : truncated ? { nextCursor: quotations.at(-1).id } : {}) };
 }
 
 export async function convertQuotationToSale(client, actor, id, payload, createDraft) {
