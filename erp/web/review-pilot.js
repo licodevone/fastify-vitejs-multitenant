@@ -336,6 +336,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
     submit.disabled = next.disabled = true;
     notice.textContent = "Consultando recibos…";
     try {
+      params.set("summarize", "1");
       const report = await api(`${path}?${params}`);
       const searchedReference = params.get("reference");
       const rows = report.receipts.map(receipt => {
@@ -360,7 +361,10 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
       output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Importado em (UTC)", "Responsável", "Inseridas", "Repetidas",
         "Conciliação atual", "Linhas a conciliar no lote", ...(searchedReference ? ["Linhas com a referência"] : []), "Totais do lote"], rows)
         : element("p", "Nenhum recibo registrado no recorte."), download);
-      notice.textContent = `${rows.length} recibo(s) nesta página.`;
+      const { totals } = report;
+      notice.textContent = `${totals.receiptCount} recibos no recorte. ${rows.length} nesta página.`;
+      output.prepend(makeTable(["Linhas inseridas", "Linhas repetidas", "Recibos conciliados", "Recibos com pendências", "Conciliação indisponível"],
+        [[totals.insertedLineCount, totals.repeatedLineCount, totals.matchedReceiptCount, totals.unmatchedReceiptCount, totals.unavailableReceiptCount]]));
       current = params;
       cursor = report.nextCursor;
       next.hidden = !cursor;

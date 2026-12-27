@@ -220,6 +220,19 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(listed.purchaseConversions[0].purchaseId, purchase.id);
     assert.ok(!('scenario' in listed));
     assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, requester), { schemaVersion: 1, ...registry });
+    const convertedFilters = { sku: 'CAIXA', conversionStatus: 'CONVERTED' };
+    const convertedRegistry = await listReplenishmentPurchaseProposals(pool, requester, convertedFilters);
+    assert.deepEqual(convertedRegistry.filters, convertedFilters);
+    assert.deepEqual(convertedRegistry.proposals.find(item => item.id === proposal.id), listed);
+    assert.ok(convertedRegistry.proposals.every(item => item.lines.every(line => line.sku === 'CAIXA'
+      && item.purchaseConversions.some(link => link.lineNumber === line.lineNumber))));
+    assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, requester, convertedFilters), { schemaVersion: 1, ...convertedRegistry });
+    const pendingRegistry = await listReplenishmentPurchaseProposals(pool, requester, { ...convertedFilters, conversionStatus: 'PENDING' });
+    assert.ok(!pendingRegistry.proposals.some(item => item.id === proposal.id));
+    assert.ok(pendingRegistry.proposals.every(item => item.purchaseConversions.length === 0));
+    assert.deepEqual((await listReplenishmentPurchaseProposals(pool, requester, { sku: 'OUTRO' })).proposals, []);
+    await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { conversionStatus: 'INVALID' }),
+      { code: 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_STATUS' });
     assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, { ...requester, branchId: 'horizonte-mg' }), {
       schemaVersion: 1, proposals: [], truncated: false,
     });

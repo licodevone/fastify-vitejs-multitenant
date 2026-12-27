@@ -1064,9 +1064,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="propostas-reposicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request)));
+  app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request), request.query));
   app.get('/api/planning/proposals/purchases/export', async (request, reply) => {
-    const report = await exportReplenishmentPurchaseProposals(pool, requireActor(request));
+    const report = await exportReplenishmentPurchaseProposals(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="sugestoes-compra-reposicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

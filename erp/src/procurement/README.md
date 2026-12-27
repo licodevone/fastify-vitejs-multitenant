@@ -12,7 +12,7 @@ A fila e a exportação aceitam `receiptProgress=AWAITING_FIRST_RECEIPT|PARTIALL
 
 A consulta e o JSON mostram `summary` com as contagens exatas de pedidos e de linhas pendentes por situação, considerando todo o recorte filtrado antes do cursor e do limite da página. Ao filtrar por SKU, entram no resumo todas as linhas pendentes dos pedidos encontrados.
 
-O campo `daysOverdue` conta os dias corridos de atraso na data local da filial. É zero para prazos de hoje ou futuros e `null` para pedidos sem prazo. O filtro `minOverdueDays` aceita um número inteiro positivo. Com `sku`, o objeto `skuSummary` mostra as quantidades pendente e em atraso desse produto no recorte integral, em texto exato, no painel e no JSON.
+O campo `daysOverdue` conta os dias corridos de atraso na data local da filial. É zero para prazos de hoje ou futuros e `null` para pedidos sem prazo. Os limites opcionais `minOverdueDays` e `maxOverdueDays` aceitam inteiros positivos em ordem crescente. Qualquer limite seleciona somente pedidos vencidos, incluindo os dias informados. Com `sku`, o objeto `skuSummary` mostra as quantidades pendente e em atraso desse produto no recorte integral, em texto exato, no painel e no JSON.
 
 `dueFrom` e `dueTo` filtram pela data de entrega prevista, com limites inclusivos em `AAAA-MM-DD`. Qualquer limite exclui pedidos sem prazo. A fila e o download aplicam o recorte antes dos totais e da paginação.
 

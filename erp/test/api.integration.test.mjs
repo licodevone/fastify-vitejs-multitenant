@@ -108,6 +108,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDeliveryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(supplierDeliveryDownload.json(), { schemaVersion: 1, ...supplierWorklist,
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 } });
+  const deliveryDelayQuery = `&orderId=${id}&maxOverdueDays=10`;
+  const deliveryDelayPage = await get(`${supplierWorklistPath}${deliveryDelayQuery}`, controller);
+  assert.deepEqual(deliveryDelayPage.orders, []);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}${deliveryDelayQuery}`, controller), {
+    schemaVersion: 1, ...deliveryDelayPage, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, maxOverdueDays: 10 },
+  });
   const dueDeliveryQuery = `&orderId=${id}&dueFrom=${pendingDelivery.deliveryDueDate}&dueTo=${pendingDelivery.deliveryDueDate}`;
   const dueDelivery = await get(`${supplierWorklistPath}${dueDeliveryQuery}`, controller);
   assert.deepEqual(dueDelivery.orders, [pendingDelivery]);
@@ -3749,6 +3755,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const depreciationCoverage = await get(depreciationCoveragePath, assetManager);
   assert.equal(depreciationCoverage.assets.find(row => row.assetId === fixedAssetId).scheduledMinor, '3001');
   assert.deepEqual(await get(`${depreciationCoveragePath}&download=1`, assetManager), depreciationCoverage);
+  const assetCoverageQuery = `${depreciationCoveragePath}&currency=BRL&q=eq-019`;
+  const selectedAssetCoverage = await get(assetCoverageQuery, assetManager);
+  assert.deepEqual(selectedAssetCoverage.assets.map(row => row.assetId), [fixedAssetId]);
+  assert.equal(selectedAssetCoverage.filters.currency, 'BRL');
+  assert.deepEqual(await get(`${assetCoverageQuery}&download=1`, assetManager), selectedAssetCoverage);
   const matchingDepreciationPath = `${depreciationCoveragePath}&amountState=MATCHED`;
   const matchingDepreciation = await get(matchingDepreciationPath, assetManager);
   assert.equal(matchingDepreciation.assets.find(row => row.assetId === fixedAssetId).amountDifferenceMinor, '0');
@@ -4112,6 +4123,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
   const bankEntries = bankImport.json().imported.entries;
   const originalImportReceipt = bankImport.json().imported.receipt;
+  const receiptsSummaryQuery = `${receiptHistoryQuery}&summarize=1`;
+  const receiptsSummary = await get(`${receiptHistoryPath}${receiptsSummaryQuery}`, controller);
+  assert.equal(receiptsSummary.totals.receiptCount, '1');
+  assert.equal(receiptsSummary.totals.insertedLineCount, String(originalImportReceipt.inserted));
+  assert.equal(receiptsSummary.totals.unmatchedReceiptCount, '1');
+  assert.deepEqual(await get(`${receiptHistoryPath}/export${receiptsSummaryQuery}`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', cursor: null, limit: 1, summarize: '1' }, ...receiptsSummary,
+  });
   const bankOpeningPath = `${liquidityRecordPath}/bank-opening?accountCode=TES-01&baselineOn=2026-12-19&baselineMinor=7000`;
   await get(bankOpeningPath, requester, 403);
   const bankOpening = await get(bankOpeningPath, treasury);
@@ -6466,6 +6485,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replenishmentPurchaseDownload.headers['content-disposition'], 'attachment; filename="sugestoes-compra-reposicao.json"');
   assert.equal(replenishmentPurchaseDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(replenishmentPurchaseDownload.json(), { schemaVersion: 1, ...replenishmentPurchaseRegistry });
+  const purchaseSuggestionFilters = { sku: purchaseSuggestion.sku, conversionStatus: 'CONVERTED' };
+  const convertedSuggestionQuery = new URLSearchParams(purchaseSuggestionFilters);
+  const filteredReplenishment = await get(`${proposalsUrl}/purchases?${convertedSuggestionQuery}`, requester);
+  assert.deepEqual(filteredReplenishment.filters, purchaseSuggestionFilters);
+  assert.ok(filteredReplenishment.proposals.find(row => row.id === proposal.id).purchaseConversions.some(row => row.purchaseId === draftPurchase.id));
+  assert.ok(filteredReplenishment.proposals.every(row => row.lines.every(line => line.sku === purchaseSuggestion.sku)));
+  assert.deepEqual(await get(`${replenishmentPurchaseExportPath}?${convertedSuggestionQuery}`, requester),
+    { schemaVersion: 1, ...filteredReplenishment });
   assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion, purchaseConversionKey)).json().purchase.id, draftPurchase.id);
   assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion)).statusCode, 409);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);

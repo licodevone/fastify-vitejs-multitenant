@@ -70,7 +70,7 @@ export async function listAssetDepreciation(db, actor, assetId, selection) {
   return (await readAssetDepreciation(db, actor, assetId, selection)).registry;
 }
 
-export async function readDepreciationCoverage(db, actor, { period, status, cursor, amountState } = {}) {
+export async function readDepreciationCoverage(db, actor, { period, status, cursor, amountState, currency, q } = {}) {
   const params = scope(actor);
   if (typeof period !== 'string' || period.length !== 7 || !month.test(period)) {
     fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
@@ -84,12 +84,21 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 50 || /\s/.test(cursor) || !assetTag.test(cursor))) {
     fail(400, 'Informe uma identificação patrimonial válida para avançar.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURSOR');
   }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda do ativo com três letras maiúsculas.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURRENCY');
+  }
+  const term = typeof q === 'string' ? q.trim() : q;
+  if (term !== undefined && (typeof term !== 'string' || !term.length || term.length > 160 || term.includes('\0'))) {
+    fail(400, 'Informe até 160 caracteres do nome ou da identificação patrimonial.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_SEARCH');
+  }
   const { rows: [result] } = await db.query(`WITH candidates AS (
     SELECT a.id AS "assetId", a.asset_tag AS "assetTag", a.name, a.currency,
       a.acquisition_amount_minor - a.residual_amount_minor AS depreciable, a.useful_life_months AS life,
       (extract(year FROM $3::date)::int - extract(year FROM a.activation_date)::int) * 12
         + extract(month FROM $3::date)::int - extract(month FROM a.activation_date)::int AS elapsed
     FROM erp_fixed_asset a WHERE a.company_id = $1 AND a.branch_id = $2
+      AND ($7::text IS NULL OR a.currency = $7)
+      AND ($8::text IS NULL OR strpos(lower(a.asset_tag), lower($8)) > 0 OR strpos(lower(a.name), lower($8)) > 0)
       AND date_trunc('month', a.activation_date::timestamp)::date <= $3::date
       AND (a.disposal_date IS NULL OR date_trunc('month', a.disposal_date::timestamp)::date > $3::date)
   ), scheduled AS (
@@ -121,11 +130,12 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
   ) SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
     ARRAY(SELECT CASE WHEN $6::text IS NULL THEN to_jsonb(page) - ARRAY['postingCurrency', 'amountState', 'amountDifferenceMinor']
       ELSE to_jsonb(page) END FROM page ORDER BY "assetTag") AS assets`,
-  [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null]);
+  [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null, currency ?? null, term ?? null]);
   const assets = result.assets.slice(0, 100);
   const truncated = result.assets.length > 100;
   return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }),
-    ...(amountState === undefined ? {} : { amountState }) },
+    ...(amountState === undefined ? {} : { amountState }), ...(currency === undefined ? {} : { currency }),
+    ...(term === undefined ? {} : { q: term }) },
     summary: result.summary, assets, truncated, ...(truncated ? { nextCursor: assets.at(-1).assetTag } : {}) };
 }
 

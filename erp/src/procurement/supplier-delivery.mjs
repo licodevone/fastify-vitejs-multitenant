@@ -5,7 +5,7 @@ const readers = ['controller', 'accounting_manager', 'approver'];
 const pageSize = 100;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const dayMillis = 86400000;
-const maxOverdueDays = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / dayMillis;
+const overdueDaysLimit = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / dayMillis;
 const pendingStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET']);
 const receiptProgressStates = new Set(['AWAITING_FIRST_RECEIPT', 'PARTIALLY_RECEIVED']);
 
@@ -99,6 +99,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
     AND ($7::text IS NULL OR details.selected_sku_pending IS NOT NULL) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
     AND ($11::int IS NULL OR order_row."daysOverdue" >= $11)
+    AND ($14::int IS NULL OR order_row."daysOverdue" BETWEEN 1 AND $14)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -197,8 +198,17 @@ export async function exportSupplierDeliveryPerformance(db, actor, selection) {
   return { schemaVersion: 1, ...report, filters };
 }
 
+function overdueDays(value) {
+  if (value === undefined) return undefined;
+  const days = typeof value === 'string' && /^[1-9]\d{0,6}$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(days) || days < 1 || days > overdueDaysLimit) {
+    fail(400, 'Informe um número inteiro positivo de dias de atraso.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS');
+  }
+  return days;
+}
+
 async function readSupplierDeliveryWorklist(db, actor, {
-  supplierId, status, orderId, sku, receiptProgress, minOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
+  supplierId, status, orderId, sku, receiptProgress, minOverdueDays, maxOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
 } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
@@ -215,9 +225,10 @@ async function readSupplierDeliveryWorklist(db, actor, {
       || (dueFrom && dueTo && dueFrom > dueTo)) {
     fail(400, 'Informe um intervalo válido de datas de entrega previstas.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_DUE_RANGE');
   }
-  const minimumDays = typeof minOverdueDays === 'string' && /^[1-9]\d{0,6}$/.test(minOverdueDays) ? Number(minOverdueDays) : minOverdueDays;
-  if (minimumDays !== undefined && (!Number.isInteger(minimumDays) || minimumDays < 1 || minimumDays > maxOverdueDays)) {
-    fail(400, 'Informe um número inteiro positivo de dias de atraso.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS');
+  const minimumDays = overdueDays(minOverdueDays);
+  const maximumDays = overdueDays(maxOverdueDays);
+  if (minimumDays !== undefined && maximumDays !== undefined && minimumDays > maximumDays) {
+    fail(400, 'Informe um intervalo válido de dias de atraso.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   const [afterDue, afterId] = position;
@@ -233,13 +244,14 @@ async function readSupplierDeliveryWorklist(db, actor, {
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
       product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null,
-      dueFrom ?? null, dueTo ?? null]);
+      dueFrom ?? null, dueTo ?? null, maximumDays ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
     ...(receiptProgress === undefined ? {} : { receiptProgress }),
     ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
+    ...(maximumDays === undefined ? {} : { maxOverdueDays: maximumDays }),
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   const page = orders.slice(0, size);

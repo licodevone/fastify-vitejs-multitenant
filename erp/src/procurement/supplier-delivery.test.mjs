@@ -123,6 +123,15 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
     { sku: 'A', supplierId: null, status: null, minOverdueDays: daysLate, limit: 1 });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { minOverdueDays: '0' }),
     { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS' });
+  const overdueRange = { ...agedFilter, maxOverdueDays: String(daysLate) };
+  const matchingOverdue = await listSupplierDeliveryWorklist(db, actor, { sku: 'A', maxOverdueDays: daysLate, limit: 1 });
+  assert.deepEqual(matchingOverdue, aged);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, overdueRange), {
+    schemaVersion: 1, ...aged, filters: { supplierId: null, status: null, sku: 'A', limit: 1, minOverdueDays: daysLate, maxOverdueDays: daysLate },
+  });
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { maxOverdueDays: daysLate - 1 })).orders, []);
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { minOverdueDays: '2', maxOverdueDays: '1' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS' });
   const skuPage = await listSupplierDeliveryWorklist(db, actor, { sku: 'A', limit: 1 });
   assert.deepEqual(skuPage.skuSummary, { sku: 'A', pendingQuantity: '8', overdueQuantity: '1' });
   assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { sku: 'A', cursor: skuPage.nextCursor, limit: 1 })).skuSummary,

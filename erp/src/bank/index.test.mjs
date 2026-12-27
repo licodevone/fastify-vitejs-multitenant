@@ -142,6 +142,17 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const next = await listBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor.toUpperCase() });
   assert.deepEqual(next, { receipts: [{ ...first.receipt, reconciliationStatus: 'UNMATCHED', unmatchedLineCount: '3' }],
     truncated: false, nextCursor: null });
+  const summarized = await listBankStatementImportReceipts(db, controller, { ...filters, summarize: '1' });
+  const summedReceipts = { receiptCount: '2', insertedLineCount: String(first.receipt.inserted + repeat.receipt.inserted),
+    repeatedLineCount: String(first.receipt.repeated + repeat.receipt.repeated), matchedReceiptCount: '0',
+    unmatchedReceiptCount: '2', unavailableReceiptCount: '0' };
+  assert.deepEqual(summarized, { ...page, totals: summedReceipts });
+  assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor, summarize: '1' }), {
+    schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1, summarize: '1' }, ...next, totals: summedReceipts,
+  });
+  const matchedSummary = await listBankStatementImportReceipts(db, controller, { ...filters, reconciliationStatus: 'MATCHED', summarize: '1' });
+  assert.equal(matchedSummary.totals.receiptCount, '0');
+  assert.equal(matchedSummary.totals.insertedLineCount, '0');
   assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor }), {
     schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1 }, ...next,
   });

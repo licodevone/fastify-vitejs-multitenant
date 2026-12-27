@@ -105,6 +105,8 @@ A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitan
 
 `GET /api/planning/proposals/purchases/export` baixa essa consulta em JSON com `schemaVersion: 1`, `proposals` e `truncated`. O arquivo inclui as linhas aprovadas e seus vínculos de conversão por número de linha, com autoria, data e justificativa. O download consulta a filial ativa com as mesmas permissões e o limite de 100 propostas.
 
+A fila e o JSON aceitam `sku` exato e `conversionStatus` (`PENDING` ou `CONVERTED`). Os filtros restringem as linhas de compra e seus vínculos antes do limite de propostas. Os números das linhas preservam a posição na proposta aprovada.
+
 O SKU e a quantidade são lidos da proposta aprovada. A conversão exige SKU ativo e cria uma requisição em rascunho em nome do solicitante autenticado. A compra segue o fluxo normal de envio e aprovação. O vínculo com a proposta é único por linha, registra a autoria e a justificativa e é persistido na mesma transação que a requisição. Cancelar a requisição preserva esse vínculo.
 
 ## Simulação de capacidade

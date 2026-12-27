@@ -32,6 +32,8 @@ A consulta e o JSON aceitam filtros combináveis por situação (`status`) e com
 
 `amountState=ALL|MATCHED|DIVERGENT|WITHOUT_POSTING` inclui a conferência do valor e da moeda da solicitação vigente contra a previsão. A diferença `amountDifferenceMinor` é o valor da solicitação menos o previsto em unidades monetárias mínimas. Quando falta a solicitação ou a moeda diverge, a diferença é nula. O filtro vale para o resumo integral e para a página no painel e no JSON.
 
+`currency` seleciona a moeda cadastrada do ativo. `q` busca um trecho literal da identificação patrimonial ou do nome, sem distinção de maiúsculas e minúsculas. Ambos os filtros se combinam com a situação e a conferência do valor e se aplicam antes do resumo e do cursor. O painel e o JSON preservam o recorte selecionado.
+
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.

@@ -602,29 +602,42 @@ async function recordConversionRevision(client, proposal, scope) {
     WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope.slice(0, 3));
 }
 
-export async function listReplenishmentPurchaseProposals(db, actor) {
+export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus } = {}) {
   authorize(actor, ['requester']);
+  const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
+  if (conversionStatus !== undefined && !['PENDING', 'CONVERTED'].includes(conversionStatus)) {
+    fail(400, 'Informe uma situação válida para a conversão da sugestão.', 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_STATUS');
+  }
   const { rows } = await db.query(
-    `SELECT proposal.id, proposal.reference,
-       ARRAY(SELECT jsonb_build_object('lineNumber', line.number, 'sku', line.item->'sku', 'quantity', line.item->'quantity',
-         'dueDate', line.item->'dueDate', 'releaseDate', line.item->'releaseDate')
-         FROM jsonb_array_elements(proposal.plan->'suggestions') WITH ORDINALITY AS line(item, number)
-         WHERE line.item->>'action' = 'PURCHASE' ORDER BY line.number) AS lines,
-       ARRAY(SELECT jsonb_build_object('lineNumber', conversion.line_number, 'purchaseId', conversion.purchase_id,
-         'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
-         FROM erp_replenishment_purchase_conversion conversion
-         WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
-           AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number) AS "purchaseConversions"
-     FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
-       AND replacement_proposal_id IS NULL
-       AND (plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
-       ORDER BY reviewed_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId],
+    `SELECT proposal.id, proposal.reference, selected.lines, selected."purchaseConversions"
+     FROM erp_replenishment_proposal proposal
+     CROSS JOIN LATERAL (
+       SELECT array_agg(jsonb_build_object('lineNumber', line.number, 'sku', line.item->'sku',
+           'quantity', line.item->'quantity', 'dueDate', line.item->'dueDate', 'releaseDate', line.item->'releaseDate')
+           ORDER BY line.number) AS lines,
+         coalesce(array_agg(jsonb_build_object('lineNumber', conversion.line_number, 'purchaseId', conversion.purchase_id,
+           'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
+           ORDER BY line.number) FILTER (WHERE conversion.purchase_id IS NOT NULL), '{}') AS "purchaseConversions"
+       FROM jsonb_array_elements(proposal.plan->'suggestions') WITH ORDINALITY AS line(item, number)
+       LEFT JOIN erp_replenishment_purchase_conversion conversion ON conversion.company_id = proposal.company_id
+         AND conversion.branch_id = proposal.branch_id AND conversion.proposal_id = proposal.id AND conversion.line_number = line.number
+       WHERE line.item->>'action' = 'PURCHASE' AND ($3::text IS NULL OR line.item->>'sku' = $3)
+         AND ($4::boolean IS NULL OR (conversion.purchase_id IS NOT NULL) = $4)
+     ) selected
+     WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.status = 'APPROVED'
+       AND proposal.replacement_proposal_id IS NULL AND (proposal.plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
+       AND selected.lines IS NOT NULL
+     ORDER BY proposal.reviewed_at DESC, proposal.id DESC LIMIT 101`,
+    [actor.companyId, actor.branchId, selectedSku ?? null, conversionStatus === undefined ? null : conversionStatus === 'CONVERTED'],
   );
-  return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
+  const filters = { ...(selectedSku === undefined ? {} : { sku: selectedSku }),
+    ...(conversionStatus === undefined ? {} : { conversionStatus }) };
+  return { proposals: rows.slice(0, 100), truncated: rows.length > 100,
+    ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
-export async function exportReplenishmentPurchaseProposals(db, actor) {
-  const registry = await listReplenishmentPurchaseProposals(db, actor);
+export async function exportReplenishmentPurchaseProposals(db, actor, selection) {
+  const registry = await listReplenishmentPurchaseProposals(db, actor, selection);
   return { schemaVersion: 1, ...registry };
 }
 

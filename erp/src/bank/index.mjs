@@ -465,11 +465,16 @@ function validateReceiptReconciliationStatus(status) {
   }
 }
 
-async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus, from, to, reference } = {}) {
+async function statementImportReceiptRegistry(db, actor, {
+  accountCode, cursor, limit = 50, reconciliationStatus, from, to, reference, summarize,
+} = {}) {
   authorize(actor, ['treasury', 'controller']);
   const accountFilter = accountCode === undefined ? null : code(accountCode);
   const term = statementReferenceTerm(reference);
   validateReceiptReconciliationStatus(reconciliationStatus);
+  if (summarize !== undefined && summarize !== '1') {
+    fail(400, 'Use summarize=1 para consultar os totais dos recibos.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_SUMMARY');
+  }
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
     fail(400, 'Informe um intervalo válido de datas de importação em UTC.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_DATES');
   }
@@ -495,7 +500,7 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
          ))
      ), cursor_position AS (
        SELECT sequence FROM scoped WHERE id = $4::uuid
-     ), page AS (
+     ), selected AS NOT MATERIALIZED (
        SELECT receipt.id, receipt.sequence, receipt.account_code AS "accountCode",
          receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
          reconciliation.status AS "reconciliationStatus", reconciliation.unmatched AS "unmatchedLineCount",
@@ -512,13 +517,20 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
              THEN (count(*) FILTER (WHERE strpos(lower(classified.reference), lower($9)) > 0))::text END AS reference_matches
          FROM (${receiptLineClassification}) classified
        ) reconciliation
-       WHERE ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
-         AND ($6::text IS NULL OR reconciliation.status = $6)
-       ORDER BY receipt.sequence DESC LIMIT $5
+       WHERE ($6::text IS NULL OR reconciliation.status = $6)
+     ), page AS (
+       SELECT * FROM selected WHERE ($4::uuid IS NULL OR sequence < (SELECT sequence FROM cursor_position))
+       ORDER BY sequence DESC LIMIT $5
      )
      SELECT ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cursor_position)) AS "validCursor",
+       CASE WHEN $10::boolean THEN (SELECT jsonb_build_object('receiptCount', count(*)::text,
+         'insertedLineCount', coalesce(sum(inserted), 0)::text, 'repeatedLineCount', coalesce(sum(repeated), 0)::text,
+         'matchedReceiptCount', (count(*) FILTER (WHERE "reconciliationStatus" = 'MATCHED'))::text,
+         'unmatchedReceiptCount', (count(*) FILTER (WHERE "reconciliationStatus" = 'UNMATCHED'))::text,
+         'unavailableReceiptCount', (count(*) FILTER (WHERE "reconciliationStatus" = 'UNAVAILABLE'))::text) FROM selected) END AS totals,
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS receipts`,
-    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null, from ?? null, to ?? null, term],
+    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null, from ?? null, to ?? null, term,
+      summarize === '1'],
   );
   if (!registry.validCursor) {
     fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
@@ -532,8 +544,9 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
     filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size,
       ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }),
       ...(term ? { reference: term } : {}),
-      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) },
-    report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null },
+      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }), ...(summarize === undefined ? {} : { summarize }) },
+    report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null,
+      ...(summarize === '1' ? { totals: registry.totals } : {}) },
   };
 }
 

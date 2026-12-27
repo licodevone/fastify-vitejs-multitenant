@@ -12,6 +12,8 @@ Tesouraria e controle consultam os recibos da filial em `GET /api/bank/statement
 
 Use `reconciliationStatus` para filtrar a situação atual antes da paginação. `UNMATCHED` indica que ao menos uma posição do arquivo ainda está a conciliar. `MATCHED` indica que todas as posições estão conciliadas. `UNAVAILABLE` identifica recibos sem trilha ou com linha indisponível e nenhuma pendência identificada. A contagem `unmatchedLineCount` é retornada em texto decimal, conta posições repetidas separadamente e é nula para recibos sem trilha.
 
+Com `summarize=1`, o painel e o JSON exibem `totals`, com a quantidade de recibos por situação atual e as somas exatas de linhas inseridas e repetidas. Os totais abrangem todos os lotes que correspondem aos filtros, antes do cursor. A busca por referência seleciona lotes e conserva suas contagens integrais de importação.
+
 O dossiê de cada recibo está disponível em `GET /api/bank/statements/import-receipts/:id` e `GET /api/bank/statements/import-receipts/:id/export`. A trilha registra, na ordem do arquivo, o identificador do lançamento, a moeda, a direção, a situação da importação e o valor exato em unidades monetárias mínimas. As importações a partir da migração da trilha registram `lineEvidenceStatus: RECORDED` na mesma transação. Recibos anteriores têm o estado `UNAVAILABLE` e lista vazia.
 
 O dossiê também mostra a referência do lançamento vinculado quando disponível. O filtro `reference` aceita até 120 caracteres e busca um trecho literal sem distinguir maiúsculas e minúsculas. Pode ser combinado com `reconciliationStatus`; os totais de conciliação e a exportação seguem a mesma seleção, com as repetições na ordem do arquivo. O objeto `receipt` permanece com as contagens e os totais originais do lote.

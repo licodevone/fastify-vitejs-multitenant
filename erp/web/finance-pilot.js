@@ -673,6 +673,8 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: initialMonth }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("currency", "Moeda do ativo", { optional: true, maxLength: 3 }),
+    field("q", "Trecho do nome ou da identificação", { optional: true, maxLength: 160 }),
     field("amountState", "Conferência do valor previsto", { choices: [["ALL", "Todas"], ...Object.entries(amountStates)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -713,7 +715,12 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
+    const query = new URLSearchParams();
+    for (const [key, input] of new FormData(form)) {
+      const value = input.trim();
+      if (value) query.set(key, key === "currency" ? value.toUpperCase() : value);
+    }
+    void load(query);
   });
   return section;
 }
