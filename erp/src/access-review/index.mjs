@@ -101,7 +101,9 @@ function ageFilter(value, message, code) {
   return Number(value);
 }
 
-export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision } = {}) {
+export async function readAccessReviewFollowUp(db, actor, {
+  minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, limit, cursor,
+} = {}) {
   authorize(actor);
   const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
   const pendingAgeLimit = minimumPendingAge === undefined ? null : ageFilter(minimumPendingAge,
@@ -115,6 +117,12 @@ export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', m
   if (latestDecision !== undefined && latestDecision !== 'NONE' && !decisions.includes(latestDecision)) {
     fail(400, 'Informe uma decisão válida para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_LATEST_DECISION');
   }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 concessões.', 'INVALID_ACCESS_FOLLOW_UP_LIMIT');
+  }
+  const cursorError = () => fail(400, 'Use um cursor de concessão do recorte atual.', 'INVALID_ACCESS_FOLLOW_UP_CURSOR');
+  if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 160)) cursorError();
   const observedAt = Date.now();
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
   const { companyId, branchId, coverage } = await readCoverage(db, actor, true);
@@ -135,17 +143,24 @@ export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', m
     for (const code of reasons) byReason[code] += 1;
     pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons });
   }
-  const entries = pending.filter(row => (!reason || row.reasons.includes(reason))
+  const matching = pending.filter(row => (!reason || row.reasons.includes(reason))
     && (grantRole === undefined || row.grant.role === grantRole)
     && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit))).sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
     || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
     || left.grant.personaId.localeCompare(right.grant.personaId));
+  const paged = limit !== undefined || cursor !== undefined;
+  const anchor = cursor === undefined ? -1 : matching.findIndex(row => row.grant.personaId === cursor);
+  if (cursor !== undefined && anchor === -1) cursorError();
+  const entries = paged ? matching.slice(anchor + 1, anchor + 1 + size) : matching;
+  const nextCursor = paged && matching.length > anchor + 1 + size ? entries.at(-1).grant.personaId : null;
   return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null,
     ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }),
-    ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }) },
-    summary: { grants: coverage.length, followUp: pending.length, matching: entries.length, byReason }, entries };
+    ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }),
+    ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }) },
+    summary: { grants: coverage.length, followUp: pending.length, matching: matching.length, byReason }, entries,
+    ...(paged ? { nextCursor } : {}) };
 }
 
 async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo, limit, cursor } = {}, projection, serialize) {

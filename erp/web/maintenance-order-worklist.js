@@ -14,6 +14,8 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
   form.append(field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
     field('type', 'Tipo', { optional: true, choices: [['', 'Todos'], ['corrective', 'Corretiva'], ['preventive', 'Preventiva']] }),
     field('priority', 'Situação da fila', { optional: true, choices: [['', 'Todas'], ...Object.entries(priorities)] }),
+    field('requestedFrom', 'Solicitação inicial (UTC)', { optional: true, type: 'date' }),
+    field('requestedTo', 'Solicitação final (UTC)', { optional: true, type: 'date' }),
     field('deadlineStatus', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(deadlines)] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');

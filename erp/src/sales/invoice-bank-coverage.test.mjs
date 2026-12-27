@@ -34,7 +34,7 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
     VALUES ($1,'a','sp',$5,'REC-1','2026-12-20','BRL','CREDIT',20,'treasury',$6,'REC-1',NULL,'treasury',now()),
       ($2,'a','sp',$5,'REC-2','2026-12-20','USD','CREDIT',99,'treasury',$6,'REC-2',NULL,'treasury',now()),
       ($3,'a','mg',$7,'REC-3','2026-12-20','BRL','CREDIT',20,'treasury',NULL,NULL,NULL,NULL,NULL),
-      ($4,'a','sp',$5,'REF-1','2026-12-20','BRL','DEBIT',15,'treasury',$6,NULL,'REF-1','treasury',now())`,
+      ($4,'a','sp',$5,'REF-1','2026-12-21','BRL','DEBIT',15,'treasury',$6,NULL,'REF-1','treasury',now())`,
   [matchedId, divergentId, remoteId, bankOnlyId, accountId, orderId, remoteAccountId]);
   const receipt = (id, amountMinor, statementEntryId, invoiceId = 'FAT-1') => ({
     id, invoiceId, amountMinor, ...(statementEntryId ? { reconciliation: { statementEntryId } } : {}),
@@ -77,6 +77,27 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   assert.deepEqual(empty.records, []);
   assert.equal(empty.filteredCount, 0);
   assert.deepEqual(empty.summary, report.summary);
+  const postedFilters = { postedFrom: '2026-12-20', postedTo: '2026-12-20', limit: '1' };
+  const posted = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', postedFilters);
+  assert.deepEqual(posted.records.map(row => row.id), ['REC-1']);
+  assert.equal(posted.filteredCount, 2);
+  assert.deepEqual(posted.summary, report.summary);
+  assert.equal(posted.filters.postedFrom, postedFilters.postedFrom);
+  assert.equal(posted.filters.postedTo, postedFilters.postedTo);
+  const postedNext = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...postedFilters, cursor: posted.nextCursor });
+  assert.deepEqual(postedNext.records.map(row => row.id), ['REC-2']);
+  assert.equal(postedNext.filteredCount, 2);
+  assert.equal(postedNext.nextCursor, null);
+  const after = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { postedFrom: '2026-12-21' });
+  assert.deepEqual(after.records.map(row => row.id), ['REF-1']);
+  assert.equal(after.filteredCount, 1);
+  const before = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { postedTo: '2026-12-19' });
+  assert.equal(before.filteredCount, 0);
+  assert.deepEqual(before.records, []);
+  for (const invalid of [{ postedTo: '2026-02-29' }, { postedFrom: '2026-12-21', postedTo: '2026-12-20' }]) {
+    await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', invalid),
+      { code: 'INVALID_SALES_INVOICE_BANK_DATE_RANGE' });
+  }
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-2', { cursor: first.nextCursor }),
     { code: 'INVALID_SALES_INVOICE_BANK_CURSOR' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { issue: 'INVALID' }),

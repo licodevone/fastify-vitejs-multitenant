@@ -3,7 +3,7 @@ import { fail } from './errors.mjs';
 import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   readOpeningStockCoverage, readOpeningStockCurrentEvidence, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
-  listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
+  listCorrectedOpeningSources, listOpeningBalancePage } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
   readAccessReviewCoverage, readAccessReviewFollowUp } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
@@ -1472,11 +1472,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   const openingBatchFilters = ({ query }) => ({ status: query.status, q: query.q });
-  app.get('/api/accounting/opening-balances', async request => ({
-    batches: await listOpeningBalances(pool, requireActor(request), openingBatchFilters(request)),
-  }));
+  app.get('/api/accounting/opening-balances', async request => listOpeningBalancePage(pool, requireActor(request), request.query));
   app.get('/api/accounting/opening-balances/export', async (request, reply) => {
-    const report = await exportOpeningBalances(pool, requireActor(request), openingBatchFilters(request));
+    const report = await exportOpeningBalances(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="saldos-contabeis-abertura.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

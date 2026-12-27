@@ -5,7 +5,8 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances, listOpeningBalances } from './index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances, listOpeningBalancePage,
+  listOpeningBalances } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -109,6 +110,24 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.ok(latestBatches.every(batch => batch.status === 'DRAFT'));
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'DRAFT' }), latestBatches);
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'APPLIED' }), [appliedBatch]);
+  const pageFilters = { status: 'DRAFT', q: 'NOVO-', periodFrom: draft.period, periodTo: draft.period, currency: draft.currency, limit: '2' };
+  const firstPage = await listOpeningBalancePage(pool, manager, pageFilters);
+  assert.equal(firstPage.total, '101');
+  assert.deepEqual(firstPage.batches, latestBatches.slice(0, 2));
+  assert.equal(firstPage.nextCursor, firstPage.batches[1].id);
+  const secondPage = await listOpeningBalancePage(pool, manager, { ...pageFilters, cursor: firstPage.nextCursor });
+  assert.equal(secondPage.total, firstPage.total);
+  assert.deepEqual(secondPage.batches, latestBatches.slice(2, 4));
+  assert.deepEqual(await exportOpeningBalances(pool, manager, { ...pageFilters, cursor: firstPage.nextCursor }), {
+    schemaVersion: 1, filters: { ...pageFilters, limit: 2, cursor: firstPage.nextCursor }, ...secondPage,
+  });
+  assert.deepEqual(await listOpeningBalancePage(pool, manager, { ...pageFilters, periodFrom: '2100-01', periodTo: '2100-02' }),
+    { batches: [], total: '0', nextCursor: null });
+  assert.deepEqual(await listOpeningBalancePage(pool, manager, { ...pageFilters, currency: 'XTS' }), { batches: [], total: '0', nextCursor: null });
+  await assert.rejects(listOpeningBalancePage(pool, { ...manager, branchId: 'horizonte-mg' }, { ...pageFilters, cursor: firstPage.nextCursor }),
+    { code: 'INVALID_ACCOUNTING_OPENING_CURSOR' });
+  await assert.rejects(listOpeningBalancePage(null, manager, { periodFrom: '2026-02', periodTo: '2026-01' }),
+    { code: 'INVALID_ACCOUNTING_OPENING_PERIOD_WINDOW' });
   assert.deepEqual((await listOpeningBalances(pool, manager, { q: ' Aper- ' })).map(batch => batch.id).sort(),
     [first.id, second.id].sort());
   const search = { q: ' Aper- ', status: 'APPLIED' };

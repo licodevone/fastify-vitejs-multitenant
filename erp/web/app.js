@@ -2785,12 +2785,12 @@ function currentAccountingMonth() {
 async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
   const query = `?period=${encodeURIComponent(month)}`;
-  const [ledger, { periods }, reconciliation, chart, { batches }, trialBalance] = await Promise.all([
+  const [ledger, { periods }, reconciliation, chart, openingBalances, trialBalance] = await Promise.all([
     api(`/api/accounting/ledger${query}&limit=50`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
-    api("/api/accounting/accounts"), api("/api/accounting/opening-balances"), api(`/api/accounting/trial-balance${query}`),
+    api("/api/accounting/accounts"), api("/api/accounting/opening-balances?limit=50"), api(`/api/accounting/trial-balance${query}`),
   ]);
   if (version !== state.selectionVersion) return;
-  state.accounting = { ...ledger, periods, month, reconciliation, chart, batches, trialBalance };
+  state.accounting = { ...ledger, periods, month, reconciliation, chart, openingBalances, trialBalance };
 }
 
 function accountingMoney(minor, code) {
@@ -4094,7 +4094,7 @@ function renderAccounting(container) {
     renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
-    renderOpeningBalances(state.accounting.batches), renderAccounts());
+    renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ actor: state.actor, api, element, field, button, makeTable, activityDate, openOperationalForm }));
@@ -4110,7 +4110,7 @@ function renderAccounting(container) {
   }));
 }
 
-function renderOpeningBalances(batches) {
+function renderOpeningBalances(initial) {
   const base = "/api/accounting/opening-balances";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -4139,32 +4139,48 @@ function renderOpeningBalances(batches) {
   const submit = element("button", "Consultar lotes de abertura", "secondary");
   submit.type = "submit";
   filters.append(field("status", "Situação do lote contábil", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
-    field("q", "Referência do lote", { optional: true, maxLength: 120 }), submit);
+    field("q", "Referência do lote", { optional: true, maxLength: 120 }),
+    field("periodFrom", "Competência inicial", { optional: true, type: "month" }),
+    field("periodTo", "Competência final", { optional: true, type: "month" }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
   const download = element("a", "Baixar saldos de abertura em JSON", "secondary");
-  const show = (records, query = "") => {
-    output.replaceChildren(records.length
-      ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], records.map(batchRow))
+  const firstPage = new URLSearchParams({ limit: "50" });
+  const show = ({ batches, total, nextCursor }, params) => {
+    output.replaceChildren(batches.length
+      ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], batches.map(batchRow))
       : element("p", "Nenhum lote neste recorte da filial."));
-    download.href = `${base}/export${query}`;
-    status.textContent = records.length === 100 ? "Exibindo até 100 lotes." : "";
+    download.href = `${base}/export?${params}`;
+    status.textContent = `${total} lotes no recorte. ${batches.length} nesta página.`;
+    const visit = cursor => {
+      const page = new URLSearchParams(params);
+      if (cursor) page.set("cursor", cursor);
+      else page.delete("cursor");
+      void load(page);
+    };
+    if (params.has("cursor")) output.append(button("Primeira página", () => visit()));
+    if (nextCursor) output.append(button("Próxima página", () => visit(nextCursor)));
   };
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando saldos de abertura…";
-    try {
-      const { batches: records } = await api(base + query);
-      show(records, query);
-    } catch (error) { status.textContent = error.message; }
+    try { show(await api(`${base}?${params}`), params); }
+    catch (error) { status.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams(firstPage);
+    for (const [name, input] of new FormData(filters)) {
+      const value = input.trim();
+      if (value) params.set(name, name === "currency" ? value.toUpperCase() : value);
+    }
+    void load(params);
   });
-  show(batches);
+  show(initial, firstPage);
   section.append(header, filters, status, output, download);
   return section;
 }
@@ -4864,7 +4880,9 @@ function renderInvoiceBankCoverage(path) {
   submit.type = "submit";
   form.append(field("recordStatus", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
-    field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }), submit);
+    field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
+    field("postedFrom", "Lançamento inicial no extrato", { optional: true, type: "date" }),
+    field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }), submit);
   panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), form, output);
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));

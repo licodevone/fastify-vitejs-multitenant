@@ -1,3 +1,4 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const readers = ['treasury', 'controller', 'accounting_manager'];
@@ -19,7 +20,9 @@ function readDocument(kind, record) {
     expectedDirection: kind === 'RECEIPT' ? 'CREDIT' : 'DEBIT', statementEntryId };
 }
 
-export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, { recordStatus, kind, issue, limit, cursor } = {}) {
+export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, {
+  recordStatus, kind, issue, postedFrom, postedTo, limit, cursor,
+} = {}) {
   requireInvoiceBankCoverageReader(actor);
   if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
     fail(404, 'Pedido de venda não encontrado.', 'SALES_ORDER_NOT_FOUND');
@@ -30,11 +33,16 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     || (issue !== undefined && !issueCodes.includes(issue))) {
     fail(400, 'Informe uma situação, um tipo e uma causa de divergência válidos.', 'INVALID_SALES_INVOICE_BANK_FILTER');
   }
+  if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
+    || (postedFrom && postedTo && postedFrom > postedTo)) {
+    fail(400, 'Informe um intervalo válido de lançamento no extrato.', 'INVALID_SALES_INVOICE_BANK_DATE_RANGE');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 registros.', 'INVALID_SALES_INVOICE_BANK_LIMIT');
   }
-  const paged = [recordStatus, kind, issue, limit, cursor].some(value => value !== undefined);
+  const hasDateFilter = postedFrom !== undefined || postedTo !== undefined;
+  const paged = hasDateFilter || [recordStatus, kind, issue, limit, cursor].some(value => value !== undefined);
   const documents = [
     ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
     ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
@@ -96,8 +104,10 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
   let hasMore = false;
   for (const [position, record] of records.entries()) {
     for (const code of record.issues) issueCounts.set(code, (issueCounts.get(code) ?? 0) + 1);
+    const postedOn = record.statement?.postedOn;
     if ((recordStatus !== undefined && record.status !== recordStatus) || (kind !== undefined && record.kind !== kind)
-      || (issue !== undefined && !record.issues.includes(issue))) continue;
+      || (issue !== undefined && !record.issues.includes(issue))
+      || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))) continue;
     filteredCount += 1;
     if (position <= offset) continue;
     if (page.length < size) page.push(record);
@@ -105,5 +115,6 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
   }
   return { ...report, records: page, filteredCount, nextCursor: hasMore ? cursorFor(page.at(-1)) : null,
     issueSummary: issueCodes.map(code => ({ issue: code, count: issueCounts.get(code) ?? 0 })),
-    filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size } };
+    filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size,
+      ...(postedFrom === undefined ? {} : { postedFrom }), ...(postedTo === undefined ? {} : { postedTo }) } };
 }

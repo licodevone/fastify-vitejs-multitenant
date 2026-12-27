@@ -220,6 +220,16 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.ok(undecided.entries.length > 0);
   assert.ok(undecided.entries.every(row => row.latestDecision === null));
   assert.equal(undecided.summary.matching, undecided.summary.byReason.WITHOUT_DECISION);
+  const followUpPage = await readAccessReviewFollowUp(db, reviewer, { latestDecision: 'NONE', limit: '1' });
+  assert.deepEqual(followUpPage.entries, undecided.entries.slice(0, 1));
+  assert.deepEqual(followUpPage.summary, undecided.summary);
+  assert.equal(followUpPage.nextCursor, followUpPage.entries[0].grant.personaId);
+  const followUpNext = await readAccessReviewFollowUp(db, reviewer, { latestDecision: 'NONE', limit: '1', cursor: followUpPage.nextCursor });
+  assert.deepEqual(followUpNext.entries, undecided.entries.slice(1, 2));
+  assert.deepEqual(followUpNext.summary, undecided.summary);
+  await assert.rejects(readAccessReviewFollowUp(db, reviewer, { latestDecision: 'investigate', cursor: followUpPage.nextCursor }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_CURSOR' });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { limit: '101' }), { code: 'INVALID_ACCESS_FOLLOW_UP_LIMIT' });
   const agingId = randomUUID();
   await db.query(`INSERT INTO erp_access_review
     (id, company_id, branch_id, persona_id, grant_role, reference, reason, created_by, created_at)

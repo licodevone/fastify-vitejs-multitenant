@@ -144,10 +144,10 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   });
   show(registry, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(header, form, notice, output,
-    renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }), coverage, snapshot);
+    renderAccessFollowUp({ api, element, button, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }), coverage, snapshot);
 }
 
-function renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }) {
+function renderAccessFollowUp({ api, element, button, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }) {
   const path = "/api/access-review/coverage/follow-up";
   const labels = { REMOVAL_RECOMMENDED: "Retirada recomendada", INVESTIGATION_RECOMMENDED: "Investigação recomendada",
     GRANT_CHANGED: "Concessão alterada", WITHOUT_DECISION: "Sem decisão", REVIEW_AGE: "Idade mínima atingida",
@@ -172,15 +172,13 @@ function renderAccessFollowUp({ api, element, field, makeTable, personLabel, rol
     link.setAttribute("aria-label", `${label} para ${personLabel(personaId)}, baixar dossiê em JSON`);
     return link;
   };
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value !== ""));
     submit.disabled = true;
     notice.textContent = "Consultando concessões da filial…";
     output.replaceChildren();
     try {
-      const { summary, entries } = await api(`${path}?${params}`);
+      const { summary, entries, nextCursor } = await api(`${path}?${params}`);
       notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
       const download = element("a", "Baixar acompanhamento em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
@@ -192,8 +190,22 @@ function renderAccessFollowUp({ api, element, field, makeTable, personLabel, rol
           latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
           pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void load(page);
+      };
+      if (params.has("cursor")) output.append(button("Primeira página", () => visit()));
+      if (nextCursor) output.append(button("Próxima página", () => visit(nextCursor)));
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value !== ""));
+    params.set("limit", "50");
+    void load(params);
   });
   section.append(element("summary", "Acompanhamento das revisões de acesso"), form, notice, output);
   return section;

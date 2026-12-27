@@ -168,6 +168,33 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.deepEqual(assetPage.workOrders.map(row => row.id), [parallel.id]);
   assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, tech, assetFilters), { schemaVersion: 1, ...assetPage });
   const emptyWorklist = { workOrders: [], summary: [], nextCursor: null };
+  const dateFilters = { requestedFrom: '2001-01-02', requestedTo: '2001-01-02', limit: '1' };
+  const rollbackDateFixture = new Error('Encerrar cenário de datas de solicitação');
+  await assert.rejects(transaction(db, async client => {
+    const dated = [];
+    for (const instant of ['2001-01-01T23:59:59.999999Z', '2001-01-02T00:00:00Z', '2001-01-02T23:59:59.999999Z', '2001-01-03T00:00:00Z']) {
+      const created = await createWorkOrder(client, planner, order);
+      await client.query('UPDATE erp_maintenance_order SET requested_at = $1 WHERE id = $2', [instant, created.id]);
+      dated.push(created.id);
+    }
+    const rangePage = await listMaintenanceWorkOrderWorklist(client, tech, dateFilters);
+    assert.deepEqual(rangePage.workOrders.map(row => row.id), [dated[1]]);
+    assert.equal(rangePage.summary[0].orderCount, '2');
+    assert.equal(rangePage.summary[0].oldestRequestedAt, '2001-01-02T00:00:00.000Z');
+    const continuation = { ...dateFilters, cursor: rangePage.nextCursor };
+    const nextRangePage = await listMaintenanceWorkOrderWorklist(client, planner, continuation);
+    assert.deepEqual(nextRangePage.workOrders.map(row => row.id), [dated[2]]);
+    assert.deepEqual(nextRangePage.summary, rangePage.summary);
+    assert.equal(nextRangePage.nextCursor, null);
+    assert.deepEqual(await exportMaintenanceWorkOrderWorklist(client, planner, continuation), {
+      schemaVersion: 1, ...nextRangePage, filters: { requestedFrom: dateFilters.requestedFrom, requestedTo: dateFilters.requestedTo },
+    });
+    assert.deepEqual(await listMaintenanceWorkOrderWorklist(client, { ...tech, branchId: 'mg' }, dateFilters), emptyWorklist);
+    throw rollbackDateFixture;
+  }), error => error === rollbackDateFixture);
+  for (const selection of [{ requestedTo: '2001-02-29' }, { requestedFrom: '2001-01-03', requestedTo: '2001-01-02' }]) {
+    await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, selection), { code: 'INVALID_MAINTENANCE_WORKLIST_DATE_RANGE' });
+  }
   assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, tech, { assetCode: 'OTHER' }), emptyWorklist);
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, { assetCode: 'M%01' }), { code: 'INVALID_ASSET_CODE' });
   const exportFilters = { cursor: firstWorklistPage.nextCursor, type: waiting.type, priority: 'REQUESTED', limit: '1' };

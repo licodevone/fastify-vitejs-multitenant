@@ -22,6 +22,8 @@ Na consulta e no JSON, `includePrevious=1` acrescenta o parecer desta revisão e
 
 `minimumPendingAge` aceita de 0 a 3650 dias completos desde a abertura da revisão pendente. O filtro se combina com `reason` e mantém as contagens gerais da filial. A fila e o JSON incluem a data de abertura (`pendingOpenedAt`) e os dias completos em revisão (`pendingAgeDays`), que são nulos quando a concessão está sem revisão pendente.
 
+Use `limit` de 1 a 100 para paginar o acompanhamento e informe `nextCursor` como `cursor` com os mesmos filtros. O cursor identifica uma concessão do recorte vigente. O painel e o JSON mantêm as contagens integrais e mostram até 50 concessões por página no painel.
+
 `grantRole` seleciona o papel vigente da concessão. `latestDecision` seleciona `retain`, `remove`, `investigate` ou `NONE` para concessões sem decisão. Os filtros se combinam com motivo e idade, e o campo `summary.matching` conta as concessões do recorte. As contagens gerais da filial permanecem disponíveis no painel e no JSON.
 
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

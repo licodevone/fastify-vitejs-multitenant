@@ -7,6 +7,8 @@ const columns = `id, reference, to_char(period, 'YYYY-MM') AS period, currency, 
   created_by AS "createdBy", created_at AS "createdAt", decided_by AS "decidedBy", decided_at AS "decidedAt", reason`;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const pageSize = 100;
 
 function requireRole(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de abertura contábil.', 'ACCOUNTING_OPENING_ACCESS_DENIED');
@@ -21,7 +23,7 @@ function boundedText(value, max, label) {
 }
 
 function parseBatch({ reference, period, currency, lines }) {
-  if (typeof period !== 'string' || !/^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/.test(period)
+  if (typeof period !== 'string' || !periodFormat.test(period)
     || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
     || !Array.isArray(lines) || lines.length < 2 || lines.length > 100) {
     fail(400, 'Informe período, moeda de três letras e entre 2 e 100 linhas.', 'INVALID_ACCOUNTING_OPENING_BATCH');
@@ -45,7 +47,7 @@ function parseBatch({ reference, period, currency, lines }) {
   return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
 }
 
-async function readOpeningBalances(db, actor, { status, q = '' } = {}) {
+async function readOpeningBalances(db, actor, { status, q = '', periodFrom, periodTo, currency, limit, cursor } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os saldos de abertura.', 'INVALID_ACCOUNTING_OPENING_STATUS');
@@ -54,23 +56,58 @@ async function readOpeningBalances(db, actor, { status, q = '' } = {}) {
   if (term === null || term.length > 120 || term.includes('\0')) {
     fail(400, 'Informe até 120 caracteres para buscar a referência.', 'INVALID_ACCOUNTING_OPENING_SEARCH');
   }
+  const invalidPeriod = value => value !== undefined && (typeof value !== 'string' || value.length !== 7 || !periodFormat.test(value));
+  if (invalidPeriod(periodFrom) || invalidPeriod(periodTo) || (periodFrom && periodTo && periodFrom > periodTo)) {
+    fail(400, 'Informe um intervalo válido de competências no formato AAAA-MM.', 'INVALID_ACCOUNTING_OPENING_PERIOD_WINDOW');
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_OPENING_CURRENCY');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 lotes.', 'INVALID_ACCOUNTING_OPENING_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de lote desta filial.', 'INVALID_ACCOUNTING_OPENING_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2
-       AND ($3::text IS NULL OR status = $3)
-       AND ($4 = '' OR strpos(lower(reference), lower($4)) > 0)
-     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null, term],
+    `WITH filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2
+        AND ($3::text IS NULL OR status = $3) AND ($4 = '' OR strpos(lower(reference), lower($4)) > 0)
+        AND ($5::date IS NULL OR period >= $5) AND ($6::date IS NULL OR period <= $6)
+        AND ($7::text IS NULL OR currency = $7)
+    ), anchor AS (
+      SELECT created_at, id FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2 AND id = $8::uuid
+    ), page AS (
+      SELECT ${columns} FROM filtered WHERE $8::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY created_at DESC, id DESC LIMIT $9
+    ) SELECT page.*, counts.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
+    LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+    [actor.companyId, actor.branchId, status ?? null, term, periodFrom ? `${periodFrom}-01` : null,
+      periodTo ? `${periodTo}-01` : null, currency ?? null, cursor ?? null, paged ? size + 1 : size, paged],
   );
-  return { batches: rows, filters: { q: term, status: status ?? null } };
+  if (!rows[0].cursorFound) fail(400, 'Informe um cursor de lote desta filial.', 'INVALID_ACCOUNTING_OPENING_CURSOR');
+  const batches = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...batch }) => batch) : [];
+  const nextCursor = rows.length > size ? batches.at(-1).id : null;
+  const filters = { q: term, status: status ?? null,
+    ...Object.fromEntries(Object.entries({ periodFrom, periodTo, currency, limit: limit === undefined ? undefined : size,
+      cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined)) };
+  return { report: { batches, ...(paged ? { total: rows[0].total, nextCursor } : {}) }, filters };
 }
 
 export async function listOpeningBalances(db, actor, selection) {
-  const { batches } = await readOpeningBalances(db, actor, selection);
-  return batches;
+  return (await readOpeningBalances(db, actor, selection)).report.batches;
+}
+
+export async function listOpeningBalancePage(db, actor, selection) {
+  return (await readOpeningBalances(db, actor, selection)).report;
 }
 
 export async function exportOpeningBalances(db, actor, selection) {
-  const { batches, filters } = await readOpeningBalances(db, actor, selection);
-  return { schemaVersion: 1, ...(filters.q ? { filters } : {}), batches };
+  const { report, filters } = await readOpeningBalances(db, actor, selection);
+  return { schemaVersion: 1, ...(filters.q || Object.keys(filters).length > 2 ? { filters } : {}), ...report };
 }
 
 export async function exportOpeningBalanceDossier(db, actor, id) {

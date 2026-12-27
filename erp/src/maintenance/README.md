@@ -20,6 +20,8 @@ A consulta e a exportação aceitam `q` para buscar um trecho literal do nome ou
 
 O painel permite baixar a página consultada em `GET /api/maintenance/orders/worklist/export`. O JSON com `schemaVersion: 1` aplica as mesmas permissões, filtros, ordenação e limite de página. O arquivo reflete os dados da fila no momento do download e inclui `nextCursor` quando há mais ordens.
 
+`requestedFrom` e `requestedTo` filtram pela data de solicitação em UTC, no formato `AAAA-MM-DD`, com limites inclusivos. Cada limite pode ser usado separadamente. A janela afeta a fila e seus totais antes do cursor e aparece em `filters` no JSON quando informada.
+
 O filtro `deadlineStatus` aceita `OVERDUE`, `SCHEDULED` ou `NO_DEADLINE`. A consulta compara o instante do prazo cadastrado com o instante da leitura e classifica somente ordens abertas. O resumo agrupa por prioridade e inclui a quantidade exata de ordens, vencidas e sem prazo, e o horário da solicitação mais antiga. Os totais cobrem todo o recorte filtrado antes do cursor, inclusive no download.
 
 ## Planos preventivos

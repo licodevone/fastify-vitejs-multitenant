@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { releaseRemainingMaintenanceParts } from './parts.mjs';
 
@@ -143,7 +144,9 @@ function worklistCursor(cursor) {
   return [Number(priority), requestedAt, id];
 }
 
-export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize, assetCode, deadlineStatus } = {}) {
+export async function listMaintenanceWorkOrderWorklist(db, actor, {
+  type, priority, cursor, limit = pageSize, assetCode, deadlineStatus, requestedFrom, requestedTo,
+} = {}) {
   requireRole(actor, planner, technician);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((type !== undefined && !['corrective', 'preventive'].includes(type))
@@ -151,6 +154,10 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
     || (deadlineStatus !== undefined && !workOrderDeadlineStatuses.has(deadlineStatus))
     || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe filtros válidos e um limite de até 100 ordens.', 'INVALID_MAINTENANCE_WORKLIST_FILTER');
+  }
+  if ((requestedFrom !== undefined && !isBusinessDate(requestedFrom)) || (requestedTo !== undefined && !isBusinessDate(requestedTo))
+    || (requestedFrom && requestedTo && requestedFrom > requestedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de solicitação em UTC.', 'INVALID_MAINTENANCE_WORKLIST_DATE_RANGE');
   }
   const position = worklistCursor(cursor);
   const asset = assetCode === undefined ? null : code(assetCode);
@@ -161,6 +168,8 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
     FROM erp_maintenance_order work
     WHERE company_id = $1 AND branch_id = $2 AND status IN ('REQUESTED', 'IN_PROGRESS')
       AND ($3::text IS NULL OR type = $3) AND ($9::text IS NULL OR asset_code = $9)
+      AND ($11::date IS NULL OR requested_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($12::date IS NULL OR requested_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), selected AS (
     SELECT * FROM queue WHERE ($4::int IS NULL OR rank = $4) AND ($10::text IS NULL OR "deadlineStatus" = $10)
   ), backlog AS (
@@ -177,7 +186,8 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
     to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt", totals."worklistSummary"
   FROM (SELECT coalesce(jsonb_agg(to_jsonb(backlog) ORDER BY rank), '[]') AS "worklistSummary" FROM backlog) totals
   LEFT JOIN page ON true ORDER BY page.rank, requested_at, id`, [actor.companyId, actor.branchId, type ?? null,
-    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset, deadlineStatus ?? null]);
+    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset, deadlineStatus ?? null,
+    requestedFrom ?? null, requestedTo ?? null]);
   const page = rows.slice(0, size);
   const last = page.at(-1);
   return {
@@ -189,7 +199,9 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
 
 export async function exportMaintenanceWorkOrderWorklist(db, actor, filters) {
   const page = await listMaintenanceWorkOrderWorklist(db, actor, filters);
-  return { schemaVersion: 1, ...page };
+  const { requestedFrom, requestedTo } = filters ?? {};
+  const window = { ...(requestedFrom === undefined ? {} : { requestedFrom }), ...(requestedTo === undefined ? {} : { requestedTo }) };
+  return { schemaVersion: 1, ...page, ...(Object.keys(window).length ? { filters: window } : {}) };
 }
 
 export async function getWorkOrder(db, actor, id) {

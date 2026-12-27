@@ -2133,6 +2133,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenanceWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-ordens-manutencao.json"');
   assert.equal(maintenanceWorklistDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(maintenanceWorklistDownload.json(), { schemaVersion: 1, ...activeMaintenanceWorklist });
+  const maintenanceRequestedDay = activeMaintenanceWorklist.workOrders.find(row => `${maintenanceUrl}/${row.id}` === workOrder).requestedAt.slice(0, 10);
+  const maintenanceRequestDates = { requestedFrom: maintenanceRequestedDay, requestedTo: maintenanceRequestedDay };
+  const maintenanceRequestQuery = new URLSearchParams(maintenanceRequestDates);
+  const maintenanceRequestedPage = await get(`${maintenanceWorklistPath}&${maintenanceRequestQuery}`, technician);
+  assert.ok(maintenanceRequestedPage.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder));
+  assert.ok(maintenanceRequestedPage.workOrders.every(row => row.requestedAt.slice(0, 10) === maintenanceRequestedDay));
+  assert.deepEqual(await get(`${maintenanceWorklistExportPath}&${maintenanceRequestQuery}`, technician),
+    { schemaVersion: 1, ...maintenanceRequestedPage, filters: maintenanceRequestDates });
   const maintenanceNoDeadlineQuery = 'limit=1&deadlineStatus=NO_DEADLINE&assetCode=MONT-01&priority=ACTIVE_DOWNTIME';
   const maintenanceNoDeadline = await get(`${maintenanceUrl}/worklist?${maintenanceNoDeadlineQuery}`, technician);
   assert.deepEqual(maintenanceNoDeadline.workOrders.map(row => [row.id, row.deadlineStatus, row.dueAt]),
@@ -4421,6 +4429,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceBankCoverageFile = await app.inject({ url: `${invoiceBankCoveragePath}?download=1`, headers: { cookie: treasury } });
   assert.equal(invoiceBankCoverageFile.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-fatura.json"');
   assert.deepEqual(invoiceBankCoverageFile.json(), invoiceBankCoverage);
+  const bankPostedDay = invoiceBankCoverage.records.find(row => row.statement)?.statement.postedOn;
+  assert.ok(bankPostedDay);
+  const bankPostedQuery = new URLSearchParams({ postedFrom: bankPostedDay, postedTo: bankPostedDay, limit: '1' });
+  const datedInvoiceCoverage = await get(`${invoiceBankCoveragePath}?${bankPostedQuery}`, treasury);
+  assert.equal(datedInvoiceCoverage.records[0].statement.postedOn, bankPostedDay);
+  assert.deepEqual(datedInvoiceCoverage.summary, invoiceBankCoverage.summary);
+  assert.deepEqual(await get(`${invoiceBankCoveragePath}?${bankPostedQuery}&download=1`, treasury), datedInvoiceCoverage);
   const receiptBankCoverage = await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1`, treasury);
   assert.deepEqual(receiptBankCoverage.records.map(row => row.id), ['RC-1']);
   assert.deepEqual(await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1&download=1`, treasury), receiptBankCoverage);
@@ -5922,6 +5937,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(balancesByReference.batches.map(row => row.id), [appliedOpening.json().batch.id]);
   assert.deepEqual(await get(`${openingBalanceExportPath}?status=APPLIED&q=abertura-piloto`, localAccountingManager),
     { schemaVersion: 1, filters: { status: 'APPLIED', q: 'abertura-piloto' }, ...balancesByReference });
+  const balanceBatch = balancesByReference.batches[0];
+  const balancePeriodFilters = { status: 'APPLIED', q: 'abertura-piloto', periodFrom: balanceBatch.period,
+    periodTo: balanceBatch.period, currency: balanceBatch.currency };
+  const balancePeriodQuery = new URLSearchParams({ ...balancePeriodFilters, limit: '1' });
+  const balancePeriodPage = await get(`${accountingOpeningUrl}?${balancePeriodQuery}`, controller);
+  assert.deepEqual(balancePeriodPage, { ...balancesByReference, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${openingBalanceExportPath}?${balancePeriodQuery}`, localAccountingManager),
+    { schemaVersion: 1, filters: { ...balancePeriodFilters, limit: 1 }, ...balancePeriodPage });
   assert.equal((await get(`${accountingOpeningUrl}?q=%00`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_SEARCH');
   assert.equal((await get(`${accountingOpeningUrl}?status=INVALID`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_STATUS');
   const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
@@ -6748,6 +6771,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessFollowUpDownload.headers['content-disposition'], 'attachment; filename="acompanhamento-revisoes-acesso.json"');
   assert.equal(accessFollowUpDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accessFollowUpDownload.json(), accessFollowUp);
+  const accessUnreviewedPath = `${accessCoveragePath}/follow-up?latestDecision=NONE&limit=1`;
+  const firstUnreviewedGrant = await get(accessUnreviewedPath, accessReviewer);
+  assert.equal(firstUnreviewedGrant.entries.length, 1);
+  assert.ok(firstUnreviewedGrant.summary.matching > 1);
+  const nextUnreviewedPath = `${accessUnreviewedPath}&cursor=${encodeURIComponent(firstUnreviewedGrant.nextCursor)}`;
+  const nextUnreviewedGrant = await get(nextUnreviewedPath, accessReviewer);
+  assert.notEqual(nextUnreviewedGrant.entries[0].grant.personaId, firstUnreviewedGrant.entries[0].grant.personaId);
+  assert.deepEqual(nextUnreviewedGrant.summary, firstUnreviewedGrant.summary);
+  assert.deepEqual(await get(`${nextUnreviewedPath}&download=1`, accessReviewer), nextUnreviewedGrant);
   const pendingReviewPath = `${accessCoveragePath}/follow-up?reason=PENDING_REVIEW&minimumPendingAge=0`;
   const pendingReviews = await get(pendingReviewPath, accessReviewer);
   assert.equal(pendingReviews.filters.minimumPendingAge, 0);
