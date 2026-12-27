@@ -1306,6 +1306,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const history = await app.inject({ url: `${accountsUrl}/${accountCode}/history?beforeVersion=2`, headers: { cookie: controller } });
   assert.equal(history.statusCode, 200, history.payload);
   assert.deepEqual(history.json().history.map(row => row.version), [1]);
+  const chartUsagePath = `${accountsUrl}/SALES/sales-rule-usage`;
+  await get(chartUsagePath, requester, 403);
+  assert.deepEqual(await get(chartUsagePath, controller), {
+    schemaVersion: 1, accountCode: 'SALES', total: '0', branchTotal: '0', rules: [], truncated: false,
+  });
+  const chartUsageDownload = await app.inject({ url: `${chartUsagePath}?download=1`, headers: { cookie: controller } });
+  assert.equal(chartUsageDownload.statusCode, 200, chartUsageDownload.payload);
+  assert.equal(chartUsageDownload.headers['content-disposition'], 'attachment; filename="uso-conta-regras-venda.json"');
+  assert.deepEqual(chartUsageDownload.json(), await get(chartUsagePath, controller));
   const chartQuery = new URLSearchParams({ cursor: accountCode });
   const chartPage = await get(`${accountsUrl}?${chartQuery}`, controller);
   const chartExportPath = `${accountsUrl}/export?${chartQuery}`;
@@ -4381,6 +4390,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(receiptDossier.lines.map(line => [line.statementEntryId, line.status, line.amountMinor]),
     bankEntries.map(entry => [entry.id, 'NEW', String(entry.amountMinor)]));
   assert.deepEqual(await get(`${receiptDossierPath}/export`, controller), receiptDossier);
+  const receiptIntegrity = await get(`${receiptDossierPath}?integrity=CONSISTENT`, controller);
+  assert.deepEqual(receiptIntegrity.integritySummary, { consistent: bankEntries.length, divergent: 0, missing: 0 });
+  assert.ok(receiptIntegrity.lines.every(line => line.integrity.status === 'CONSISTENT'));
+  assert.deepEqual(await get(`${receiptDossierPath}/export?integrity=CONSISTENT`, controller), receiptIntegrity);
   const receiptSearch = '?reference=retorno-p-extrato&reconciliationStatus=UNMATCHED';
   const matchedReceiptLines = await get(`${receiptDossierPath}${receiptSearch}`, controller);
   assert.deepEqual(matchedReceiptLines.receipt, originalImportReceipt);
@@ -5774,6 +5787,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${supportPath}/export?${idleSupportQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: { idleHours: '1', minimumIdleHours: 0 }, ...idleSupport,
   });
+  const supportTimingQuery = 'stageTiming=1&pendingRole=rollout_planner';
+  const supportTiming = await get(`${supportPath}?${supportTimingQuery}`, rolloutPlanner);
+  assert.deepEqual(supportTiming.issues.map(row => [row.id, row.pendingRole, row.stageMinutes]),
+    [[reportedIssue.json().issue.id, 'rollout_planner', { open: '0', inProgress: '0', resolved: '0' }]]);
+  assert.deepEqual(await get(`${supportPath}/export?${supportTimingQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { stageTiming: '1', pendingRole: 'rollout_planner' }, ...supportTiming,
+  });
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
   const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
@@ -6383,6 +6403,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accountingCoverageFile.headers['content-disposition'], 'attachment; filename="cobertura-abertura-contabil.json"');
   assert.equal(accountingCoverageFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accountingCoverageFile.json(), accountingOpeningCoverage);
+  const accountingAmountCoveragePath = `${accountingOpeningCoveragePath}&amounts=1`;
+  const accountingAmountCoverage = await get(accountingAmountCoveragePath, controller);
+  assert.deepEqual(accountingAmountCoverage.groups[0].amounts, {
+    expectedDebitMinor: '2000', expectedCreditMinor: '2000', postedDebitMinor: '2000', postedCreditMinor: '2000',
+    debitDeltaMinor: '0', creditDeltaMinor: '0',
+  });
+  assert.deepEqual(await get(`${accountingAmountCoveragePath}&download=1`, localAccountingManager), accountingAmountCoverage);
   const appliedOpeningBalances = await get(`${accountingOpeningUrl}?status=APPLIED`, controller);
   assert.ok(appliedOpeningBalances.batches.some(row => row.id === appliedOpening.json().batch.id));
   assert.ok(appliedOpeningBalances.batches.every(row => row.status === 'APPLIED'));

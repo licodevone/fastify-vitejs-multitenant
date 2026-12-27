@@ -83,6 +83,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `idleHours=1` mostra as horas completas sem atividade desde a última transição, ou desde a abertura quando ainda não houve transição. O campo `idleHours` é texto decimal para ocorrências por encerrar e fica nulo para as encerradas. `minimumIdleHours` aceita de 0 a 87600 e inclui apenas ocorrências por encerrar que atingiram esse mínimo, antes da contagem e da paginação. A fila e o JSON preservam o filtro.
 
+`stageTiming=1` inclui `stageMinutes` no painel e no JSON. O relatório acumula os minutos completos aguardando atendimento (`open`), em atendimento (`inProgress`) e aguardando validação (`resolved`), incluindo os ciclos reabertos. Os tempos de ocorrências abertas são calculados na consulta, e os das encerradas param no encerramento. Use `pendingRole=rollout_planner` para as ocorrências abertas ou em atendimento e `pendingRole=rollout_approver` para as resolvidas que aguardam validação. O filtro é aplicado antes dos totais e da página, e o campo `pendingRole` fica nulo para ocorrências encerradas.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

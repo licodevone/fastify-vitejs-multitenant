@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
-import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
+import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules,
   reviewSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -1302,6 +1302,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const { beforeVersion } = request.query;
     const limit = beforeVersion === undefined ? null : /^[1-9]\d*$/.test(beforeVersion) ? Number(beforeVersion) : NaN;
     return listAccountHistory(pool, actor, request.params.code, { beforeVersion: limit });
+  });
+  app.get('/api/accounting/accounts/:code/sales-rule-usage', async (request, reply) => {
+    const report = await readAccountSalesRuleUsage(pool, requireActor(request), request.params.code);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="uso-conta-regras-venda.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/accounting/accounts', async (request, reply) => {
     const actor = requireActor(request);

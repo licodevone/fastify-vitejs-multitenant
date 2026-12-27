@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const categories = ['DOCUMENT_REJECTION', 'RECONCILIATION', 'PERFORMANCE', 'OPERATIONAL'];
 const severities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 const statuses = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
+const pendingRoles = ['rollout_planner', 'rollout_approver'];
 const transitions = new Map([
   ['start', { role: 'rollout_planner', from: 'OPEN', to: 'IN_PROGRESS' }],
   ['resolve', { role: 'rollout_planner', from: 'IN_PROGRESS', to: 'RESOLVED' }],
@@ -61,9 +62,28 @@ async function getIssue(db, cutoverId, issueId) {
   return issue;
 }
 
+function accumulatedStageMinutes(issue, measuredAt) {
+  const elapsed = { OPEN: 0, IN_PROGRESS: 0, RESOLVED: 0 };
+  let stage = 'OPEN';
+  let startedAt = new Date(issue.createdAt).getTime();
+  for (const event of issue.history) {
+    const endedAt = new Date(event.occurredAt).getTime();
+    if (stage === 'CLOSED') break;
+    elapsed[stage] += Math.max(0, endedAt - startedAt);
+    stage = event.status;
+    startedAt = endedAt;
+  }
+  if (stage !== 'CLOSED') elapsed[stage] += Math.max(0, measuredAt.getTime() - startedAt);
+  return {
+    open: String(Math.floor(elapsed.OPEN / 60000)),
+    inProgress: String(Math.floor(elapsed.IN_PROGRESS / 60000)),
+    resolved: String(Math.floor(elapsed.RESOLVED / 60000)),
+  };
+}
+
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo, idleHours, minimumIdleHours } = {}) {
+    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -97,6 +117,11 @@ async function readRolloutSupport(db, actor, waveId,
     fail(400, 'Use idleHours=1 ou informe um mínimo de 0 a 87600 horas completas sem atividade.',
       'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS');
   }
+  if ((stageTiming !== undefined && stageTiming !== '1')
+      || (pendingRole !== undefined && !pendingRoles.includes(pendingRole))) {
+    fail(400, 'Use stageTiming=1 ou selecione um perfil válido para a próxima ação.',
+      'INVALID_ROLLOUT_SUPPORT_STAGE_TIMING');
+  }
   const includeIdle = idleHours === '1' || minimumIdle !== undefined;
   const { rows } = await db.query(`WITH scoped_wave AS (
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
@@ -107,6 +132,8 @@ async function readRolloutSupport(db, actor, waveId,
       JOIN scoped_wave ON scoped_wave.cutover_id = issue.cutover_id WHERE issue.id = $9
     ), classified AS (
       SELECT candidate.*, coalesce(latest.status, 'OPEN') AS status,
+        CASE WHEN latest.status = 'RESOLVED' THEN 'rollout_approver'
+          WHEN latest.status IS DISTINCT FROM 'CLOSED' THEN 'rollout_planner' END AS pending_role,
         coalesce(latest.occurred_at, candidate.created_at) AS last_activity_at,
         CASE WHEN $15::boolean AND latest.status IS DISTINCT FROM 'CLOSED'
           THEN greatest(0, floor(extract(epoch FROM statement_timestamp() -
@@ -130,6 +157,7 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($13::date IS NULL OR last_activity_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($16::integer IS NULL OR idle_hours >= $16)
+        AND ($17::text IS NULL OR pending_role = $17)
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $4
@@ -144,23 +172,27 @@ async function readRolloutSupport(db, actor, waveId,
       FROM filtered
     )
     SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt",
-      issue.idle_hours::text AS "idleHours", counts.counts,
+      issue.idle_hours::text AS "idleHours", issue.pending_role AS "pendingRole", statement_timestamp() AS "measuredAt", counts.counts,
       ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
-    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle, minimumIdle ?? null]);
+    openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle, minimumIdle ?? null, pendingRole ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
-  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, lastActivityAt, idleHours, ...issue }) => ({
+  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, lastActivityAt, idleHours,
+    pendingRole: nextRole, measuredAt, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
     ...(activityFiltered || includeIdle ? { lastActivityAt } : {}),
     ...(includeIdle ? { idleHours } : {}),
+    ...(pendingRole !== undefined || stageTiming === '1' ? { pendingRole: nextRole } : {}),
+    ...(stageTiming === '1' ? { stageMinutes: accumulatedStageMinutes(issue, measuredAt) } : {}),
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
-    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle }).filter(([, value]) => value !== undefined));
+    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole })
+    .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts, ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }

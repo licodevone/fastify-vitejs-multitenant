@@ -936,8 +936,38 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
           { schemaVersion: 1, waveId: id, filters: { minimumIdleHours: 24, limit: 1 }, ...idlePage });
         assert.deepEqual(await listRolloutSupport(client, planner, id, { ...idleSelection, cursor: older.id }),
           { ...idlePage, issues: [] });
+        await client.query(`
+          INSERT INTO erp_rollout_support_issue_event
+            (issue_id, sequence, action, status, reason, evidence_reference, actor_id, occurred_at)
+          VALUES
+            ($1, 2, 'resolve', 'RESOLVED', 'Primeira solução', 'EVID-1', $2, $4::timestamptz + interval '60 minutes 40 seconds'),
+            ($1, 3, 'reopen', 'IN_PROGRESS', 'Reavaliar solução', null, $3, $4::timestamptz + interval '90 minutes 40 seconds'),
+            ($1, 4, 'resolve', 'RESOLVED', 'Segunda solução', 'EVID-2', $2, $4::timestamptz + interval '120 minutes 20 seconds')`,
+        [started.id, planner.id, approver.id, transition.occurred_at]);
+        const timingSelection = { stageTiming: '1', pendingRole: 'rollout_approver', limit: '1' };
+        const awaitingValidation = await listRolloutSupport(client, approver, id, timingSelection);
+        assert.equal(awaitingValidation.counts.total, '1');
+        const [stage] = awaitingValidation.issues;
+        assert.equal(stage.id, started.id);
+        assert.equal(stage.pendingRole, 'rollout_approver');
+        assert.equal(stage.stageMinutes.open, '270');
+        assert.equal(stage.stageMinutes.inProgress, '90');
+        assert.deepEqual(await exportRolloutSupport(client, approver, id, timingSelection),
+          { schemaVersion: 1, waveId: id, filters: { stageTiming: '1', pendingRole: 'rollout_approver', limit: 1 }, ...awaitingValidation });
+        const planning = await listRolloutSupport(client, planner, id, { stageTiming: '1', pendingRole: 'rollout_planner' });
+        assert.deepEqual(planning.issues.map(item => [item.id, item.pendingRole]), [[older.id, 'rollout_planner']]);
+        await client.query(`
+          INSERT INTO erp_rollout_support_issue_event
+            (issue_id, sequence, action, status, reason, actor_id, occurred_at)
+          VALUES ($1, 5, 'close', 'CLOSED', 'Validação concluída', $2, $3::timestamptz + interval '130 minutes 20 seconds')`,
+        [started.id, approver.id, transition.occurred_at]);
+        const closedStage = await listRolloutSupport(client, approver, id, { stageTiming: '1', reference: 'RECENTE' });
+        assert.deepEqual(closedStage.issues[0].stageMinutes, { open: '270', inProgress: '90', resolved: '40' });
+        assert.equal(closedStage.issues[0].pendingRole, null);
         throw undoIdleFixture;
       }), undoIdleFixture);
+      await assert.rejects(listRolloutSupport(null, planner, id, { pendingRole: 'UNKNOWN' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_STAGE_TIMING' });
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
       await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

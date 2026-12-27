@@ -109,3 +109,7 @@ A resposta totaliza todo o recorte por ação, tipo de documento e moeda. A soma
 `reference` busca um trecho literal da referência da linha do extrato sem distinguir maiúsculas de minúsculas. `documentId` identifica a referência completa do pagamento, recebimento ou reembolso, com distinção entre maiúsculas e minúsculas. Os filtros aceitam até 120 caracteres, podem ser combinados e valem para a página, os resumos e o JSON. A contagem de desconciliações por linha ainda considera todas as ações da linha no intervalo, inclusive as de outros documentos.
 
 O filtro `minimumUnmatches` seleciona linhas com pelo menos 1 a 1000 desconciliações no intervalo UTC da consulta. A contagem por linha, exposta em `entryUnmatchedEventCount`, considera o intervalo aplicado antes dos filtros de ação e do cursor. Assim é possível consultar conciliações de linhas que foram desconciliadas várias vezes. O painel e o JSON mantêm essa contagem e resumem todas as ações do recorte filtrado, inclusive além da página.
+
+## Conferência dos valores de um recibo
+
+O parâmetro `integrity` confere moeda, direção e valor do recibo com o lançamento atual, na conta e filial de origem. Use `ALL` para conferir todas as linhas ou filtre por `CONSISTENT`, `DIVERGENT` ou `MISSING`. A exportação inclui os valores divergentes e as contagens por situação antes do filtro de integridade, mantendo cada posição importada. Recibos históricos sem evidência por linha retornam `integritySummary: null` nessa consulta.

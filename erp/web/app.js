@@ -4521,7 +4521,7 @@ function renderOpeningBalanceCoverage(base) {
     submit.disabled = true;
     status.textContent = "Conferindo saldos de abertura…";
     result.replaceChildren();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ amounts: "1" });
     for (const [name, input] of new FormData(form)) {
       const value = input.trim().toUpperCase();
       if (value) params.set(name, value);
@@ -4532,13 +4532,22 @@ function renderOpeningBalanceCoverage(base) {
         "Conferidos", "Divergentes", "Lançamento ausente", "Estornos aprovados"],
         groups.map(row => [row.period, row.currency, row.total, row.pending, row.rejected,
           row.matched, row.divergent, row.missingEntry, row.reversed])));
+      if (groups.length) {
+        result.append(element("h4", "Valores originais dos lotes aplicados"),
+          makeTable(["Competência", "Moeda", "Débito esperado", "Débito lançado", "Diferença no débito",
+            "Crédito esperado", "Crédito lançado", "Diferença no crédito"], groups.map(row => [
+            row.period, row.currency, ...["expectedDebitMinor", "postedDebitMinor", "debitDeltaMinor", "expectedCreditMinor",
+              "postedCreditMinor", "creditDeltaMinor"].map(key => accountingMoney(row.amounts[key], row.currency)),
+          ])));
+      }
       if (issues.length) {
         result.append(element("h4", issuesTruncated ? "25 divergências mais recentes" : "Divergências no razão"),
-          makeTable(["Referência", "Competência", "Moeda", "Situação", "Evidência"], issues.map(issue => {
+          makeTable(["Referência", "Competência", "Moeda", "Situação", "Diferença no débito", "Diferença no crédito", "Evidência"], issues.map(issue => {
             const link = element("a", "Baixar conferência do lote");
             link.href = `${base}/${encodeURIComponent(issue.id)}/reconciliation?download=1`;
             return [issue.reference, issue.period, issue.currency,
-              issue.status === "DIVERGENT" ? "Divergente" : "Lançamento ausente", link];
+              issue.status === "DIVERGENT" ? "Divergente" : "Lançamento ausente",
+              accountingMoney(issue.amounts.debitDeltaMinor, issue.currency), accountingMoney(issue.amounts.creditDeltaMinor, issue.currency), link];
           })));
       }
       params.set("download", "1");
@@ -4553,6 +4562,31 @@ function renderOpeningBalanceCoverage(base) {
 }
 
 const accountTypes = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
+
+function renderAccountRuleUsage(code) {
+  const details = element("details");
+  const result = element("div");
+  result.setAttribute("role", "status");
+  const path = `/api/accounting/accounts/${encodeURIComponent(code)}/sales-rule-usage`;
+  const consult = button("Consultar regras vigentes", async () => {
+    consult.disabled = true;
+    result.textContent = "Consultando…";
+    try {
+      const report = await api(path);
+      const download = element("a", "Baixar uso da conta em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      result.replaceChildren(element("p", `${report.total} regra(s) na empresa e ${report.branchTotal} nesta filial.`));
+      if (report.rules.length) result.append(makeTable(["Moeda", "Faturamento", "Devolução"], report.rules.map(rule => [
+        rule.currency, rule.invoice ? "Sim" : "—", rule.return ? "Sim" : "—",
+      ])));
+      if (report.truncated) result.append(element("p", "Exibindo as primeiras 100 regras da filial."));
+      result.append(download);
+    } catch (error) { result.textContent = error.message; }
+    finally { consult.disabled = false; }
+  });
+  details.append(element("summary", "Uso em regras de venda"), consult, result);
+  return details;
+}
 
 function renderAccounts() {
   const section = element("section", undefined, "accounting-section");
@@ -4600,9 +4634,10 @@ function renderAccounts() {
     if (filters.subtreeCode) filters.subtreeCode = filters.subtreeCode.toUpperCase();
     void loadAccounts(filters);
   });
-  section.append(heading, form, chart.accounts.length ? makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
+  section.append(heading, form, chart.accounts.length ? makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação", "Regras de venda"], chart.accounts.map(row => [
     row.code, manager ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
     row.parentCode ?? "—", row.postable ? "Sim" : "Não", row.active ? "Ativa" : "Inativa",
+    row.type === "REVENUE" ? renderAccountRuleUsage(row.code) : "—",
   ])) : element("p", "Nenhuma conta neste recorte."));
   const downloads = element("div", undefined, "filter");
   for (const cursor of [null, ...(chart.loadedCursors ?? [])]) {

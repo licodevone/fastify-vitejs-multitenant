@@ -607,6 +607,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   const severities = { LOW: 'Baixa', MEDIUM: 'Média', HIGH: 'Alta', CRITICAL: 'Crítica' };
   const statuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em atendimento', RESOLVED: 'Resolvida', CLOSED: 'Encerrada' };
   const labels = { create: 'Registro', start: 'Iniciar atendimento', resolve: 'Resolver', close: 'Encerrar', reopen: 'Reabrir' };
+  const pendingRoles = { rollout_planner: 'Equipe de implantação', rollout_approver: 'Aprovação independente' };
   const planner = actor.role === 'rollout_planner';
   if (planner) section.append(button('Registrar ocorrência', () => openOperationalForm('Registrar ocorrência pós-corte', path, [
     { name: 'category', label: 'Categoria', options: { choices: Object.entries(categories) } },
@@ -616,7 +617,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   ])));
   try {
     const exceptionPath = `${wavePath}/exceptions`;
-    const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1' });
+    const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1', stageTiming: '1' });
     const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(`${exceptionPath}?limit=100`)]);
     const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
@@ -633,13 +634,20 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
         labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason ?? '—', event.evidenceReference ?? '—',
       ])];
       history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
+      if (issue.stageMinutes) history.append(makeTable(['Etapa', 'Minutos completos'], [
+        ['Aguardando atendimento', issue.stageMinutes.open],
+        ['Em atendimento', issue.stageMinutes.inProgress],
+        ['Aguardando validação', issue.stageMinutes.resolved],
+      ]));
       return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], issue.reopenCount ?? '—',
-        activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), issue.idleHours ?? '—', history, controls];
+        activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), issue.idleHours ?? '—',
+        pendingRoles[issue.pendingRole] ?? '—', history, controls];
     };
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar ocorrências', 'secondary');
     submit.type = 'submit';
     form.append(field('status', 'Situação da ocorrência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+      field('pendingRole', 'Perfil da próxima ação', { optional: true, choices: [['', 'Todos'], ...Object.entries(pendingRoles)] }),
       field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
       field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }),
       field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }),
@@ -655,7 +663,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`),
         issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade',
-          'Horas sem atividade', 'Histórico', 'Ações'], issues.map(renderIssue))
+          'Horas sem atividade', 'Próxima ação de', 'Histórico', 'Ações'], issues.map(renderIssue))
           : element('p', 'Nenhuma ocorrência nesta página.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');
@@ -688,6 +696,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       event.preventDefault();
       const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       params.set('idleHours', '1');
+      params.set('stageTiming', '1');
       void load(params);
     });
     show(initial, initialFilters);

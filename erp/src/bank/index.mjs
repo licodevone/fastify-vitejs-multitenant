@@ -528,7 +528,9 @@ export async function importBankStatement(client, actor, payload) {
 }
 
 const receiptLineClassification = `
-  SELECT line.evidence, line.ordinal, entry.reference, CASE
+  SELECT line.evidence, line.ordinal, entry.reference,
+    entry.currency AS current_currency, entry.direction AS current_direction, entry.amount_minor::text AS current_amount_minor,
+    CASE
     WHEN entry.id IS NULL THEN 'UNAVAILABLE'
     WHEN entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL THEN 'MATCHED'
     ELSE 'UNMATCHED' END AS status
@@ -639,13 +641,16 @@ export async function exportBankStatementImportReceipts(db, actor, filters) {
 }
 
 export async function getBankStatementImportReceiptDossier(db, actor, receiptId, {
-  reconciliationStatus, reference, lineNumber, statementEntryId, importStatus,
+  reconciliationStatus, reference, lineNumber, statementEntryId, importStatus, integrity,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof receiptId !== 'string' || receiptId.length !== 36 || !uuid.test(receiptId)) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
   validateReceiptReconciliationStatus(reconciliationStatus);
+  if (integrity !== undefined && !['ALL', 'CONSISTENT', 'DIVERGENT', 'MISSING'].includes(integrity)) {
+    fail(400, 'Informe uma situação válida para a integridade das linhas.', 'INVALID_BANK_STATEMENT_RECEIPT_LINE_INTEGRITY');
+  }
   const term = statementReferenceTerm(reference);
   const position = typeof lineNumber === 'string' && /^[1-9][0-9]{0,2}$/.test(lineNumber) && lineNumber === String(Number(lineNumber))
     ? Number(lineNumber) : lineNumber;
@@ -665,6 +670,9 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
        AND account.branch_id = receipt.branch_id AND account.id = receipt.account_id
      CROSS JOIN LATERAL (
        SELECT coalesce(jsonb_agg(classified.evidence || jsonb_build_object('reconciliationStatus', classified.status, 'reference', classified.reference)
+         || CASE WHEN $9::boolean THEN jsonb_build_object('current', CASE WHEN classified.status <> 'UNAVAILABLE' THEN
+           jsonb_build_object('currency', classified.current_currency, 'direction', classified.current_direction,
+             'amountMinor', classified.current_amount_minor) END) ELSE '{}'::jsonb END
          ORDER BY classified.ordinal), '[]'::jsonb) AS lines
        FROM (${receiptLineClassification}) classified
        WHERE ($4::text IS NULL OR classified.status = $4)
@@ -674,16 +682,28 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
          AND ($8::text IS NULL OR classified.evidence->>'status' = $8)
      ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
-    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term, position ?? null, entryId ?? null, importStatus ?? null],
+    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term, position ?? null, entryId ?? null,
+      importStatus ?? null, integrity !== undefined],
   );
   if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
-  const { lineEvidenceStatus, lines, ...receipt } = record;
+  const { lineEvidenceStatus, lines: sourceLines, ...receipt } = record;
+  const integritySummary = { consistent: 0, divergent: 0, missing: 0 };
+  const auditedLines = integrity === undefined ? sourceLines : sourceLines.map(({ current, ...line }) => {
+    const differences = current ? ['currency', 'direction', 'amountMinor'].filter(key => String(line[key]) !== current[key])
+      .map(field => ({ field, expected: String(line[field]), current: current[field] })) : [];
+    const status = !current ? 'MISSING' : differences.length ? 'DIVERGENT' : 'CONSISTENT';
+    integritySummary[status.toLowerCase()] += 1;
+    return { ...line, integrity: { status, differences } };
+  });
+  const lines = integrity === undefined || integrity === 'ALL' ? auditedLines : auditedLines.filter(line => line.integrity.status === integrity);
   const totals = new Map();
   for (const line of lines) addImportTotal(totals, line, line.reconciliationStatus);
   const reconciliationSummary = importSummary(totals).map(({ status, ...group }) => ({ ...group, reconciliationStatus: status }));
   return { schemaVersion: 1, receipt, lineEvidenceStatus,
     filters: { reconciliationStatus: reconciliationStatus ?? null, ...(term ? { reference: term } : {}),
-      ...Object.fromEntries(Object.entries({ lineNumber: position, statementEntryId: entryId, importStatus }).filter(([, value]) => value !== undefined)) },
+      ...Object.fromEntries(Object.entries({ lineNumber: position, statementEntryId: entryId, importStatus, integrity })
+        .filter(([, value]) => value !== undefined)) },
+    ...(integrity === undefined ? {} : { integritySummary: lineEvidenceStatus === 'RECORDED' ? integritySummary : null }),
     lines, reconciliationSummary };
 }
 

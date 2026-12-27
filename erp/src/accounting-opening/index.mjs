@@ -207,32 +207,40 @@ export async function reconcileOpeningBalance(db, actor, id) {
   return { ...dossier, status, metadataDifferences, lines };
 }
 
-export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency } = {}) {
+export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency, amounts } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   const periodFilters = openingPeriodFilters(periodFrom, periodTo, currency);
+  if (amounts !== undefined && amounts !== '1') {
+    fail(400, 'Use amounts=1 para conferir os valores de abertura.', 'INVALID_ACCOUNTING_OPENING_COVERAGE_AMOUNTS');
+  }
   const { rows: [report] } = await db.query(`
     WITH classified AS (
       SELECT batch.id, batch.reference, batch.period, batch.currency, batch.created_at,
+        compared.expected_debit, compared.expected_credit, compared.posted_debit, compared.posted_credit,
         CASE
           WHEN batch.status <> 'APPLIED' THEN batch.status
           WHEN entry.id IS NULL THEN 'MISSING_ENTRY'
           WHEN ROW(entry.source_reference, entry.period, entry.currency, date_trunc('milliseconds', entry.occurred_at))
             IS DISTINCT FROM ROW(batch.reference, batch.period, batch.currency, date_trunc('milliseconds', batch.effective_at))
-            OR EXISTS (
-              SELECT 1 FROM jsonb_to_recordset(batch.lines) expected(account text, "debitMinor" bigint, "creditMinor" bigint)
-              FULL JOIN (
-                SELECT account, count(*) AS line_count, sum(debit_minor) AS debit, sum(credit_minor) AS credit
-                FROM erp_ledger_line WHERE entry_id = entry.id GROUP BY account
-              ) posted USING (account)
-              WHERE expected.account IS NULL OR posted.account IS NULL OR posted.line_count <> 1
-                OR ROW(posted.debit, posted.credit) IS DISTINCT FROM ROW(expected."debitMinor", expected."creditMinor")
-            ) THEN 'DIVERGENT'
+            OR compared.divergent THEN 'DIVERGENT'
           ELSE 'MATCHED'
         END AS status,
         EXISTS (SELECT 1 FROM erp_accounting_correction correction
           WHERE correction.entry_id = entry.id AND correction.status = 'APPROVED'
             AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id) AS reversed
       FROM erp_accounting_opening batch ${openingLedgerJoin}
+      LEFT JOIN LATERAL (
+        SELECT bool_or(expected.account IS NULL OR posted.account IS NULL OR posted.line_count <> 1
+                 OR ROW(posted.debit, posted.credit) IS DISTINCT FROM ROW(expected."debitMinor", expected."creditMinor")) AS divergent,
+          sum(expected."debitMinor") AS expected_debit, sum(expected."creditMinor") AS expected_credit,
+          sum(posted.debit) AS posted_debit, sum(posted.credit) AS posted_credit
+        FROM jsonb_to_recordset(batch.lines) expected(account text, "debitMinor" bigint, "creditMinor" bigint)
+        FULL JOIN (
+          SELECT account, count(*) AS line_count, sum(debit_minor) AS debit, sum(credit_minor) AS credit
+          FROM erp_ledger_line WHERE entry_id = entry.id GROUP BY account
+        ) posted USING (account)
+        WHERE batch.status = 'APPLIED' AND (entry.id IS NOT NULL OR $7::boolean)
+      ) compared ON true
       WHERE batch.company_id = $1 AND batch.branch_id = $2
         AND ($3::date IS NULL OR batch.period >= $3) AND ($4::date IS NULL OR batch.period <= $4)
         AND ($5::text IS NULL OR batch.currency = $5)
@@ -243,17 +251,32 @@ export async function readOpeningBalanceCoverage(db, actor, { periodFrom, period
         count(*) FILTER (WHERE status = 'MATCHED')::text AS matched,
         count(*) FILTER (WHERE status = 'DIVERGENT')::text AS divergent,
         count(*) FILTER (WHERE status = 'MISSING_ENTRY')::text AS "missingEntry",
-        count(*) FILTER (WHERE reversed)::text AS reversed
+        count(*) FILTER (WHERE reversed)::text AS reversed,
+        coalesce(sum(expected_debit), 0)::text AS "expectedDebitMinor",
+        coalesce(sum(expected_credit), 0)::text AS "expectedCreditMinor",
+        coalesce(sum(posted_debit), 0)::text AS "postedDebitMinor",
+        coalesce(sum(posted_credit), 0)::text AS "postedCreditMinor",
+        (coalesce(sum(posted_debit), 0) - coalesce(sum(expected_debit), 0))::text AS "debitDeltaMinor",
+        (coalesce(sum(posted_credit), 0) - coalesce(sum(expected_credit), 0))::text AS "creditDeltaMinor"
       FROM classified GROUP BY classified.period, currency
     ), issues AS (
-      SELECT id, reference, to_char(period, 'YYYY-MM') AS period, currency, status, created_at
+      SELECT id, reference, to_char(period, 'YYYY-MM') AS period, currency, status, created_at,
+        coalesce(expected_debit, 0)::text AS "expectedDebitMinor",
+        coalesce(expected_credit, 0)::text AS "expectedCreditMinor",
+        coalesce(posted_debit, 0)::text AS "postedDebitMinor",
+        coalesce(posted_credit, 0)::text AS "postedCreditMinor",
+        (coalesce(posted_debit, 0) - coalesce(expected_debit, 0))::text AS "debitDeltaMinor",
+        (coalesce(posted_credit, 0) - coalesce(expected_credit, 0))::text AS "creditDeltaMinor"
       FROM classified WHERE status IN ('DIVERGENT', 'MISSING_ENTRY') ORDER BY created_at DESC, id DESC LIMIT $6
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(groups) ORDER BY period DESC, currency) FROM groups), '[]') AS groups,
       coalesce((SELECT jsonb_agg(to_jsonb(issues) - 'created_at' ORDER BY created_at DESC, id DESC) FROM issues), '[]') AS issues`,
-  [actor.companyId, actor.branchId, ...periodFilters, issueSampleSize + 1]);
-  return { schemaVersion: 1, filters: { periodFrom: periodFrom ?? null, periodTo: periodTo ?? null, currency: currency ?? null },
-    groups: report.groups, issues: report.issues.slice(0, issueSampleSize), issuesTruncated: report.issues.length > issueSampleSize };
+  [actor.companyId, actor.branchId, ...periodFilters, issueSampleSize + 1, amounts === '1']);
+  const expose = ({ expectedDebitMinor, expectedCreditMinor, postedDebitMinor, postedCreditMinor, debitDeltaMinor, creditDeltaMinor, ...row }) =>
+    amounts === '1' ? { ...row, amounts: { expectedDebitMinor, expectedCreditMinor, postedDebitMinor, postedCreditMinor, debitDeltaMinor, creditDeltaMinor } } : row;
+  return { schemaVersion: 1, filters: { periodFrom: periodFrom ?? null, periodTo: periodTo ?? null, currency: currency ?? null,
+    ...(amounts === '1' ? { amounts: '1' } : {}) },
+    groups: report.groups.map(expose), issues: report.issues.slice(0, issueSampleSize).map(expose), issuesTruncated: report.issues.length > issueSampleSize };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

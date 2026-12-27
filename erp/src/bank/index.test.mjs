@@ -109,6 +109,23 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.deepEqual((await getBankStatementImportReceiptDossier(db, treasury, repeat.receipt.id)).lines,
     firstDossier.lines.map(line => ({ ...line, status: 'REPEATED' })));
   const dossierEntryId = first.entries[0].id;
+  const auditedReceipt = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { integrity: 'ALL' });
+  assert.deepEqual(auditedReceipt.integritySummary, { consistent: 3, divergent: 0, missing: 0 });
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT receipt_audit_fixture');
+    await client.query('UPDATE erp_bank_statement_entry SET amount_minor = amount_minor - 1 WHERE id = $1', [dossierEntryId]);
+    await client.query('DELETE FROM erp_bank_statement_entry WHERE id = $1', [first.entries[1].id]);
+    const divergent = await getBankStatementImportReceiptDossier(client, controller, first.receipt.id, { integrity: 'DIVERGENT' });
+    assert.deepEqual(divergent.integritySummary, { consistent: 0, divergent: 2, missing: 1 });
+    assert.deepEqual(divergent.lines.map(line => line.lineNumber), [1, 3]);
+    assert.deepEqual(divergent.lines[0].integrity.differences, [{ field: 'amountMinor', expected: String(base.amountMinor),
+      current: String(base.amountMinor - 1) }]);
+    const missing = await getBankStatementImportReceiptDossier(client, controller, first.receipt.id, { integrity: 'MISSING' });
+    assert.deepEqual(missing.lines.map(line => line.lineNumber), [2]);
+    await client.query('ROLLBACK TO SAVEPOINT receipt_audit_fixture');
+  });
+  await assert.rejects(getBankStatementImportReceiptDossier(null, controller, first.receipt.id, { integrity: 'INVALID' }),
+    { code: 'INVALID_BANK_STATEMENT_RECEIPT_LINE_INTEGRITY' });
   const dossier = await getBankStatementEntryDossier(db, treasury, dossierEntryId.toUpperCase());
   assert.equal(dossier.reconciliationStatus, 'UNMATCHED');
   assert.deepEqual(dossier.reconciliationHistory, []);

@@ -132,6 +132,14 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
     groups: [{ period: draft.period, currency: 'BRL', total: '103', pending: '101', rejected: '1',
       matched: '1', divergent: '0', missingEntry: '0', reversed: '0' }],
     issues: [], issuesTruncated: false });
+  const amountFilters = { ...coverageFilters, amounts: '1' };
+  const fullAmount = '9007199254740993';
+  const balancedAmounts = { expectedDebitMinor: fullAmount, expectedCreditMinor: fullAmount,
+    postedDebitMinor: fullAmount, postedCreditMinor: fullAmount, debitDeltaMinor: '0', creditDeltaMinor: '0' };
+  const monetaryCoverage = await coverage(amountFilters);
+  assert.deepEqual(monetaryCoverage.filters, amountFilters);
+  assert.deepEqual(monetaryCoverage.groups[0].amounts, balancedAmounts);
+  await assert.rejects(coverage({ amounts: '0' }), { code: 'INVALID_ACCOUNTING_OPENING_COVERAGE_AMOUNTS' });
   assert.deepEqual((await coverage({ ...coverageFilters, periodFrom: '2026-06', periodTo: undefined })).groups, []);
   assert.deepEqual((await coverage({ ...coverageFilters, currency: 'XTS' })).groups, []);
   assert.deepEqual((await readOpeningBalanceCoverage(pool, { ...manager, branchId: 'horizonte-mg' }, coverageFilters)).groups, []);
@@ -201,11 +209,19 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
       .map(line => [line.account, line.status, line.debitDeltaMinor]), [
       ['BANK', 'MISSING', '-9007199254740991'], ['UNEXPECTED', 'UNEXPECTED', '9007199254740991'],
     ]);
+    assert.deepEqual((await readOpeningBalanceCoverage(client, manager, amountFilters)).issues[0].amounts, balancedAmounts);
+    await client.query("UPDATE erp_ledger_line SET debit_minor = debit_minor - 1 WHERE entry_id = $1 AND account = 'UNEXPECTED'", [entries[0].id]);
+    const monetaryMismatch = await readOpeningBalanceCoverage(client, manager, amountFilters);
+    assert.deepEqual(monetaryMismatch.groups[0].amounts, { ...balancedAmounts, postedDebitMinor: '9007199254740992', debitDeltaMinor: '-1' });
+    assert.deepEqual(monetaryMismatch.issues[0].amounts, monetaryMismatch.groups[0].amounts);
     await client.query("UPDATE erp_ledger_entry SET source_entry_id = 'WRONG-ID' WHERE id = $1", [entries[0].id]);
     assert.equal((await reconcileOpeningBalance(client, manager, appliedBatch.id)).status, 'MISSING_ENTRY');
     const missingCoverage = await readOpeningBalanceCoverage(client, manager, coverageFilters);
     assert.equal(missingCoverage.groups[0].missingEntry, '1');
     assert.equal(missingCoverage.issues[0].status, 'MISSING_ENTRY');
+    const missingAmounts = (await readOpeningBalanceCoverage(client, manager, amountFilters)).issues[0].amounts;
+    assert.deepEqual(missingAmounts, { ...balancedAmounts, postedDebitMinor: '0', postedCreditMinor: '0',
+      debitDeltaMinor: `-${fullAmount}`, creditDeltaMinor: `-${fullAmount}` });
   } finally {
     await client.query('ROLLBACK');
     client.release();

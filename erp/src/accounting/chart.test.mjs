@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount, validatePostingAccounts } from './chart.mjs';
+import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount, validatePostingAccounts } from './chart.mjs';
+import { createSalesRevenueRule, reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'finance-lead', companyId: 'a', role: 'accounting_manager' };
@@ -36,6 +37,10 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
     await client.query(await readFile(new URL('./004-accounting.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('./009-chart-of-accounts.sql', import.meta.url), 'utf8'));
+    await client.query(`INSERT INTO erp_branch VALUES ('a', 'main', 'Matriz A', 'BR-SP'),
+      ('a', 'other', 'Filial A', 'BR-MG'), ('b', 'main', 'Matriz B', 'BR-SP')`);
+    await client.query(await readFile(new URL('./194-sales-revenue-rules.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('./196-sales-return-accounts.sql', import.meta.url), 'utf8'));
   });
 
   const create = input => transaction(pool, client => createAccount(client, manager, { ...draft, ...input }));
@@ -113,5 +118,43 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
   assert.ok(remainingPostingPage.accounts.every(row => row.type === 'ASSET' && row.postable && row.code > postingPage.nextCursor));
   assert.deepEqual(await exportChartAccounts(pool, { ...controller, companyId: 'b' }, { cursor: firstPage.nextCursor }), {
     schemaVersion: 1, filters: { cursor: firstPage.nextCursor }, accounts: [], nextCursor: null,
+  });
+
+  await t.test('protege contas usadas pelas regras vigentes da empresa', async () => {
+    const local = { ...manager, branchId: 'main' };
+    const foreign = { ...local, companyId: 'b' };
+    const remote = { ...local, branchId: 'other' };
+    const code = '4.NOVO';
+    const createRevenue = actor => transaction(pool, client => createAccount(client, actor, {
+      ...draft, code, type: 'REVENUE', parentCode: '4', postable: true,
+    }));
+    const propose = (actor, revenueAccount, returnAccount) => transaction(pool, client => createSalesRevenueRule(client, actor, {
+      currency: 'BRL', revenueAccount, returnAccount, reason: draft.reason,
+    }));
+    const approve = (actor, rule) => transaction(pool, client => reviewSalesRevenueRule(client,
+      { ...actor, role: 'controller', id: 'reviewer' }, rule.id, { decision: 'approve', reason: draft.reason }));
+    await createRevenue(local);
+    await createRevenue(foreign);
+    const remoteRule = await propose(remote, 'SALES', code);
+    await approve(remote, remoteRule);
+    const localRule = await propose(local, code);
+    assert.deepEqual(await readAccountSalesRuleUsage(pool, local, code), {
+      schemaVersion: 1, accountCode: code, total: '1', branchTotal: '0', rules: [], truncated: false,
+    });
+    assert.deepEqual((await readAccountSalesRuleUsage(pool, remote, code)).rules,
+      [{ id: remoteRule.id, currency: 'BRL', invoice: false, return: true }]);
+    assert.equal((await readAccountSalesRuleUsage(pool, foreign, code)).total, '0');
+    await assert.rejects(revise(code, { version: 1, postable: false }), { code: 'ACCOUNT_IN_ACTIVE_SALES_RULE' });
+    await approve(remote, await propose(remote, 'SALES'));
+    const attempts = await Promise.allSettled([approve(local, localRule), revise(code, { version: 1, active: false })]);
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+    if (attempts[0].status === 'fulfilled') {
+      assert.equal(attempts[1].reason.code, 'ACCOUNT_IN_ACTIVE_SALES_RULE');
+      await approve(local, await propose(local, 'SALES'));
+      assert.equal((await revise(code, { version: 1, active: false })).active, false);
+    } else {
+      assert.equal(attempts[0].reason.code, 'SALES_REVENUE_RULE_INVALID_ACCOUNT');
+    }
+    assert.equal((await readAccountSalesRuleUsage(pool, local, code)).total, '0');
   });
 });

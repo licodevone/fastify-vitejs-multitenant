@@ -431,18 +431,22 @@ function renderBankImportReceiptDossier(path, { api, element, field, button, mak
   const details = element("details");
   const form = element("form", undefined, "filter");
   const statuses = { MATCHED: "Conciliada", UNMATCHED: "A conciliar", UNAVAILABLE: "Indisponível" };
+  const integrityLabels = { CONSISTENT: "Confere", DIVERGENT: "Divergente", MISSING: "Lançamento ausente" };
+  const integrityFields = { currency: "Moeda", direction: "Direção", amountMinor: "Valor em unidades mínimas" };
   const submit = element("button", "Consultar linhas", "secondary");
   submit.type = "submit";
   form.append(field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }),
     field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120, value: initialReference }),
     field("lineNumber", "Posição no arquivo", { optional: true, type: "number", min: 1, max: 100 }),
     field("statementEntryId", "UUID do lançamento", { optional: true, maxLength: 36 }),
+    field("integrity", "Conferência com o extrato", { choices: [["ALL", "Todas"], ...Object.entries(integrityLabels)] }),
     field("importStatus", "Situação na importação", { optional: true, choices: [["", "Todas"], ["NEW", "Inserida"], ["REPEATED", "Repetida"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const download = element("a", "Baixar dossiê em JSON", "secondary");
-  const initialQuery = new URLSearchParams({ reference: initialReference });
-  download.href = initialReference ? `${path}/export?${initialQuery}` : `${path}/export`;
+  const initialQuery = new URLSearchParams({ integrity: "ALL" });
+  if (initialReference) initialQuery.set("reference", initialReference);
+  download.href = `${path}/export?${initialQuery}`;
   let loaded = false;
   details.append(element("summary", "Linhas do recibo"), form, output, download);
   async function load() {
@@ -454,19 +458,28 @@ function renderBankImportReceiptDossier(path, { api, element, field, button, mak
       const query = params.size ? `?${params}` : "";
       const dossier = await api(path + query);
       output.replaceChildren();
+      if (dossier.integritySummary) {
+        const { consistent, divergent, missing } = dossier.integritySummary;
+        output.append(makeTable(["Conferem", "Divergentes", "Ausentes"], [[consistent, divergent, missing]]));
+      }
       if (dossier.reconciliationSummary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação atual", "Linhas", "Valor"],
         dossier.reconciliationSummary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
           statuses[row.reconciliationStatus], row.count, accountingMoney(row.amountMinor, row.currency)])));
       if (dossier.lineEvidenceStatus === "RECORDED") output.append(dossier.lines.length
-        ? makeTable(["Posição no arquivo", "ID da linha", "Referência", "Direção", "Situação na importação", "Conciliação atual", "Valor"], dossier.lines.map(line => {
-          const link = bankEntryDossierLink(element, line.statementEntryId, line.reference ?? line.statementEntryId);
+        ? makeTable(["Posição no arquivo", "ID da linha", "Referência", "Direção", "Situação na importação", "Conciliação atual", "Valor", "Conferência"], dossier.lines.map(line => {
+          const link = line.integrity.status === "MISSING" ? element("span")
+            : bankEntryDossierLink(element, line.statementEntryId, line.reference ?? line.statementEntryId);
           link.textContent = line.statementEntryId;
+          const audit = element("div", integrityLabels[line.integrity.status]);
+          for (const change of line.integrity.differences) {
+            audit.append(element("p", `${integrityFields[change.field]} no recibo ${change.expected}, no extrato ${change.current}.`));
+          }
           return [line.lineNumber, link, line.reference ?? "—", line.direction === "DEBIT" ? "Saída" : "Entrada",
-            line.status === "NEW" ? "Inserida" : "Repetida", statuses[line.reconciliationStatus], accountingMoney(line.amountMinor, line.currency)];
+            line.status === "NEW" ? "Inserida" : "Repetida", statuses[line.reconciliationStatus], accountingMoney(line.amountMinor, line.currency), audit];
         })) : element("p", "Nenhuma linha neste recorte."));
       else output.append(element("p", "Este recibo foi registrado antes da trilha por linha."));
       if (dossier.lines.some(line => line.reconciliationStatus === "UNMATCHED")) {
-        const hasLineFilters = ["lineNumber", "statementEntryId", "importStatus"].some(key => params.has(key));
+        const hasLineFilters = params.get("integrity") !== "ALL" || ["lineNumber", "statementEntryId", "importStatus"].some(key => params.has(key));
         output.append(button(hasLineFilters ? "Abrir pendências do recibo" : "Abrir pendências deste recorte",
           () => openPending(dossier.filters?.reference ?? params.get("reference") ?? "")));
       }
