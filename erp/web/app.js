@@ -4206,7 +4206,7 @@ function renderCompanyPeriodClosingReadiness(month) {
   const consult = element("button", "Consultar prontidão das filiais", "secondary");
   consult.type = "submit";
   const download = element("a", "Baixar diagnóstico em JSON", "secondary");
-  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL", proposalCoverage: "1" })}`;
+  download.href = `${path}/export?${new URLSearchParams({ period: month, branchStatus: "ALL", proposalCoverage: "1", resultCoverage: "1" })}`;
   download.download = `prontidao-fechamento-${month}.json`;
   controls.append(field("branchStatus", "Situação das filiais", {
     choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
@@ -4215,7 +4215,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     event.preventDefault();
     if (consult.disabled) return;
     const branchStatus = new FormData(controls).get("branchStatus");
-    const query = new URLSearchParams({ period: month, branchStatus, proposalCoverage: "1" });
+    const query = new URLSearchParams({ period: month, branchStatus, proposalCoverage: "1", resultCoverage: "1" });
     consult.disabled = true;
     download.hidden = true;
     result.replaceChildren();
@@ -4238,6 +4238,14 @@ function renderCompanyPeriodClosingReadiness(month) {
       result.append(makeTable(["Situação da última proposta", "Filiais na empresa"],
         Object.entries(report.proposalSummary.byStage).filter(([, count]) => count > 0)
           .map(([stage, count]) => [proposalStages[stage], count])));
+      const { withoutPosting, withResultBalances, withUnclassifiedBalances } = report.resultCoverageSummary;
+      result.append(makeTable(["Filiais sem efetivação registrada", "Com saldos de resultado", "Com saldos sem classificação"],
+        [[withoutPosting, withResultBalances, withUnclassifiedBalances]]));
+      const unpostedRows = report.branches.filter(row => row.unpostedResult?.currencies.length || row.unpostedResult?.unclassifiedAccounts.length);
+      if (unpostedRows.length) result.append(makeTable(["Filial sem efetivação", "Resultado por moeda", "Saldo em contas sem classificação"],
+        unpostedRows.map(({ branchName, unpostedResult }) => [branchName,
+          unpostedResult.currencies.map(row => `${accountingMoney(row.resultMinor, row.currency)} · ${row.accounts} conta(s)`).join(" · ") || "—",
+          unpostedResult.unclassifiedAccounts.map(row => `${row.account} · ${accountingMoney(row.closingMinor, row.currency)}`).join(" · ") || "—"])));
       download.href = `${path}/export?${query}`;
       download.hidden = false;
       if (!report.branches.length) {
@@ -6767,15 +6775,25 @@ function renderIncomingNfeInternalTests(path) {
     output.textContent = "Consultando ensaios registrados…";
     try {
       const query = new URLSearchParams(cursor ? { cursor } : {});
-      const page = await api(`${path}?${query}`);
+      const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity`)]);
       const download = element("a", "Baixar ensaios em JSON", "secondary");
       query.set("download", "1");
       download.href = `${path}?${query}`;
-      output.replaceChildren(page.records.length
+      const status = { NO_TEST: "Sem ensaio registrado", CURRENT_PASSED: "Último ensaio vigente e aprovado",
+        CURRENT_FAILED: "Último ensaio vigente e reprovado", OUTDATED: "Último ensaio desatualizado" };
+      const labels = { purchaseRevision: "Revisão da compra", purchaseStatus: "Situação da compra",
+        status: "Prontidão", checks: "Verificações", units: "Unidades comerciais" };
+      const validityDownload = element("a", "Baixar vigência em JSON", "secondary");
+      validityDownload.href = `${path}/validity?download=1`;
+      output.replaceChildren(element("p", validity.latest
+        ? `${status[validity.status]} · ${validity.latest.reference}` : status[validity.status]),
+        validityDownload, page.records.length
         ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data"], page.records.map(record =>
           [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
             record.recordedBy, activityDate(record.recordedAt)]))
         : element("p", "Nenhum ensaio interno registrado."), download);
+      if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
+        validity.changedFields.map(field => [labels[field] ?? field])));
       if (cursor) output.append(button("Primeira página", () => void load()));
       if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
     } catch (error) { output.textContent = error.message; }

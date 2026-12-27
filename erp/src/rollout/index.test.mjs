@@ -13,7 +13,7 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
-  listEvidenceAttestations, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
+  listBranchPilotAcceptances, listEvidenceAttestations, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
   recordPilotAcceptance, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -902,6 +902,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(ready.comparison.status, 'CURRENT');
       assert.equal(ready.latestConfirmedId, candidate.id);
       assert.deepEqual(ready.blockers, []);
+      const branchOverview = () => listBranchPilotAcceptances(client, planner, { waveId: id, waveStatus: 'CONCLUDED' });
+      assert.equal((await branchOverview()).entries[0].status, 'READY_FOR_ACCEPTANCE');
+      assert.deepEqual((await listBranchPilotAcceptances(client, other, { waveId: id })).entries, []);
+      await assert.rejects(listBranchPilotAcceptances(client, other, { cursor: id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(accept(planner), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
       await assert.rejects(accept(approver, randomUUID()), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
       const accepted = await accept(approver);
@@ -914,6 +918,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
         status: 'CURRENT', latestConfirmedId: candidate.id, blockers: [],
       });
+      const consolidated = await branchOverview();
+      assert.equal(consolidated.filteredCount, '1');
+      assert.equal(consolidated.pageSummary.CURRENT, 1);
+      assert.deepEqual(consolidated.entries.map(row => [row.waveId, row.acceptanceId, row.status]), [[id, accepted.id, 'CURRENT']]);
       await assert.rejects(listPilotAcceptances(client, other, id, { validity: '1' }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const returned = await attest();
       await review(returned, 'return');
@@ -932,6 +940,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
         status: 'OUTDATED', latestConfirmedId: candidate.id, blockers: outdated.blockers,
       });
+      assert.deepEqual((await branchOverview()).entries.map(row => [row.status, row.blockers]), [['OUTDATED', outdated.blockers]]);
       assert.deepEqual(await listPilotAcceptances(client, planner, id), { schemaVersion: 1, acceptances: [accepted], truncated: false });
       for (const action of ['start', 'resolve', 'close']) {
         await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, afterAcceptance.id, {
@@ -948,6 +957,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { ...renewed, validity: { status: 'CURRENT', latestConfirmedId: replacement.id, blockers: [] } },
         { ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } },
       ]);
+      assert.deepEqual((await branchOverview()).entries.map(row => [row.status, row.acceptanceId]), [['CURRENT', renewed.id]]);
+      for (let index = 0; index < 11; index++) {
+        await createRolloutWave(client, planner, { name: `Aceite consolidado ${index}` });
+      }
+      const branchFirstPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT' });
+      const branchNextPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT', cursor: branchFirstPage.nextCursor });
+      assert.equal(branchFirstPage.entries.length, 10);
+      assert.ok(branchNextPage.entries.length > 0);
+      assert.equal(branchFirstPage.pageSummary.BLOCKED, 10);
+      assert.equal(branchFirstPage.filteredCount, branchNextPage.filteredCount);
+      assert.ok(branchNextPage.entries.every(row => !branchFirstPage.entries.some(first => first.waveId === row.waveId)));
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

@@ -53,13 +53,16 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
   return { schemaVersion: 1, ...report };
 }
 
-export async function inspectCompanyPeriodClosing(db, actor, { period, branchStatus, proposalCoverage } = {}) {
+export async function inspectCompanyPeriodClosing(db, actor, { period, branchStatus, proposalCoverage, resultCoverage } = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (branchStatus !== undefined && !['ALL', 'BLOCKED', 'CLEAR'].includes(branchStatus)) {
     fail(400, 'Selecione todas as filiais, filiais com bloqueios ou filiais sem bloqueios.', 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS');
   }
   if (proposalCoverage !== undefined && proposalCoverage !== '1') {
     fail(400, 'Use proposalCoverage=1 para consultar a última proposta de cada filial.', 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE');
+  }
+  if (resultCoverage !== undefined && resultCoverage !== '1') {
+    fail(400, 'Use resultCoverage=1 para consultar os saldos das filiais sem efetivação registrada.', 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE');
   }
   const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
   const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
@@ -95,6 +98,14 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
     if (!ledger.balanced) blockers.push('LEDGER_RECONCILIATION_REQUIRED');
     if (closing?.status === 'POSTING_REQUIRED') blockers.push('RESULT_CLOSING_POSTING_REQUIRED');
     if (closing?.status === 'RESIDUAL_BALANCES') blockers.push('RESULT_CLOSING_RESIDUAL_BALANCES');
+    let unpostedResult;
+    if (resultCoverage && !closing) {
+      const preview = await previewResultClosing(db, { ...actor, branchId: branch.branchId }, { period });
+      unpostedResult = {
+        currencies: preview.currencies.map(({ currency, resultMinor, lines }) => ({ currency, resultMinor, accounts: lines.length })),
+        unclassifiedAccounts: preview.unclassifiedAccounts.filter(row => row.closingMinor !== '0'),
+      };
+    }
     branches.push({
       ...branch,
       resultClosingStatus: closing?.status ?? 'NOT_PARTICIPATING',
@@ -105,6 +116,7 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
       blockers,
       ledgerDifferences: ledger.differences,
       ledgerDifferencesTruncated: ledger.truncated,
+      ...(resultCoverage ? { unpostedResult: unpostedResult ?? null } : {}),
     });
   }
 
@@ -118,8 +130,18 @@ export async function inspectCompanyPeriodClosing(db, actor, { period, branchSta
     for (const { latestProposal } of branches) byStage[latestProposal?.stage ?? 'NO_PROPOSAL']++;
     proposalSummary = { total: branches.length, byStage };
   }
-  const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(proposalCoverage ? { proposalCoverage } : {}) };
+  const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(proposalCoverage ? { proposalCoverage } : {}),
+    ...(resultCoverage ? { resultCoverage } : {}) };
   if (proposalCoverage) Object.assign(report, { proposalSummary, filters });
+  if (resultCoverage) {
+    const unposted = branches.filter(branch => branch.unpostedResult);
+    report.resultCoverageSummary = {
+      withoutPosting: unposted.length,
+      withResultBalances: unposted.filter(branch => branch.unpostedResult.currencies.length).length,
+      withUnclassifiedBalances: unposted.filter(branch => branch.unpostedResult.unclassifiedAccounts.length).length,
+    };
+    report.filters = filters;
+  }
   if (branchStatus === undefined) return report;
 
   const blockers = { LEDGER_RECONCILIATION_REQUIRED: 0, RESULT_CLOSING_POSTING_REQUIRED: 0, RESULT_CLOSING_RESIDUAL_BALANCES: 0 };

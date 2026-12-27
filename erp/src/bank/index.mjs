@@ -412,24 +412,56 @@ export async function getBankBalanceEvidence(db, actor, id) {
   return evidence;
 }
 
-export async function listBankBalanceEvidence(db, actor, { cursor } = {}) {
+export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, currency, recordedFrom, recordedTo, reviewStatus, limit } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const scope = [actor.companyId, actor.branchId];
+  if (accountCode !== undefined) code(accountCode);
+  if ((currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))
+    || (recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
+    || (recordedFrom && recordedTo && recordedFrom > recordedTo)
+    || (reviewStatus !== undefined && !['ALL', 'PENDING', 'APPROVED', 'REJECTED'].includes(reviewStatus))) {
+    fail(400, 'Informe moeda, datas de registro e situação do parecer válidas.', 'INVALID_BANK_BALANCE_EVIDENCE_FILTER');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? 50;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite entre 1 e 100 evidências.', 'INVALID_BANK_BALANCE_EVIDENCE_LIMIT');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as evidências bancárias.', 'INVALID_BANK_BALANCE_EVIDENCE_CURSOR');
   }
-  const { rows } = await db.query(`WITH anchor AS (
-      SELECT created_at, id FROM erp_bank_balance_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3
-    ), page AS (
+  const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, reviewStatus,
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  const includeSummary = Object.keys(filters).length > 0;
+  const { rows } = await db.query(`WITH eligible AS (
       SELECT ${evidenceColumns} ${evidenceScope}
-      AND ($3::uuid IS NULL OR (evidence.created_at, evidence.id) < (SELECT created_at, id FROM anchor))
-      ORDER BY evidence.created_at DESC, evidence.id DESC LIMIT 51
+      AND ($4::text IS NULL OR evidence.report->>'accountCode' = $4)
+      AND ($5::text IS NULL OR evidence.report->>'currency' = $5)
+      AND ($6::date IS NULL OR evidence.created_at >= ($6::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($7::date IS NULL OR evidence.created_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), filtered AS (
+      SELECT * FROM eligible WHERE $8::text IS NULL OR $8 = 'ALL'
+        OR CASE decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END = $8
+    ), anchor AS (
+      SELECT "createdAt", id FROM filtered WHERE id = $3
+    ), page AS (
+      SELECT * FROM filtered
+      WHERE ($3::uuid IS NULL OR ("createdAt", id) < (SELECT "createdAt", id FROM anchor))
+      ORDER BY "createdAt" DESC, id DESC LIMIT $9
     )
-    SELECT page.*, ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
-    FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`, [...scope, cursor ?? null]);
+    SELECT page.*, ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+      CASE WHEN $10::boolean THEN (SELECT jsonb_build_object(
+        'pending', count(*) FILTER (WHERE decision IS NULL)::text,
+        'approved', count(*) FILTER (WHERE decision = 'approve')::text,
+        'rejected', count(*) FILTER (WHERE decision = 'reject')::text) FROM eligible) END AS "reviewSummary"
+    FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
+  [...scope, cursor ?? null, accountCode ?? null, currency ?? null, recordedFrom ?? null, recordedTo ?? null, reviewStatus ?? null,
+    size + 1, includeSummary]);
   if (!rows[0].cursorFound) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
-  const evidence = rows[0].id ? rows.slice(0, 50).map(({ cursorFound, ...row }) => row) : [];
-  return { schemaVersion: 1, evidence, nextCursor: rows.length > 50 ? evidence.at(-1).id : null };
+  const { filteredCount, reviewSummary } = rows[0];
+  const evidence = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, reviewSummary, ...row }) => row) : [];
+  return { schemaVersion: 1, evidence, nextCursor: rows.length > size ? evidence.at(-1).id : null,
+    ...(includeSummary ? { filters: { ...filters, ...(cursor ? { cursor: cursor.toLowerCase() } : {}) }, filteredCount, reviewSummary } : {}) };
 }
 
 export async function createBankBalanceEvidence(client, actor, { sourceReference, ...selection } = {}) {

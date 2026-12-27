@@ -19,7 +19,7 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSuppo
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestations, getEvidenceAttestation, listEvidenceAttestations,
-  exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
+  exportEvidenceAttestationWorklist, listBranchPilotAcceptances, listEvidenceAttestationWorklist, listPilotAcceptances, readPilotAcceptanceReadiness,
   recordPilotAcceptance, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
   getServiceFiscalDraftDossier, inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
@@ -60,8 +60,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const bankEvidencePath = '/api/bank/statements/balance-check/evidence';
-  app.get(bankEvidencePath, async (request, reply) => reply.header('Cache-Control', 'private, no-store')
-    .send(await listBankBalanceEvidence(pool, requireActor(request), request.query)));
+  app.get(bankEvidencePath, async (request, reply) => {
+    const report = await listBankBalanceEvidence(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="registro-evidencias-saldo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(bankEvidencePath, { bodyLimit: 64 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -453,6 +456,15 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-aceite-piloto.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  const branchPilotAcceptancesPath = '/api/rollout/pilot-acceptances';
+  const branchPilotAcceptances = async (request, reply, download = false) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => listBranchPilotAcceptances(client, actor, request.query), { consistentSnapshot: true });
+    if (download) reply.header('Content-Disposition', 'attachment; filename="aceites-piloto-filial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  };
+  app.get(branchPilotAcceptancesPath, branchPilotAcceptances);
+  app.get(`${branchPilotAcceptancesPath}/export`, (request, reply) => branchPilotAcceptances(request, reply, true));
   const pilotAcceptancesPath = '/api/rollout/waves/:id/pilot-acceptances';
   app.get(pilotAcceptancesPath, async (request, reply) => {
     const actor = requireActor(request);

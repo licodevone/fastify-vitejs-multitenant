@@ -18,7 +18,7 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, recordIncomingNfeInternalTest,
+  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest,
   registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -1253,6 +1253,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="ensaios-internos-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/fiscal/nfe/incoming/:id/internal-tests/validity', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readIncomingNfeInternalTestValidity(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="vigencia-ensaio-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/fiscal/nfe/incoming/:id/internal-tests', { bodyLimit: 4096 }, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -1822,13 +1829,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/period-closing-readiness', async request => {
     const actor = requireActor(request);
-    const { period, branchStatus, proposalCoverage } = request.query;
-    return transaction(pool, client => inspectCompanyPeriodClosing(client, actor, { period, branchStatus, proposalCoverage }), { consistentSnapshot: true });
+    return transaction(pool, client => inspectCompanyPeriodClosing(client, actor, request.query), { consistentSnapshot: true });
   });
   app.get('/api/accounting/period-closing-readiness/export', async (request, reply) => {
     const actor = requireActor(request);
-    const { period, branchStatus, proposalCoverage } = request.query;
-    const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, { period, branchStatus, proposalCoverage }), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', `attachment; filename="prontidao-fechamento-${report.period}.json"`)
       .header('Cache-Control', 'private, no-store').send(report);
   });

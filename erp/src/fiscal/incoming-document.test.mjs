@@ -5,7 +5,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
   listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
-  recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
+  readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -271,6 +271,9 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(readiness.units, [{ number: 1, sku: 'VALVE', declaredUnit: 'UN', catalogUnit: 'UN', status: 'MATCHES_CATALOG' }]);
     assert.doesNotMatch(JSON.stringify(readiness), /accessKey|preview|\bissuer\b|\brecipient\b|000000000000000|ZZZZZZZZZZZZ00|AAAAAAAAAAAA00|<nfeProc/);
     assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id)).records, []);
+    const noRun = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
+    assert.equal(noRun.status, 'NO_TEST');
+    assert.equal(noRun.latest, null);
     const runInput = { reference: 'ens-001', outcome: 'PASSED' };
     const attempted = await Promise.allSettled(Array.from({ length: 2 }, () => recordIncomingNfeInternalTest(db, actor, declared.id, runInput)));
     assert.equal(attempted.filter(run => run.status === 'fulfilled').length, 1);
@@ -281,8 +284,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(firstRun.recordedBy, actor.id);
     assert.deepEqual(firstRun.readiness, readiness);
     assert.equal(verification, 'unverified');
+    assert.equal((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).status, 'CURRENT_PASSED');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
+    const failedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
+    assert.equal(failedValidity.status, 'CURRENT_FAILED');
+    assert.equal(failedValidity.latest.id, failedRun.id);
     await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test WHERE id = $1', [firstRun.id]), { code: '55000' });
     await assert.rejects(recordIncomingNfeInternalTest(db, other, declared.id, runInput), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(listIncomingNfeInternalTests(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
@@ -296,12 +303,21 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(wrongIssuer.checks.filter(check => !check.passed).map(check => check.code), ['ISSUER_MASTER']);
     await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
       { ...purchase, revision: 6, status: 'APPROVED', supplierPartner: { taxId: issuer } }]);
+    const revisedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
+    assert.equal(revisedValidity.current.status, 'READY_FOR_INTERNAL_TEST');
+    assert.equal(revisedValidity.status, 'OUTDATED');
+    assert.deepEqual(revisedValidity.changedFields, ['purchaseRevision']);
 
     await db.query("UPDATE erp_product SET unit = 'CX' WHERE company_id = 'a' AND sku = 'VALVE'");
     const changed = await readIncomingNfeHomologationReadiness(db, actor, declared.id);
     assert.equal(changed.status, 'REVIEW_REQUIRED');
     assert.deepEqual(changed.checks.filter(check => !check.passed).map(check => check.code), ['COMMERCIAL_UNITS']);
     assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
+    const changedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
+    assert.equal(changedValidity.status, 'OUTDATED');
+    assert.deepEqual(changedValidity.changedFields, ['purchaseRevision', 'status', 'checks', 'units']);
+    assert.doesNotMatch(JSON.stringify(changedValidity), /accessKey|preview|ZZZZZZZZZZZZ00|000000000000000/);
+    await assert.rejects(readIncomingNfeInternalTestValidity(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-003', outcome: 'PASSED' }),
       { code: 'NFE_INTERNAL_TEST_NOT_READY' });
     const historicRuns = await listIncomingNfeInternalTests(db, actor, declared.id);

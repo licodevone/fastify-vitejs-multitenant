@@ -26,6 +26,61 @@ const acceptanceValidityLabels = {
   SUPERSEDED: 'Substituído por aceite posterior',
 };
 
+export function renderBranchPilotAcceptances({ api, button, element, field, makeTable, activityDate, waveStatuses }) {
+  const path = '/api/rollout/pilot-acceptances';
+  const labels = { ...acceptanceValidityLabels, READY_FOR_ACCEPTANCE: 'Pronta para aceite', BLOCKED: 'Aceite bloqueado' };
+  const panel = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar aceites', 'secondary');
+  submit.type = 'submit';
+  form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatuses)] }),
+    field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  async function load(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Conferindo os aceites da filial…';
+    try {
+      const report = await api(`${path}?${query}`);
+      const download = element('a', 'Baixar página de aceites em JSON', 'secondary');
+      download.href = `${path}/export?${query}`;
+      output.replaceChildren(element('p', `${report.filteredCount} onda(s) no filtro.`));
+      if (report.entries.length) {
+        const counts = Object.entries(report.pageSummary).filter(([, count]) => count > 0);
+        output.append(makeTable(['Situação do aceite nesta página', 'Ondas'], counts.map(([status, count]) => [labels[status], count])),
+          makeTable(['Onda', 'Situação da onda', 'Aceite interno', 'Último parecer', 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
+            const link = element('a', 'Baixar prontidão');
+            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?download=1`;
+            link.setAttribute('aria-label', `Baixar prontidão de ${row.waveName} em JSON`);
+            return [row.waveName, waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
+              row.blockers.map(code => acceptanceBlockers[code] ?? code).join(' · ') || '—', link];
+          })));
+      }
+      output.append(download);
+      if (query.has('cursor')) output.append(button('Primeira página', () => {
+        const first = new URLSearchParams(query);
+        first.delete('cursor');
+        void load(first);
+      }));
+      if (report.nextCursor) output.append(button('Próximas ondas', () => {
+        const next = new URLSearchParams(query);
+        next.set('cursor', report.nextCursor);
+        void load(next);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(query);
+  });
+  panel.addEventListener('toggle', () => { if (panel.open && !output.textContent) void load(new URLSearchParams()); });
+  panel.append(element('summary', 'Aceites internos do piloto na filial'), form, output);
+  return panel;
+}
+
 export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;

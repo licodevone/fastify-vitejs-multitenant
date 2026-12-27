@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { normalizeBrazilianCnpj } from '../localization/brasil.mjs';
 import { fail } from '../platform/errors.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
@@ -266,6 +267,19 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor } = {
   const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, ...record }) => record) : [];
   return { schemaVersion: 1, documentId, verification: 'unverified', records,
     nextCursor: rows.length > internalTestLimit ? records.at(-1).id : null };
+}
+
+export async function readIncomingNfeInternalTestValidity(db, actor, id) {
+  const current = await readIncomingNfeHomologationReadiness(db, actor, id);
+  const { rows: [latest] } = await db.query(`SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
+    WHERE document_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT 1`, [current.documentId]);
+  const report = { schemaVersion: 1, documentId: current.documentId, verification: 'unverified', current };
+  if (!latest) return { ...report, status: 'NO_TEST', latest: null, changedFields: [] };
+  const changedFields = ['purchaseRevision', 'purchaseStatus', 'status', 'checks', 'units']
+    .filter(field => !isDeepStrictEqual(latest.readiness[field], current[field]));
+  const status = changedFields.length > 0 || current.status !== 'READY_FOR_INTERNAL_TEST' ? 'OUTDATED'
+    : latest.outcome === 'PASSED' ? 'CURRENT_PASSED' : 'CURRENT_FAILED';
+  return { ...report, status, latest, changedFields };
 }
 
 export async function readIncomingNfeCoverage(db, actor, purchaseId, { asOf } = {}) {

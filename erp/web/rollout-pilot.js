@@ -1,4 +1,4 @@
-import { renderCutoverEvidenceBundle, renderPilotAcceptanceReadiness, renderWaveClosureReadiness } from './rollout-evidence-bundle.js';
+import { renderBranchPilotAcceptances, renderCutoverEvidenceBundle, renderPilotAcceptanceReadiness, renderWaveClosureReadiness } from './rollout-evidence-bundle.js';
 import { renderEvidenceAttestations } from './rollout-evidence-attestations.js';
 import { renderEvidenceAttestationWorklist } from './rollout-attestation-worklist.js';
 
@@ -319,6 +319,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     start: 'Registrar início', pause: 'Pausar onda', resume: 'Retomar onda', conclude: 'Concluir acompanhamento' };
   container.replaceChildren(heading, element('p', 'O acompanhamento registra o estado da implantação. Nenhuma ação nesta tela publica software ou migra dados.'));
   container.append(renderEvidenceAttestationWorklist({ api, actor, element, field, button, makeTable, openOperationalForm }));
+  container.append(renderBranchPilotAcceptances({ api, element, field, button, makeTable, activityDate, waveStatuses: statuses }));
   container.append(renderBranchSupportOverview({ api, element, field, button, makeTable, activityDate }));
   const renderWave = wave => {
     const path = `${base}/${encodeURIComponent(wave.id)}`;

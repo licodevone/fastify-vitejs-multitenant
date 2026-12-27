@@ -19,6 +19,8 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, proposalCoverage: '0' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_PROPOSAL_COVERAGE' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, resultCoverage: '0' }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE' });
 });
 
 test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
@@ -84,6 +86,7 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period, branchStatus: 'BLOCKED' }),
     { consistentSnapshot: true }), { schemaVersion: 1, ...withBlocked });
 
+  await db.query("INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES ($1, 'B', 'Receita sintética', 'REVENUE', true)", [manager.companyId]);
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));
   const reconciled = await inspect();
   assert.equal(reconciled.periodStatus, 'OPEN');
@@ -94,6 +97,21 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(withoutBlocked.filteredCount, 0);
   assert.equal(withoutBlocked.ready, true);
   assert.deepEqual(withoutBlocked.branches, []);
+  const resultCoverage = await transaction(db, client => inspectCompanyPeriodClosing(client, manager, { period, resultCoverage: '1' }),
+    { consistentSnapshot: true });
+  assert.equal(resultCoverage.ready, reconciled.ready);
+  assert.deepEqual(resultCoverage.resultCoverageSummary,
+    { withoutPosting: 2, withResultBalances: 1, withUnclassifiedBalances: 1 });
+  assert.deepEqual(resultCoverage.branches.map(row => row.unpostedResult), [
+    { currencies: [{ currency: 'BRL', resultMinor: '20', accounts: 1 }],
+      unclassifiedAccounts: [{ account: 'A', currency: 'BRL', closingMinor: '20' }] },
+    { currencies: [], unclassifiedAccounts: [] },
+  ]);
+  const filteredResultCoverage = await transaction(db,
+    client => exportCompanyPeriodClosing(client, manager, { period, branchStatus: 'BLOCKED', resultCoverage: '1' }),
+    { consistentSnapshot: true });
+  assert.deepEqual(filteredResultCoverage.branches, []);
+  assert.deepEqual(filteredResultCoverage.resultCoverageSummary, resultCoverage.resultCoverageSummary);
   await transaction(db, client => changePeriod(client, manager, { period, action: 'close', reason: 'Conferência sintética' }));
   const closed = await inspect();
   assert.equal(closed.periodStatus, 'CLOSED');

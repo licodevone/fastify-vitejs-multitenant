@@ -1439,6 +1439,31 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   assert.equal(changed.changes[0].current.debitMinor, '20');
   await assert.rejects(approve(outdated.id), { code: 'BANK_BALANCE_EVIDENCE_OUTDATED' });
   assert.deepEqual((await getBankBalanceEvidence(db, controller, outdated.id)).report, outdated.report);
+  const approvedSelection = { accountCode: 'HML', currency: 'BRL', reviewStatus: 'APPROVED', limit: '1' };
+  const approvedPage = await listBankBalanceEvidence(db, controller, approvedSelection);
+  assert.deepEqual(approvedPage.reviewSummary, { pending: '1', approved: '2', rejected: '1' });
+  assert.equal(approvedPage.filteredCount, '2');
+  assert.ok(approvedPage.nextCursor);
+  const nextApproved = await listBankBalanceEvidence(db, controller, { ...approvedSelection, cursor: approvedPage.nextCursor });
+  assert.deepEqual(nextApproved.reviewSummary, approvedPage.reviewSummary);
+  assert.equal(nextApproved.filteredCount, '2');
+  assert.equal(nextApproved.nextCursor, null);
+  assert.deepEqual(new Set([...approvedPage.evidence, ...nextApproved.evidence].map(row => row.id)), new Set([ready.id, awaitingLink.id]));
+  assert.doesNotMatch(JSON.stringify(approvedPage), /checkpoints|dailyBalances/);
+  await assert.rejects(listBankBalanceEvidence(db, controller, { ...approvedSelection, cursor: outdated.id }),
+    { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  assert.deepEqual((await listBankBalanceEvidence(db, remote, approvedSelection)).reviewSummary,
+    { pending: '0', approved: '0', rejected: '0' });
+
+  await db.query(`INSERT INTO erp_bank_balance_evidence (id, company_id, branch_id, source_reference, report, created_by, created_at)
+      SELECT gen_random_uuid(), company_id, branch_id, "tag", report, created_by, "at" FROM erp_bank_balance_evidence
+      CROSS JOIN (VALUES ('ANTES', '2020-03-28T23:59:59.999Z'::timestamptz), ('NO-CORTE', '2020-03-29T00:00:00Z'),
+        ('DEPOIS', '2020-03-30T00:00:00Z')) AS boundary("tag", "at") WHERE id = $1`, [ready.id]);
+  const historic = await listBankBalanceEvidence(db, controller, { recordedFrom: '2020-03-29', recordedTo: '2020-03-29' });
+  assert.deepEqual(historic.evidence.map(row => row.sourceReference), ['NO-CORTE']);
+  assert.deepEqual(historic.reviewSummary, { pending: '1', approved: '0', rejected: '0' });
+  await assert.rejects(listBankBalanceEvidence(null, controller, { recordedTo: '2020-02-30' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_FILTER' });
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {

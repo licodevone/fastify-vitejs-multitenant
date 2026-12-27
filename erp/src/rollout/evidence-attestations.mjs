@@ -265,6 +265,57 @@ export async function listPilotAcceptances(client, actor, waveId, { validity } =
   return { schemaVersion: 1, acceptances, truncated: rows.length > 50 };
 }
 
+// The caller reads the page and the current evidence in the same repeatable-read transaction.
+export async function listBranchPilotAcceptances(client, actor, { cursor, waveStatus, waveId } = {}) {
+  const keys = branchScope(actor);
+  validateRolloutWaveStatus(waveStatus);
+  if (waveId !== undefined && (typeof waveId !== 'string' || waveId.length !== 36 || !uuid.test(waveId))) {
+    fail(400, 'Informe o UUID completo da onda de implantação.', 'INVALID_PILOT_ACCEPTANCE_BRANCH_WAVE');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o aceite das ondas.', 'INVALID_PILOT_ACCEPTANCE_BRANCH_CURSOR');
+  }
+  const selectedWave = waveId?.toLowerCase();
+  const { rows } = await client.query(`WITH scoped_waves AS (
+      SELECT id, name, status, created_at FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2
+    ), filtered AS (
+      SELECT * FROM scoped_waves WHERE ($5::text IS NULL OR status = $5) AND ($6::uuid IS NULL OR id = $6)
+    ), anchor AS (
+      SELECT id, created_at FROM scoped_waves WHERE id = $3
+    ), page AS (
+      SELECT * FROM filtered
+      WHERE ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+      ORDER BY created_at DESC, id DESC LIMIT $4
+    )
+    SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
+      latest.id AS "acceptanceId", latest.attestation_id AS "attestationId", latest.accepted_at AS "acceptedAt",
+      ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      (SELECT count(*)::text FROM filtered) AS "filteredCount"
+    FROM (SELECT 1) meta LEFT JOIN page wave ON true
+    LEFT JOIN LATERAL (
+      SELECT id, attestation_id, accepted_at FROM erp_rollout_pilot_acceptance
+      WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id ORDER BY accepted_at DESC, id DESC LIMIT 1
+    ) latest ON true
+    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null]);
+  if (!rows[0].cursorFound) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+
+  const pageSummary = { CURRENT: 0, REACCEPTANCE_REQUIRED: 0, OUTDATED: 0, INDETERMINATE: 0, READY_FOR_ACCEPTANCE: 0, BLOCKED: 0 };
+  const entries = [];
+  for (const { cursorFound, filteredCount, attestationId, ...wave } of rows.slice(0, worklistPageSize)) {
+    if (!wave.waveId) break;
+    const readiness = await readPilotAcceptanceReadiness(client, actor, wave.waveId);
+    const status = wave.acceptanceId
+      ? latestAcceptanceValidity({ attestationId }, readiness).status
+      : readiness.status === 'READY' ? 'READY_FOR_ACCEPTANCE' : 'BLOCKED';
+    pageSummary[status]++;
+    entries.push({ ...wave, attestationId, status, blockers: readiness.blockers, latestConfirmedId: readiness.latestConfirmedId });
+  }
+  return { schemaVersion: 1,
+    filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave }).filter(([, value]) => value !== undefined)),
+    entries, filteredCount: rows[0].filteredCount, pageSummary,
+    nextCursor: rows.length > worklistPageSize ? entries.at(-1).waveId : null };
+}
+
 // The caller reads readiness and saves the accepted snapshot in a repeatable-read transaction.
 export async function recordPilotAcceptance(client, actor, waveId, { attestationId, reason } = {}) {
   const keys = scope(actor, waveId, ['rollout_approver']);

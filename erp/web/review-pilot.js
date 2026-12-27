@@ -327,17 +327,30 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
   return section;
 }
 
-function renderBankBalanceEvidence(path, { actor, api, element, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
+function renderBankBalanceEvidence(path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar evidências", "secondary");
+  submit.type = "submit";
+  form.append(field("accountCode", "Conta do extrato", { optional: true, maxLength: 32 }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("recordedFrom", "Registro a partir de (UTC)", { optional: true, type: "date" }),
+    field("recordedTo", "Registro até (UTC)", { optional: true, type: "date" }),
+    field("reviewStatus", "Situação do parecer", { choices: [
+      ["ALL", "Todas"], ["PENDING", "Pendentes"], ["APPROVED", "Aprovadas"], ["REJECTED", "Rejeitadas"],
+    ] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  let loading = false;
-  async function load(cursor) {
-    if (loading) return;
-    loading = true;
+  let activeFilters = new URLSearchParams({ reviewStatus: "ALL" });
+  async function load(cursor, filters = activeFilters) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Consultando evidências do extrato…";
     try {
-      const page = await api(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      const params = new URLSearchParams(filters);
+      if (cursor) params.set("cursor", cursor);
+      const page = await api(`${path}?${params}`);
+      activeFilters = filters;
       output.replaceChildren(page.evidence.length ? makeTable(["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer", "Ações"],
         page.evidence.map(row => {
           const controls = element("div", undefined, "filter");
@@ -382,12 +395,23 @@ function renderBankBalanceEvidence(path, { actor, api, element, button, makeTabl
           return [row.sourceReference, `${row.accountCode} · ${row.currency}`, `${row.from} a ${row.to}`,
             activityDate(row.createdAt), status, controls];
         })) : element("p", "Nenhuma evidência de saldo nesta página."));
+      const { pending, approved, rejected } = page.reviewSummary;
+      output.prepend(element("p", `${page.filteredCount} evidência(s) no recorte. ${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) antes do filtro de situação.`));
+      const registryDownload = element("a", "Baixar página do registro em JSON", "secondary");
+      registryDownload.href = `${path}?${params}&download=1`;
+      output.append(registryDownload);
       if (cursor) output.append(button("Primeira página", () => void load()));
       if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
   }
-  section.append(element("summary", "Evidências da conferência de saldo"), output);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const filters = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    for (const key of ["accountCode", "currency"]) if (filters.has(key)) filters.set(key, filters.get(key).toUpperCase());
+    void load(undefined, filters);
+  });
+  section.append(element("summary", "Evidências da conferência de saldo"), form, output);
   section.addEventListener("toggle", () => { if (section.open) void load(); });
   return section;
 }

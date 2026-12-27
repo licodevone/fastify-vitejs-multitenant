@@ -26,6 +26,8 @@ Contas a pagar e controladoria podem registrar um ensaio executado internamente 
 
 O histórico `GET /api/fiscal/nfe/incoming/:id/internal-tests` contém até 50 registros por página. Use `nextCursor` como `cursor` para consultar a página anterior no tempo. O download `download=1` preserva o recorte, os metadados de ensaio e `verification: "unverified"`.
 
+`GET /api/fiscal/nfe/incoming/:id/internal-tests/validity` compara o último ensaio com a prontidão atual no mesmo retrato da transação. O painel e o JSON informam quando falta ensaio, quando o último resultado aprovado ou reprovado continua vigente e quando mudanças na revisão ou na prontidão deixam o registro desatualizado. O relatório inclui os campos alterados e mantém a verificação fiscal como `unverified`. Use `download=1` para baixar o JSON.
+
 O registro `GET /api/fiscal/nfe/incoming` e o JSON em `/export` aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. A fila avança pela data da importação e pelo UUID, conserva os filtros de compra, situação e datas, e inclui `filteredCount` de todo o recorte. O download da fila contém os metadados da página, no escopo da filial e da compra consultadas.
 
 O Context7 retornou erro de cota. A API estrita, namespaces, eventos e limites foram conferidos na documentação do pacote instalado. [sax-js](https://github.com/isaacs/sax-js) · [Manual de Orientação ao Contribuinte da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [Nota técnica do CNPJ alfanumérico](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=5ZkvIZt10mQ%3D)

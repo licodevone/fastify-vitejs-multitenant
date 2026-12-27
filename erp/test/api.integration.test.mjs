@@ -980,6 +980,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(internalNfeDownload.json(), emptyInternalNfeTests);
   await get(internalNfeTestsPath, remoteController, 404);
   await get(internalNfeTestsPath, warehouse, 403);
+  const internalNfeValidityPath = `${internalNfeTestsPath}/validity`;
+  const internalNfeValidity = await get(internalNfeValidityPath, accounts);
+  assert.equal(internalNfeValidity.status, 'NO_TEST');
+  assert.equal(internalNfeValidity.latest, null);
+  assert.deepEqual(internalNfeValidity.current, nfeHomologation);
+  const internalNfeValidityDownload = await app.inject({ url: `${internalNfeValidityPath}?download=1`, headers: { cookie: controller } });
+  assert.equal(internalNfeValidityDownload.headers['content-disposition'], 'attachment; filename="vigencia-ensaio-nfe.json"');
+  assert.equal(internalNfeValidityDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(internalNfeValidityDownload.json(), internalNfeValidity);
+  await get(internalNfeValidityPath, remoteController, 404);
+  await get(internalNfeValidityPath, warehouse, 403);
   const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
   const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
   const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
@@ -4620,6 +4631,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(balanceEvidenceComparison.changes, []);
   assert.deepEqual(await get(`${bankEvidenceComparisonPath}?download=1`, controller), balanceEvidenceComparison);
   await get(bankEvidenceComparisonPath, remoteController, 404);
+  const bankEvidenceRegistryPath = `${bankEvidencePath}?accountCode=TES-01&currency=BRL&reviewStatus=APPROVED&limit=1`;
+  const evidenceRegistry = await get(bankEvidenceRegistryPath, controller);
+  assert.equal(evidenceRegistry.filteredCount, '1');
+  assert.deepEqual(evidenceRegistry.reviewSummary, { pending: '0', approved: '1', rejected: '0' });
+  assert.deepEqual(evidenceRegistry.evidence.map(row => row.id), [balanceEvidenceRecord.id]);
+  const evidenceRegistryFile = await app.inject({ url: `${bankEvidenceRegistryPath}&download=1`, headers: { cookie: treasury } });
+  assert.equal(evidenceRegistryFile.headers['content-disposition'], 'attachment; filename="registro-evidencias-saldo.json"');
+  assert.deepEqual(evidenceRegistryFile.json(), evidenceRegistry);
   assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
@@ -5952,6 +5971,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pilotAcceptanceFile.headers['content-disposition'], 'attachment; filename="prontidao-aceite-piloto.json"');
   assert.equal(pilotAcceptanceFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(pilotAcceptanceFile.json(), pilotAcceptance);
+  const branchAcceptancesPath = '/api/rollout/pilot-acceptances';
+  const branchAcceptancesQuery = `?waveId=${wave.json().wave.id}&waveStatus=DRAFT`;
+  const branchAcceptances = await get(`${branchAcceptancesPath}${branchAcceptancesQuery}`, rolloutPlanner);
+  assert.equal(branchAcceptances.filteredCount, '1');
+  assert.equal(branchAcceptances.pageSummary.BLOCKED, 1);
+  assert.deepEqual(branchAcceptances.entries.map(entry => [entry.waveId, entry.status, entry.acceptanceId]),
+    [[wave.json().wave.id, 'BLOCKED', null]]);
+  await get(`${branchAcceptancesPath}${branchAcceptancesQuery}`, requester, 403);
+  const branchAcceptanceFile = await app.inject({ url: `${branchAcceptancesPath}/export${branchAcceptancesQuery}`,
+    headers: { cookie: rolloutApprover } });
+  assert.equal(branchAcceptanceFile.headers['content-disposition'], 'attachment; filename="aceites-piloto-filial.json"');
+  assert.deepEqual(branchAcceptanceFile.json(), branchAcceptances);
   const pilotAcceptancesPath = `${wavePath}/pilot-acceptances`;
   assert.deepEqual(await get(pilotAcceptancesPath, rolloutPlanner), { schemaVersion: 1, acceptances: [], truncated: false });
   const pilotAcceptancesFile = await app.inject({ url: `${pilotAcceptancesPath}?download=1`, headers: { cookie: rolloutApprover } });
@@ -7265,6 +7296,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(reversedClosingBranch?.ledgerBalanced);
   assert.deepEqual(reversedClosingBranch.blockers, ['RESULT_CLOSING_POSTING_REQUIRED']);
   assert.deepEqual(reversedClosingBranch.ledgerDifferences, []);
+  const unpostedCoverageQuery = 'period=2027-01&resultCoverage=1';
+  const unpostedCoverage = await get(`${companyClosingPath}?${unpostedCoverageQuery}`, localAccountingManager);
+  assert.equal(unpostedCoverage.resultCoverageSummary.withoutPosting,
+    companyClosingReport.branches.filter(row => row.resultClosingStatus === 'NOT_PARTICIPATING').length);
+  assert.equal(unpostedCoverage.branches.find(row => row.branchId === reversedClosingBranch.branchId).unpostedResult, null);
+  assert.deepEqual(await get(`${companyClosingPath}/export?${unpostedCoverageQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...unpostedCoverage });
   const companyClosingDownload = await app.inject({
     url: `${companyClosingPath}/export?period=2027-01`, headers: { cookie: localAccountingManager },
   });
