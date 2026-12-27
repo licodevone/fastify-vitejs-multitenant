@@ -141,6 +141,8 @@ O painel permite informar uma competência base para comparar dois meses com as 
 
 **Conferir partidas do caixa** abre o recorte mensal com as mesmas contas e moeda, referências de origem e débitos, créditos e líquidos das contas selecionadas. `GET /api/accounting/cash-movements/entries` aceita `period`, `accounts`, `currency`, `module` e `effect` com os valores `OPENING`, `INFLOW`, `OUTFLOW` ou `ZERO_NET`. Avance com `cursor` e `limit` de 1 a 100. A contagem considera todo o recorte antes da paginação, e `download=1` baixa a página consultada.
 
+**Mostrar todas as competências** apresenta a série contínua de caixa para as contas selecionadas. `GET /api/accounting/cash-movements/series` aceita `from` e `to` em formato AAAA-MM, `accounts`, `currency` opcional e `download=1`. O intervalo inclui até 120 competências. Para cada moeda com lançamentos até a competência final, a série transporta o saldo anterior e separa ajustes de abertura, entradas, saídas e partidas sem efeito líquido, inclusive nos períodos sem movimentação.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
 
 ## Regras de receita de vendas

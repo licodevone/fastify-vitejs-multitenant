@@ -975,6 +975,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeCoverage.verification, 'unverified');
   assert.equal(nfeCoverage.documentCount, '1');
   assert.deepEqual(nfeCoverage.items[0].units, [{ unit: 'UN', quantityScaled4: '1000000', documentCount: '1' }]);
+  assert.equal(nfeCoverage.items[0].receipts.receivedScaled4, '0');
   const nfeCoverageDownload = await app.inject({ url: `${nfeCoveragePath}&download=1`, headers: { cookie: controller } });
   assert.equal(nfeCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-pre-entradas-nfe.json"');
   assert.deepEqual(nfeCoverageDownload.json(), nfeCoverage);
@@ -1080,6 +1081,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${accountingPeriodsExportPath}?status=OPEN`, warehouse, 403);
   await expectPurchase(linkedCommand(warehouse, 'receive', receivePayload));
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 105, reserved: 0 });
+  const nfeCoverageAfterReceipt = await get(nfeCoveragePath, accounts);
+  assert.equal(nfeCoverageAfterReceipt.items[0].receipts.receivedScaled4, '50000');
+  assert.equal(nfeCoverageAfterReceipt.items[0].receipts.reversedScaled4, '0');
+  assert.deepEqual((await get(`${nfeCoveragePath}&download=1`, accounts)).items[0].receipts, nfeCoverageAfterReceipt.items[0].receipts);
 
   const bill = { invoiceId: 'NOTA-COM-VENCIMENTO', items: [{ sku: 'CAIXA', quantity: 5, unitPriceMinor: 1200 }] };
   const malformedDate = await linkedCommand(accounts, 'invoice', { ...bill, dueDate: '2026-02-30' });
@@ -1389,6 +1394,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(valuationPreview.headers['cache-control'], 'private, no-store');
   assert.equal(valuationPreview.json().valueDeltaMinor, '-18014398509481986');
   assert.equal(valuationPreview.json().adjustment.countId, count.id);
+  const costSourcePath = `/api/stock/inventory-adjustments/${count.id}/cost-sources?purchaseId=${secondPurchase}`;
+  const costSources = await get(costSourcePath, controller);
+  assert.deepEqual(costSources.references.map(row => [row.receiptId, row.status, row.unitPriceMinor, row.indicativeValueMinor]),
+    [['R-100', 'CONFIRMED_REFERENCE', '1200', '-2400']]);
+  const costSourceFile = await app.inject({ url: `${costSourcePath}&download=1`, headers: { cookie: controller } });
+  assert.equal(costSourceFile.headers['content-disposition'], 'attachment; filename="referencias-custo-ajuste.json"');
+  assert.deepEqual(costSourceFile.json(), costSources);
+  await get(costSourcePath, warehouse, 403);
   const filteredTrace = await get(`${adjustmentReviewPath}&status=TRACE_CONFIRMED&limit=1`, controller);
   assert.ok(filteredTrace.adjustments.some(row => row.countId === count.id));
   assert.equal(filteredTrace.summary.total, filteredTrace.summary.traceConfirmed);
@@ -6918,6 +6931,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashComparisonDownload.statusCode, 200, cashComparisonDownload.payload);
   assert.equal(cashComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-movimentos-caixa.json"');
   assert.deepEqual(cashComparisonDownload.json(), cashComparison);
+  const cashSeriesPath = '/api/accounting/cash-movements/series?from=2026-12&to=2027-02&accounts=BANK&currency=BRL';
+  await get(cashSeriesPath, warehouse, 403);
+  const cashSeries = await get(cashSeriesPath, controller);
+  const [decemberCash, januaryCash, februaryCash] = cashSeries.currencies[0].periods;
+  assert.deepEqual(decemberCash, { period: '2026-12', ...cashComparison.currencies[0].totals.from });
+  assert.deepEqual(januaryCash, { period: '2027-01', ...cashMovements.currencies[0].totals });
+  assert.equal(februaryCash.previousMinor, januaryCash.closingMinor);
+  const cashSeriesDownload = await app.inject({ url: `${cashSeriesPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(cashSeriesDownload.statusCode, 200, cashSeriesDownload.payload);
+  assert.equal(cashSeriesDownload.headers['content-disposition'], 'attachment; filename="serie-movimentos-caixa.json"');
+  assert.deepEqual(cashSeriesDownload.json(), cashSeries);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
@@ -7791,11 +7815,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const pendingRemovalRegistry = await get(removalRegistryPath, accessReviewer);
   assert.deepEqual(pendingRemovalRegistry.removalSummary, { pending: '1', recorded: '0' });
   assert.equal(pendingRemovalRegistry.total, '1');
+  const removalFollowUpPath = `${accessFollowUpPath}${accessDecisionQuery}&removalDeadlineDays=0&latestRemovalEvidence=`;
+  const overdueWithdrawal = await get(`${removalFollowUpPath}OVERDUE`, accessReviewer);
+  assert.deepEqual(overdueWithdrawal.summary.removalSummary, { pending: 1, recorded: 0, overdue: 1 });
+  assert.deepEqual(overdueWithdrawal.entries[0].removalFollowUp, { status: 'PENDING', recordedAt: null, elapsedDays: 0, overdue: true });
   assert.equal((await post(accessReviewer, removalEvidencePath, removalEvidenceInput)).statusCode, 403);
   const removalEvidenceResponse = await post(accessRequester, removalEvidencePath, removalEvidenceInput);
   assert.equal(removalEvidenceResponse.statusCode, 201, removalEvidenceResponse.payload);
   const { removalEvidence } = removalEvidenceResponse.json();
   assert.equal(removalEvidence.reference, removalEvidenceInput.reference);
+  const recordedWithdrawal = await get(`${removalFollowUpPath}RECORDED&download=1`, accessReviewer);
+  assert.deepEqual(recordedWithdrawal.summary.removalSummary, { pending: 0, recorded: 1, overdue: 0 });
+  assert.deepEqual(recordedWithdrawal.entries[0].removalFollowUp,
+    { status: 'RECORDED', recordedAt: removalEvidence.recordedAt, elapsedDays: 0, overdue: false });
+  assert.doesNotMatch(JSON.stringify(recordedWithdrawal), /IAM-EXT|recordedBy/);
   assert.deepEqual((await get(reviewedAccessPath, accessReviewer)).removalEvidence, removalEvidence);
   assert.equal((await get(`${accessUrl}?id=${review.id}`, accessReviewer)).reviews[0].removalRecordedAt, removalEvidence.recordedAt);
   const completedRemovalRegistry = await get(removalRegistryPath, accessReviewer);

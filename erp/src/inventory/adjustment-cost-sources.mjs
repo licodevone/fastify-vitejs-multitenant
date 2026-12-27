@@ -1,0 +1,84 @@
+import { fail } from '../platform/errors.mjs';
+import { readTracedAdjustment } from './adjustment-review.mjs';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const pageSize = 50;
+
+function exactNonNegative(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === 'string' && /^(0|[1-9][0-9]{0,41})$/.test(value) && value === value.trim()) return BigInt(value);
+  return null;
+}
+
+function verifiedLine(line) {
+  const quantity = exactNonNegative(line.quantity);
+  const unitPrice = exactNonNegative(line.unitPriceMinor);
+  const total = exactNonNegative(line.totalMinor);
+  if (quantity === null || quantity === 0n || unitPrice === null || total === null || quantity * unitPrice !== total) return null;
+  return { quantity, unitPrice, total };
+}
+
+function summarizeReference({ receipt, purchaseId, currency, entryId, ledgerMatches }, sku, adjustmentQuantity) {
+  const { id: receiptId, occurredAt, items } = receipt;
+  const lines = items.map(verifiedLine);
+  const matching = items.map((item, index) => item.sku === sku ? lines[index] : null).filter(Boolean);
+  const receiptTotal = exactNonNegative(receipt.totalMinor);
+  const complete = items.filter(item => item.sku === sku).length === 1 && matching.length === 1
+    && /^[A-Z]{3}$/.test(currency ?? '') && lines.every(Boolean)
+    && lines.reduce((total, line) => total + line.total, 0n) === receiptTotal;
+  const [line] = matching;
+  const status = !complete ? 'INCOMPLETE_RECEIPT' : !entryId ? 'MISSING_LEDGER' : !ledgerMatches ? 'LEDGER_MISMATCH' : 'CONFIRMED_REFERENCE';
+  return { purchaseId, receiptId, occurredAt, currency, entryId, status,
+    receivedQuantity: line ? String(line.quantity) : null,
+    unitPriceMinor: line ? String(line.unitPrice) : null,
+    receiptLineTotalMinor: line ? String(line.total) : null,
+    indicativeValueMinor: status === 'CONFIRMED_REFERENCE' ? String(line.unitPrice * adjustmentQuantity) : null };
+}
+
+export async function readInventoryAdjustmentCostSources(db, actor, countId, { purchaseId } = {}) {
+  if (purchaseId !== undefined && (typeof purchaseId !== 'string' || purchaseId.length !== 36 || !uuid.test(purchaseId))) {
+    fail(400, 'Informe um identificador válido para o pedido de compra.', 'INVALID_INVENTORY_COST_SOURCE_PURCHASE');
+  }
+  const adjustment = await readTracedAdjustment(db, actor, countId);
+  const { rows } = await db.query(`
+    WITH candidates AS (
+      SELECT purchase.id, purchase.snapshot->>'currency' AS currency, receipt,
+             (receipt->>'occurredAt')::timestamptz AS received_at
+      FROM erp_purchase purchase
+      CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'receipts') AS records(receipt)
+      WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND ($5::uuid IS NULL OR purchase.id = $5)
+        AND receipt->>'status' = 'RECORDED'
+        AND (receipt->>'occurredAt')::timestamptz <= $4::timestamptz
+        AND receipt->'items' @> jsonb_build_array(jsonb_build_object('sku', $3::text))
+      ORDER BY received_at DESC, purchase.id, receipt->>'id' LIMIT $6
+    )
+    SELECT candidate.id AS "purchaseId", candidate.currency, candidate.receipt, journal.id::text AS "entryId",
+      (journal.currency = candidate.currency AND journal.occurred_at = candidate.received_at
+        AND journal.source_reference = candidate.receipt->>'id' AND journal.reversal_of IS NULL
+        AND ledger.lines = 2
+        AND ledger.inventory_debit::text = candidate.receipt->>'totalMinor'
+        AND ledger.clearing_credit::text = candidate.receipt->>'totalMinor'
+        AND NOT EXISTS (
+          SELECT 1 FROM erp_ledger_entry reversal
+          WHERE reversal.company_id = $1 AND reversal.branch_id = $2 AND reversal.module = 'purchase'
+            AND reversal.document_id = candidate.id AND reversal.reversal_of = journal.source_entry_id
+        )
+      ) AS "ledgerMatches"
+    FROM candidates candidate
+    LEFT JOIN erp_ledger_entry journal ON journal.company_id = $1 AND journal.branch_id = $2 AND journal.module = 'purchase'
+      AND journal.document_id = candidate.id AND journal.source_type = 'receipt'
+      AND journal.source_entry_id = candidate.receipt->>'journalId'
+    LEFT JOIN LATERAL (
+      SELECT count(*) AS lines,
+        sum(debit_minor) FILTER (WHERE account = 'INVENTORY') AS inventory_debit,
+        sum(credit_minor) FILTER (WHERE account = 'RECEIPT_CLEARING') AS clearing_credit
+      FROM erp_ledger_line WHERE entry_id = journal.id
+    ) ledger ON true
+    ORDER BY candidate.received_at DESC, candidate.id, candidate.receipt->>'id'`,
+  [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1]);
+  const adjustmentQuantity = BigInt(adjustment.expectedDelta);
+  return { schemaVersion: 1, mode: 'PURCHASE_RECEIPT_REFERENCE', countId: adjustment.countId, sku: adjustment.sku,
+    cutoffAt: adjustment.approvedAt, quantityDelta: adjustment.expectedDelta, purchaseId: purchaseId?.toLowerCase() ?? null,
+    references: rows.slice(0, pageSize).map(row => summarizeReference(row, adjustment.sku, adjustmentQuantity)),
+    truncated: rows.length > pageSize };
+}

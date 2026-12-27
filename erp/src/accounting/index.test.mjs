@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -673,5 +673,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual((await compareCashMovements(pool, { ...actor, branchId: 'mg' }, selection)).currencies, []);
     await assert.rejects(compareCashMovements(null, actor, { ...selection, from: '2026-11' }),
       { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
+    const seriesSelection = { ...selection, from: '2026-10', to: '2027-01' };
+    const series = await readCashMovementSeries(pool, actor, seriesSelection);
+    assert.deepEqual(series, { schemaVersion: 1, ...seriesSelection, accounts: ['BANK', 'BANK_OLD'], currencies: [{
+      currency: 'JPY', periods: [
+        { period: '2026-10', ...cash.totals.to },
+        { period: '2026-11', previousMinor: '9007199254741006', openingAdjustmentMinor: '0', openingMinor: '9007199254741006',
+          inflowMinor: '30', outflowMinor: '0', netMinor: '30', closingMinor: '9007199254741036', zeroNetEntryCount: '0' },
+        ...['2026-12', '2027-01'].map(period => ({ period, previousMinor: '9007199254741036',
+          openingAdjustmentMinor: '0', openingMinor: '9007199254741036', inflowMinor: '0', outflowMinor: '0', netMinor: '0',
+          closingMinor: '9007199254741036', zeroNetEntryCount: '0' })),
+      ],
+    }] });
+    assert.deepEqual((await readCashMovementSeries(pool, { ...actor, branchId: 'mg' }, seriesSelection)).currencies, []);
+    assert.deepEqual((await readCashMovementSeries(pool, actor, { ...seriesSelection, currency: 'CHF' })).currencies, []);
+    await assert.rejects(readCashMovementSeries(null, actor, { ...seriesSelection, from: '2017-01' }),
+      { code: 'INVALID_CASH_MOVEMENT_SERIES_RANGE' });
   });
 });

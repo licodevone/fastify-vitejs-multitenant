@@ -182,7 +182,11 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }),
     field("grantRole", "Papel vigente", { optional: true, choices: [["", "Todos"], ...roles] }),
     field("changedField", "Campo alterado", { optional: true, choices: [["", "Todos"], ...Object.entries(changedFieldLabels)] }),
-    field("latestDecision", "Última decisão", { optional: true, choices: [["", "Todas"], ["NONE", "Sem decisão"], ...Object.entries(decisionLabels)] }), submit);
+    field("latestDecision", "Última decisão", { optional: true, choices: [["", "Todas"], ["NONE", "Sem decisão"], ...Object.entries(decisionLabels)] }),
+    field("latestRemovalEvidence", "Evidência do último parecer de retirada", { optional: true,
+      choices: [["", "Qualquer parecer"], ["ALL", "Todas as retiradas recomendadas"], ["PENDING", "Sem evidência"],
+        ["RECORDED", "Com evidência"], ["OVERDUE", "Sem evidência no prazo"]] }),
+    field("removalDeadlineDays", "Prazo da evidência em dias completos", { type: "number", min: 0, max: 3650, optional: true }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
@@ -198,19 +202,29 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     notice.textContent = "Consultando concessões da filial…";
     output.replaceChildren();
     try {
-      const { summary, entries, nextCursor } = await api(`${path}?${params}`);
+      const { summary, entries, nextCursor, filters } = await api(`${path}?${params}`);
       notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
+      const evidenceColumns = summary.removalSummary ? ["Evidência de retirada", "Dias decorridos"] : [];
       const download = element("a", "Baixar acompanhamento em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren(makeTable(["Motivo", "Concessões na filial"],
         Object.entries(labels).map(([code, label]) => [label, summary.byReason[code]])),
-      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Campos alterados", "Dias desde a decisão", "Última decisão", "Dias em revisão", "Revisão pendente"],
-        entries.map(({ grant, reasons, changedFields, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays }) => [
+      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Campos alterados", "Dias desde a decisão", "Última decisão", "Dias em revisão",
+        "Revisão pendente", ...evidenceColumns],
+        entries.map(({ grant, reasons, changedFields, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays, removalFollowUp }) => [
           personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "),
           changedFields.map(field => changedFieldLabels[field]).join(", ") || "—", decisionAgeDays ?? "—",
           latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
           pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
+          ...(removalFollowUp ? [removalFollowUp.status === "RECORDED" ? "Registrada" : removalFollowUp.overdue ? "Em atraso" : "Pendente",
+            removalFollowUp.elapsedDays] : []),
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
+      if (summary.removalSummary) {
+        const { pending, recorded, overdue } = summary.removalSummary;
+        const deadline = filters.removalDeadlineDays;
+        output.prepend(makeTable(["Evidência pendente", "Evidência registrada", ...(deadline === null ? [] : [`Pendentes há pelo menos ${deadline} dias`])],
+          [[pending, recorded, ...(deadline === null ? [] : [overdue])]]));
+      }
       if (summary.byChangedField) {
         output.prepend(makeTable(["Campo alterado", "Concessões na filial"],
           Object.entries(changedFieldLabels).map(([field, label]) => [label, summary.byChangedField[field]])));

@@ -331,4 +331,43 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual((await listAccessReviews(db, remote, { removalEvidence: 'ALL' })).removalSummary, { pending: '0', recorded: '0' });
   await assert.rejects(listAccessReviews(null, reviewer, { removalEvidence: 'UNKNOWN' }), { code: 'INVALID_ACCESS_REMOVAL_EVIDENCE_FILTER' });
   await assert.rejects(db.query('DELETE FROM erp_access_removal_evidence WHERE review_id = $1', [withdrawal.id]), { code: '23514' });
+
+  const latestRemovals = { latestRemovalEvidence: 'ALL', removalDeadlineDays: '0' };
+  const allRemovalEvidence = await readAccessReviewFollowUp(db, reviewer, latestRemovals);
+  assert.deepEqual(allRemovalEvidence.entries.find(row => row.grant.personaId === requester.id).removalFollowUp,
+    { status: 'PENDING', recordedAt: null, elapsedDays: 0, overdue: true });
+  assert.deepEqual(allRemovalEvidence.entries.find(row => row.grant.personaId === backup.id).removalFollowUp,
+    { status: 'RECORDED', recordedAt: recorded.recordedAt, elapsedDays: 0, overdue: false });
+  assert.doesNotMatch(JSON.stringify(allRemovalEvidence), /IAM-EXT|recordedBy/);
+  const firstRemovalPage = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, limit: '1' });
+  assert.ok(firstRemovalPage.nextCursor);
+  const secondRemovalPage = await readAccessReviewFollowUp(db, reviewer,
+    { ...latestRemovals, limit: '1', cursor: firstRemovalPage.nextCursor });
+  assert.deepEqual(secondRemovalPage.summary, allRemovalEvidence.summary);
+  const overdueRemoval = await readAccessReviewFollowUp(db, reviewer,
+    { ...latestRemovals, latestRemovalEvidence: 'OVERDUE', grantRole: requester.role });
+  assert.deepEqual(overdueRemoval.entries.map(row => row.grant.personaId), [requester.id]);
+  assert.deepEqual(overdueRemoval.summary.removalSummary, { pending: 1, recorded: 0, overdue: 1 });
+  const withinDeadline = await readAccessReviewFollowUp(db, reviewer,
+    { ...latestRemovals, latestRemovalEvidence: 'OVERDUE', removalDeadlineDays: '3650', grantRole: requester.role });
+  assert.deepEqual(withinDeadline.entries, []);
+  assert.deepEqual(withinDeadline.summary.removalSummary, { pending: 1, recorded: 0, overdue: 0 });
+  assert.deepEqual((await readAccessReviewFollowUp(db, remote, latestRemovals)).summary.removalSummary,
+    { pending: 0, recorded: 0, overdue: 0 });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { latestRemovalEvidence: 'OVERDUE' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_FILTER' });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { removalDeadlineDays: '3651' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_DEADLINE' });
+
+  const renewed = await create(requester, { ...input, personaId: backup.id, reference: 'REAVALIACAO-DO-ACESSO' });
+  await decide(reviewer, renewed.id, 'retain');
+  const afterRetain = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, grantRole: backup.role });
+  assert.deepEqual(afterRetain.entries, []);
+  assert.deepEqual(afterRetain.summary.removalSummary, { pending: 0, recorded: 0, overdue: 0 });
+  const newWithdrawal = await create(requester, { ...input, personaId: backup.id, reference: 'NOVA-RETIRADA-EXTERNA' });
+  await decide(reviewer, newWithdrawal.id, 'remove');
+  const afterNewWithdrawal = await readAccessReviewFollowUp(db, reviewer, { ...latestRemovals, grantRole: backup.role });
+  assert.equal(afterNewWithdrawal.entries[0].latestDecision.reviewId, newWithdrawal.id);
+  assert.deepEqual(afterNewWithdrawal.entries[0].removalFollowUp,
+    { status: 'PENDING', recordedAt: null, elapsedDays: 0, overdue: true });
 });

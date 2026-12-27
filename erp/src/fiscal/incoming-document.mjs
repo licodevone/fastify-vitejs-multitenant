@@ -193,15 +193,24 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
         count(DISTINCT document.id)::text AS "documentCount"
       FROM documents document CROSS JOIN LATERAL jsonb_array_elements(document.items) AS entry(item)
       GROUP BY item->>'productCode', item->>'unit'
+    ), receipt_quantities AS (
+      SELECT line->>'sku' AS sku,
+        sum((line->>'quantity')::numeric) FILTER (WHERE receipt->>'status' = 'RECORDED') AS received,
+        sum((line->>'quantity')::numeric) FILTER (WHERE receipt->>'status' = 'REVERSED') AS reversed
+      FROM purchase CROSS JOIN LATERAL jsonb_array_elements(snapshot->'receipts') AS entry(receipt)
+        CROSS JOIN LATERAL jsonb_array_elements(receipt->'items') AS detail(line)
+      GROUP BY line->>'sku'
     )
     SELECT snapshot->'revision' AS revision,
       (SELECT count(*)::text FROM documents) AS "documentCount",
       (SELECT count(*)::text FROM documents WHERE status = 'REVIEW_REQUIRED') AS "reviewRequiredCount",
       coalesce((SELECT jsonb_agg(to_jsonb(declarations) ORDER BY "productCode", unit) FROM declarations), '[]') AS declarations,
-      coalesce((SELECT jsonb_agg(jsonb_build_object('sku', item->>'sku', 'quantity', item->>'quantity', 'unit', product.unit)
+      coalesce((SELECT jsonb_agg(jsonb_build_object('sku', item->>'sku', 'quantity', item->>'quantity', 'unit', product.unit,
+        'received', coalesce(receipts.received, 0)::text, 'reversed', coalesce(receipts.reversed, 0)::text)
         ORDER BY ordinal)
         FROM jsonb_array_elements(snapshot->'items') WITH ORDINALITY AS entry(item, ordinal)
-        LEFT JOIN erp_product product ON product.company_id = $1 AND product.sku = item->>'sku'), '[]') AS "orderItems"
+        LEFT JOIN erp_product product ON product.company_id = $1 AND product.sku = item->>'sku'
+        LEFT JOIN receipt_quantities receipts ON receipts.sku = item->>'sku'), '[]') AS "orderItems"
     FROM purchase`, [actor.companyId, actor.branchId, purchaseId]);
   if (!coverage) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
   const { revision, documentCount, reviewRequiredCount, declarations, orderItems } = coverage;
@@ -210,7 +219,7 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
     if (!byCode.has(productCode)) byCode.set(productCode, []);
     byCode.get(productCode).push(declaration);
   }
-  const items = orderItems.map(({ sku, quantity, unit }) => {
+  const items = orderItems.map(({ sku, quantity, unit, received, reversed }) => {
     const units = byCode.get(sku) ?? [];
     byCode.delete(sku);
     const ordered = BigInt(quantity) * 10000n;
@@ -218,9 +227,15 @@ export async function readIncomingNfeCoverage(db, actor, purchaseId) {
     const declared = comparable ? BigInt(units[0]?.quantityScaled4 ?? '0') : null;
     const status = units.length === 0 ? 'NO_DECLARATION' : !comparable ? 'UNIT_REVIEW_REQUIRED'
       : declared > ordered ? 'EXCEEDS_ORDER' : declared < ordered ? 'BELOW_ORDER' : 'MATCHES_ORDER';
+    const receivedQuantity = BigInt(received) * 10000n;
+    const receiptDifference = units.length && comparable ? declared - receivedQuantity : null;
+    const receiptStatus = receiptDifference === null ? (units.length ? 'UNIT_REVIEW_REQUIRED' : 'NO_DECLARATION')
+      : receiptDifference > 0n ? 'DECLARED_ABOVE_RECEIVED' : receiptDifference < 0n ? 'DECLARED_BELOW_RECEIVED' : 'MATCHES_RECEIVED';
     return { sku, unit, status, orderedScaled4: String(ordered),
       declaredScaled4: declared === null ? null : String(declared),
-      differenceScaled4: declared === null ? null : String(declared - ordered), units };
+      differenceScaled4: declared === null ? null : String(declared - ordered), units,
+      receipts: { status: receiptStatus, receivedScaled4: String(receivedQuantity), reversedScaled4: String(BigInt(reversed) * 10000n),
+        differenceScaled4: receiptDifference === null ? null : String(receiptDifference) } };
   });
   const unmapped = Array.from(byCode, ([productCode, units]) => ({ productCode, units }));
   return { schemaVersion: 1, verification: 'unverified', purchaseId: purchaseId.toLowerCase(),

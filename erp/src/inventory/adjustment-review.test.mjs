@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
+import { readInventoryAdjustmentCostSources } from './adjustment-cost-sources.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -106,6 +107,51 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   }
   const surplusTrace = await count('2026-12-20T02:59:59Z', 13, [['9007199254740995', 3]]);
   const trace = await count('2026-12-20T03:00:00Z', 8, [['9007199254740996', -2], ['9007199254740997', 7, 0, 'ABC-01', { ...actor, branchId: 'other' }]]);
+  await t.test('referências de custo conferem recebimento e razão no corte da contagem', async () => {
+    const purchaseId = randomUUID();
+    const remotePurchaseId = randomUUID();
+    const line = { sku: 'ABC-01', quantity: 3, unitPriceMinor: 120, totalMinor: 360 };
+    const receipt = (id, occurredAt, item = line, status = 'RECORDED') => ({
+      id, status, occurredAt, items: [item], totalMinor: 360, journalId: `J-${id}`,
+    });
+    const confirmed = receipt('R-1', '2026-12-20T03:00:00Z');
+    const missing = receipt('R-2', '2026-12-20T02:30:00Z');
+    const divergent = receipt('R-3', '2026-12-20T02:00:00Z');
+    const incomplete = receipt('R-4', '2026-12-20T01:30:00Z', { ...line, unitPriceMinor: undefined });
+    const future = receipt('R-5', '2026-12-20T03:00:00.001Z');
+    const reversed = receipt('R-6', '2026-12-20T03:00:00Z', line, 'REVERSED');
+    const differentSku = receipt('R-7', '2026-12-20T03:00:00Z', { ...line, sku: 'XYZ-02' });
+    await db.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+      VALUES ($1, 'test', 'main', $2), ($3, 'test', 'other', $4)`,
+    [purchaseId, { currency: 'BRL', receipts: [future, confirmed, missing, divergent, incomplete, reversed, differentSku] },
+      remotePurchaseId, { currency: 'BRL', receipts: [confirmed] }]);
+    async function post(receipt, amount) {
+      const { rows: [journal] } = await db.query(`INSERT INTO erp_ledger_entry
+        (company_id, branch_id, period, module, document_id, source_entry_id, source_type, source_reference, currency, occurred_at)
+        VALUES ('test', 'main', '2026-12-01', 'purchase', $1, $2, 'receipt', $3, 'BRL', $4) RETURNING id::text`,
+      [purchaseId, receipt.journalId, receipt.id, receipt.occurredAt]);
+      await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+        VALUES ($1, 1, 'INVENTORY', $2, 0), ($1, 2, 'RECEIPT_CLEARING', 0, $2)`, [journal.id, amount]);
+      return journal.id;
+    }
+    const entryId = await post(confirmed, 360);
+    const divergentId = await post(divergent, 359);
+    const report = await readInventoryAdjustmentCostSources(db, actor, trace);
+    assert.equal(report.mode, 'PURCHASE_RECEIPT_REFERENCE');
+    assert.equal(report.quantityDelta, '-2');
+    assert.equal(report.truncated, false);
+    assert.deepEqual(report.references.map(row => [row.receiptId, row.entryId, row.status, row.indicativeValueMinor]), [
+      ['R-1', entryId, 'CONFIRMED_REFERENCE', '-240'], ['R-2', null, 'MISSING_LEDGER', null],
+      ['R-3', divergentId, 'LEDGER_MISMATCH', null], ['R-4', null, 'INCOMPLETE_RECEIPT', null],
+    ]);
+    assert.deepEqual(report.references[0], { purchaseId, receiptId: 'R-1', occurredAt: confirmed.occurredAt,
+      currency: 'BRL', entryId, status: 'CONFIRMED_REFERENCE', receivedQuantity: '3', unitPriceMinor: '120',
+      receiptLineTotalMinor: '360', indicativeValueMinor: '-240' });
+    assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId })).references, report.references);
+    assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId: remotePurchaseId })).references, []);
+    await assert.rejects(readInventoryAdjustmentCostSources(db, { ...actor, role: 'warehouse' }, trace),
+      { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  });
   const noDifference = await count('2026-12-20T08:00:00Z', 10);
   const missing = await count('2026-12-20T09:00:00Z', 12);
   const diverging = await count('2026-12-20T10:00:00Z', 11, [['9007199254740998', 1, 0, 'XYZ-02']]);

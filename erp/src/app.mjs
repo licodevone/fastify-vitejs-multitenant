@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
@@ -53,6 +53,7 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
   linkProjectContractCustomer, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
+import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
@@ -920,6 +921,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await previewInventoryAdjustmentPosting(pool, requireActor(request), request.params.id);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/stock/inventory-adjustments/:id/cost-sources', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool,
+      client => readInventoryAdjustmentCostSources(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="referencias-custo-ajuste.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';
   app.get(adjustmentBasisPath, async request =>
     listInventoryAdjustmentValuationBases(pool, requireActor(request), request.params.id));
@@ -1307,6 +1317,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => listCashMovementEntries(client, actor, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="partidas-caixa.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/cash-movements/series', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readCashMovementSeries(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="serie-movimentos-caixa.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {

@@ -17,6 +17,10 @@ function periodDate(period) {
   return `${period}-01`;
 }
 
+function monthNumber(period) {
+  return Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7)) - 1;
+}
+
 function requireRead(actor) {
   if (!readRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
 }
@@ -449,7 +453,6 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
   const start = periodDate(from);
   const end = periodDate(to);
   if (start > end) fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
-  const monthNumber = period => Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7)) - 1;
   const firstMonth = monthNumber(from);
   const lastMonth = monthNumber(to);
   if (lastMonth - firstMonth >= 120) {
@@ -747,6 +750,50 @@ export async function readCashMovements(db, actor, { period, accounts, currency 
     } };
   });
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, currencies };
+}
+
+export async function readCashMovementSeries(db, actor, { from, to, accounts, currency } = {}) {
+  requireRead(actor);
+  const start = periodDate(from);
+  const end = periodDate(to);
+  if (start > end) fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  if (monthNumber(to) - monthNumber(from) >= 120) {
+    fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_CASH_MOVEMENT_SERIES_RANGE');
+  }
+  const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
+  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)}), monthly AS (
+    SELECT currency, CASE WHEN period >= $6 THEN period END AS period, sum(net) AS change,
+      coalesce(sum(net) FILTER (WHERE module = 'opening_balance'), 0) AS adjustment,
+      coalesce(sum(net) FILTER (WHERE module <> 'opening_balance' AND net > 0), 0) AS inflow,
+      coalesce(sum(-net) FILTER (WHERE module <> 'opening_balance' AND net < 0), 0) AS outflow,
+      count(*) FILTER (WHERE module <> 'opening_balance' AND net = 0) AS zero_net_entries
+    FROM entry_movements GROUP BY currency, CASE WHEN period >= $6 THEN period END
+  ), filled AS (
+    SELECT currencies.currency, months.period,
+      coalesce(older.change, 0) + coalesce(sum(current_month.change) OVER (
+        PARTITION BY currencies.currency ORDER BY months.period
+        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ), 0) AS previous,
+      coalesce(current_month.adjustment, 0) AS adjustment, coalesce(current_month.inflow, 0) AS inflow,
+      coalesce(current_month.outflow, 0) AS outflow, coalesce(current_month.zero_net_entries, 0) AS zero_net_entries
+    FROM (SELECT DISTINCT currency FROM monthly) currencies
+    CROSS JOIN generate_series($6::timestamp, $3::timestamp, interval '1 month') AS months(period)
+    LEFT JOIN monthly older ON older.currency = currencies.currency AND older.period IS NULL
+    LEFT JOIN monthly current_month ON current_month.currency = currencies.currency AND current_month.period = months.period::date
+  )
+  SELECT currency, to_char(period, 'YYYY-MM') AS period,
+    previous::text AS "previousMinor", adjustment::text AS "openingAdjustmentMinor",
+    (previous + adjustment)::text AS "openingMinor",
+    inflow::text AS "inflowMinor", outflow::text AS "outflowMinor", (inflow - outflow)::text AS "netMinor",
+    (previous + adjustment + inflow - outflow)::text AS "closingMinor",
+    zero_net_entries::text AS "zeroNetEntryCount"
+  FROM filled ORDER BY currency, period`, [actor.companyId, actor.branchId, end, codes, currency ?? null, start]);
+  const currencies = new Map();
+  for (const { currency: code, ...period } of rows) {
+    if (!currencies.has(code)) currencies.set(code, { currency: code, periods: [] });
+    currencies.get(code).periods.push(period);
+  }
+  return { schemaVersion: 1, from, to, accounts: codes, currency: currency ?? null, currencies: [...currencies.values()] };
 }
 
 const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);

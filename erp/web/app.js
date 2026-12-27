@@ -3879,8 +3879,11 @@ function renderBalanceAccountMovements(month, kind = "asset") {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar movimentos", "secondary");
   submit.type = "submit";
-  form.append(field("period", "Competência", { type: "month", value: month }),
-    ...(cash ? [field("from", "Competência base para comparação", { type: "month", optional: true })] : []),
+  form.append(field("period", cash ? "Competência final" : "Competência", { type: "month", value: month }),
+    ...(cash ? [field("from", "Competência inicial", { type: "month", optional: true }),
+      field("rangeView", "Apresentação do intervalo", {
+        choices: [["comparison", "Comparar competências inicial e final"], ["series", "Mostrar todas as competências"]],
+      })] : []),
     field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
       { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
@@ -3901,9 +3904,10 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const currency = data.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     const baseline = data.get("from");
-    const endpoint = baseline ? `${path}/comparison` : path;
-    if (baseline) {
-      params.set("from", baseline);
+    const series = cash && data.get("rangeView") === "series";
+    const endpoint = series ? `${path}/series` : baseline ? `${path}/comparison` : path;
+    if (baseline || series) {
+      params.set("from", baseline || params.get("period"));
       params.set("to", params.get("period"));
       params.delete("period");
     }
@@ -3914,6 +3918,13 @@ function renderBalanceAccountMovements(month, kind = "asset") {
       const values = (row, code) => fields.map(key => accountingMoney(row[key], code));
       const download = element("a", "Baixar movimentos em JSON", "secondary");
       download.href = `${endpoint}?${params}&download=1`;
+      if (series) {
+        const rows = currencies.flatMap(({ currency, periods }) => periods.map(row =>
+          [currency, row.period, ...values(row, currency), row.zeroNetEntryCount]));
+        output.replaceChildren(rows.length ? makeTable(["Moeda", "Competência", ...headers, "Partidas sem efeito líquido"], rows)
+          : element("p", "Nenhum saldo ou movimento para as contas neste recorte."), download);
+        return;
+      }
       if (baseline && currencies.length) {
         const scopes = [["from", from], ["to", to], ["variation", "Variação"]];
         const totals = currencies.flatMap(({ currency, totals }) => scopes.map(([key, label]) =>
@@ -6363,6 +6374,8 @@ function renderIncomingNfeCoverage(purchaseId) {
   });
   const unitAmounts = units => units.map(row => `${quantity(row.quantityScaled4)} ${row.unit ?? "sem unidade"}`).join(" · ");
   const labels = { ...nfeLabels, NO_DECLARATION: "Sem declaração", UNIT_REVIEW_REQUIRED: "Unidade a conferir" };
+  const receiptLabels = { ...labels, DECLARED_ABOVE_RECEIVED: "Declarado acima do recebido",
+    DECLARED_BELOW_RECEIVED: "Declarado abaixo do recebido", MATCHES_RECEIVED: "Igual ao recebido" };
   const refresh = button("Consultar cobertura das pré-entradas", async () => {
     if (refresh.disabled) return;
     refresh.disabled = true;
@@ -6374,7 +6387,10 @@ function renderIncomingNfeCoverage(purchaseId) {
       output.replaceChildren(element("p", `Revisão do pedido ${report.revision ?? "indisponível"}. ${report.documentCount} pré-entrada(s), ${report.reviewRequiredCount} com divergência registrada.`),
         makeTable(["SKU", "Unidade cadastral vigente", "Pedido", "Declarado por unidade", "Diferença", "Conferência"],
           report.items.map(row => [row.sku, row.unit ?? "—", quantity(row.orderedScaled4), unitAmounts(row.units) || "—",
-            quantity(row.differenceScaled4), labels[row.status]])), download);
+            quantity(row.differenceScaled4), labels[row.status]])),
+        makeTable(["SKU", "Recebido vigente", "Recebido estornado", "Declarado menos recebido vigente", "Conferência do recebimento"],
+          report.items.map(row => [row.sku, quantity(row.receipts.receivedScaled4), quantity(row.receipts.reversedScaled4),
+            quantity(row.receipts.differenceScaled4), receiptLabels[row.receipts.status]])), download);
       if (report.unmapped.length) download.before(makeTable(["Código sem SKU no pedido", "Declarado por unidade"],
         report.unmapped.map(row => [row.productCode, unitAmounts(row.units)])));
     } catch (error) { output.textContent = error.message; }

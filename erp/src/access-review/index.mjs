@@ -10,6 +10,7 @@ const grantRoles = new Set(personas.map(persona => persona.role));
 const grantComparisonFields = ['role', 'approvalLimitMinor'];
 const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
   'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
+const removalFollowUpFilters = ['ALL', 'PENDING', 'RECORDED', 'OVERDUE'];
 const millisecondsPerDay = 86_400_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pageSize = 100;
@@ -60,12 +61,13 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-async function readCoverage(db, actor, includePendingOpenedAt) {
+async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvidence = false) {
   const { grants } = listAccessGrants(db, actor);
   const { rows } = await db.query(
     `SELECT subject.persona_id AS "personaId", completed.id AS "reviewId", completed.decision,
        completed.decided_at AS "decidedAt", completed.grant_role AS "recordedRole",
        completed.approval_limit_minor AS "recordedLimit", pending.id AS "pendingReviewId", pending.created_at AS "pendingOpenedAt"
+       ${includeRemovalEvidence ? ', removal.recorded_at AS "removalRecordedAt"' : ''}
      FROM unnest($3::text[]) AS subject(persona_id)
      LEFT JOIN LATERAL (
        SELECT id, decision, decided_at, grant_role, approval_limit_minor FROM erp_access_review
@@ -73,12 +75,14 @@ async function readCoverage(db, actor, includePendingOpenedAt) {
        ORDER BY decided_at DESC, id DESC LIMIT 1
      ) completed ON true
      LEFT JOIN erp_access_review pending ON pending.company_id = $1 AND pending.branch_id = $2
-       AND pending.persona_id = subject.persona_id AND pending.decision IS NULL`,
+       AND pending.persona_id = subject.persona_id AND pending.decision IS NULL
+     ${includeRemovalEvidence ? 'LEFT JOIN erp_access_removal_evidence removal ON removal.review_id = completed.id' : ''}`,
     [...scope(actor), grants.map(grant => grant.personaId)]);
   const byPersona = new Map(rows.map(row => [row.personaId, row]));
   const totals = { withoutDecision: 0, matchingDecision: 0, changedGrant: 0, pending: 0 };
   const coverage = grants.map(grant => {
-    const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId, pendingOpenedAt } = byPersona.get(grant.personaId);
+    const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId, pendingOpenedAt,
+      removalRecordedAt } = byPersona.get(grant.personaId);
     const recordedGrant = reviewId ? { role: recordedRole, approvalLimitMinor: recordedLimit === null ? null : Number(recordedLimit) } : null;
     const latestDecision = reviewId ? { reviewId, decision, decidedAt } : null;
     const changedFields = recordedGrant ? grantDifferences(recordedGrant, grant) : [];
@@ -86,7 +90,8 @@ async function readCoverage(db, actor, includePendingOpenedAt) {
     if (!latestDecision) totals.withoutDecision += 1;
     else if (changedFields.length) totals.changedGrant += 1;
     else totals.matchingDecision += 1;
-    return { grant, latestDecision, pendingReviewId, changedFields, ...(includePendingOpenedAt ? { pendingOpenedAt } : {}) };
+    return { grant, latestDecision, pendingReviewId, changedFields, ...(includePendingOpenedAt ? { pendingOpenedAt } : {}),
+      ...(includeRemovalEvidence ? { removalRecordedAt } : {}) };
   });
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, totals, coverage };
 }
@@ -103,12 +108,21 @@ function ageFilter(value, message, code) {
 }
 
 export async function readAccessReviewFollowUp(db, actor, {
-  minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, changedField, limit, cursor,
+  minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, changedField,
+  latestRemovalEvidence, removalDeadlineDays, limit, cursor,
 } = {}) {
   authorize(actor);
   const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
   const pendingAgeLimit = minimumPendingAge === undefined ? null : ageFilter(minimumPendingAge,
     'Informe uma idade de revisão pendente entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_PENDING_AGE');
+  const removalDeadline = removalDeadlineDays === undefined ? null : ageFilter(removalDeadlineDays,
+    'Informe um prazo para a evidência de retirada entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_DEADLINE');
+  const removalFilter = latestRemovalEvidence === undefined
+    ? (removalDeadline === null ? undefined : 'ALL') : latestRemovalEvidence;
+  if ((removalFilter !== undefined && !removalFollowUpFilters.includes(removalFilter))
+    || (removalFilter === 'OVERDUE' && removalDeadline === null)) {
+    fail(400, 'Informe um filtro válido de evidência de retirada e defina um prazo para consultar atrasos.', 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_FILTER');
+  }
   if (reason !== undefined && !followUpReasons.includes(reason)) {
     fail(400, 'Informe um motivo válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_REASON');
   }
@@ -129,11 +143,11 @@ export async function readAccessReviewFollowUp(db, actor, {
   if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 160)) cursorError();
   const observedAt = Date.now();
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
-  const { companyId, branchId, coverage } = await readCoverage(db, actor, true);
+  const { companyId, branchId, coverage } = await readCoverage(db, actor, true, removalFilter !== undefined);
   const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
   const byChangedField = Object.fromEntries(grantComparisonFields.map(field => [field, 0]));
   const pending = [];
-  for (const row of coverage) {
+  for (const { removalRecordedAt, ...row } of coverage) {
     const { latestDecision, changedFields, pendingReviewId, pendingOpenedAt } = row;
     const decisionAgeDays = ageDays(latestDecision?.decidedAt ?? null);
     const pendingAgeDays = ageDays(pendingOpenedAt);
@@ -147,13 +161,32 @@ export async function readAccessReviewFollowUp(db, actor, {
     if (!reasons.length) continue;
     for (const code of reasons) byReason[code] += 1;
     for (const field of changedFields) byChangedField[field] += 1;
-    pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons });
+    const removal = removalFilter !== undefined && latestDecision?.decision === 'remove';
+    const removalFollowUp = removal ? {
+      status: removalRecordedAt ? 'RECORDED' : 'PENDING',
+      recordedAt: removalRecordedAt,
+      elapsedDays: removalRecordedAt
+        ? Math.max(0, Math.floor((removalRecordedAt.getTime() - latestDecision.decidedAt.getTime()) / millisecondsPerDay))
+        : decisionAgeDays,
+      overdue: !removalRecordedAt && removalDeadline !== null && decisionAgeDays >= removalDeadline,
+    } : null;
+    pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons, ...(removal ? { removalFollowUp } : {}) });
   }
-  const matching = pending.filter(row => (!reason || row.reasons.includes(reason))
+  const baseMatches = pending.filter(row => (!reason || row.reasons.includes(reason))
     && (grantRole === undefined || row.grant.role === grantRole)
     && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
     && (changedField === undefined || row.changedFields.includes(changedField))
-    && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit))).sort((left, right) =>
+    && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit)));
+  const removalSummary = { pending: 0, recorded: 0, overdue: 0 };
+  const matching = removalFilter === undefined ? baseMatches : baseMatches.filter(({ removalFollowUp }) => {
+    if (!removalFollowUp) return false;
+    if (removalFollowUp.status === 'RECORDED') removalSummary.recorded += 1;
+    else removalSummary.pending += 1;
+    if (removalFollowUp.overdue) removalSummary.overdue += 1;
+    return removalFilter === 'ALL' || removalFilter === removalFollowUp.status
+      || (removalFilter === 'OVERDUE' && removalFollowUp.overdue);
+  });
+  matching.sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
     || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
     || left.grant.personaId.localeCompare(right.grant.personaId));
@@ -166,9 +199,11 @@ export async function readAccessReviewFollowUp(db, actor, {
     ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }),
     ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }),
     ...(changedField === undefined ? {} : { changedField }),
+    ...(removalFilter === undefined ? {} : { latestRemovalEvidence: removalFilter, removalDeadlineDays: removalDeadline }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }) },
     summary: { grants: coverage.length, followUp: pending.length, matching: matching.length, byReason,
-      ...(changedField === undefined ? {} : { byChangedField }) }, entries,
+      ...(changedField === undefined ? {} : { byChangedField }),
+      ...(removalFilter === undefined ? {} : { removalSummary }) }, entries,
     ...(paged ? { nextCursor } : {}) };
 }
 

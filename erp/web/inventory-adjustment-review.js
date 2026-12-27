@@ -125,7 +125,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
         const traceConfirmed = row.status === 'TRACE_CONFIRMED';
-        if (traceConfirmed) details.append(valuationScenario(row.countId));
+        if (traceConfirmed) details.append(valuationScenario(row.countId),
+          renderCostSources(`${path}/${encodeURIComponent(row.countId)}/cost-sources`, { api, element, field, makeTable, activityDate }));
         details.append(renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
           { actor, api, element, button, makeTable, activityDate, openOperationalForm, traceConfirmed }));
         const { period, periodStatus, blockers, rule, valuationBasis } = row.postingReadiness;
@@ -391,6 +392,43 @@ export function renderInventoryValuationReconciliationQueue(context) {
   form.addEventListener('submit', event => { event.preventDefault(); loadFirstPage(); });
   details.addEventListener('toggle', () => { if (details.open && !loaded) loadFirstPage(); });
   details.append(element('summary', 'Fila de conferências de valoração da filial'), form, status, output, next);
+  return details;
+}
+
+function renderCostSources(path, { api, element, field, makeTable, activityDate }) {
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar recebimentos', 'secondary');
+  submit.type = 'submit';
+  form.append(field('purchaseId', 'Identificador do pedido de compra', { optional: true, maxLength: 36 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const labels = { INCOMPLETE_RECEIPT: 'Evidência incompleta', MISSING_LEDGER: 'Lançamento ausente',
+    LEDGER_MISMATCH: 'Divergência no razão', CONFIRMED_REFERENCE: 'Referência conferida' };
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando referências de compra…';
+    try {
+      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      const report = await api(`${path}?${params}`);
+      const download = element('a', 'Baixar referências em JSON', 'secondary');
+      params.set('download', '1');
+      download.href = `${path}?${params}`;
+      output.replaceChildren(report.references.length ? makeTable(
+        ['Pedido', 'Recebimento', 'Data', 'Moeda', 'Preço unitário em unidades mínimas', 'Impacto indicativo em unidades mínimas', 'Conferência'],
+        report.references.map(row => [row.purchaseId, row.receiptId, activityDate(row.occurredAt), row.currency ?? '—',
+          row.unitPriceMinor ?? '—', row.indicativeValueMinor ?? '—', labels[row.status]]))
+        : element('p', 'Nenhum recebimento vigente para o SKU até a aprovação da contagem.'), download);
+      if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Informe o pedido para restringir a consulta.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
+  details.append(element('summary', 'Referências de custo por recebimento'), form, output);
   return details;
 }
 

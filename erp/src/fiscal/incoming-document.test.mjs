@@ -185,7 +185,9 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
       declaredQuantity: '1.5000', declaredUnitPrice: '1.2300000000', declaredLineMinor: '185',
       orderUnitMinor: '123', expectedLineMinor: '185', recordedIssues: [] });
     const revised = { ...purchase, revision: 3, supplierPartner: { taxId: recipient },
-      items: [{ sku: 'VALVE', quantity: 2, unitPriceMinor: 124 }] };
+      items: [{ sku: 'VALVE', quantity: 2, unitPriceMinor: 124 }],
+      receipts: [{ status: 'RECORDED', items: [{ sku: 'VALVE', quantity: 2 }] },
+        { status: 'REVERSED', items: [{ sku: 'VALVE', quantity: 1 }] }] };
     await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId, revised]);
     const compared = await compareIncomingNfeWithCurrentPurchase(db, { ...actor, role: 'controller' }, stored.id);
     assert.equal(compared.recorded.revision, 2);
@@ -203,6 +205,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const empty = await readIncomingNfeCoverage(db, other, otherId);
     assert.equal(empty.documentCount, '0');
     assert.equal(empty.items[0].status, 'NO_DECLARATION');
+    assert.deepEqual(empty.items[0].receipts, { status: 'NO_DECLARATION', receivedScaled4: '0', reversedScaled4: '0', differenceScaled4: null });
     await assert.rejects(readIncomingNfeCoverage(db, other, purchaseId), { code: 'PURCHASE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeCoverage(db, { ...actor, role: 'warehouse' }, purchaseId), { code: 'FISCAL_ACCESS_DENIED' });
     await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId,
@@ -213,13 +216,17 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(matchedUnits.revision, 3);
     assert.equal(matchedUnits.documentCount, '103');
     assert.deepEqual(matchedUnits.items[0], { sku: 'VALVE', unit: 'UN', status: 'EXCEEDS_ORDER', orderedScaled4: '20000',
-      declaredScaled4: '3060001', differenceScaled4: '3040001', units: [{ unit: 'UN', quantityScaled4: '3060001', documentCount: '103' }] });
+      declaredScaled4: '3060001', differenceScaled4: '3040001', units: [{ unit: 'UN', quantityScaled4: '3060001', documentCount: '103' }],
+      receipts: { status: 'DECLARED_ABOVE_RECEIVED', receivedScaled4: '20000', reversedScaled4: '10000', differenceScaled4: '3040001' } });
     assert.deepEqual(matchedUnits.unmapped, [{ productCode: 'UNKNOWN',
       units: [{ unit: 'UN', quantityScaled4: '15000', documentCount: '1' }] }]);
     await registerIncomingNfe(db, actor, upload(xmlLine(1).replace('<uCom>UN</uCom>', '<uCom>CX</uCom>'), '2'));
     const mixedUnits = await readIncomingNfeCoverage(db, actor, purchaseId);
     assert.equal(mixedUnits.items[0].status, 'UNIT_REVIEW_REQUIRED');
     assert.equal(mixedUnits.items[0].differenceScaled4, null);
+    assert.deepEqual(mixedUnits.items[0].receipts, {
+      status: 'UNIT_REVIEW_REQUIRED', receivedScaled4: '20000', reversedScaled4: '10000', differenceScaled4: null,
+    });
     assert.deepEqual(mixedUnits.items[0].units.map(row => row.unit), ['CX', 'UN']);
     assert.doesNotMatch(JSON.stringify(mixedUnits), /accessKey|preview|issuer|provenance|<nfeProc/);
   } finally {
