@@ -177,6 +177,31 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal((await decide('reject')).status, 'REJECTED');
       const historical = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, basis.id);
       assert.deepEqual(historical.basis.receiptSource, basis.receiptSource);
+      assert.equal(historical.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
+
+      const setReceipt = receipt => client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1',
+        [purchaseId, { currency: 'BRL', receipts: receipt ? [receipt] : [] }]);
+      await setReceipt(confirmed);
+      const pending = await propose('R-1');
+      const approved = await reviewInventoryAdjustmentValuationBasis(client, reviewer, trace, pending.id,
+        { decision: 'approve', reason: 'Evidência conferida' });
+      const readApproval = async () => (await listInventoryAdjustmentValuationBases(client, reviewer, trace))
+        .bases.find(item => item.id === approved.id);
+      assert.equal((await readApproval()).receiptSourceStatus, 'CONFIRMED_REFERENCE');
+      await setReceipt({ ...confirmed, items: [{ ...line, quantity: 4, unitPriceMinor: 90 }] });
+      assert.equal((await readApproval()).receiptSourceStatus, 'CHANGED_REFERENCE');
+      await setReceipt({ ...confirmed, items: [{ ...line, unitPriceMinor: undefined }] });
+      assert.equal((await readApproval()).receiptSourceStatus, 'INCOMPLETE_RECEIPT');
+      await setReceipt({ ...confirmed, journalId: 'LANCAMENTO-AUSENTE' });
+      assert.equal((await readApproval()).receiptSourceStatus, 'MISSING_LEDGER');
+      await setReceipt(null);
+      assert.equal((await readApproval()).receiptSourceStatus, 'MISSING_RECEIPT');
+      await setReceipt({ ...confirmed, status: 'REVERSED' });
+      const afterReversal = await readApproval();
+      assert.equal(afterReversal.receiptSourceStatus, 'REVERSED_REFERENCE');
+      assert.equal(afterReversal.status, 'APPROVED');
+      const dossier = await exportInventoryAdjustmentValuationBasis(client, reviewer, trace, approved.id);
+      assert.equal(dossier.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
       throw rollbackFixture;
     }), error => error === rollbackFixture);
   });

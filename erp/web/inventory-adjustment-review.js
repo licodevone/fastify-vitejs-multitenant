@@ -468,6 +468,12 @@ function renderValuationBases(path, { actor, api, element, button, makeTable, ac
         }
         const evidence = element('div', basis.evidenceReference);
         if (basis.receiptSource) evidence.append(element('p', `Pedido ${basis.receiptSource.purchaseId} · Razão ${basis.receiptSource.entryId}`));
+        if (basis.receiptSourceStatus) {
+          const sourceStatuses = { CONFIRMED_REFERENCE: 'Recebimento vigente e conferido', REVERSED_REFERENCE: 'Recebimento ou razão estornado',
+            MISSING_RECEIPT: 'Recebimento vinculado indisponível', INCOMPLETE_RECEIPT: 'Evidência do recebimento incompleta',
+            MISSING_LEDGER: 'Lançamento ausente', LEDGER_MISMATCH: 'Divergência com o razão', CHANGED_REFERENCE: 'Referência diferente da aprovada' };
+          evidence.append(element('p', sourceStatuses[basis.receiptSourceStatus]));
+        }
         return [evidence, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
           `${basis.createdBy} · ${activityDate(basis.createdAt)} · ${basis.reason}`,
           basis.reviewedBy ? `${basis.reviewedBy} · ${activityDate(basis.reviewedAt)} · ${basis.reviewReason}` : '—', controls];

@@ -85,9 +85,10 @@ import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurch
 import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } from './procurement/invoice-bank-coverage.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry,
-  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, readMasterImportGroupSourceCount, readMasterImportSourceCount,
-  readMasterImportSourceManifest, reviewMasterImportBatch } from './migration/reconciliation.mjs';
+import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, createMasterImportManifestEvidence,
+  exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, getMasterImportManifestEvidence, listMasterImportBatches,
+  listMasterImportManifestEvidence, readMasterImportCutover, readMasterImportGroupSourceCount, readMasterImportSourceCount,
+  readMasterImportSourceManifest, reviewMasterImportBatch, reviewMasterImportManifestEvidence } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -877,6 +878,32 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readMasterImportSourceManifest(client, actor, selection), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  const manifestEvidencePath = `${masterImportBatchPath}/source-manifest/evidence`;
+  app.get(manifestEvidencePath, async (request, reply) => {
+    const registry = await listMasterImportManifestEvidence(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(registry);
+  });
+  app.post(manifestEvidencePath, { bodyLimit: 128 * 1024 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const payloadHash = createHash('sha256').update(JSON.stringify(payload), 'utf8').digest('hex');
+    const evidence = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master-import-manifest-evidence', payloadHash },
+      client => createMasterImportManifestEvidence(client, actor, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  app.get(`${manifestEvidencePath}/:id`, async (request, reply) => {
+    const evidence = await getMasterImportManifestEvidence(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-manifesto-legado.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  app.post(`${manifestEvidencePath}/:id/review`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const evidence = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master-import-manifest-review', id, payload },
+      client => reviewMasterImportManifestEvidence(client, actor, id, payload));
+    return reply.header('Cache-Control', 'private, no-store').send(evidence);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -931,8 +958,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';
-  app.get(adjustmentBasisPath, async request =>
-    listInventoryAdjustmentValuationBases(pool, requireActor(request), request.params.id));
+  app.get(adjustmentBasisPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listInventoryAdjustmentValuationBases(client, actor, request.params.id),
+      { consistentSnapshot: true });
+  });
   app.get(`${adjustmentBasisPath}/:basisId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, basisId } = request.params;

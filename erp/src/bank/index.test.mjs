@@ -7,7 +7,7 @@ import { postJournalDelta } from '../accounting/index.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
+  compareBankStatementClosingBalances, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
@@ -1333,6 +1333,24 @@ test('saldo do extrato compara valores exatos por conta, moeda e período', { sk
       unmatchedCreditMinor: '0', unmatchedDebitMinor: '0' },
   ]);
   assert.deepEqual((await readBankStatementBalance(db, controller, { ...filters, currency: 'USD', daily: '1' })).dailyBalances, []);
+  const checkpoints = [{ date: '2026-12-21', closingMinor: filters.declaredClosingMinor },
+    { date: '2026-12-19', closingMinor: '-10' }, { date: '2026-12-20', closingMinor: '18014398509481973' }];
+  const compared = await compareBankStatementClosingBalances(db, treasury, { ...filters, from: '2026-12-19', checkpoints });
+  assert.equal(compared.status, 'CONSISTENT');
+  assert.deepEqual(compared.checkpointSummary, { compared: 3, consistent: 2, divergent: 1 });
+  assert.deepEqual(compared.checkpoints, [
+    { date: '2026-12-19', entryCount: '0', declaredClosingMinor: '-10', calculatedClosingMinor: '-10', differenceMinor: '0', status: 'CONSISTENT' },
+    { date: '2026-12-20', entryCount: '2', declaredClosingMinor: '18014398509481973', calculatedClosingMinor: '18014398509481972', differenceMinor: '-1', status: 'DIVERGENT' },
+    { date: '2026-12-21', entryCount: '1', declaredClosingMinor: '18014398509481947', calculatedClosingMinor: '18014398509481947', differenceMinor: '0', status: 'CONSISTENT' },
+  ]);
+  for (const invalid of [[], [checkpoints[0], checkpoints[0]], [checkpoints[1]], [{ ...checkpoints[0], closingMinor: 12 }]]) {
+    await assert.rejects(compareBankStatementClosingBalances(db, treasury, { ...filters, checkpoints: invalid }),
+      { code: 'INVALID_BANK_STATEMENT_CHECKPOINTS' });
+  }
+  await assert.rejects(compareBankStatementClosingBalances(db, controller,
+    { ...filters, checkpoints: [{ ...checkpoints[0], closingMinor: '1' }] }), { code: 'BANK_STATEMENT_CHECKPOINT_CLOSING_CONFLICT' });
+  await assert.rejects(compareBankStatementClosingBalances(db, external, { ...filters, checkpoints: [checkpoints[0]] }),
+    { code: 'BANK_STATEMENT_ACCOUNT_NOT_FOUND' });
   for (const selection of [{ ...filters, daily: '0' }, { ...filters, from: '2024-12-20', daily: '1' }]) {
     await assert.rejects(readBankStatementBalance(null, treasury, selection), { code: 'INVALID_BANK_STATEMENT_BALANCE_DAILY' });
   }

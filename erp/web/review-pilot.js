@@ -1,3 +1,5 @@
+import { downloadJson } from './migration-pilot.js';
+
 function bankEntryDossierLink(element, id, reference) {
   const dossier = element("a", "Baixar dossiê JSON", "secondary");
   dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export?auditLink=1&auditDocument=1`;
@@ -236,7 +238,7 @@ export function renderBank(container, context) {
   if (context.worklistSelection) worklist.openInvoice(context.worklistSelection);
 }
 
-function renderBankBalanceCheck(base, { api, element, field, makeTable, accountingMoney }) {
+function renderBankBalanceCheck(base, { api, element, field, button, makeTable, accountingMoney }) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const output = element("div");
@@ -249,29 +251,47 @@ function renderBankBalanceCheck(base, { api, element, field, makeTable, accounti
     field("to", "Data final do extrato", { type: "date" }),
     field("openingMinor", "Saldo inicial em unidades mínimas", { maxLength: 39 }),
     field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }),
-    field("daily", "Detalhamento", { optional: true, choices: [["", "Somente resumo"], ["1", "Incluir evolução diária"]] }), submit);
+    field("daily", "Detalhamento", { optional: true, choices: [["", "Somente resumo"], ["1", "Incluir evolução diária"]] }),
+    field("checkpoints", "Saldos declarados por data em JSON", { optional: true, multiline: true,
+      placeholder: '[{"date":"2026-12-20","closingMinor":"10000"}]' }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+    const checkpointInput = params.get("checkpoints");
+    params.delete("checkpoints");
     if (!params.get("daily")) params.delete("daily");
     for (const key of ["accountCode", "currency"]) params.set(key, params.get(key).toUpperCase());
     const url = `${base}/balance-check?${params}`;
     submit.disabled = true;
     output.textContent = "Conferindo os lançamentos do período…";
     try {
-      const report = await api(url);
+      let checkpoints;
+      if (checkpointInput) {
+        try { checkpoints = JSON.parse(checkpointInput); }
+        catch { throw new Error("Informe os saldos por data em JSON válido."); }
+      }
+      const report = checkpointInput
+        ? await api(`${base}/balance-check/checkpoints`, { ...Object.fromEntries(params), checkpoints }) : await api(url);
       const status = { NO_ENTRIES: "Sem lançamentos na conta e moeda no período",
         CONSISTENT: "O saldo final calculado confere com o valor informado",
         DIVERGENT: "O saldo final calculado diverge do valor informado" };
       const amount = key => accountingMoney(report[key], report.currency);
-      const download = element("a", "Baixar conferência em JSON", "secondary");
-      download.href = `${url}&download=1`;
+      const download = checkpointInput ? button("Baixar conferência em JSON",
+        () => downloadJson(element, report, "conferencia-saldos-por-data.json")) : element("a", "Baixar conferência em JSON", "secondary");
+      if (!checkpointInput) download.href = `${url}&download=1`;
       output.replaceChildren(element("p", status[report.status]),
         makeTable(["Saldo inicial", "Créditos", "Débitos", "Saldo calculado", "Saldo informado", "Diferença"],
           [["openingMinor", "creditMinor", "debitMinor", "calculatedClosingMinor", "declaredClosingMinor", "differenceMinor"].map(amount)]),
         makeTable(["Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
           [[report.entryCount, report.unmatchedCount, amount("unmatchedCreditMinor"), amount("unmatchedDebitMinor")]]),
         download);
+      if (report.checkpoints) {
+        const { consistent, divergent } = report.checkpointSummary;
+        download.before(element("p", `${consistent} saldo(s) por data conferem e ${divergent} divergem.`),
+          makeTable(["Data informada", "Lançamentos na data", "Saldo informado", "Saldo calculado", "Diferença"],
+            report.checkpoints.map(row => [row.date, row.entryCount, ...["declaredClosingMinor", "calculatedClosingMinor", "differenceMinor"]
+              .map(key => accountingMoney(row[key], report.currency))])));
+      }
       if (report.dailyBalances?.length) {
         download.before(makeTable(["Data do lançamento", "Saldo anterior", "Créditos", "Débitos", "Saldo calculado",
           "Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],

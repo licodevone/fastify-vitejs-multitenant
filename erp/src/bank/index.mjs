@@ -264,6 +264,10 @@ export async function exportBankStatementRegistry(db, actor, filters) {
   return { schemaVersion: 1, filters: result.filters, ...result.report };
 }
 
+function isSignedMinor(value) {
+  return typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,37})$/.test(value) && value === value.trim();
+}
+
 export async function readBankStatementBalance(db, actor, {
   accountCode, currency, from, to, openingMinor, declaredClosingMinor, daily,
 } = {}) {
@@ -273,8 +277,6 @@ export async function readBankStatementBalance(db, actor, {
     || !isBusinessDate(from) || !isBusinessDate(to) || from > to) {
     fail(400, 'Informe a moeda e um intervalo válido de datas do extrato.', 'INVALID_BANK_STATEMENT_BALANCE_FILTER');
   }
-  const isSignedMinor = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,37})$/.test(value)
-    && value === value.trim();
   if (!isSignedMinor(openingMinor) || !isSignedMinor(declaredClosingMinor)) {
     fail(400, 'Informe os saldos inicial e final como inteiros em unidades monetárias mínimas.', 'INVALID_BANK_STATEMENT_BALANCE_AMOUNT');
   }
@@ -321,6 +323,45 @@ export async function readBankStatementBalance(db, actor, {
     openingMinor, declaredClosingMinor, calculatedClosingMinor: String(calculated),
     differenceMinor: String(difference), netMinor: String(net), ...totals,
     ...(dailyBalances ? { dailyBalances } : {}) };
+}
+
+export async function compareBankStatementClosingBalances(db, actor, { checkpoints, ...filters } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  if (!Array.isArray(checkpoints) || checkpoints.length < 1 || checkpoints.length > 366) {
+    fail(400, 'Informe de 1 a 366 saldos por data para conferir.', 'INVALID_BANK_STATEMENT_CHECKPOINTS');
+  }
+  const declaredByDate = new Map();
+  for (const point of checkpoints) {
+    if (!point || typeof point !== 'object' || Array.isArray(point)
+      || !isBusinessDate(point.date) || point.date < filters.from || point.date > filters.to
+      || !isSignedMinor(point.closingMinor) || declaredByDate.has(point.date)) {
+      fail(400, 'Informe saldos inteiros para datas distintas dentro do período.', 'INVALID_BANK_STATEMENT_CHECKPOINTS');
+    }
+    declaredByDate.set(point.date, point.closingMinor);
+  }
+  const lastDeclared = declaredByDate.get(filters.to);
+  if (lastDeclared !== undefined && lastDeclared !== filters.declaredClosingMinor) {
+    fail(400, 'O saldo declarado para a última data deve conferir com o saldo final informado.', 'BANK_STATEMENT_CHECKPOINT_CLOSING_CONFLICT');
+  }
+  const report = await readBankStatementBalance(db, actor, { ...filters, daily: '1' });
+  let dayIndex = 0;
+  let calculated = report.openingMinor;
+  let divergent = 0;
+  const comparisons = [...declaredByDate.keys()].sort().map(date => {
+    while (dayIndex < report.dailyBalances.length && report.dailyBalances[dayIndex].postedOn <= date) {
+      calculated = report.dailyBalances[dayIndex].closingMinor;
+      dayIndex++;
+    }
+    const lastDay = report.dailyBalances[dayIndex - 1];
+    const entryCount = lastDay?.postedOn === date ? lastDay.entryCount : '0';
+    const declaredClosingMinor = declaredByDate.get(date);
+    const difference = BigInt(calculated) - BigInt(declaredClosingMinor);
+    if (difference !== 0n) divergent++;
+    return { date, entryCount, declaredClosingMinor, calculatedClosingMinor: calculated, differenceMinor: String(difference),
+      status: difference === 0n ? 'CONSISTENT' : 'DIVERGENT' };
+  });
+  return { ...report, checkpointSummary: { compared: comparisons.length, consistent: comparisons.length - divergent, divergent },
+    checkpoints: comparisons };
 }
 
 export async function listBankStatementEntries(db, actor, filters) {

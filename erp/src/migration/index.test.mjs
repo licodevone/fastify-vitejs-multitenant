@@ -5,8 +5,10 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
-  readMasterImportGroupSourceCount, readMasterImportSourceCount, readMasterImportSourceManifest, reviewMasterImportBatch } from './reconciliation.mjs';
+import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, createMasterImportManifestEvidence,
+  exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, getMasterImportManifestEvidence, listMasterImportBatches,
+  listMasterImportManifestEvidence, readMasterImportCutover, readMasterImportGroupSourceCount, readMasterImportSourceCount,
+  readMasterImportSourceManifest, reviewMasterImportBatch, reviewMasterImportManifestEvidence } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -38,7 +40,8 @@ async function fixtures(t) {
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql', './100-master-import-reconciliation.sql']) {
+  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql',
+    './100-master-import-reconciliation.sql', './215-master-import-manifest-evidence.sql']) {
     await pool.query(await readFile(new URL(path, import.meta.url), 'utf8'));
   }
   await pool.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -80,6 +83,40 @@ test('confronta chaves do manifesto sem expor valores e detecta substituições 
   assert.deepEqual(inconclusive.collections[0].unknownImportRows, [{ batchId: first.batchId, row: 1 }]);
   assert.deepEqual(inconclusive.collections[0].unmatchedSourceRows, [1]);
   assert.equal(inconclusive.checks.originEvidenceComplete, false);
+});
+
+test('preserva a evidência de manifesto no corte e exige parecer independente', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const { batchId } = await withTransaction(db, client => applyMasterImport(client, actor, { products: [product('SKU-ACEITE')] }));
+  const selection = { batchIds: batchId, cutoffDate: '9999-12-30', sourceReference: 'Extracao-01', partners: [], products: ['SKU-ACEITE'] };
+  const before = await createMasterImportManifestEvidence(db, actor, selection);
+  assert.equal(before.report.checks.independentReviewApproved, false);
+  assert.doesNotMatch(JSON.stringify(before), /SKU-ACEITE/);
+  await withTransaction(db, client => reviewMasterImportBatch(client, reviewer, batchId, {
+    decision: 'approve', reason: 'Lote conferido', evidenceReference: 'Extracao-01',
+  }));
+  await assert.rejects(reviewMasterImportManifestEvidence(db, reviewer, before.id, { decision: 'approve', reason: 'Conferido' }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_READY' });
+  const evidence = await createMasterImportManifestEvidence(db, actor, selection);
+  assert.ok(Object.values(evidence.report.checks).every(Boolean));
+  await assert.rejects(getMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, evidence.id),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(reviewMasterImportManifestEvidence(db, { ...reviewer, id: actor.id }, evidence.id,
+    { decision: 'approve', reason: 'Conferido' }), { code: 'MASTER_IMPORT_RECONCILIATION_SEGREGATION' });
+  const approved = await reviewMasterImportManifestEvidence(db, reviewer, evidence.id, { decision: 'approve', reason: 'Conferido' });
+  assert.equal(approved.decision, 'approve');
+  assert.equal(approved.reviewedBy, reviewer.id);
+  assert.deepEqual(approved.report, evidence.report);
+  await assert.rejects(reviewMasterImportManifestEvidence(db, reviewer, evidence.id, { decision: 'reject', reason: 'Reavaliado' }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_REVIEWED' });
+  const registry = await listMasterImportManifestEvidence(db, reviewer);
+  assert.deepEqual(registry.evidence.map(row => row.id), [evidence.id, before.id]);
+  assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { cursor: evidence.id })).evidence.map(row => row.id), [before.id]);
+  assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' })).evidence.length, 0);
+  await assert.rejects(db.query('UPDATE erp_master_import_manifest_evidence SET report = \'{}\' WHERE id = $1', [evidence.id]),
+    /evidence is immutable/);
+  await assert.rejects(db.query('DELETE FROM erp_master_import_manifest_review WHERE evidence_id = $1', [evidence.id]), /evidence is immutable/);
 });
 
 test('nega a importação sem o perfil e valida o limite total antes de consultar o banco', async () => {

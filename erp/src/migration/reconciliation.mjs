@@ -560,6 +560,70 @@ export async function readMasterImportSourceManifest(db, actor, { cutoffDate, ba
   } };
 }
 
+const manifestEvidenceColumns = `evidence.id, evidence.source_reference AS "sourceReference", evidence.created_by AS "createdBy",
+  evidence.created_at AS "createdAt", evidence.report->>'cutoffDate' AS "cutoffDate", review.decision, review.reason AS "reviewReason",
+  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"`;
+const manifestEvidenceScope = `FROM erp_master_import_manifest_evidence evidence
+  LEFT JOIN erp_master_import_manifest_review review ON review.evidence_id = evidence.id
+  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+
+export async function listMasterImportManifestEvidence(db, actor, { cursor } = {}) {
+  const keys = scope(actor);
+  let anchor = null;
+  if (cursor !== undefined) {
+    if (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor)) {
+      fail(400, 'Informe um cursor válido para as evidências de manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_CURSOR');
+    }
+    const { rows } = await db.query(`SELECT evidence.created_at::text AS "createdAt" ${manifestEvidenceScope} AND evidence.id = $3`, [...keys, cursor]);
+    if (!rows.length) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
+    anchor = rows[0].createdAt;
+  }
+  const { rows } = await db.query(`SELECT ${manifestEvidenceColumns} ${manifestEvidenceScope}
+    AND ($3::timestamptz IS NULL OR (evidence.created_at, evidence.id) < ($3, $4::uuid))
+    ORDER BY evidence.created_at DESC, evidence.id DESC LIMIT 51`, [...keys, anchor, cursor ?? null]);
+  const evidence = rows.slice(0, 50);
+  return { schemaVersion: 1, evidence, nextCursor: rows.length > 50 ? evidence.at(-1).id : null };
+}
+
+export async function getMasterImportManifestEvidence(db, actor, id) {
+  const keys = scope(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
+    fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
+  }
+  const { rows: [evidence] } = await db.query(`SELECT ${manifestEvidenceColumns}, evidence.report
+    ${manifestEvidenceScope} AND evidence.id = $3`, [...keys, id]);
+  if (!evidence) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
+  return evidence;
+}
+
+export async function createMasterImportManifestEvidence(client, actor, input = {}) {
+  const keys = scope(actor, ['master_data']);
+  const sourceReference = reference(input.sourceReference, 'a referência da extração', 160);
+  const report = await readMasterImportSourceManifest(client, actor, input);
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_master_import_manifest_evidence (id, company_id, branch_id, source_reference, report, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [id, ...keys, sourceReference, report, actor.id]);
+  return getMasterImportManifestEvidence(client, actor, id);
+}
+
+export async function reviewMasterImportManifestEvidence(client, actor, id, { decision, reason } = {}) {
+  scope(actor, ['controller']);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');
+  const justification = reference(reason, 'a justificativa', 400);
+  const evidence = await getMasterImportManifestEvidence(client, actor, id);
+  if (evidence.createdBy === actor.id) fail(403, 'A conferência exige um responsável independente.', 'MASTER_IMPORT_RECONCILIATION_SEGREGATION');
+  if (evidence.decision) fail(409, 'Esta evidência já recebeu uma decisão.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_REVIEWED');
+  const { manifestMatches, originEvidenceComplete, recordsWithoutOccurrences, independentReviewApproved } = evidence.report.checks;
+  if (decision === 'approve' && !(manifestMatches && originEvidenceComplete && recordsWithoutOccurrences && independentReviewApproved)) {
+    fail(409, 'A aprovação exige manifesto correspondente, trilha completa, cadastros sem ocorrências e lotes aprovados no corte.',
+      'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_READY');
+  }
+  const { rowCount } = await client.query(`INSERT INTO erp_master_import_manifest_review (evidence_id, decision, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4) ON CONFLICT (evidence_id) DO NOTHING`, [id, decision, justification, actor.id]);
+  if (!rowCount) fail(409, 'Esta evidência já recebeu uma decisão.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_REVIEWED');
+  return getMasterImportManifestEvidence(client, actor, id);
+}
+
 export async function compareMasterImportCutovers(db, actor, id, {
   from, to, collection, movement, limit, cursor,
 } = {}) {

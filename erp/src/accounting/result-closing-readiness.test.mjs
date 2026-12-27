@@ -119,6 +119,18 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(second.truncated, false);
   assert.deepEqual(second.summary, first.summary);
   assert.deepEqual(second.differences.map(item => item.sourceEntryId), ['J-MISSING-100']);
+  const withAmounts = await transaction(db, client => inspectBranchClosingReconciliation(client, manager,
+    { period, branchId: branch.branchId, offset: 100, amountSummary: '1' }), { consistentSnapshot: true });
+  assert.deepEqual(withAmounts.differences, second.differences);
+  assert.deepEqual(withAmounts.summary, second.summary);
+  const firstEntryAmount = journal[0].lines.reduce((total, line) => total + BigInt(line.debitMinor), 0n);
+  const fullAmount = String(firstEntryAmount * 101n);
+  assert.deepEqual(withAmounts.amountSummary, [{ currency: journal[0].currency,
+    sourceDebitMinor: fullAmount, sourceCreditMinor: fullAmount, ledgerDebitMinor: '0', ledgerCreditMinor: '0',
+    incompleteSourceLines: '0', incompleteLedgerLines: '0' }]);
+  assert.deepEqual(withAmounts.filters, { amountSummary: '1' });
+  await assert.rejects(inspectBranchClosingReconciliation(null, manager, { period, branchId: branch.branchId, amountSummary: '0' }),
+    { code: 'INVALID_LEDGER_DIFFERENCE_AMOUNT_SUMMARY' });
   const bySource = await branchReport(branch.branchId, 0, 'MISSING', documentId, ' J-MISSING-100 ');
   assert.deepEqual(bySource.differences, second.differences);
   assert.deepEqual(bySource.summary, first.summary);

@@ -885,6 +885,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.doesNotMatch(sourceManifestResponse.payload, /IMPORT-01|IMPORT-DIVERGENTE|IMPORT-QA-02/);
   assert.equal((await post(requester, sourceManifestPath, sourceManifestInput)).statusCode, 403);
   assert.equal((await post(remoteController, sourceManifestPath, sourceManifestInput)).statusCode, 404);
+  const manifestEvidencePath = `${sourceManifestPath}/evidence`;
+  const manifestEvidenceKey = randomUUID();
+  const manifestEvidenceInput = { ...sourceManifestInput, sourceReference: 'Extracao-piloto-01' };
+  const savedManifest = await post(masterData, manifestEvidencePath, manifestEvidenceInput, manifestEvidenceKey);
+  assert.equal(savedManifest.statusCode, 201, savedManifest.payload);
+  const manifestEvidence = savedManifest.json();
+  assert.deepEqual(manifestEvidence.report, sourceManifestResponse.json());
+  assert.equal((await post(masterData, manifestEvidencePath, manifestEvidenceInput, manifestEvidenceKey)).json().id, manifestEvidence.id);
+  const { rows: [savedManifestRequest] } = await pool.query('SELECT fingerprint, result FROM erp_action_request WHERE request_key = $1', [manifestEvidenceKey]);
+  assert.doesNotMatch(JSON.stringify(savedManifestRequest), /IMPORT-01|IMPORT-DIVERGENTE|IMPORT-QA-02/);
+  assert.deepEqual((await get(manifestEvidencePath, controller)).evidence.map(row => row.id), [manifestEvidence.id]);
+  const manifestDossierPath = `${manifestEvidencePath}/${manifestEvidence.id}`;
+  await get(manifestDossierPath, remoteController, 404);
+  assert.equal((await post(controller, `${manifestDossierPath}/review`, { decision: 'approve', reason: 'Teste' })).statusCode, 409);
+  const rejectedManifest = await post(controller, `${manifestDossierPath}/review`, { decision: 'reject', reason: 'Manifesto divergente' });
+  assert.equal(rejectedManifest.statusCode, 200, rejectedManifest.payload);
+  const manifestDownload = await app.inject({ url: `${manifestDossierPath}?download=1`, headers: { cookie: masterData } });
+  assert.equal(manifestDownload.headers['content-disposition'], 'attachment; filename="evidencia-manifesto-legado.json"');
+  assert.deepEqual(manifestDownload.json(), rejectedManifest.json());
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -2573,10 +2592,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(basisDownload.statusCode, 200, basisDownload.payload);
   assert.equal(basisDownload.headers['content-disposition'], 'attachment; filename="dossie-base-valoracao.json"');
   assert.equal(basisDownload.headers['cache-control'], 'private, no-store');
-  assert.deepEqual(basisDownload.json(), { schemaVersion: 1, basis: reviewedBasis.json().basis,
+  assert.deepEqual(basisDownload.json(), { schemaVersion: 1,
+    basis: { ...reviewedBasis.json().basis, receiptSourceStatus: 'CONFIRMED_REFERENCE' },
     currentTrace: { status: 'TRACE_CONFIRMED', movementId: reviewedBasis.json().basis.movementId, movementConfirmed: true } });
-  assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor]),
-    [[basisId, 'APPROVED', '-2400']]);
+  assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor, row.receiptSourceStatus]),
+    [[basisId, 'APPROVED', '-2400', 'CONFIRMED_REFERENCE']]);
   const documentedAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
   assert.equal(documentedAdjustment.valuationStatus, 'DOCUMENTED_COST_BASIS');
   assert.equal(documentedAdjustment.postingReadiness.valuationBasis.id, basisId);
@@ -4501,6 +4521,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(balanceWithDays.dailyBalances.map(row => [row.postedOn, row.openingMinor, row.closingMinor, row.unmatchedCount]),
     [['2026-12-20', statementBalance.openingMinor, statementBalance.calculatedClosingMinor, statementBalance.unmatchedCount]]);
   assert.deepEqual(await get(`${balanceWithDaysPath}&download=1`, treasury), balanceWithDays);
+  const statementCheckpointsPath = `${bankUrl}/balance-check/checkpoints`;
+  const statementCheckpointsPayload = { accountCode: 'TES-01', currency: 'BRL', from: '2026-12-19', to: '2026-12-20',
+    openingMinor: '10001', declaredClosingMinor: String(10001n + bankNet),
+    checkpoints: [{ date: '2026-12-19', closingMinor: '10000' }, { date: '2026-12-20', closingMinor: String(10001n + bankNet) }] };
+  const statementCheckpoints = await post(treasury, statementCheckpointsPath, statementCheckpointsPayload);
+  assert.equal(statementCheckpoints.statusCode, 200, statementCheckpoints.payload);
+  assert.equal(statementCheckpoints.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(statementCheckpoints.json().checkpointSummary, { compared: 2, consistent: 1, divergent: 1 });
+  const checkpointExport = await post(controller, `${statementCheckpointsPath}?download=1`, statementCheckpointsPayload);
+  assert.equal(checkpointExport.headers['content-disposition'], 'attachment; filename="conferencia-saldos-por-data.json"');
+  assert.deepEqual(checkpointExport.json(), statementCheckpoints.json());
+  assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
   const originalImportReceipt = bankImport.json().imported.receipt;
@@ -7143,6 +7175,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(documentReconciliation.filters, { status: 'MISSING', documentId: unrelatedDocument });
   assert.deepEqual(await get(`${branchReconciliationPath}/export${documentFilter}`, localAccountingManager),
     { schemaVersion: 1, ...documentReconciliation });
+  const branchAmountFilter = `${documentFilter}&amountSummary=1`;
+  const branchAmounts = await get(`${branchReconciliationPath}${branchAmountFilter}`, localAccountingManager);
+  assert.deepEqual(branchAmounts.amountSummary, []);
+  assert.deepEqual(branchAmounts.filters, { ...documentReconciliation.filters, amountSummary: '1' });
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${branchAmountFilter}`, localAccountingManager),
+    { schemaVersion: 1, ...branchAmounts });
   assert.equal((await get(`${branchReconciliationPath}${branchFilter}&documentId=invalid`, localAccountingManager, 400)).code,
     'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
   const sourceEntryFilter = `${branchFilter}&${new URLSearchParams({ sourceEntryId: 'ID-LANCAMENTO-INEXISTENTE' })}`;

@@ -4067,7 +4067,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
     field("currency", "Código da moeda", { maxLength: 3, optional: true }), submit);
-    const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters });
+    const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters, amountSummary: "1" });
     let loading = false;
     async function loadPage(offset, filters, control) {
       if (loading) return;
@@ -4076,7 +4076,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       notice.textContent = "Consultando divergências da filial.";
       try {
         const report = await api(`${branchPath}?${pageQuery(offset, filters)}`);
-        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary);
+        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary, report.amountSummary);
         const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
         notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
@@ -4086,7 +4086,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = []) {
+    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = [], amountSummary = []) {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
       download.href = `${branchPath}/export?${pageQuery(offset, filters)}`;
       const controls = element("div", undefined, "filter");
@@ -4109,6 +4109,17 @@ function renderCompanyPeriodClosingReadiness(month) {
           moduleSummary.map(item => [item.module, item.missing, item.extra, item.mismatched]));
         const caption = element("caption", "Divergências por módulo em toda a seleção");
         totals.firstElementChild.prepend(caption);
+        content.prepend(totals);
+      }
+      if (amountSummary.length) {
+        const money = (minor, currency) => /^[A-Z]{3}$/.test(currency ?? "")
+          ? accountingMoney(minor, currency) : `${minor} unidade(s) mínima(s)`;
+        const totals = makeTable(["Moeda", "Débitos na origem", "Créditos na origem", "Débitos no razão", "Créditos no razão",
+          "Linhas incompletas na origem", "Linhas incompletas no razão"], amountSummary.map(item => [item.currency ?? "Sem moeda",
+          money(item.sourceDebitMinor, item.currency), money(item.sourceCreditMinor, item.currency),
+          money(item.ledgerDebitMinor, item.currency), money(item.ledgerCreditMinor, item.currency),
+          item.incompleteSourceLines, item.incompleteLedgerLines]));
+        totals.firstElementChild.prepend(element("caption", "Valores das divergências em toda a seleção"));
         content.prepend(totals);
       }
     }
@@ -5675,6 +5686,65 @@ function renderMasterImportSourceCount(path, statuses, { consolidated = false } 
   } };
 }
 
+function masterImportManifestReport(report) {
+  const status = { MATCHES: "Confere", DIVERGENT: "Divergente", INCONCLUSIVE: "Inconclusivo" };
+  const positions = rows => rows.map(row => `${row.batchId} · ${row.row}`).join(", ") || "—";
+  const check = value => value ? "Confere" : "Pendente";
+  return [
+    element("p", `Corte de ${report.cutoffDate} UTC · ${report.batches.length} lote(s)`),
+    makeTable(["Cadastro", "Resultado", "Declarados", "Encontrados", "Posições do manifesto sem correspondência verificada",
+      "Lotes e linhas fora do manifesto", "Lotes e linhas sem chave verificável", "Lotes e linhas repetidos"],
+    report.collections.map(row => [catalogTypes[row.collection].label, status[row.status], row.expected, row.matched,
+      row.unmatchedSourceRows.join(", ") || "—", positions(row.unexpectedImportRows),
+      positions(row.unknownImportRows), positions(row.repeatedImportRows)])),
+    makeTable(["Trilha de origem", "Sem ocorrência no corte", "Aprovação independente dos lotes"],
+      [[check(report.checks.originEvidenceComplete), check(report.checks.recordsWithoutOccurrences), check(report.checks.independentReviewApproved)]]),
+  ];
+}
+
+function renderMasterImportManifestEvidence(path) {
+  const panel = element("details");
+  const output = element("div");
+  const detail = element("div");
+  output.setAttribute("aria-live", "polite");
+  detail.setAttribute("aria-live", "polite");
+  const loadPage = async (cursor) => {
+    output.textContent = "Consultando evidências…";
+    detail.replaceChildren();
+    try {
+      const { evidence, nextCursor } = await api(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      output.replaceChildren(evidence.length ? makeTable(["Extração", "Corte", "Registro", "Parecer", "Conferência"], evidence.map(entry => [
+        entry.sourceReference, entry.cutoffDate, activityDate(entry.createdAt),
+        entry.decision === "approve" ? "Aprovada" : entry.decision === "reject" ? "Rejeitada" : "Pendente",
+        button("Ver conferência", () => showEvidence(entry.id)),
+      ])) : element("p", "Nenhuma evidência registrada na filial."));
+      if (cursor) output.append(button("Primeira página", () => loadPage()));
+      if (nextCursor) output.append(button("Próxima página", () => loadPage(nextCursor)));
+    } catch (error) { output.textContent = error.message; }
+  };
+  const showEvidence = async id => {
+    detail.textContent = "Consultando conferência…";
+    try {
+      const entryPath = `${path}/${encodeURIComponent(id)}`;
+      const entry = await api(entryPath);
+      const download = element("a", "Baixar evidência em JSON", "secondary");
+      download.href = `${entryPath}?download=1`;
+      detail.replaceChildren(element("h4", entry.sourceReference), ...masterImportManifestReport(entry.report), download);
+      if (entry.decision) detail.append(element("p", `Parecer de ${entry.reviewedBy} em ${activityDate(entry.reviewedAt)} · ${entry.reviewReason}`));
+      else if (state.actor.role === "controller" && state.actor.id !== entry.createdBy) {
+        const choices = Object.values(entry.report.checks).every(Boolean) ? [["approve", "Aprovar"], ["reject", "Rejeitar"]] : [["reject", "Rejeitar"]];
+        detail.append(button("Registrar parecer", () => openOperationalForm("Parecer da evidência do legado", `${entryPath}/review`, [
+          { name: "decision", label: "Parecer", options: { choices } },
+          { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+        ])));
+      }
+    } catch (error) { detail.textContent = error.message; }
+  };
+  panel.addEventListener("toggle", () => { if (panel.open) void loadPage(); });
+  panel.append(element("summary", "Evidências de manifesto registradas"), output, detail);
+  return { panel, refresh: () => panel.open && loadPage() };
+}
+
 function renderMasterImportSourceManifest(path) {
   const panel = element("details");
   const form = element("form", undefined, "filter");
@@ -5682,13 +5752,22 @@ function renderMasterImportSourceManifest(path) {
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Conferir manifesto", "secondary");
   submit.type = "submit";
+  const evidencePath = `${path}/evidence`;
+  const registry = renderMasterImportManifestEvidence(evidencePath);
+  const captureCommand = {};
+  const save = element("button", "Registrar evidência para revisão", "secondary");
+  save.type = "submit";
   form.append(field("batchIds", "UUIDs de 1 a 10 lotes separados por vírgula", { maxLength: 380 }),
     field("cutoffDate", "Data de corte (UTC)", { type: "date", value: new Date().toISOString().slice(0, 10) }),
     field("manifest", "Manifesto JSON com listas partners e products", { multiline: true,
-      placeholder: '{"partners":[{"taxCountry":"BR","taxId":"04.252.011/0001-10"}],"products":["SKU-001"]}' }), submit);
+      placeholder: '{"partners":[],"products":["SKU-001"]}' }), submit);
+  if (state.actor.role === "master_data") {
+    form.append(field("sourceReference", "Referência da extração para registrar evidência", { optional: true, maxLength: 160 }), save);
+  }
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    if (submit.disabled) return;
+    if (submit.disabled || save.disabled) return;
+    const capture = event.submitter === save;
     const formData = new FormData(form);
     let manifest;
     try {
@@ -5698,26 +5777,25 @@ function renderMasterImportSourceManifest(path) {
       return;
     }
     submit.disabled = true;
-    output.textContent = "Conferindo o manifesto no corte…";
+    save.disabled = true;
+    output.textContent = capture ? "Registrando a evidência do manifesto…" : "Conferindo o manifesto no corte…";
     try {
-      const report = await api(path, { batchIds: formData.get("batchIds"), cutoffDate: formData.get("cutoffDate"),
-        partners: manifest?.partners, products: manifest?.products });
-      const status = { MATCHES: "Confere", DIVERGENT: "Divergente", INCONCLUSIVE: "Inconclusivo" };
-      const positions = rows => rows.map(row => `${row.batchId} · ${row.row}`).join(", ") || "—";
-      const check = value => value ? "Confere" : "Pendente";
-      output.replaceChildren(element("p", `Corte de ${report.cutoffDate} UTC · ${report.batches.length} lote(s)`),
-        makeTable(["Cadastro", "Resultado", "Declarados", "Encontrados", "Posições do manifesto sem correspondência verificada",
-          "Lotes e linhas fora do manifesto", "Lotes e linhas sem chave verificável", "Lotes e linhas repetidos"],
-        report.collections.map(row => [catalogTypes[row.collection].label, status[row.status], row.expected, row.matched,
-          row.unmatchedSourceRows.join(", ") || "—", positions(row.unexpectedImportRows),
-          positions(row.unknownImportRows), positions(row.repeatedImportRows)])),
-        makeTable(["Trilha de origem", "Sem ocorrência no corte", "Aprovação independente"],
-          [[check(report.checks.originEvidenceComplete), check(report.checks.recordsWithoutOccurrences), check(report.checks.independentReviewApproved)]]),
-        button("Baixar conferência em JSON", () => downloadJson(element, report, "manifesto-origem-cadastral.json")));
+      const selection = { batchIds: formData.get("batchIds"), cutoffDate: formData.get("cutoffDate"),
+        partners: manifest?.partners, products: manifest?.products };
+      if (capture) {
+        const payload = { ...selection, sourceReference: formData.get("sourceReference") };
+        const entry = await api(evidencePath, payload, stableKey(captureCommand, payload));
+        output.replaceChildren(element("p", "Evidência registrada para revisão."), ...masterImportManifestReport(entry.report));
+        void registry.refresh();
+      } else {
+        const report = await api(path, selection);
+        output.replaceChildren(...masterImportManifestReport(report),
+          button("Baixar conferência em JSON", () => downloadJson(element, report, "manifesto-origem-cadastral.json")));
+      }
     } catch (error) { output.textContent = error.message; }
-    finally { submit.disabled = false; }
+    finally { submit.disabled = false; save.disabled = false; }
   });
-  panel.append(element("summary", "Conferir manifesto cadastral do legado"), form, output);
+  panel.append(element("summary", "Conferir manifesto cadastral do legado"), form, output, registry.panel);
   return panel;
 }
 

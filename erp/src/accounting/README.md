@@ -97,6 +97,8 @@ O campo `fieldDifferences` mostra os valores da origem e do razão para os metad
 
 Use `status=MISSING`, `status=EXTRA` ou `status=MISMATCH` para priorizar partidas ausentes, sem origem ou divergentes. `filteredCount` conta a seleção inteira antes da paginação. Os totais da filial e a indicação de conciliação abrangem todas as situações. A consulta e o arquivo JSON informam o filtro aplicado em `filters.status`.
 
+Com `amountSummary=1`, a consulta da filial e seu JSON somam os débitos e créditos das divergências por moeda, lado a lado para a origem e o razão. A soma inclui os valores disponíveis de todas as linhas dos lançamentos selecionados e usa unidades monetárias mínimas em texto. As contagens de linhas incompletas sinalizam valores indisponíveis em cada lado. O resumo abrange a seleção inteira, inclusive quando a página exibe apenas parte dela.
+
 No fechamento da competência, a aplicação repete a avaliação dentro da transação de mudança de estado e mantém a conciliação obrigatória de todas as filiais. Uma filial com pendência de encerramento impede o fechamento e retorna `ACCOUNTING_RESULT_CLOSING_REQUIRED`. A filial que ainda não efetivou um encerramento nessa competência continua sujeita à conciliação usual. A transação adquire os bloqueios exclusivos do razão por filial em ordem de identificador antes de atualizar a linha da competência, serializando a avaliação com efetivações, estornos e lançamentos que afetem o saldo acumulado. A consulta de prontidão e a mudança de estado preservam as partidas existentes.
 
 ## Resultado contábil mensal antes do encerramento

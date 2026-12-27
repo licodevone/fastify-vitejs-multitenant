@@ -35,7 +35,7 @@ function summarizeReference({ receipt, purchaseId, currency, entryId, ledgerMatc
     indicativeValueMinor: status === 'CONFIRMED_REFERENCE' ? String(line.unitPrice * adjustmentQuantity) : null };
 }
 
-async function readReferences(db, actor, adjustment, purchaseId, receiptId = null) {
+async function readReferences(db, actor, adjustment, purchaseId, receiptId = null, inspectHistory = false) {
   const { rows } = await db.query(`
     WITH candidates AS (
       SELECT purchase.id, purchase.snapshot->>'currency' AS currency, receipt,
@@ -44,27 +44,31 @@ async function readReferences(db, actor, adjustment, purchaseId, receiptId = nul
       CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'receipts') AS records(receipt)
       WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND ($5::uuid IS NULL OR purchase.id = $5)
         AND ($7::text IS NULL OR receipt->>'id' = $7)
-        AND receipt->>'status' = 'RECORDED'
+        AND (receipt->>'status' = 'RECORDED' OR ($8::boolean AND receipt->>'status' = 'REVERSED'))
         AND (receipt->>'occurredAt')::timestamptz <= $4::timestamptz
         AND receipt->'items' @> jsonb_build_array(jsonb_build_object('sku', $3::text))
       ORDER BY received_at DESC, purchase.id, receipt->>'id' LIMIT $6
     )
     SELECT candidate.id AS "purchaseId", candidate.currency, candidate.receipt, journal.id::text AS "entryId",
+      reversal.found AS "ledgerReversed",
       (journal.currency = candidate.currency AND journal.occurred_at = candidate.received_at
         AND journal.source_reference = candidate.receipt->>'id' AND journal.reversal_of IS NULL
         AND ledger.lines = 2
         AND ledger.inventory_debit::text = candidate.receipt->>'totalMinor'
         AND ledger.clearing_credit::text = candidate.receipt->>'totalMinor'
-        AND NOT EXISTS (
-          SELECT 1 FROM erp_ledger_entry reversal
-          WHERE reversal.company_id = $1 AND reversal.branch_id = $2 AND reversal.module = 'purchase'
-            AND reversal.document_id = candidate.id AND reversal.reversal_of = journal.source_entry_id
-        )
+        AND NOT reversal.found
       ) AS "ledgerMatches"
     FROM candidates candidate
     LEFT JOIN erp_ledger_entry journal ON journal.company_id = $1 AND journal.branch_id = $2 AND journal.module = 'purchase'
       AND journal.document_id = candidate.id AND journal.source_type = 'receipt'
       AND journal.source_entry_id = candidate.receipt->>'journalId'
+    CROSS JOIN LATERAL (
+      SELECT EXISTS (
+        SELECT 1 FROM erp_ledger_entry reversal
+        WHERE reversal.company_id = $1 AND reversal.branch_id = $2 AND reversal.module = 'purchase'
+          AND reversal.document_id = candidate.id AND reversal.reversal_of = journal.source_entry_id
+      ) AS found
+    ) reversal
     LEFT JOIN LATERAL (
       SELECT count(*) AS lines,
         sum(debit_minor) FILTER (WHERE account = 'INVENTORY') AS inventory_debit,
@@ -72,9 +76,28 @@ async function readReferences(db, actor, adjustment, purchaseId, receiptId = nul
       FROM erp_ledger_line WHERE entry_id = journal.id
     ) ledger ON true
     ORDER BY candidate.received_at DESC, candidate.id, candidate.receipt->>'id'`,
-  [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1, receiptId]);
+  [actor.companyId, actor.branchId, adjustment.sku, adjustment.approvedAt, purchaseId ?? null, pageSize + 1, receiptId, inspectHistory]);
   const adjustmentQuantity = BigInt(adjustment.expectedDelta);
-  return rows.map(row => summarizeReference(row, adjustment.sku, adjustmentQuantity));
+  return rows.map(row => {
+    const reference = summarizeReference(row, adjustment.sku, adjustmentQuantity);
+    if (inspectHistory && (row.receipt.status === 'REVERSED' || row.ledgerReversed)) {
+      return { ...reference, status: 'REVERSED_REFERENCE', indicativeValueMinor: null };
+    }
+    return reference;
+  });
+}
+
+export async function readInventoryAdjustmentReceiptSourceStatus(db, actor, adjustment, basis) {
+  const { purchaseId, receiptId, entryId } = basis.receiptSource;
+  const references = await readReferences(db, actor, adjustment, purchaseId, receiptId, true);
+  if (!references.length) return 'MISSING_RECEIPT';
+  if (references.length !== 1) return 'CHANGED_REFERENCE';
+  const [current] = references;
+  if (current.status !== 'CONFIRMED_REFERENCE') return current.status;
+  if (current.entryId !== entryId || current.currency !== basis.currency || current.unitPriceMinor !== basis.unitCostMinor) {
+    return 'CHANGED_REFERENCE';
+  }
+  return current.status;
 }
 
 function validPurchaseId(purchaseId) {

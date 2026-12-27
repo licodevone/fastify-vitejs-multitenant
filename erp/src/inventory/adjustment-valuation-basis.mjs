@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
 import { previewInventoryAdjustmentValuation, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
-import { verifyInventoryAdjustmentReceiptSource } from './adjustment-cost-sources.mjs';
+import { readInventoryAdjustmentReceiptSourceStatus, verifyInventoryAdjustmentReceiptSource } from './adjustment-cost-sources.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `id, count_id AS "countId", movement_id::text AS "movementId", currency,
@@ -42,7 +42,13 @@ export async function listInventoryAdjustmentValuationBases(db, actor, countId) 
     ) AS bases FROM erp_inventory_count
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1]);
   if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
-  return { bases: report.bases.slice(0, pageSize), truncated: report.bases.length > pageSize };
+  const bases = report.bases.slice(0, pageSize);
+  const approved = bases.find(basis => basis.status === 'APPROVED' && basis.receiptSource);
+  if (approved) {
+    const adjustment = await readInventoryAdjustment(db, actor, countId);
+    approved.receiptSourceStatus = await readInventoryAdjustmentReceiptSourceStatus(db, actor, adjustment, approved);
+  }
+  return { bases, truncated: report.bases.length > pageSize };
 }
 
 export async function exportInventoryAdjustmentValuationBasis(db, actor, countId, basisId) {
@@ -54,6 +60,9 @@ export async function exportInventoryAdjustmentValuationBasis(db, actor, countId
     WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4`, [...keys, basisId]);
   if (!basis) fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
   const adjustment = await readInventoryAdjustment(db, actor, countId);
+  if (basis.receiptSource) {
+    basis.receiptSourceStatus = await readInventoryAdjustmentReceiptSourceStatus(db, actor, adjustment, basis);
+  }
   const movementId = adjustment.status === 'TRACE_CONFIRMED' ? adjustment.movements[0].id : null;
   return {
     schemaVersion: 1,

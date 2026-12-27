@@ -113,12 +113,14 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(exported.summary.missing, 102);
   assert.equal(exported.truncated, true);
   const purchaseMissing = await reconcileLedger(db, actor,
-    { period: '2026-04', module: ' PURCHASE ', status: 'MISSING', offset: 100, includeModuleSummary: true });
+    { period: '2026-04', module: ' PURCHASE ', status: 'MISSING', offset: 100, includeModuleSummary: true, includeAmountSummary: true });
   assert.deepEqual(purchaseMissing.summary, limited.summary);
   assert.equal(purchaseMissing.filteredCount, 102);
   assert.equal(purchaseMissing.differences.length, 2);
   assert.ok(purchaseMissing.differences.every(item => item.module === 'purchase' && item.status === 'MISSING'));
   assert.deepEqual(purchaseMissing.moduleSummary, [{ module: 'purchase', missing: 102, extra: 0, mismatched: 0 }]);
+  assert.deepEqual(purchaseMissing.amountSummary, [{ currency: 'BRL', sourceDebitMinor: '2040', sourceCreditMinor: '2040',
+    ledgerDebitMinor: '0', ledgerCreditMinor: '0', incompleteSourceLines: '0', incompleteLedgerLines: '0' }]);
   const emptyModule = await reconcileLedger(db, actor, { period: '2026-04', module: 'none', includeModuleSummary: true });
   assert.equal(emptyModule.filteredCount, 0);
   assert.deepEqual(emptyModule.moduleSummary, []);
@@ -143,6 +145,9 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.deepEqual(selected.summary, limited.summary);
   assert.equal(selected.filteredCount, 1);
   assert.deepEqual(selected.differences, [diffs.get(drift)]);
+  const driftAmounts = await reconcileLedger(db, actor, { period: '2026-04', documentId: drift, includeAmountSummary: true });
+  assert.deepEqual(driftAmounts.amountSummary, [{ currency: 'BRL', sourceDebitMinor: '30', sourceCreditMinor: '9007199254741021',
+    ledgerDebitMinor: '21', ledgerCreditMinor: '20', incompleteSourceLines: '0', incompleteLedgerLines: '0' }]);
   const postedOnly = await reconcileLedger(db, actor, { period: '2026-04', account: 'D' });
   assert.deepEqual(postedOnly.differences, [diffs.get(drift)]);
   const crossed = await seed({ source: [entry('J-CROSS', [
@@ -150,5 +155,16 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   ])], posted: [{ ...entry('J-CROSS'), currency: 'EUR' }] });
   assert.deepEqual((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'C', currency: 'EUR' })).differences, []);
   assert.equal((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'A', currency: 'EUR' })).filteredCount, 1);
+  const crossedAmounts = await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, includeAmountSummary: true });
+  assert.deepEqual(crossedAmounts.amountSummary, [
+    { currency: 'BRL', sourceDebitMinor: '20', sourceCreditMinor: '20', ledgerDebitMinor: '0', ledgerCreditMinor: '0',
+      incompleteSourceLines: '0', incompleteLedgerLines: '0' },
+    { currency: 'EUR', sourceDebitMinor: '0', sourceCreditMinor: '0', ledgerDebitMinor: '20', ledgerCreditMinor: '20',
+      incompleteSourceLines: '0', incompleteLedgerLines: '0' },
+  ]);
+  const incomplete = await seed({ source: [entry('J-INCOMPLETE', [{ account: 'A', debitMinor: 'invalid', creditMinor: 12 }])] });
+  const incompleteAmounts = await reconcileLedger(db, actor, { period: '2026-04', documentId: incomplete, includeAmountSummary: true });
+  assert.deepEqual(incompleteAmounts.amountSummary, [{ currency: 'BRL', sourceDebitMinor: '0', sourceCreditMinor: '12',
+    ledgerDebitMinor: '0', ledgerCreditMinor: '0', incompleteSourceLines: '1', incompleteLedgerLines: '0' }]);
   await assert.rejects(reconcileLedger(null, actor, { period: '2026-04', currency: 'EURO' }), { code: 'INVALID_LEDGER_DIFFERENCE_ACCOUNT_FILTER' });
 });

@@ -1,4 +1,4 @@
-import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
+import { compareBankStatementClosingBalances, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   readBankStatementBalance, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
@@ -51,6 +51,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/bank/statements/balance-check', async (request, reply) => {
     const report = await readBankStatementBalance(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-saldo-extrato.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/bank/statements/balance-check/checkpoints', { bodyLimit: 64 * 1024 }, async (request, reply) => {
+    const report = await compareBankStatementClosingBalances(pool, requireActor(request), bodyObject(request));
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-saldos-por-data.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
