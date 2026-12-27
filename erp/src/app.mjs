@@ -14,7 +14,7 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
   registerIncomingNfe } from './fiscal/incoming-document.mjs';
-import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
+import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
@@ -848,9 +848,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request), { includeLotStock: true }) }));
 
-  app.get('/api/inventory/counts', async request => ({
-    counts: await listInventoryCounts(pool, requireActor(request), request.query),
-  }));
+  app.get('/api/inventory/counts', async request => listInventoryCountPage(pool, requireActor(request), request.query));
   app.get('/api/inventory/counts/export', async (request, reply) => {
     const report = await exportInventoryCounts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="contagens-ciclicas.json"')

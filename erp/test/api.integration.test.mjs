@@ -181,6 +181,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${receiptReviewExportPath}?${purchaseDocumentQuery}`, accounts),
     { schemaVersion: 1, purchaseId: id, ...purchaseDocumentReview });
   await get(`${receiptReviewPath}?${purchaseDocumentQuery}`, otherBranch, 404);
+  const receiptRecordedDay = purchaseDocumentReview.receipts[0].occurredAt.slice(0, 10);
+  const receiptDateQuery = `${purchaseDocumentQuery}&from=${receiptRecordedDay}&to=${receiptRecordedDay}`;
+  const datedReceiptReview = await get(`${receiptReviewPath}?${receiptDateQuery}`, accounts);
+  assert.deepEqual(datedReceiptReview.items, purchaseDocumentReview.items);
+  assert.deepEqual(datedReceiptReview.receipts, purchaseDocumentReview.receipts);
+  assert.deepEqual(await get(`${receiptReviewExportPath}?${receiptDateQuery}`, accounts),
+    { schemaVersion: 1, purchaseId: id, ...datedReceiptReview });
   const purchaseTimelinePath = `${purchaseUrl}/timeline/export`;
   await get(purchaseTimelinePath, otherBranch, 404);
   await get(purchaseTimelinePath, otherCompany, 404);
@@ -1125,6 +1132,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const countQuery = new URLSearchParams(countFilters);
   const matchedCounts = await get(`${countsUrl}?${countQuery}`, controller);
   assert.deepEqual(matchedCounts.counts.map(row => row.id), [count.id]);
+  const inventoryCountDay = count.openedAt.slice(0, 10);
+  const openedCountQuery = `${countQuery}&openedFrom=${inventoryCountDay}&openedTo=${inventoryCountDay}&limit=1`;
+  const openedCountPage = await get(`${countsUrl}?${openedCountQuery}`, controller);
+  assert.equal(openedCountPage.total, '1');
+  assert.deepEqual(openedCountPage.counts, matchedCounts.counts);
+  const openedCountFile = await get(`${countsUrl}/export?${openedCountQuery}`, controller);
+  assert.deepEqual(openedCountFile, { schemaVersion: 1, ...openedCountPage,
+    filters: { ...countFilters, openedFrom: inventoryCountDay, openedTo: inventoryCountDay, limit: 1 } });
   assert.deepEqual(await get(`${countsUrl}/export?${countQuery}`, controller), {
     schemaVersion: 1, filters: countFilters, ...matchedCounts, truncated: false,
   });
@@ -1681,6 +1696,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(weeklyCalendarDownload.headers['content-disposition'], 'attachment; filename="calendario-semanal-producao.json"');
   assert.equal(weeklyCalendarDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(weeklyCalendarDownload.json(), { schemaVersion: 1, filters: { resourceId: slotPayload.resourceId }, ...weeklyCalendarRegistry });
+  const weeklyPageQuery = `${weeklyCalendarQuery}&weekday=2&limit=1`;
+  const weeklyPage = await get(`${weeklyCalendarPath}?${weeklyPageQuery}`, planner);
+  assert.equal(weeklyPage.total, '1');
+  assert.deepEqual(weeklyPage.rules, [weeklyCalendarRegistry.rules[0]]);
+  assert.deepEqual(await get(`${weeklyCalendarPath}/export?${weeklyPageQuery}`, planner),
+    { schemaVersion: 1, filters: { resourceId: slotPayload.resourceId, weekday: 2, limit: 1 }, ...weeklyPage });
   const blockedTuesday = await post(planner, agenda, { ...slotPayload, startsOn: '2026-12-29', startsAt: '10:00' });
   assert.equal(blockedTuesday.statusCode, 409, blockedTuesday.payload);
   const TuesdayOverride = await post(planner, agenda, { ...slotPayload, startsOn: calendarDate, startsAt: '10:00' });
@@ -4669,6 +4690,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       assert.equal(deadlineExportPage.filters.limit, 1);
       assert.deepEqual(deadlineExportPage.changes, deadlinePage.changes);
       assert.deepEqual(deadlineExportPage.summary, deadlinePage.summary);
+      const deadlineTitleQuery = new URLSearchParams({ jurisdiction: 'BR', status: 'SIMULATED', title: inQueue.title.toLowerCase(),
+        effectiveFrom: inQueue.effectiveDate, effectiveTo: inQueue.effectiveDate, limit: '1' });
+      const deadlineTitlePage = await get(`${regulatoryUrl}/deadlines?${deadlineTitleQuery}`, regulatoryAnalyst);
+      assert.equal(deadlineTitlePage.changes[0].id, inQueue.id);
+      const deadlineTitleFile = await get(`${regulatoryUrl}/deadlines/export?${deadlineTitleQuery}`, regulatoryAnalyst);
+      assert.deepEqual(deadlineTitleFile.changes, deadlineTitlePage.changes);
+      assert.deepEqual(deadlineTitleFile.summary, deadlineTitlePage.summary);
+      assert.equal(deadlineTitleFile.filters.effectiveTo, inQueue.effectiveDate);
       await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
     }
   }

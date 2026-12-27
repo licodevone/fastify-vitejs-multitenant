@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
@@ -35,7 +36,7 @@ async function readLockedPosition(client, actor, sku) {
   return { ...position, movementId: movement?.id ?? null };
 }
 
-async function readInventoryCounts(db, actor, { status, sku, countId, result } = {}) {
+async function readInventoryCounts(db, actor, { status, sku, countId, result, openedFrom, openedTo, cursor, limit } = {}) {
   authorize(actor, ['warehouse', 'controller']);
   if (status !== undefined && !countStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as contagens.', 'INVALID_INVENTORY_COUNT_STATUS');
@@ -49,25 +50,57 @@ async function readInventoryCounts(db, actor, { status, sku, countId, result } =
   if (result !== undefined && !countResults.has(result)) {
     fail(400, 'Informe um resultado válido para filtrar as contagens.', 'INVALID_INVENTORY_COUNT_RESULT');
   }
+  if ((openedFrom !== undefined && !isBusinessDate(openedFrom)) || (openedTo !== undefined && !isBusinessDate(openedTo))
+    || (openedFrom && openedTo && openedFrom > openedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de abertura em UTC.', 'INVALID_INVENTORY_COUNT_DATES');
+  }
+  const size = limit === undefined ? countLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > countLimit) {
+    fail(400, 'Informe um limite de 1 a 100 contagens.', 'INVALID_INVENTORY_COUNT_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !identifier.test(cursor))) {
+    fail(400, 'Use um cursor de contagem desta filial.', 'INVALID_INVENTORY_COUNT_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const product = sku?.trim();
   const id = countId?.toLowerCase();
   const { rows } = await db.query(
-    `SELECT * FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2
+    `WITH anchor AS (
+      SELECT opened_at, id FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2 AND id = $10::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2
       AND ($3::text IS NULL OR status = $3)
       AND ($5::text IS NULL OR sku = $5) AND ($6::uuid IS NULL OR id = $6)
       AND ($7::text IS NULL OR CASE WHEN counted_quantity IS NULL THEN 'UNCOUNTED'
         WHEN counted_quantity = expected_on_hand THEN 'MATCH'
         WHEN counted_quantity < expected_on_hand THEN 'SHORTAGE' ELSE 'SURPLUS' END = $7)
-      ORDER BY opened_at DESC, id DESC LIMIT $4`,
-    [actor.companyId, actor.branchId, status ?? null, countLimit + 1, product ?? null, id ?? null, result ?? null],
+      AND ($8::date IS NULL OR opened_at >= ($8::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($9::date IS NULL OR opened_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), page AS (
+      SELECT * FROM filtered WHERE $10::uuid IS NULL OR (opened_at, id) < (SELECT opened_at, id FROM anchor)
+      ORDER BY opened_at DESC, id DESC LIMIT $4
+    ) SELECT page.*, meta.total, ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+    LEFT JOIN page ON true ORDER BY opened_at DESC, id DESC`,
+    [actor.companyId, actor.branchId, status ?? null, size + 1, product ?? null, id ?? null, result ?? null,
+      openedFrom ?? null, openedTo ?? null, cursor ?? null, paged],
   );
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de contagem desta filial.', 'INVALID_INVENTORY_COUNT_CURSOR');
+  const counts = rows[0].id === null ? [] : rows.slice(0, size).map(expose);
+  const truncated = rows.length > size;
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ sku: product, countId: id, result }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { counts: rows.slice(0, countLimit).map(expose), truncated: rows.length > countLimit } };
+    ...Object.fromEntries(Object.entries({ sku: product, countId: id, result, openedFrom, openedTo,
+      cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { counts, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? counts.at(-1).id : null } : {}) } };
 }
 
 export async function listInventoryCounts(db, actor, selection) {
   return (await readInventoryCounts(db, actor, selection)).report.counts;
+}
+
+export async function listInventoryCountPage(db, actor, selection) {
+  const { report } = await readInventoryCounts(db, actor, selection);
+  return report.total === undefined ? { counts: report.counts } : report;
 }
 
 export async function exportInventoryCounts(db, actor, selection) {

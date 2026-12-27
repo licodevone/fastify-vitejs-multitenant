@@ -295,6 +295,22 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     ]);
     assert.deepEqual(await exportProductionWeeklyCalendar(db, planner, { resourceId: machine.id.toUpperCase() }),
       { schemaVersion: 1, filters: { resourceId: machine.id }, ...weekly });
+    const weeklySelection = { resourceId: machine.id, weekday: '1', limit: '1' };
+    const firstWeekly = await listProductionWeeklyCalendar(db, planner, weeklySelection);
+    assert.equal(firstWeekly.total, '4');
+    assert.deepEqual(firstWeekly.rules, weekly.rules.slice(0, 1));
+    const nextSelection = { ...weeklySelection, cursor: firstWeekly.nextCursor };
+    const nextWeekly = await listProductionWeeklyCalendar(db, planner, nextSelection);
+    assert.equal(nextWeekly.total, firstWeekly.total);
+    assert.deepEqual(nextWeekly.rules, weekly.rules.slice(1, 2));
+    assert.deepEqual(await exportProductionWeeklyCalendar(db, planner, nextSelection), {
+      schemaVersion: 1, filters: { ...nextSelection, weekday: 1, limit: 1 }, ...nextWeekly,
+    });
+    assert.deepEqual((await listProductionWeeklyCalendar(db, planner, { ...weeklySelection, weekday: '2' })).rules, []);
+    await assert.rejects(listProductionWeeklyCalendar(db, planner, { ...nextSelection, weekday: '2' }),
+      { code: 'INVALID_PRODUCTION_WEEKLY_CALENDAR_CURSOR' });
+    await assert.rejects(listProductionWeeklyCalendar(db, planner, { ...weeklySelection, cursor: '2027-02-30/1/1' }),
+      { code: 'INVALID_PRODUCTION_WEEKLY_CALENDAR_CURSOR' });
     await assert.rejects(exportProductionWeeklyCalendar(db, { ...planner, branchId: 'other' }, { resourceId: machine.id }), { statusCode: 404 });
     await assert.rejects(exportProductionWeeklyCalendar(db, { ...planner, role: 'warehouse' }, { resourceId: machine.id }), { statusCode: 403 });
     await assert.rejects(listProductionWeeklyCalendar(db, { ...planner, branchId: 'other' }, { resourceId: machine.id }), { statusCode: 404 });

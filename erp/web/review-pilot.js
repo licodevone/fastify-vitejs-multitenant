@@ -941,6 +941,9 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] });
   deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField,
     stageField,
+    field("title", "Trecho do título", { optional: true, maxLength: 160 }),
+    field("effectiveFrom", "Vigência inicial", { optional: true, type: "date" }),
+    field("effectiveTo", "Vigência final", { optional: true, type: "date" }),
     field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }),
     field("overdueFrom", "Mínimo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }),
     field("overdueTo", "Máximo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }), deadlineSubmit);

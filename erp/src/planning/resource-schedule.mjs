@@ -127,21 +127,53 @@ export async function exportProductionCalendar(db, actor, { resourceId, from, to
   return { schemaVersion: 1, filters: { resourceId: resourceId.toLowerCase(), from, to }, ...report };
 }
 
-export async function listProductionWeeklyCalendar(db, actor, { resourceId } = {}) {
+async function readProductionWeeklyCalendar(db, actor, { resourceId, weekday, limit, cursor } = {}) {
   const scope = authorize(actor);
+  const day = typeof weekday === 'string' && /^[1-7]$/.test(weekday) ? Number(weekday) : weekday;
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? 100 : limit;
+  if ((day !== undefined && (!Number.isInteger(day) || day < 1 || day > 7))
+      || !Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um dia da semana de 1 a 7 e um limite de 1 a 100 regras.', 'INVALID_PRODUCTION_WEEKLY_CALENDAR_FILTER');
+  }
+  const parts = typeof cursor === 'string' && cursor.length <= 23
+    ? /^(\d{4}-\d{2}-\d{2})\/([1-7])\/([1-9]\d{0,9})$/.exec(cursor) : null;
+  if (cursor !== undefined && (!parts || parts[0] !== cursor || !isBusinessDate(parts[1]) || Number(parts[3]) > 2147483647)) {
+    fail(400, 'Informe um cursor válido para as regras semanais.', 'INVALID_PRODUCTION_WEEKLY_CALENDAR_CURSOR');
+  }
   await getResource(db, scope, resourceId);
   const zone = await resolvePlanningTimeZone(db, scope);
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `SELECT ${weeklyColumns} FROM erp_production_resource_weekly_calendar
-      WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3
-      ORDER BY effective_from DESC, weekday, revision DESC LIMIT 101`, [...scope, resourceId],
+    `WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_production_resource_weekly_calendar
+      WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3 AND ($4::int IS NULL OR weekday = $4)
+    ), page AS (
+      SELECT * FROM scoped WHERE $6::date IS NULL OR effective_from < $6 OR (effective_from = $6
+        AND (weekday > $7 OR (weekday = $7 AND revision < $8)))
+      ORDER BY effective_from DESC, weekday, revision DESC LIMIT $5
+    ) SELECT ${weeklyColumns}, meta.total, meta."cursorFound" FROM (
+      SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM scoped) END AS total,
+        ($6::date IS NULL OR EXISTS (SELECT 1 FROM scoped WHERE effective_from = $6 AND weekday = $7 AND revision = $8)) AS "cursorFound"
+    ) meta LEFT JOIN page ON true ORDER BY effective_from DESC, weekday, revision DESC`,
+    [...scope, resourceId, day ?? null, size + 1, parts?.[1] ?? null, parts?.[2] ?? null, parts?.[3] ?? null, paged],
   );
-  return { rules: rows.slice(0, 100), truncated: rows.length > 100, timeZone: zone };
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor das regras do recurso e dia consultados.', 'INVALID_PRODUCTION_WEEKLY_CALENDAR_CURSOR');
+  const rules = rows[0].resourceId ? rows.slice(0, size).map(({ total, cursorFound, ...rule }) => rule) : [];
+  const truncated = rows.length > size;
+  const last = rules.at(-1);
+  const filters = { resourceId: resourceId.toLowerCase(), ...(day === undefined ? {} : { weekday: day }),
+    ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }) };
+  return { filters, report: { rules, truncated, timeZone: zone,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? `${last.effectiveFrom}/${last.weekday}/${last.revision}` : null } : {}) } };
 }
 
-export async function exportProductionWeeklyCalendar(db, actor, { resourceId } = {}) {
-  const report = await listProductionWeeklyCalendar(db, actor, { resourceId });
-  return { schemaVersion: 1, filters: { resourceId: resourceId.toLowerCase() }, ...report };
+export async function listProductionWeeklyCalendar(db, actor, selection) {
+  return (await readProductionWeeklyCalendar(db, actor, selection)).report;
+}
+
+export async function exportProductionWeeklyCalendar(db, actor, selection) {
+  const { filters, report } = await readProductionWeeklyCalendar(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 function validCalendarWindow(status, opensAt, closesAt) {

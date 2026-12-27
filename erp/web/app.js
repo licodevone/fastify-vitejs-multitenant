@@ -50,7 +50,7 @@ import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotatio
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
-  view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null, bills: [] };
+  view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: { counts: [] }, accounting: null, accountingPeriod: null, treasury: null, catalog: null, bills: [] };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
@@ -423,10 +423,10 @@ async function loadView() {
     state.migrationPilotData = { ...previewRegistry, sources, loads };
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
-      canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
+      canReadInventoryCounts() ? api("/api/inventory/counts?limit=50") : { counts: [] }]);
     if (version !== state.selectionVersion) return;
     state.stock = stock.positions;
-    state.inventoryCounts = inventory.counts;
+    state.inventoryCounts = inventory;
   } else if (view === "vendas") {
     const [{ orders }, quotationOrders] = await Promise.all([api("/api/sales"),
       state.actor.role === "sales" ? api("/api/crm/quotations/sale-readiness") : null]);
@@ -2705,37 +2705,49 @@ function renderInventoryCounts() {
   submit.type = "submit";
   form.append(field("status", "Situação da contagem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("sku", "SKU completo", { optional: true, maxLength: 120 }), field("countId", "UUID da contagem", { optional: true, maxLength: 36 }),
+    field("openedFrom", "Abertura inicial (UTC)", { optional: true, type: "date" }),
+    field("openedTo", "Abertura final (UTC)", { optional: true, type: "date" }),
     field("result", "Comparação com saldo da abertura", { optional: true, choices: [
       ["", "Todas"], ["UNCOUNTED", "Sem quantidade registrada"], ["MATCH", "Sem diferença"], ["SHORTAGE", "Falta"], ["SURPLUS", "Sobra"],
     ] }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function show(counts, query = "") {
+  function show({ counts, total, nextCursor }, params) {
     const download = element("a", "Baixar este recorte de contagens em JSON", "secondary");
-    download.href = `/api/inventory/counts/export${query}`;
+    download.href = `/api/inventory/counts/export?${params}`;
     results.replaceChildren(counts.length
       ? makeTable(["SKU", "Situação", "Saldo na abertura", "Quantidade contada", "Justificativa", "Ações"], counts.map(countRow))
       : element("p", "Nenhuma contagem neste recorte da filial.", "empty"), download);
-    status.textContent = counts.length === 100 ? "Exibindo até 100 contagens." : "";
+    status.textContent = `${total} contagens no recorte. ${counts.length} nesta página.`;
+    const visit = cursor => {
+      const target = new URLSearchParams(params);
+      if (cursor) target.set("cursor", cursor);
+      else target.delete("cursor");
+      void load(target);
+    };
+    if (params.has("cursor")) results.append(button("Primeira página", () => visit()));
+    if (nextCursor) results.append(button("Próxima página", () => visit(nextCursor)));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando contagens…";
     try {
-      const { counts } = await api(`/api/inventory/counts${query}`);
-      show(counts, query);
+      show(await api(`/api/inventory/counts?${params}`), params);
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    void load(params);
   });
-  show(state.inventoryCounts);
+  show(state.inventoryCounts, new URLSearchParams({ limit: "50" }));
   section.append(heading, element("p", "O ajuste altera somente as quantidades da posição principal."), form, status, results);
   return section;
 }

@@ -156,6 +156,8 @@ A agenda usa primeiro a configuração explícita da data, inclusive quando ela 
 
 `GET /api/planning/resource-calendar/weekly/export?resourceId=...` baixa em JSON versionado as regras semanais do recurso selecionado. O arquivo preserva o fuso horário, as datas de início de vigência, as revisões com autoria e justificativa e o indicador de truncamento após 100 registros. A exportação usa as mesmas permissões da consulta semanal.
 
+A consulta semanal e seu JSON aceitam `weekday` de 1 a 7 e `limit` de 1 a 100. Com paginação, `total` conta todas as revisões do recorte antes do cursor, e `nextCursor` permite continuar com os mesmos filtros. A ordem é pela vigência mais recente, dia da semana crescente e revisão mais recente. O painel exibe 25 regras por página e preserva a seleção na exportação.
+
 As sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A reserva verifica cada data atravessada pela alocação. Uma mudança de calendário que conflita com uma reserva ativa exige cancelar ou reagendar a reserva antes da mudança. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
 
 ## Previsão de demanda por SKU

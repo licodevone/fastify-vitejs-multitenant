@@ -32,4 +32,6 @@ A fila combina jurisdição e horizonte com a etapa do processo (`status` de `DR
 
 Para triar vigências vencidas, informe `overdueFrom`, `overdueTo` ou ambos. Os limites aceitam números inteiros positivos e são inclusivos. A diferença em dias corridos usa a data local da filial. O recorte exclui vigências de hoje e futuras e é aplicado antes dos totais e da paginação. O JSON preserva os limites numéricos consultados.
 
+A fila também aceita `title` como trecho literal do título, sem distinção de maiúsculas e minúsculas, e `effectiveFrom` e `effectiveTo` como datas inclusivas de vigência. Os filtros podem ser combinados com jurisdição, etapa e atraso. O painel e o JSON mantêm os totais do recorte inteiro e o horizonte da filial.
+
 A lista e a exportação aceitam `limit` de 1 a 100, com padrão 100. Quando houver continuidade, use `nextCursor` como parâmetro `cursor` junto aos filtros da página anterior. O cursor verifica a filial, a jurisdição selecionada e a data de vigência. A navegação pode prosseguir quando a última mudança da página avança de etapa. A resposta inclui o total e a distribuição por etapa e prazo em `summary`, calculados antes da paginação e representados como textos decimais exatos. O painel permite avançar e voltar à primeira página com os filtros aplicados. O atalho **Aguardando revisão** seleciona `IN_REVIEW` para o perfil revisor.

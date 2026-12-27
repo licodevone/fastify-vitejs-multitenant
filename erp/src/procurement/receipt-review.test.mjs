@@ -57,6 +57,33 @@ test('conferência monetária separa estados, conserva valores exatos e sinaliza
   assert.throws(() => summarizePurchaseReceipts(purchase, { amounts: '0' }), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_AMOUNTS' });
 });
 
+test('intervalo UTC seleciona somente documentos e preserva os totais integrais por SKU', () => {
+  const items = [{ sku: 'A', quantity: 1, totalMinor: '9007199254740993' }];
+  const dates = [
+    { id: 'ANTES', occurredAt: '2026-11-30T23:59:59.999Z' },
+    { id: 'INICIO', occurredAt: '2026-11-30T21:00:00-03:00' },
+    { id: 'FIM', occurredAt: '2026-12-01T23:59:59.999Z' },
+    { id: 'DEPOIS', occurredAt: '2026-12-02T00:00:00Z' },
+    { id: 'SEM-DATA' },
+  ];
+  const purchase = { id: randomUUID(), items, receipts: dates.map(date => ({ ...date, items, status: 'RECORDED' })),
+    invoices: dates.map(date => ({ ...date, items, status: 'BLOCKED' })) };
+  const filters = { sku: 'A', receiptStatus: 'RECORDED', invoiceStatus: 'BLOCKED', amounts: '1', from: '2026-12-01', to: '2026-12-01' };
+  const full = summarizePurchaseReceipts(purchase, { amounts: '1' });
+  const sliced = summarizePurchaseReceipts(purchase, filters);
+  assert.deepEqual(sliced.receipts.map(row => row.id), ['INICIO', 'FIM']);
+  assert.deepEqual(sliced.invoiceReview.invoices.map(row => row.id), ['INICIO', 'FIM']);
+  assert.deepEqual(sliced.items, full.items);
+  assert.deepEqual(sliced.amountReview, full.amountReview);
+  assert.deepEqual(sliced.invoiceReview.summary, full.invoiceReview.summary);
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, filters), { schemaVersion: 1, purchaseId: purchase.id, ...sliced });
+  assert.deepEqual(summarizePurchaseReceipts(purchase, { to: '2026-11-30' }).receipts.map(row => row.id), ['ANTES']);
+  assert.deepEqual(summarizePurchaseReceipts(purchase, { from: '2026-12-02' }).invoiceReview.invoices.map(row => row.id), ['DEPOIS']);
+  for (const selection of [{ from: '2026-02-30' }, { to: ['2026-12-01'] }, { from: '2026-12-02', to: '2026-12-01' }]) {
+    assert.throws(() => summarizePurchaseReceipts(purchase, selection), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_DATE_RANGE' });
+  }
+});
+
 test('conferência de recebimentos e notas preserva quantidades exatas e evidência no escopo da filial', { skip: !testUrl }, async t => {
   const schema = `erp_receipt_review_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });

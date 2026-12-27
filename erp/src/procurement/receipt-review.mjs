@@ -1,3 +1,4 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { isPostedInvoice } from './index.mjs';
 
@@ -19,7 +20,7 @@ function invoiceGroup(invoice) {
   return null;
 }
 
-function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId) {
+function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId, inHistoryRange) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
   const invoices = [];
@@ -36,7 +37,8 @@ function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId) 
       }
       return reviewLine(line, amount);
     });
-    if ((selectedStatus === undefined || group === selectedStatus) && (invoiceId === undefined || invoice.id === invoiceId)) {
+    if ((selectedStatus === undefined || group === selectedStatus) && (invoiceId === undefined || invoice.id === invoiceId)
+        && inHistoryRange(invoice)) {
       const skus = new Set(lines.map(line => line.sku));
       const issues = reviewIssues(invoice.issues, skus);
       const resolution = invoice.resolution;
@@ -104,7 +106,21 @@ function summarizeRecordedAmounts(items, receipts, invoices) {
   });
 }
 
-export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts } = {}) {
+function historyRange(from, to) {
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
+      || (from !== undefined && to !== undefined && from > to)) {
+    fail(400, 'Informe um intervalo válido de datas de registro em UTC.', 'INVALID_PURCHASE_RECEIPT_REVIEW_DATE_RANGE');
+  }
+  if (from === undefined && to === undefined) return () => true;
+  const start = from === undefined ? -Infinity : Date.parse(`${from}T00:00:00.000Z`);
+  const end = to === undefined ? Infinity : Date.parse(`${to}T00:00:00.000Z`) + 86_400_000;
+  return ({ occurredAt }) => {
+    const timestamp = Date.parse(occurredAt);
+    return timestamp >= start && timestamp < end;
+  };
+}
+
+export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts, from, to } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
     fail(400, 'Informe um SKU válido para a conferência da compra.', 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
@@ -120,6 +136,7 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   }
   const selectedReceiptId = documentId(receiptId, 'do recebimento');
   const selectedInvoiceId = documentId(invoiceId, 'da nota');
+  const inHistoryRange = historyRange(from, to);
   const selectedSku = sku?.trim();
   const totals = new Map();
   const receipts = [];
@@ -134,7 +151,7 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
       return reviewLine(line, amount);
     });
     if ((receiptStatus === undefined || receipt.status === receiptStatus)
-        && (selectedReceiptId === undefined || receipt.id === selectedReceiptId)) {
+        && (selectedReceiptId === undefined || receipt.id === selectedReceiptId) && inHistoryRange(receipt)) {
       receipts.push({ id: receipt.id, status: receipt.status, occurredAt: receipt.occurredAt ?? null,
         reversedAt: receipt.reversal?.occurredAt ?? null, items,
         ...(receipt.reversal?.reason ? { reversalReason: receipt.reversal.reason } : {}) });
@@ -149,10 +166,10 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
   const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, receiptStatus,
-    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts }).filter(([, value]) => value !== undefined));
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
-    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId),
+    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId, inHistoryRange),
     ...(amounts === '1' ? { amountReview: summarizeRecordedAmounts(items, purchase.receipts, invoices) } : {}) };
 }
 

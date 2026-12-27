@@ -10,6 +10,8 @@ A aprovação exige a mesma posição e o mesmo último movimento observados na 
 
 A fila e a exportação também aceitam `sku` (SKU completo), `countId` (UUID da contagem) e `result` (`UNCOUNTED`, `MATCH`, `SHORTAGE` ou `SURPLUS`). A comparação usa o saldo físico registrado na abertura da contagem. Os filtros são combináveis e se aplicam antes do limite.
 
+`openedFrom` e `openedTo` filtram a abertura por datas inclusivas em UTC. Use `limit` (1 a 100) para paginar por data de abertura e UUID, do mais recente para o mais antigo. A resposta paginada informa `total` como texto decimal, `truncated` e `nextCursor`. Envie o cursor no parâmetro `cursor` com os mesmos filtros. O painel usa páginas de 50 e baixa o mesmo recorte com os totais no JSON.
+
 O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quantitativo, sem avaliação monetária ou lançamento no razão. Lotes, endereços, unidades fracionárias, custeio da diferença e contabilização dos ajustes de inventário ficam pendentes.
 
 ## Histórico de estoque

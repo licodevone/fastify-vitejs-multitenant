@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { moveStock, listStock } from '../platform/stock.mjs';
-import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './index.mjs';
+import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, listInventoryCounts, openInventoryCount } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('contagem cíclica aplica ajuste atômico e protege segregação, posição, filial e movimentos', { skip: !url }, async t => {
@@ -101,4 +101,22 @@ test('contagem cíclica aplica ajuste atômico e protege segregação, posição
   await assert.rejects(listInventoryCounts(db, controller, { result: 'WRONG' }), { code: 'INVALID_INVENTORY_COUNT_RESULT' });
   await assert.rejects(exportInventoryCounts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_INVENTORY_COUNT_STATUS' });
   await assert.rejects(exportInventoryCounts(db, { ...warehouse, role: 'buyer' }), { code: 'INVENTORY_ACCESS_DENIED' });
+  await db.query(`UPDATE erp_inventory_count count SET opened_at = fixture.date::timestamptz FROM
+    (VALUES ($1::uuid, '2007-12-20T00:00:00Z'), ($2::uuid, '2007-12-20T23:59:59.999999Z'),
+      ($3::uuid, '2007-12-21T00:00:00Z')) fixture(id, date) WHERE count.id = fixture.id`, [opened.id, low.id, stale.id]);
+  const pageSelection = { sku, openedFrom: '2007-12-20', openedTo: '2007-12-20', limit: '1' };
+  const firstPage = await listInventoryCountPage(db, controller, pageSelection);
+  assert.equal(firstPage.total, '2');
+  assert.equal(firstPage.nextCursor, low.id);
+  assert.deepEqual(firstPage.counts.map(row => row.id), [low.id]);
+  const nextPage = await listInventoryCountPage(db, controller, { ...pageSelection, cursor: firstPage.nextCursor });
+  assert.deepEqual(nextPage.counts.map(row => row.id), [opened.id]);
+  assert.deepEqual([nextPage.total, nextPage.nextCursor, nextPage.truncated], ['2', null, false]);
+  assert.deepEqual(await exportInventoryCounts(db, controller, { ...pageSelection, cursor: low.id.toUpperCase() }), {
+    schemaVersion: 1, filters: { status: null, ...pageSelection, limit: 1, cursor: low.id }, ...nextPage,
+  });
+  assert.deepEqual(await listInventoryCountPage(db, other, pageSelection), { counts: [], truncated: false, total: '0', nextCursor: null });
+  await assert.rejects(listInventoryCountPage(db, other, { ...pageSelection, cursor: low.id }), { code: 'INVALID_INVENTORY_COUNT_CURSOR' });
+  await assert.rejects(listInventoryCountPage(null, controller, { openedFrom: '2007-02-29' }), { code: 'INVALID_INVENTORY_COUNT_DATES' });
+  await assert.rejects(listInventoryCountPage(null, controller, { limit: '101' }), { code: 'INVALID_INVENTORY_COUNT_LIMIT' });
 });

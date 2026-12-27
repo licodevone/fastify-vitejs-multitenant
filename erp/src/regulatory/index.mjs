@@ -90,16 +90,20 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
+function validateEffectiveWindow(effectiveFrom, effectiveTo) {
+  if ((effectiveFrom !== undefined && !isBusinessDate(effectiveFrom)) || (effectiveTo !== undefined && !isBusinessDate(effectiveTo))
+      || (effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)) {
+    fail(400, 'Informe um intervalo válido de vigência para as mudanças.', 'INVALID_REGULATORY_EFFECTIVE_WINDOW');
+  }
+}
+
 async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
   }
   const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
-  if ((effectiveFrom !== undefined && !isBusinessDate(effectiveFrom)) || (effectiveTo !== undefined && !isBusinessDate(effectiveTo))
-      || (effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)) {
-    fail(400, 'Informe um intervalo válido de vigência para as mudanças.', 'INVALID_REGULATORY_EFFECTIVE_WINDOW');
-  }
+  validateEffectiveWindow(effectiveFrom, effectiveTo);
   const evidence = evidenceReference === undefined ? undefined : text(evidenceReference, 'a referência da evidência', 400);
   if (evidence?.includes('\0')) fail(400, 'Informe uma referência da evidência válida.', 'INVALID_REGULATORY_INPUT');
   const pageSize = limit === undefined ? registryLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -167,7 +171,7 @@ function overdueDayBound(value) {
 }
 
 async function readRegulatoryDeadlines(db, actor, {
-  days = 30, jurisdiction, status, deadlineStatus, overdueFrom, overdueTo, limit, cursor,
+  days = 30, jurisdiction, status, deadlineStatus, overdueFrom, overdueTo, effectiveFrom, effectiveTo, title, limit, cursor,
 } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
@@ -175,6 +179,9 @@ async function readRegulatoryDeadlines(db, actor, {
     fail(400, 'Informe um horizonte de 1 a 180 dias.', 'INVALID_REGULATORY_DEADLINE_HORIZON');
   }
   const jurisdictionCode = jurisdiction === undefined ? null : normalizeJurisdiction(jurisdiction);
+  const search = title === undefined ? undefined : text(title, 'o trecho do título', 160);
+  if (search?.includes('\0')) fail(400, 'Informe um trecho de título válido.', 'INVALID_REGULATORY_INPUT');
+  validateEffectiveWindow(effectiveFrom, effectiveTo);
   if (status !== undefined && (!statuses.has(status) || status === 'ACTIVATION_RECORDED')) {
     fail(400, 'Informe uma etapa válida para uma mudança em aberto.', 'INVALID_REGULATORY_STATUS');
   }
@@ -212,6 +219,9 @@ async function readRegulatoryDeadlines(db, actor, {
       AND effective_date <= clock.as_of + $3::integer
       AND ($4::text IS NULL OR jurisdiction = $4)
       AND ($5::text IS NULL OR status = $5)
+      AND ($12::date IS NULL OR effective_date >= $12)
+      AND ($13::date IS NULL OR effective_date <= $13)
+      AND ($14::text IS NULL OR strpos(lower(change.title), lower($14)) > 0)
       AND (($10::int IS NULL AND $11::int IS NULL) OR (effective_date < clock.as_of
         AND ($10::int IS NULL OR clock.as_of - effective_date >= $10)
         AND ($11::int IS NULL OR clock.as_of - effective_date <= $11)))
@@ -242,7 +252,7 @@ async function readRegulatoryDeadlines(db, actor, {
           WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
     ) evidence ON true ORDER BY c.effective_date, c.id`, [
     actor.companyId, actor.branchId, horizon, jurisdictionCode, status ?? null, deadlineStatus ?? null,
-    pageSize + 1, cursorDate ?? null, cursorId ?? null, youngest, oldest,
+    pageSize + 1, cursorDate ?? null, cursorId ?? null, youngest, oldest, effectiveFrom ?? null, effectiveTo ?? null, search ?? null,
   ]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
   const { asOf, through, timeZone, groups, cursorFound } = rows[0];
@@ -259,6 +269,8 @@ async function readRegulatoryDeadlines(db, actor, {
     report: { asOf, through, timeZone, days: horizon, changes, truncated, nextCursor,
       summary: { total: String(groups.reduce((total, group) => total + BigInt(group.total), 0n)), groups } },
     filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}),
+      ...(effectiveFrom === undefined ? {} : { effectiveFrom }), ...(effectiveTo === undefined ? {} : { effectiveTo }),
+      ...(search === undefined ? {} : { title: search }),
       ...(youngest !== null ? { overdueFrom: youngest } : {}), ...(oldest !== null ? { overdueTo: oldest } : {}),
       ...(deadlineStatus ? { deadlineStatus } : {}), ...(limit !== undefined ? { limit: pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}) },

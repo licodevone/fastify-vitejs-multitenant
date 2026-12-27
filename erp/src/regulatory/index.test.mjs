@@ -170,6 +170,17 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     const nextOverduePage = await listRegulatoryDeadlines(db, analyst, { ...overdueSelection, cursor: overduePage.nextCursor });
     assert.deepEqual(nextOverduePage.summary, overduePage.summary);
     assert.ok(nextOverduePage.changes.every(row => overduePage.changes.every(first => first.id !== row.id)));
+    const effectiveSelection = { days: 2, effectiveFrom: date(-8), effectiveTo: date(-8), title: ' REGISTRO DE TESTE ', limit: 2 };
+    const effectivePage = await exportRegulatoryDeadlines(db, analyst, effectiveSelection);
+    assert.deepEqual(effectivePage.summary, overduePage.summary);
+    assert.equal(effectivePage.filters.title, 'REGISTRO DE TESTE');
+    assert.equal(effectivePage.filters.effectiveFrom, date(-8));
+    assert.ok(effectivePage.changes.every(row => row.effectiveDate === date(-8)));
+    const effectiveNext = await listRegulatoryDeadlines(db, analyst, { ...effectiveSelection, cursor: effectivePage.nextCursor });
+    assert.deepEqual(effectiveNext.summary, effectivePage.summary);
+    assert.equal((await listRegulatoryDeadlines(db, analyst, { ...effectiveSelection, title: '%' })).summary.total, '0');
+    await assert.rejects(listRegulatoryDeadlines(null, analyst, { effectiveFrom: date(1), effectiveTo: date(0) }),
+      { code: 'INVALID_REGULATORY_EFFECTIVE_WINDOW' });
     const recentOverdue = await listRegulatoryDeadlines(db, analyst, { days: 2, overdueTo: 2 });
     assert.deepEqual(recentOverdue.changes.map(row => row.id), [past.id]);
     const oldestOverdue = await listRegulatoryDeadlines(db, analyst, { days: 2, overdueFrom: '8' });

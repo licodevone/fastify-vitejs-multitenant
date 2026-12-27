@@ -642,11 +642,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const weeklyCalendarPath = '/api/planning/resource-calendar/weekly';
-  app.get(weeklyCalendarPath, async request => listProductionWeeklyCalendar(pool, requireActor(request), { resourceId: request.query.resourceId }));
+  app.get(weeklyCalendarPath, async request => listProductionWeeklyCalendar(pool, requireActor(request), request.query));
   app.get(`${weeklyCalendarPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { resourceId } = request.query;
-    const report = await transaction(pool, client => exportProductionWeeklyCalendar(client, actor, { resourceId }),
+    const report = await transaction(pool, client => exportProductionWeeklyCalendar(client, actor, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="calendario-semanal-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);

@@ -1967,17 +1967,17 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
   const submit = element("button", "Consultar calendário", "secondary");
   submit.type = "submit";
   form.append(field("resourceId", "Recurso", { choices: resourceChoices }),
-    field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }), submit);
+    field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
+    field("weekday", "Dia das regras semanais", { optional: true,
+      choices: [["", "Todos"], ...weekdays.map((name, index) => [String(index + 1), name])] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(selection, weeklySelection) {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando calendário…";
     try {
-      const selection = new URLSearchParams(new FormData(form));
-      const weeklySelection = new URLSearchParams({ resourceId: selection.get("resourceId") });
-      const [{ days, timeZone }, { rules, truncated }] = await Promise.all([
+      const [{ days, timeZone }, { rules, total, nextCursor }] = await Promise.all([
         api(`${path}?${selection}`), api(`${weeklyPath}?${weeklySelection}`),
       ]);
       output.replaceChildren(element("p", `Horários no fuso ${timeZone}. A configuração por data tem prioridade sobre a regra semanal.`),
@@ -1988,8 +1988,16 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
         rules.length ? makeTable(["Dia da semana", "Vigência a partir de", "Situação", "Abertura", "Fechamento", "Revisão", "Justificativa"], rules.map(rule => [
           weekdays[rule.weekday - 1], rule.effectiveFrom, rule.status === "OPEN" ? "Aberto" : "Fechado", rule.opensAt ?? "—", rule.closesAt ?? "—",
           rule.revision, rule.reason,
-        ])) : element("p", "Nenhuma regra semanal para este recurso."));
-      if (truncated) output.append(element("p", "Exibindo as revisões semanais mais recentes."));
+        ])) : element("p", "Nenhuma regra semanal no recorte."));
+      output.append(element("p", `${total} revisões semanais no recorte.`));
+      const visit = cursor => {
+        const next = new URLSearchParams(weeklySelection);
+        if (cursor) next.set("cursor", cursor);
+        else next.delete("cursor");
+        void load(selection, next);
+      };
+      if (weeklySelection.has("cursor")) output.append(button("Primeira página de regras", () => visit()));
+      if (nextCursor) output.append(button("Próximas regras", () => visit(nextCursor)));
       const download = element("a", "Baixar datas configuradas em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
       const weeklyDownload = element("a", "Baixar regras semanais em JSON", "secondary");
@@ -1997,6 +2005,15 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
       output.append(download, weeklyDownload);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = new URLSearchParams(new FormData(form));
+    const weekday = selection.get("weekday");
+    selection.delete("weekday");
+    const weeklySelection = new URLSearchParams({ resourceId: selection.get("resourceId"), limit: "25" });
+    if (weekday) weeklySelection.set("weekday", weekday);
+    void load(selection, weeklySelection);
   });
   details.append(form, output);
   if (actor.role === "manufacturing_manager") {

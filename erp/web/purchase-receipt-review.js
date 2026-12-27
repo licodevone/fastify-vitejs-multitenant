@@ -91,7 +91,9 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
       choices: [['', 'Todas'], ...Object.entries(receiptStatus)] }),
     field('invoiceId', 'ID completo da nota', { optional: true, maxLength: 120 }),
     field('invoiceStatus', 'Situação das notas no histórico', { optional: true,
-      choices: [['', 'Todas'], ['ACTIVE', 'Vigentes'], ['BLOCKED', 'Bloqueadas'], ['REVERSED', 'Estornadas']] }), submit);
+      choices: [['', 'Todas'], ['ACTIVE', 'Vigentes'], ['BLOCKED', 'Bloqueadas'], ['REVERSED', 'Estornadas']] }),
+    field('from', 'Registrados a partir de (UTC)', { type: 'date', optional: true }),
+    field('to', 'Registrados até (UTC)', { type: 'date', optional: true }), submit);
   let loading = false;
   async function load() {
     if (!section.open || loading) return;
@@ -99,7 +101,7 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     submit.disabled = true;
     const data = new FormData(form);
     const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus'].some(key => params.has(key));
+    const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'from', 'to'].some(key => params.has(key));
     params.set('amounts', '1');
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
