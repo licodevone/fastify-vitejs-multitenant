@@ -4433,6 +4433,56 @@ function renderHistoricalSalesReturns(rulesPath) {
   return panel;
 }
 
+function renderPurchasePaymentSimulation(month) {
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Simular pagamento", "secondary");
+  submit.type = "submit";
+  form.append(field("orderId", "UUID do pedido de compra", { maxLength: 36 }),
+    field("invoiceId", "Referência da nota", { maxLength: 120 }),
+    field("period", "Competência", { type: "month", value: month }),
+    field("amountMinor", "Valor em unidades mínimas", { inputMode: "numeric", maxLength: 16 }),
+    field("creditAccount", "Conta de crédito alternativa", { optional: true, maxLength: 40 }), submit);
+  const blockerLabels = { POLICY_MISSING: "Calendário contábil ausente", PERIOD_CLOSED: "Competência fechada",
+    INVOICE_NOT_PAYABLE: "Nota indisponível para pagamento", ABOVE_OUTSTANDING: "Valor acima do saldo da nota" };
+  const accountLabels = { MISSING: "Conta ausente", INACTIVE: "Conta inativa",
+    NOT_POSTABLE: "Conta indisponível para lançamento", WRONG_TYPE: "A conta alternativa precisa ser de ativo" };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando a simulação…";
+    const filters = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const path = `/api/accounting/purchases/${encodeURIComponent(filters.get("orderId"))}/payment-simulation`;
+    filters.delete("orderId");
+    try {
+      const report = await api(`${path}?${filters}`);
+      output.replaceChildren(element("p", `Saldo da nota ${accountingMoney(report.outstandingMinor, report.currency)}.`));
+      if (report.blockers.length) output.append(element("p", report.blockers.map(reason => blockerLabels[reason]).join(" · ")));
+      for (const [label, scenario] of [["Contas do fluxo atual", report.current], ["Conta de crédito alternativa", report.alternative]]) {
+        if (!scenario) continue;
+        output.append(element("h4", label), element("p", scenario.ready ? "Condições atendidas na simulação." : "Simulação com pendências."));
+        const issues = scenario.accountChecks.filter(check => check.issues.length);
+        if (issues.length) output.append(makeTable(["Conta", "Pendências"], issues.map(check =>
+          [check.code, check.issues.map(issue => accountLabels[issue]).join(" · ")])));
+        const lines = [["Pagamento", scenario.paymentLines], ["Estorno hipotético", scenario.reversalLines]]
+          .flatMap(([operation, entries]) => entries.map(line => [operation, line.account,
+            accountingMoney(line.debitMinor, report.currency), accountingMoney(line.creditMinor, report.currency)]));
+        output.append(makeTable(["Operação", "Conta", "Débito", "Crédito"], lines));
+      }
+      filters.set("download", "1");
+      const download = element("a", "Baixar simulação em JSON", "secondary");
+      download.href = `${path}?${filters}`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Simulação contábil de pagamento de compra"), form, output);
+  return section;
+}
+
 function renderAccounting(container) {
   const { periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -4499,7 +4549,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
-    renderSalesRevenueRules(),
+    renderSalesRevenueRules(), renderPurchasePaymentSimulation(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
@@ -5252,6 +5302,7 @@ function renderMasterImportBatches() {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
+  const evidenceLabels = { COMPLETE: "Completa", PARTIAL: "Parcial", MISSING: "Sem evidência" };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar lotes", "secondary");
   submit.type = "submit";
@@ -5259,6 +5310,7 @@ function renderMasterImportBatches() {
     field("q", "Identificador do lote ou referência da evidência", { optional: true, maxLength: 160 }),
     field("composition", "Composição do lote", { optional: true, choices: [["", "Todas"], ["PARTNERS", "Somente parceiros"],
       ["PRODUCTS", "Somente produtos"], ["MIXED", "Parceiros e produtos"]] }),
+    field("evidenceStatus", "Trilha de origem", { optional: true, choices: [["", "—"], ["ALL", "Conferir todas"], ...Object.entries(evidenceLabels)] }),
     field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
@@ -5266,6 +5318,10 @@ function renderMasterImportBatches() {
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
   function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (params.get("evidenceStatus") === "ALL") {
+      params.delete("evidenceStatus");
+      params.set("evidenceCoverage", "1");
+    }
     params.set("limit", "50");
     return params;
   }
@@ -5275,7 +5331,7 @@ function renderMasterImportBatches() {
     submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";
     try {
-      const { batches, filteredCount, nextCursor } = await api(path + query);
+      const { batches, filteredCount, nextCursor, evidenceSummary } = await api(path + query);
       const rows = batches.map(batch => {
         const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
         const audit = element("details");
@@ -5310,10 +5366,15 @@ function renderMasterImportBatches() {
             ], "", { decision })));
         }
         return [batch.id.slice(0, 8).toUpperCase(), activityDate(batch.createdAt), batch.partnerCount, batch.productCount, labels[batch.status],
+          ...(evidenceSummary ? [`${evidenceLabels[batch.evidenceStatus]} · ${batch.matchedRecords} com trilha, ${batch.missingRecords} sem trilha`] : []),
           batch.evidenceReference ?? "—", batch.reviewReason ?? "—", evidence, controls];
       });
-      output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Conferência cadastral", "Ações"], rows)
+      const columns = ["Lote", "Importado em", "Parceiros", "Produtos", "Situação",
+        ...(evidenceSummary ? ["Trilha de origem"] : []), "Evidência", "Parecer", "Conferência cadastral", "Ações"];
+      output.replaceChildren(rows.length ? makeTable(columns, rows)
         : element("p", "Nenhum lote neste recorte da filial."));
+      if (evidenceSummary) output.prepend(element("p",
+        `Cobertura da trilha: ${evidenceSummary.complete} lote(s) com trilha completa, ${evidenceSummary.partial} com trilha parcial, ${evidenceSummary.missing} sem evidência.`));
       output.prepend(element("p", `${filteredCount} lote(s) no recorte.`));
       const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
       downloadRegistry.href = `${path}/export${query}`;

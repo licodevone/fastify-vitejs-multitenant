@@ -7,6 +7,7 @@ import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, r
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
+import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
@@ -1269,6 +1270,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
+  app.get('/api/accounting/purchases/:orderId/payment-simulation', async (request, reply) => {
+    const report = await simulatePurchasePayment(pool, requireActor(request), request.params.orderId, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="simulacao-pagamento-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/sales/:orderId/rule-applications', async (request, reply) => {
     const report = await reportSalesRuleApplications(pool, requireActor(request), request.params.orderId, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="aplicacao-regras-vendas.json"');

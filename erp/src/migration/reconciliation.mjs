@@ -14,8 +14,24 @@ const registryColumns = `batch.id, batch.partner_count AS "partnerCount", batch.
 const columns = `${registryColumns}, batch.created_by AS "createdBy",
   review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason",
   review.evidence_reference AS "evidenceReference"`;
-const scopeQuery = `FROM erp_master_import_batch batch LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id
-  WHERE batch.company_id = $1 AND batch.branch_id = $2`;
+const batchSource = 'FROM erp_master_import_batch batch LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id';
+const batchScope = 'WHERE batch.company_id = $1 AND batch.branch_id = $2';
+const scopeQuery = `${batchSource} ${batchScope}`;
+const evidenceStatuses = ['COMPLETE', 'PARTIAL', 'MISSING'];
+
+function originAuditJoin(company, author) {
+  return `LEFT JOIN erp_master_change source ON source.company_id = ${company} AND source.entity_id = line.data->>'entityId'
+    AND source.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
+    AND line.data->>'recordVersion' = '1' AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = ${author}`;
+}
+
+const coverageJoin = `CROSS JOIN LATERAL (
+  SELECT count(DISTINCT source.id)::integer AS matched FROM jsonb_array_elements(batch.lines) line(data)
+  ${originAuditJoin('batch.company_id', 'batch.created_by')}
+) origin`;
+const coverageColumns = `origin.matched AS "matchedRecords", greatest(0, batch.partner_count + batch.product_count - origin.matched) AS "missingRecords",
+  CASE WHEN origin.matched = batch.partner_count + batch.product_count THEN 'COMPLETE'
+    WHEN origin.matched = 0 THEN 'MISSING' ELSE 'PARTIAL' END AS "evidenceStatus"`;
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -51,7 +67,7 @@ export async function recordMasterImportBatch(client, actor, created) {
 }
 
 async function readMasterImportRegistry(db, actor, {
-  status, q = '', composition, importedFrom, importedTo, reviewedFrom, reviewedTo, limit, cursor,
+  status, q = '', composition, importedFrom, importedTo, reviewedFrom, reviewedTo, limit, cursor, evidenceCoverage, evidenceStatus,
 } = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
@@ -78,34 +94,47 @@ async function readMasterImportRegistry(db, actor, {
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para a fila de importações.', 'INVALID_MASTER_IMPORT_BATCH_CURSOR');
   }
+  if (evidenceCoverage !== undefined && evidenceCoverage !== '1'
+    || evidenceStatus !== undefined && !evidenceStatuses.includes(evidenceStatus)) {
+    fail(400, 'Selecione uma situação válida para a trilha de origem ou use evidenceCoverage=1.', 'INVALID_MASTER_IMPORT_EVIDENCE_COVERAGE');
+  }
   const paged = limit !== undefined || cursor !== undefined;
+  const includeCoverage = evidenceCoverage === '1' || evidenceStatus !== undefined;
   const term = q.trim();
   const { rows } = await db.query(`WITH anchor AS (
     SELECT created_at, id FROM erp_master_import_batch WHERE company_id = $1 AND branch_id = $2 AND id = $9
-  ), filtered AS NOT MATERIALIZED (
-    SELECT ${projection} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
+  ), scoped AS ${includeCoverage ? '' : 'NOT MATERIALIZED'} (
+    SELECT ${projection}${includeCoverage ? `, ${coverageColumns}` : ''} ${batchSource}
+      ${includeCoverage ? coverageJoin : ''} ${batchScope} AND ($3::text IS NULL OR ${reviewStatus} = $3)
       AND ($4 = '' OR strpos(batch.id::text, lower($4)) > 0 OR strpos(lower(review.evidence_reference), lower($4)) > 0)
       AND ($6::text IS NULL OR CASE WHEN batch.product_count = 0 THEN 'PARTNERS' WHEN batch.partner_count = 0 THEN 'PRODUCTS' ELSE 'MIXED' END = $6)
       AND ($7::date IS NULL OR batch.created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
       AND ($8::date IS NULL OR batch.created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
       AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
+  ), filtered AS NOT MATERIALIZED (
+    SELECT * FROM scoped ${includeCoverage ? 'WHERE ($13::text IS NULL OR "evidenceStatus" = $13)' : ''}
   ), page AS (
     SELECT * FROM filtered WHERE ($9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
     ORDER BY "createdAt" DESC, id DESC LIMIT $5
   ) SELECT page.*, meta."filteredCount", ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    ${includeCoverage ? `, (SELECT jsonb_build_object(
+      'complete', count(*) FILTER (WHERE "evidenceStatus" = 'COMPLETE')::text,
+      'partial', count(*) FILTER (WHERE "evidenceStatus" = 'PARTIAL')::text,
+      'missing', count(*) FILTER (WHERE "evidenceStatus" = 'MISSING')::text
+    ) FROM scoped) AS "evidenceSummary"` : ''}
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
     LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...keys, status ?? null, term, size + 1, composition ?? null, importedFrom ?? null, importedTo ?? null, cursor ?? null, paged,
-    reviewedFrom ?? null, reviewedTo ?? null]);
-  const { cursorFound, filteredCount } = rows[0];
+    reviewedFrom ?? null, reviewedTo ?? null, ...(includeCoverage ? [evidenceStatus ?? null] : [])]);
+  const { cursorFound, filteredCount, evidenceSummary } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de lote da filial consultada.', 'INVALID_MASTER_IMPORT_BATCH_CURSOR');
-  const batches = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...batch }) => batch) : [];
+  const batches = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, evidenceSummary, ...batch }) => batch) : [];
   const truncated = rows.length > size;
   const filters = { status: status ?? null, searchApplied: Boolean(term),
-    ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, reviewedFrom, reviewedTo, cursor: cursor?.toLowerCase(),
+    ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, reviewedFrom, reviewedTo, evidenceCoverage, evidenceStatus, cursor: cursor?.toLowerCase(),
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
-  return { filters, batches, truncated,
+  return { filters, batches, truncated, ...(includeCoverage ? { evidenceSummary } : {}),
     ...(paged ? { filteredCount, nextCursor: truncated ? batches.at(-1).id : null } : {}) };
 }
 
@@ -121,9 +150,7 @@ export async function exportMasterImportRegistry(db, actor, selection) {
 async function auditBatchLines(db, companyId, batch, cutoffDate = null) {
   const { rows } = await db.query(`SELECT line.data AS row, source.id::text AS "auditEventId", source.occurred_at AS "occurredAt"
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
-    LEFT JOIN erp_master_change source ON source.company_id = $1 AND source.entity_id = line.data->>'entityId'
-      AND source.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
-      AND line.data->>'recordVersion' = '1' AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = $3
+    ${originAuditJoin('$1', '$3')}
       AND ($4::date IS NULL OR source.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), batch.createdBy, cutoffDate]);
   const matches = new Set(rows.filter(row => row.auditEventId !== null).map(row => row.auditEventId));

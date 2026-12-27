@@ -62,7 +62,7 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
-  linkStatus, nearDate, maxDays,
+  linkStatus, nearDate, maxDays, pendingAge, minimumPendingHours,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -95,6 +95,13 @@ async function statementRegistry(db, actor, {
       || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
     fail(400, 'Informe uma data de referência e uma distância opcional de 0 a 366 dias.', 'INVALID_BANK_STATEMENT_DATE_WINDOW');
   }
+  const minimumHours = typeof minimumPendingHours === 'string' && /^(0|[1-9][0-9]{0,4})$/.test(minimumPendingHours)
+    ? Number(minimumPendingHours) : minimumPendingHours;
+  if ((pendingAge !== undefined && pendingAge !== '1')
+    || (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600))) {
+    fail(400, 'Use pendingAge=1 ou informe um mínimo de 0 a 87600 horas pendentes.', 'INVALID_BANK_STATEMENT_PENDING_AGE');
+  }
+  const includePendingAge = pendingAge === '1' || minimumHours !== undefined;
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 47 || cursor[10] !== ':'
       || !isBusinessDate(cursor.slice(0, 10)) || !uuid.test(cursor.slice(11)))) {
     fail(400, 'Informe um cursor válido para a consulta do extrato.', 'INVALID_BANK_STATEMENT_CURSOR');
@@ -126,6 +133,8 @@ async function statementRegistry(db, actor, {
        SELECT * FROM classified WHERE $5::text IS NULL OR status = $5
      ), audited AS (
        SELECT current.*, latest.id::text AS latest_event_id,
+         CASE WHEN $20::boolean AND current.status = 'UNMATCHED' THEN greatest(current.imported_at,
+           CASE WHEN latest.action = 'UNMATCHED' THEN latest.occurred_at END) END AS pending_since,
          CASE WHEN $17::text IS NULL THEN NULL
            WHEN latest.id IS NULL THEN 'NO_HISTORY'
            WHEN ROW(
@@ -141,13 +150,18 @@ async function statementRegistry(db, actor, {
            ) THEN 'CONSISTENT' ELSE 'DIVERGENT' END AS link_status
        FROM reconciliation_scope current
        LEFT JOIN LATERAL (
-         SELECT event.id, event.action, event.document_type, event.order_id, event.document_id
+         SELECT event.id, event.action, event.document_type, event.order_id, event.document_id, event.occurred_at
          FROM erp_bank_statement_reconciliation_event event
-         WHERE $17::text IS NOT NULL AND event.statement_entry_id = current.id
+         WHERE ($17::text IS NOT NULL OR ($20::boolean AND current.status = 'UNMATCHED')) AND event.statement_entry_id = current.id
          ORDER BY event.id DESC LIMIT 1
        ) latest ON true
+     ), aged AS (
+       SELECT audited.*, CASE WHEN pending_since <= statement_timestamp()
+         THEN floor(extract(epoch FROM statement_timestamp() - pending_since) / 3600) END AS pending_hours
+       FROM audited
      ), filtered AS (
-       SELECT * FROM audited WHERE $17::text IS NULL OR $17 = 'ALL' OR link_status = $17
+       SELECT * FROM aged WHERE ($21::integer IS NULL OR pending_hours >= $21)
+         AND ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
      ), totals AS (
        SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
@@ -176,10 +190,11 @@ async function statementRegistry(db, actor, {
          'consistent', count(*) FILTER (WHERE link_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE link_status = 'DIVERGENT')::text,
          'noHistory', count(*) FILTER (WHERE link_status = 'NO_HISTORY')::text
-       ) FROM audited) END AS "linkAuditSummary"`,
+       ) FROM aged WHERE $21::integer IS NULL OR pending_hours >= $21) END AS "linkAuditSummary"`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
-      matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null],
+      matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null,
+      includePendingAge, minimumHours ?? null],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -194,12 +209,16 @@ async function statementRegistry(db, actor, {
       ...(accountTotals === undefined ? {} : { accountTotals }),
       ...(linkStatus === undefined ? {} : { linkStatus }),
       ...(nearDate === undefined ? {} : { nearDate }), ...(maxDays === undefined ? {} : { maxDays: Number(maxDays) }),
+      ...(pendingAge === undefined ? {} : { pendingAge }),
+      ...(minimumHours === undefined ? {} : { minimumPendingHours: minimumHours }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
       entries: page.map(entry => {
         const row = expose(entry);
         return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt),
           ...(nearDate === undefined ? {} : { daysFromReference: entry.days_from_reference }),
+          ...(includePendingAge ? { pendingSince: entry.pending_since === null ? null : new Date(entry.pending_since).toISOString(),
+            pendingHours: entry.pending_hours === null ? null : String(entry.pending_hours) } : {}),
           ...(linkStatus === undefined ? {} : { linkAudit: { status: entry.link_status, latestEventId: entry.latest_event_id } }) };
       }),
       summary,

@@ -104,6 +104,7 @@ export function renderBank(container, context) {
     field("to", "Lançamentos até", { type: "date", optional: true }),
     field("nearDate", "Data para priorização", { type: "date", optional: true }),
     field("maxDays", "Distância máxima da data em dias", { type: "number", min: 0, max: 366, optional: true }),
+    field("minimumPendingHours", "Mínimo de horas sem conciliação", { type: "number", min: 0, max: 87600, optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("amountMinor", "Valor exato em unidades mínimas (ex. centavos)", { optional: true, inputMode: "numeric", maxLength: 16 }),
@@ -141,6 +142,8 @@ export function renderBank(container, context) {
     const columns = ["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"];
     const nearDate = params.get("nearDate");
     if (nearDate) columns.splice(2, 0, `Dias em relação a ${nearDate}`);
+    const showingPendingAge = params.has("minimumPendingHours") || params.has("pendingAge");
+    if (showingPendingAge) columns.push("Pendente desde", "Horas pendentes");
     const linkLabels = { CONSISTENT: "Consistente", DIVERGENT: "Divergente", NO_HISTORY: "Sem histórico" };
     if (linkAuditSummary) {
       columns.push("Trilha");
@@ -152,6 +155,8 @@ export function renderBank(container, context) {
       ? makeTable(columns, entries.map(entry => {
         const row = entryRow(entry, targetDocument);
         if (nearDate) row.splice(2, 0, entry.daysFromReference);
+        if (showingPendingAge) row.push(entry.pendingSince ? context.activityDate(entry.pendingSince) : "—",
+          entry.pendingHours ?? "—");
         if (linkAuditSummary) row.push(linkLabels[entry.linkAudit.status]);
         return row;
       }))

@@ -56,3 +56,7 @@ O filtro `changedField` seleciona ocorrências pelo campo alterado (atividade, t
 ## Comparar duas datas de corte
 
 `GET /api/catalog/imports/batches/:id/cutover-comparison` compara as ocorrências do lote no fim de duas datas inclusivas em UTC, informadas em `from` e `to`. A consulta mostra a situação da revisão em cada data e as ocorrências adicionadas, resolvidas ou mantidas por cadastro. Uma linha pode aparecer em mais de uma contagem. `collection` restringe a coleção e `movement=added|resolved|persisting` filtra o detalhe, mantendo as contagens antes desse filtro e da paginação. Use `limit` de 1 a 100 e o valor de `nextCursor` como `cursor` para avançar. O painel e `download=1` usam a mesma consulta e mostram apenas metadados cadastrados.
+
+## Cobertura da trilha de origem
+
+No registro de importações, use `evidenceCoverage=1` para contar os registros distintos com evidência de inserção e os registros sem vínculo de origem por lote. `evidenceStatus=COMPLETE|PARTIAL|MISSING` ativa a conferência e filtra os lotes pela cobertura. O painel e a exportação mostram a distribuição em `evidenceSummary` antes desse filtro e da paginação, considerando os demais filtros da filial. A consulta traz contagens e metadados dos lotes.

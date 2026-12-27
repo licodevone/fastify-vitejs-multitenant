@@ -656,11 +656,14 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('activityFrom', 'Última atividade a partir de (UTC)', { optional: true, type: 'date' }),
       field('activityTo', 'Última atividade até (UTC)', { optional: true, type: 'date' }),
       field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }),
-      field('minimumIdleHours', 'Mínimo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }), submit);
+      field('minimumIdleHours', 'Mínimo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }),
+      field('targetHours', 'Meta de encerramento desde a abertura (h)', { optional: true, type: 'number', min: 1, max: 87600 }),
+      field('targetStatus', 'Cumprimento da meta', { optional: true,
+        choices: [['', 'Todas'], ['OVERDUE', 'Prazo excedido'], ['WITHIN_TARGET', 'Dentro do prazo']] }), submit);
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
-    function show({ issues, nextCursor, counts, triageSummary }, params = new URLSearchParams()) {
+    function show({ issues, nextCursor, counts, triageSummary, targetSummary }, params = new URLSearchParams()) {
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`));
       if (triageSummary.length) output.append(element('h5', 'Triagem das ocorrências pendentes'),
         makeTable(['Gravidade', 'Situação', 'Próxima ação de', 'Pendências no recorte', 'Maior tempo sem atividade (h)',
@@ -668,9 +671,19 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
           severities[row.severity], statuses[row.status], pendingRoles[row.pendingRole], row.count, row.maxIdleHours,
           row.leastRecentReference, activityDate(row.leastRecentActivityAt),
         ])));
+      const columns = ['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade',
+        'Horas sem atividade', 'Próxima ação de', 'Histórico', 'Ações'];
+      if (targetSummary) {
+        columns.push('Meta de encerramento', 'Prazo');
+        output.append(makeTable(['Prazo excedido', 'Dentro do prazo'], [[targetSummary.overdue, targetSummary.withinTarget]]));
+      }
       output.append(
-        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade',
-          'Horas sem atividade', 'Próxima ação de', 'Histórico', 'Ações'], issues.map(renderIssue))
+        issues.length ? makeTable(columns, issues.map(issue => {
+          const row = renderIssue(issue);
+          if (targetSummary) row.push(issue.targetStatus === 'OVERDUE' ? 'Prazo excedido'
+            : issue.targetStatus === 'WITHIN_TARGET' ? 'Dentro do prazo' : '—', issue.targetDueAt ? activityDate(issue.targetDueAt) : '—');
+          return row;
+        }))
           : element('p', 'Nenhuma ocorrência nesta página.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');

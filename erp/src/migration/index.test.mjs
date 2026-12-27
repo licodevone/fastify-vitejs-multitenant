@@ -196,6 +196,39 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
 });
 
+test('resume a evidência de origem dos lotes antes do filtro por cobertura e da página', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const apply = (owner, products) => withTransaction(db, client => applyMasterImport(client, owner, { products }));
+  const complete = await apply(actor, [product('COB-COMPLETO')]);
+  const partial = await apply(actor, [product('COB-PARCIAL-1'), product('COB-PARCIAL-2')]);
+  const missing = await apply(actor, [product('COB-AUSENTE')]);
+  const other = await apply({ ...actor, branchId: 'mg' }, [product('COB-OUTRA')]);
+  await db.query("DELETE FROM erp_master_change WHERE company_id = 'a' AND entity_id IN ('COB-PARCIAL-2', 'COB-AUSENTE')");
+
+  const coverage = { evidenceCoverage: '1', limit: '1' };
+  const first = await listMasterImportBatches(db, reviewer, coverage);
+  assert.deepEqual(first.evidenceSummary, { complete: '1', partial: '1', missing: '1' });
+  assert.equal(first.filteredCount, '3');
+  assert.deepEqual(first.batches.map(row => [row.id, row.evidenceStatus, row.matchedRecords, row.missingRecords]),
+    [[missing.batchId, 'MISSING', 0, 1]]);
+  const second = await listMasterImportBatches(db, reviewer, { ...coverage, cursor: first.nextCursor });
+  assert.deepEqual(second.evidenceSummary, first.evidenceSummary);
+  assert.deepEqual(second.batches.map(row => [row.id, row.evidenceStatus, row.matchedRecords, row.missingRecords]),
+    [[partial.batchId, 'PARTIAL', 1, 1]]);
+  const exportReport = await exportMasterImportRegistry(db, reviewer, { evidenceStatus: 'COMPLETE', limit: '1' });
+  assert.deepEqual(exportReport.evidenceSummary, first.evidenceSummary);
+  assert.deepEqual(exportReport.filters, { status: null, searchApplied: false, evidenceStatus: 'COMPLETE', limit: 1 });
+  assert.equal(exportReport.filteredCount, '1');
+  assert.deepEqual(exportReport.batches.map(row => row.id), [complete.batchId]);
+  assert.equal('rows' in exportReport.batches[0], false);
+  const remote = await listMasterImportBatches(db, { ...reviewer, branchId: 'mg' }, coverage);
+  assert.deepEqual(remote.evidenceSummary, { complete: '1', partial: '0', missing: '0' });
+  assert.deepEqual(remote.batches.map(row => row.id), [other.batchId]);
+  await assert.rejects(listMasterImportBatches(null, reviewer, { evidenceStatus: 'INVALID' }),
+    { code: 'INVALID_MASTER_IMPORT_EVIDENCE_COVERAGE' });
+});
+
 test('reconstitui as ocorrências e a situação da revisão no fim da data de corte UTC', { skip: !testUrl }, async t => {
   const db = await fixtures(t);
   const reviewer = { ...actor, id: 'controller-1', role: 'controller' };

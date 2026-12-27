@@ -318,6 +318,25 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     { statementEntryId, purchaseId: purchase.id, paymentId: 'PAY-1' }));
   const releasedDossier = await getBankStatementEntryDossier(db, treasury, statementEntryId);
   assert.equal(releasedDossier.reconciliationStatus, 'UNMATCHED');
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT pending_age_fixture');
+    const historicImport = '2020-01-01T00:00:00.000Z';
+    await client.query('UPDATE erp_bank_statement_entry SET imported_at = $2 WHERE id = ANY($1::uuid[])',
+      [[statementEntryId, first.entries[1].id], historicImport]);
+    const filters = { accountCode: account.accountCode, pendingAge: '1', limit: '100' };
+    const ages = await readBankStatementRegistry(client, controller, filters);
+    const released = ages.entries.find(row => row.id === statementEntryId);
+    assert.equal(released.pendingSince, releasedDossier.reconciliationHistory[0].occurredAt.toISOString());
+    assert.equal(released.pendingHours, '0');
+    assert.equal(ages.entries.find(row => row.id === first.entries[1].id).pendingSince, historicImport);
+    const aged = await exportBankStatementRegistry(client, controller, { ...filters, minimumPendingHours: '24', linkStatus: 'NO_HISTORY' });
+    assert.deepEqual(aged.entries.map(row => row.id), [first.entries[1].id]);
+    assert.deepEqual(aged.linkAuditSummary, { consistent: '0', divergent: '0', noHistory: '1' });
+    assert.equal(aged.filters.minimumPendingHours, 24);
+    await client.query('ROLLBACK TO SAVEPOINT pending_age_fixture');
+  });
+  await assert.rejects(readBankStatementRegistry(null, controller, { minimumPendingHours: '87601' }),
+    { code: 'INVALID_BANK_STATEMENT_PENDING_AGE' });
   assert.deepEqual(releasedDossier.reconciliationHistory.map(auditEvent), [
     { ...paymentEvidence, action: 'UNMATCHED' }, { ...paymentEvidence, action: 'MATCHED' },
   ]);

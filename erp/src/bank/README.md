@@ -127,3 +127,7 @@ O parâmetro `auditDocument=1` no dossiê do lançamento compara moeda, direçã
 A trilha bancária aceita `firstMatchTiming=1` para medir minutos completos entre a importação da linha e seu primeiro evento de conciliação. A consulta considera os primeiros eventos que pertencem ao recorte selecionado, antes da paginação. Uma nova conciliação da mesma linha não gera outra medição. O painel e o JSON mostram quantidade, mínimo, máximo e média em minutos inteiros por conta, moeda e direção. Eventos anteriores à importação entram na contagem de cronologia inválida e ficam fora da média.
 
 O filtro `minimumFirstMatchMinutes` seleciona apenas as primeiras conciliações com prazo medido maior ou igual ao mínimo informado (0 a 5256000 minutos). Ele se combina com os demais filtros antes dos totais e da paginação. Com a medição habilitada, cada evento indica se foi a primeira conciliação e, quando a cronologia é válida, os minutos transcorridos.
+
+## Idade das pendências de conciliação
+
+Use `pendingAge=1` para incluir no extrato e na exportação o início da pendência e sua duração em horas completas. O prazo começa na importação ou na desconciliação mais recente, quando esta é a última ação da trilha. `minimumPendingHours` aceita de 0 a 87600 horas e aplica o mínimo inclusivo antes dos totais e da paginação. Esse filtro considera apenas linhas ainda pendentes com cronologia válida.

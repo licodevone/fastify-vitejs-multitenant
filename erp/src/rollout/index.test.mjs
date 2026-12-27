@@ -905,6 +905,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { code: 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS' });
       await assert.rejects(listRolloutSupport(null, planner, id, { minimumIdleHours: '87601' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS' });
+      await assert.rejects(listRolloutSupport(null, planner, id, { targetStatus: 'OVERDUE' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TARGET' });
+      await assert.rejects(listRolloutSupport(null, planner, id, { targetHours: '0' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_TARGET' });
       await assert.rejects(listRolloutSupport(null, planner, id, { idleHours: '0' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_IDLE_HOURS' });
       const undoIdleFixture = new Error('Reverter ocorrências de inatividade');
@@ -936,6 +940,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
           { schemaVersion: 1, waveId: id, filters: { minimumIdleHours: 24, limit: 1 }, ...idlePage });
         assert.deepEqual(await listRolloutSupport(client, planner, id, { ...idleSelection, cursor: older.id }),
           { ...idlePage, issues: [] });
+        const targetSelection = { targetHours: '27', category: 'OPERATIONAL', limit: '1' };
+        const overdue = await listRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'OVERDUE' });
+        assert.deepEqual(overdue.targetSummary, { overdue: '1', withinTarget: '1' });
+        assert.deepEqual(overdue.issues.map(row => [row.id, row.targetStatus]), [[started.id, 'OVERDUE']]);
+        assert.equal(overdue.issues[0].targetDueAt.toISOString(), new Date(started.created_at.getTime() + 27 * 3600000).toISOString());
+        const within = await listRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'WITHIN_TARGET' });
+        assert.deepEqual(within.issues.map(row => row.id), [older.id]);
+        assert.deepEqual(within.targetSummary, overdue.targetSummary);
+        assert.deepEqual(await exportRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'OVERDUE' }), {
+          schemaVersion: 1, waveId: id, filters: { targetHours: 27, targetStatus: 'OVERDUE', category: 'OPERATIONAL', limit: 1 }, ...overdue,
+        });
+        const targetPage = await listRolloutSupport(client, planner, id, targetSelection);
+        assert.equal(targetPage.truncated, true);
+        assert.deepEqual((await listRolloutSupport(client, planner, id, { ...targetSelection, cursor: targetPage.nextCursor }))
+          .targetSummary, targetPage.targetSummary);
         await client.query(`
           INSERT INTO erp_rollout_support_issue_event
             (issue_id, sequence, action, status, reason, evidence_reference, actor_id, occurred_at)

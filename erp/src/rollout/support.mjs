@@ -193,7 +193,7 @@ function accumulatedStageMinutes(issue, measuredAt) {
 
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary } = {}) {
+    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -235,6 +235,11 @@ async function readRolloutSupport(db, actor, waveId,
   if (triageSummary !== undefined && triageSummary !== '1') {
     fail(400, 'Use triageSummary=1 para consultar o resumo de triagem.', 'INVALID_ROLLOUT_SUPPORT_TRIAGE_SUMMARY');
   }
+  const target = typeof targetHours === 'string' && /^[1-9]\d{0,4}$/.test(targetHours) ? Number(targetHours) : targetHours;
+  if ((target !== undefined && (!Number.isInteger(target) || target < 1 || target > 87600))
+      || (targetStatus !== undefined && (target === undefined || !['OVERDUE', 'WITHIN_TARGET'].includes(targetStatus)))) {
+    fail(400, 'Informe uma meta de 1 a 87600 horas e uma situação válida da meta.', 'INVALID_ROLLOUT_SUPPORT_TARGET');
+  }
   const includeIdle = idleHours === '1' || minimumIdle !== undefined;
   const includeTriage = triageSummary === '1';
   const { rows } = await db.query(`WITH scoped_wave AS (
@@ -249,6 +254,8 @@ async function readRolloutSupport(db, actor, waveId,
         CASE WHEN latest.status = 'RESOLVED' THEN 'rollout_approver'
           WHEN latest.status IS DISTINCT FROM 'CLOSED' THEN 'rollout_planner' END AS pending_role,
         coalesce(latest.occurred_at, candidate.created_at) AS last_activity_at,
+        CASE WHEN $19::integer IS NOT NULL AND latest.status IS DISTINCT FROM 'CLOSED'
+          THEN candidate.created_at + make_interval(hours => $19) END AS target_due_at,
         CASE WHEN $15::boolean AND latest.status IS DISTINCT FROM 'CLOSED'
           THEN greatest(0, floor(extract(epoch FROM statement_timestamp() -
             coalesce(latest.occurred_at, candidate.created_at)) / 3600))::bigint
@@ -265,13 +272,17 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($8::text IS NULL OR strpos(lower(candidate.reference), lower($8)) > 0)
         AND ($11::date IS NULL OR candidate.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
         AND ($12::date IS NULL OR candidate.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
-    ), filtered AS (
-      SELECT * FROM classified WHERE ($5::text IS NULL OR status = $5)
+    ), selected AS (
+      SELECT *, CASE WHEN target_due_at IS NOT NULL THEN CASE WHEN statement_timestamp() > target_due_at
+        THEN 'OVERDUE' ELSE 'WITHIN_TARGET' END END AS target_status
+      FROM classified WHERE ($5::text IS NULL OR status = $5)
         AND ($10::integer IS NULL OR reopen_count >= $10)
         AND ($13::date IS NULL OR last_activity_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($16::integer IS NULL OR idle_hours >= $16)
         AND ($17::text IS NULL OR pending_role = $17)
+    ), filtered AS (
+      SELECT * FROM selected WHERE ($20::text IS NULL OR target_status = $20)
     ), triage AS (
       SELECT DISTINCT ON (severity, status) severity, status, pending_role,
         count(*) OVER (PARTITION BY severity, status) AS issue_count,
@@ -294,6 +305,10 @@ async function readRolloutSupport(db, actor, waveId,
     )
     SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt",
       issue.idle_hours::text AS "idleHours", issue.pending_role AS "pendingRole", statement_timestamp() AS "measuredAt", counts.counts,
+      issue.target_due_at AS "targetDueAt", issue.target_status AS "targetStatus",
+      CASE WHEN $19::integer IS NOT NULL THEN (SELECT jsonb_build_object(
+        'overdue', count(*) FILTER (WHERE target_status = 'OVERDUE')::text,
+        'withinTarget', count(*) FILTER (WHERE target_status = 'WITHIN_TARGET')::text) FROM selected) END AS "targetSummary",
       CASE WHEN $18::boolean THEN (
         SELECT coalesce(jsonb_agg(jsonb_build_object('severity', severity, 'status', status, 'pendingRole', pending_role,
           'count', issue_count::text, 'leastRecentIssueId', id, 'leastRecentReference', reference,
@@ -307,24 +322,27 @@ async function readRolloutSupport(db, actor, waveId,
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
     openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle || includeTriage,
-    minimumIdle ?? null, pendingRole ?? null, includeTriage]);
+    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
   const issues = rows[0].id ? rows.slice(0, size).map(({ counts, triageSummary, cursorFound, reopenCount, lastActivityAt, idleHours,
-    pendingRole: nextRole, measuredAt, ...issue }) => ({
+    pendingRole: nextRole, measuredAt, targetDueAt, targetStatus: issueTargetStatus, targetSummary, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
     ...(activityFiltered || includeIdle ? { lastActivityAt } : {}),
     ...(includeIdle ? { idleHours } : {}),
     ...(pendingRole !== undefined || stageTiming === '1' ? { pendingRole: nextRole } : {}),
     ...(stageTiming === '1' ? { stageMinutes: accumulatedStageMinutes(issue, measuredAt) } : {}),
+    ...(target === undefined ? {} : { targetDueAt, targetStatus: issueTargetStatus }),
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
-    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary })
+    openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary,
+    targetHours: target, targetStatus })
     .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts,
+    ...(target === undefined ? {} : { targetSummary: rows[0].targetSummary }),
     ...(includeTriage ? { triageSummary: rows[0].triageSummary } : {}), ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }
 

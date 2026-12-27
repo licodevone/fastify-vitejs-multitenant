@@ -276,8 +276,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(complementaryReadiness.currentIssues, []);
   assert.deepEqual(complementaryReadiness.recordedIssues, invoiceReadiness.recordedIssues);
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
+  const paymentSimulationQuery = new URLSearchParams({ invoiceId: invoice.invoiceId, period: '2027-01', amountMinor: '120000' });
+  const paymentSimulationPath = `/api/accounting/purchases/${id}/payment-simulation?${paymentSimulationQuery}`;
+  await get(paymentSimulationPath, warehouse, 403);
+  await get(paymentSimulationPath, await login('horizonte-mg-accounting_manager'), 404);
+  const paymentSimulation = await get(paymentSimulationPath, controller);
+  assert.equal(paymentSimulation.current.ready, true);
+  assert.equal(paymentSimulation.outstandingMinor, '120000');
+  assert.deepEqual(await get(`${paymentSimulationPath}&download=1`, controller), paymentSimulation);
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
   assert.equal(paid.invoices[0].status, 'PAID');
+  assert.deepEqual(paymentSimulation.current.paymentLines, paid.journal.at(-1).lines.map(line => ({
+    account: line.account, debitMinor: String(line.debitMinor), creditMinor: String(line.creditMinor),
+  })));
   await expectPurchase(command(controller, 'reconcile', { paymentId: 'P-1', reference: 'EXTRATO-001' }));
   await expectPurchase(command(controller, 'reverse', { type: 'payment', id: 'P-1', reason: 'Crédito identificado', reference: 'EXTRATO-EST-001' }));
   await expectPurchase(command(controller, 'reverse', { type: 'invoice', id: invoice.invoiceId, reason: 'Nota cancelada em simulação' }));
@@ -662,6 +673,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedImport.statusCode, 200, reviewedImport.payload);
   assert.equal(reviewedImport.json().batch.status, 'APPROVED');
   const importRegistryPath = `${importUrl}/batches`;
+  const importEvidenceQuery = new URLSearchParams({ q: importedBatch.id, evidenceStatus: 'COMPLETE', limit: '1' });
+  const importEvidence = await get(`${importRegistryPath}?${importEvidenceQuery}`, controller);
+  assert.deepEqual(importEvidence.evidenceSummary, { complete: '1', partial: '0', missing: '0' });
+  assert.deepEqual(importEvidence.batches.map(row => [row.id, row.evidenceStatus, row.matchedRecords, row.missingRecords]),
+    [[importedBatch.id, 'COMPLETE', importedBatch.total, 0]]);
+  const importEvidenceExport = await get(`${importRegistryPath}/export?${importEvidenceQuery}`, controller);
+  assert.deepEqual(importEvidenceExport.evidenceSummary, importEvidence.evidenceSummary);
+  assert.deepEqual(importEvidenceExport.filters, { status: null, searchApplied: true, evidenceStatus: 'COMPLETE', limit: 1 });
+  assert.equal(importEvidenceExport.batches[0].matchedRecords, importedBatch.total);
   const approvedImportBatches = await get(`${importRegistryPath}?status=APPROVED`, controller);
   assert.ok(approvedImportBatches.batches.some(row => row.id === importedBatch.id));
   assert.ok(approvedImportBatches.batches.every(row => row.status === 'APPROVED'));
@@ -4465,6 +4485,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
   assert.deepEqual(matchingBankEntries.netByCurrency, [{ currency: 'BRL', netMinor: '-2000' }]);
+  const agedBankQuery = 'accountCode=TES-01&reference=p-extrato&minimumPendingHours=0';
+  const agedBank = await get(`${bankUrl}?${agedBankQuery}`, controller);
+  assert.deepEqual(agedBank.entries.map(row => [row.id, row.pendingSince]), [[correctEntry.id, correctEntry.importedAt]]);
+  assert.match(agedBank.entries[0].pendingHours, /^\d+$/);
+  assert.deepEqual(await get(`${bankUrl}/export?${agedBankQuery}`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, minimumPendingHours: 0 }, ...agedBank,
+  });
   const nearestBankQuery = new URLSearchParams({ accountCode: 'TES-01', reference: 'p-extrato',
     nearDate: correctEntry.postedOn, maxDays: '0' });
   const nearestBankEntries = await get(`${bankUrl}?${nearestBankQuery}`, controller);
@@ -5817,6 +5844,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reportedIssue.statusCode, 201, reportedIssue.payload);
   const idleSupportQuery = 'idleHours=1&minimumIdleHours=0';
+  const supportTargetQuery = 'targetHours=24&targetStatus=WITHIN_TARGET';
+  const supportTarget = await get(`${supportPath}?${supportTargetQuery}`, rolloutPlanner);
+  assert.deepEqual(supportTarget.targetSummary, { overdue: '0', withinTarget: '1' });
+  assert.deepEqual(supportTarget.issues.map(row => [row.id, row.targetStatus]), [[reportedIssue.json().issue.id, 'WITHIN_TARGET']]);
+  assert.deepEqual(await get(`${supportPath}/export?${supportTargetQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { targetHours: 24, targetStatus: 'WITHIN_TARGET' }, ...supportTarget,
+  });
   const idleSupport = await get(`${supportPath}?${idleSupportQuery}`, rolloutPlanner);
   assert.deepEqual(idleSupport.issues.map(row => [row.id, row.idleHours, row.lastActivityAt]),
     [[reportedIssue.json().issue.id, '0', reportedIssue.json().issue.createdAt]]);

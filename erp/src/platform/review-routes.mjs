@@ -45,7 +45,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
     currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
     matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals,
-    linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays });
+    linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays,
+    pendingAge: query.pendingAge, minimumPendingHours: query.minimumPendingHours });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);

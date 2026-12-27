@@ -108,6 +108,10 @@ function journalLine(account, debitMinor, creditMinor) {
   return { account, debitMinor: money(debitMinor), creditMinor: money(creditMinor) };
 }
 
+export function purchasePaymentLines(amountMinor, creditAccount = 'BANK') {
+  return [journalLine('ACCOUNTS_PAYABLE', amountMinor, 0), journalLine(creditAccount, 0, amountMinor)];
+}
+
 function postJournal(purchase, sourceType, sourceId, rawLines, occurredAt, reversalOf = null) {
   const lines = rawLines.filter(({ debitMinor, creditMinor }) => debitMinor > 0 || creditMinor > 0);
   requireThat(lines.length >= 2 && sum(lines.map((line) => line.debitMinor)) === sum(lines.map((line) => line.creditMinor)),
@@ -259,9 +263,7 @@ function pay(purchase, payload, occurredAt) {
   const outstanding = invoice.totalMinor - invoice.paidMinor;
   const amountMinor = payload.amountMinor === undefined ? outstanding : positive(payload.amountMinor, 'Valor do pagamento');
   requireThat(amountMinor <= outstanding, 'Pagamento excede o saldo da nota.', 409);
-  const journalId = postJournal(purchase, 'payment', id, [
-    journalLine('ACCOUNTS_PAYABLE', amountMinor, 0), journalLine('BANK', 0, amountMinor),
-  ], occurredAt);
+  const journalId = postJournal(purchase, 'payment', id, purchasePaymentLines(amountMinor), occurredAt);
   purchase.payments.push({ id, invoiceId: invoice.id, amountMinor, status: 'RECORDED', journalId, occurredAt });
   refreshInvoiceStatus(purchase, invoice);
   return { targetId: id };
