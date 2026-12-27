@@ -551,6 +551,26 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       schemaVersion: 1, waveId: id, ...filteredRehearsals,
     });
     assert.deepEqual((await listCutoverRehearsals(db, planner, id, { ...rehearsalFilters, outcome: 'WITHIN_TARGET' })).rehearsals, []);
+    const countFailure = { failureCause: 'COUNT_MISMATCH', limit: 1 };
+    const countPage = await listCutoverRehearsals(db, approver, id, countFailure);
+    assert.equal(countPage.filteredCount, 1);
+    assert.deepEqual(countPage.rehearsals.map(row => [row.id, row.diagnosis]), [
+      [failed.id, { failureCause: 'COUNT_MISMATCH', countDelta: '-1', minutesDelta: failed.elapsedMinutes - failed.targetMinutes }],
+    ]);
+    assert.deepEqual(await exportCutoverRehearsals(db, planner, id, countFailure), {
+      schemaVersion: 1, waveId: id, ...countPage,
+    });
+    const timePage = await listCutoverRehearsals(db, planner, id, { failureCause: 'TIME_EXCEEDED' });
+    assert.deepEqual(timePage.rehearsals.map(row => [row.id, row.diagnosis]), [
+      [overdue.id, { failureCause: 'TIME_EXCEEDED', countDelta: '0', minutesDelta: 1 }],
+    ]);
+    assert.deepEqual((await listCutoverRehearsals(db, approver, id, { failureCause: 'BOTH' })).rehearsals, []);
+    const successPage = await listCutoverRehearsals(db, approver, id, { outcome: 'WITHIN_TARGET', diagnosis: '1' });
+    assert.deepEqual(successPage.rehearsals.map(row => [row.id, row.diagnosis]), [
+      [passed.id, { failureCause: null, countDelta: '0', minutesDelta: passed.elapsedMinutes - passed.targetMinutes }],
+    ]);
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { failureCause: 'OTHER' }), { code: 'INVALID_ROLLOUT_REHEARSAL_FILTERS' });
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { diagnosis: '0' }), { code: 'INVALID_ROLLOUT_REHEARSAL_FILTERS' });
     const returnedPage = await listCutoverRehearsals(db, planner, id, { status: 'RETURNED', limit: '1' });
     assert.deepEqual(returnedPage.rehearsals.map(item => item.id), [overdue.id]);
     assert.equal(returnedPage.filteredCount, 2);

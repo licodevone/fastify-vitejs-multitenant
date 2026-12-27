@@ -101,6 +101,8 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   form.append(field('from', 'Corte inicial', { type: 'date', optional: true }), field('to', 'Corte final', { type: 'date', optional: true }),
+    field('reviewedFrom', 'Revisadas a partir de (UTC)', { type: 'date', optional: true }),
+    field('reviewedTo', 'Revisadas até (UTC)', { type: 'date', optional: true }),
     field('status', 'Situação da última conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
     field('differences', 'Divergências da última conferência', { optional: true, choices: [
       ['', 'Todas'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
@@ -114,8 +116,8 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
       output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
         [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
       output.append(element('p', `Lotes no recorte: ${matchingCount}`));
-      output.append(batches.length ? makeTable(['Lote', 'Data de corte', 'Última conferência', 'Divergências registradas', 'Histórico'],
-        batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.differenceCount ?? '—',
+      output.append(batches.length ? makeTable(['Lote', 'Data de corte', 'Última conferência', 'Data da revisão (UTC)', 'Divergências registradas', 'Histórico'],
+        batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.reviewedAt?.slice(0, 10) ?? '—', row.differenceCount ?? '—',
           renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
         : element('p', 'Nenhum lote aplicado neste recorte.'));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');

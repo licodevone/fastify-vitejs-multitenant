@@ -261,7 +261,7 @@ export async function setProductionCalendarDay(client, actor, input = {}) {
   return day;
 }
 
-async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status, cursor, limit } = {}) {
+async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status, cursor, limit, summary } = {}) {
   const scope = authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
@@ -278,35 +278,55 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
   if (!Number.isInteger(size) || size < 1 || size > schedulePageSize) {
     fail(400, 'Informe um limite entre 1 e 200 horários.', 'INVALID_PRODUCTION_SCHEDULE_LIMIT');
   }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para incluir o resumo de reservas.', 'INVALID_PRODUCTION_SCHEDULE_SUMMARY');
+  }
   const code = sku === undefined ? undefined : text(sku, 'o SKU completo', 80).toUpperCase();
   const order = orderId?.toLowerCase();
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows } = await db.query(
     `WITH anchor AS (
        SELECT starts_at, id FROM erp_production_slot WHERE company_id = $1 AND branch_id = $2 AND id = $10
-     ), page AS (
+     ), filtered AS NOT MATERIALIZED (
        SELECT ${slotColumns} FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
        WHERE slot.company_id = $1 AND slot.branch_id = $2 AND ($3::uuid IS NULL OR slot.resource_id = $3)
          AND slot.starts_at < (($5::date + 1)::timestamp AT TIME ZONE $6)
          AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $6)
          AND ($7::uuid IS NULL OR slot.order_id = $7) AND ($8::text IS NULL OR slot.sku = $8)
          AND ($9::text IS NULL OR slot.status = $9)
-         AND ($10::uuid IS NULL OR (slot.starts_at, slot.id) > (SELECT starts_at, id FROM anchor))
-       ORDER BY slot.starts_at, slot.id LIMIT $11
+     ), page AS (
+       SELECT * FROM filtered WHERE $10::uuid IS NULL OR ("startsAt", id) > (SELECT starts_at, id FROM anchor)
+       ORDER BY "startsAt", id LIMIT $11
+     ), resource_totals AS (
+       SELECT "resourceId", "resourceCode", "resourceName", count(*) FILTER (WHERE status = 'SCHEDULED') AS scheduled,
+         count(*) FILTER (WHERE status = 'CANCELLED') AS cancelled,
+         coalesce(sum(extract(epoch FROM least("endsAt", ($5::date + 1)::timestamp AT TIME ZONE $6)
+           - greatest("startsAt", $4::date::timestamp AT TIME ZONE $6))) FILTER (WHERE status = 'SCHEDULED'), 0) AS reserved_seconds
+       FROM filtered WHERE $12::boolean GROUP BY "resourceId", "resourceCode", "resourceName"
      )
-     SELECT page.*, validation."cursorFound" FROM (
-       SELECT $10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound"
+     SELECT page.*, validation."cursorFound", validation.summary FROM (
+       SELECT $10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound",
+         CASE WHEN $12::boolean THEN (SELECT jsonb_build_object(
+           'scheduledCount', coalesce(sum(scheduled), 0)::text, 'cancelledCount', coalesce(sum(cancelled), 0)::text,
+           'reservedMinutes', floor(coalesce(sum(reserved_seconds), 0) / 60)::text,
+           'resources', coalesce(jsonb_agg(jsonb_build_object(
+             'resourceId', "resourceId", 'resourceCode', "resourceCode", 'resourceName', "resourceName",
+             'scheduledCount', scheduled::text, 'cancelledCount', cancelled::text,
+             'reservedMinutes', floor(reserved_seconds / 60)::text
+           ) ORDER BY "resourceCode", "resourceId"), '[]'::jsonb)
+         ) FROM resource_totals) END AS summary
      ) validation LEFT JOIN page ON true ORDER BY page."startsAt", page.id`,
-    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null, size + 1],
+    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null, size + 1, summary === '1'],
   );
   if (!rows[0].cursorFound) fail(400, 'Use um cursor da agenda de produção desta filial.', 'INVALID_PRODUCTION_SCHEDULE_CURSOR');
   const slots = rows.filter(row => row.id);
   const truncated = slots.length > size;
   const filters = { from, to, resourceId: resourceId?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, cursor: cursor?.toLowerCase(),
+    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, summary, cursor: cursor?.toLowerCase(),
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { slots: slots.slice(0, size).map(({ cursorFound, ...slot }) => serialize(slot)),
-    timeZone: zone, truncated, ...(truncated ? { nextCursor: slots[size - 1].id } : {}) } };
+  return { filters, report: { slots: slots.slice(0, size).map(({ cursorFound, summary: aggregate, ...slot }) => serialize(slot)),
+    timeZone: zone, truncated, ...(truncated ? { nextCursor: slots[size - 1].id } : {}),
+    ...(summary === '1' ? { summary: rows[0].summary } : {}) } };
 }
 
 export async function listProductionSchedule(db, actor, selection) {

@@ -827,6 +827,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       { name: 'elapsedMinutes', label: 'Duração observada em minutos', options: { type: 'number', min: 0 } }, reason,
     ], 'Informe as evidências e as medições do ensaio realizado.')));
   const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
+  const failureLabels = { COUNT_MISMATCH: 'Contagem divergente', TIME_EXCEEDED: 'Prazo excedido', BOTH: 'Contagem divergente e prazo excedido' };
   const results = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
@@ -839,11 +840,12 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
     field('status', 'Situação da revisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('outcome', 'Resultado da recuperação', { optional: true, choices: [
       ['', 'Todos'], ['WITHIN_TARGET', 'Meta atingida'], ['OUTSIDE_TARGET', 'Meta não atingida'],
-    ] }), submit);
+    ] }), field('failureCause', 'Causa do desvio', { optional: true, choices: [['', 'Todas'], ...Object.entries(failureLabels)] }), submit);
   section.append(form, notice, results, download);
   function selectedRehearsalFilters() {
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     params.set('limit', '25');
+    params.set('diagnosis', '1');
     return params;
   }
   async function loadRehearsals(params) {
@@ -861,12 +863,18 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
             `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
           )));
         }
+        const diagnosis = row.diagnosis;
+        const cause = diagnosis?.failureCause ? failureLabels[diagnosis.failureCause] : 'Meta atingida';
+        const measured = [
+          `${row.restoredCount} / ${row.baselineCount} (Δ ${diagnosis.countDelta})`,
+          `${row.elapsedMinutes} / ${row.targetMinutes} min (Δ ${diagnosis.minutesDelta} min)`,
+        ];
         return [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
-          `${row.restoredCount} / ${row.baselineCount}`, `${row.elapsedMinutes} / ${row.targetMinutes} min`, labels[row.status],
+          ...measured, cause, labels[row.status],
           row.reviewReason ?? row.reason, controls];
       });
       results.replaceChildren(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
-        'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio neste recorte.'));
+        'Duração / prazo', 'Diagnóstico', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio neste recorte.'));
       const visit = cursor => {
         const page = new URLSearchParams(params);
         if (cursor) page.set('cursor', cursor);

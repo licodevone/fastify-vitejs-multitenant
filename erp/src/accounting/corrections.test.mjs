@@ -101,6 +101,15 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   assert.equal(approvedCorrection.postedEntryId, postedEntry.id);
   assert.equal(approvedCorrection.lines[0].creditMinor, '9007199254740991');
   assert.equal(report.corrections.find(row => row.id === dismissed.id).status, 'REJECTED');
+  const firstPage = await listAccountingCorrections(db, manager, { limit: '1' });
+  assert.deepEqual(firstPage, { corrections: [report.corrections[0]], truncated: true, total: '2', nextCursor: report.corrections[0].id });
+  const afterFirst = { limit: '1', cursor: firstPage.nextCursor };
+  assert.deepEqual(await exportAccountingCorrections(db, manager, afterFirst), {
+    schemaVersion: 1, filters: { ...afterFirst, limit: 1 }, corrections: [report.corrections[1]], truncated: false, total: '2', nextCursor: null,
+  });
+  await assert.rejects(listAccountingCorrections(db, foreign, afterFirst), { code: 'INVALID_ACCOUNTING_CORRECTION_CURSOR' });
+  await assert.rejects(listAccountingCorrections(db, manager, { ...afterFirst, status: report.corrections[1].status }),
+    { code: 'INVALID_ACCOUNTING_CORRECTION_CURSOR' });
   assert.deepEqual(await listAccountingCorrections(db, manager, { status: 'APPROVED' }),
     { corrections: [approvedCorrection], truncated: false });
   assert.deepEqual(await exportAccountingCorrections(db, manager, { status: 'REJECTED' }), {

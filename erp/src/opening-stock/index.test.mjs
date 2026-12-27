@@ -219,6 +219,19 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(withDifferences.filters.differences, 'WITH_DIFFERENCES');
     assert.equal(withDifferences.matchingCount, '1');
     assert.deepEqual(withDifferences.summary, coverage.summary);
+    const reviewedDay = rejectedCoverage.reviewedAt.toISOString().slice(0, 10);
+    const reviewedFilter = { status: 'REJECTED', reviewedFrom: reviewedDay, reviewedTo: reviewedDay };
+    const reviewedCoverage = await readOpeningStockCoverage(db, checker, reviewedFilter);
+    assert.deepEqual(reviewedCoverage.batches, [rejectedCoverage]);
+    assert.equal(reviewedCoverage.matchingCount, '1');
+    assert.deepEqual(reviewedCoverage.summary, coverage.summary);
+    assert.deepEqual(reviewedCoverage.filters, { from: null, to: null, cursor: null, ...reviewedFilter });
+    const nextDay = new Date(Date.parse(reviewedDay) + 86_400_000).toISOString().slice(0, 10);
+    const laterCoverage = await readOpeningStockCoverage(db, checker, { reviewedFrom: nextDay });
+    assert.equal(laterCoverage.matchingCount, '0');
+    assert.deepEqual(laterCoverage.summary, coverage.summary);
+    await assert.rejects(readOpeningStockCoverage(db, checker, { reviewedFrom: nextDay, reviewedTo: reviewedDay }),
+      { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
     const withoutDifferences = await readOpeningStockCoverage(db, checker, { differences: 'WITHOUT_DIFFERENCES' });
     assert.ok(withoutDifferences.batches.some(row => row.batchId === applied.id));
     assert.ok(withoutDifferences.batches.every(row => row.differenceCount === 0));
@@ -328,6 +341,9 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const limited = await request(divergent.id);
     const pendingCoverage = await readOpeningStockCoverage(db, checker, { status: 'PENDING' });
     assert.ok(pendingCoverage.batches.some(row => row.batchId === divergent.id && row.reconciliationId === limited.id));
+    const previouslyReviewed = await readOpeningStockCoverage(db, checker, { reviewedFrom: '2000-01-01' });
+    assert.ok(!previouslyReviewed.batches.some(row => row.batchId === divergent.id));
+    assert.deepEqual(previouslyReviewed.summary, pendingCoverage.summary);
     const complete = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
     assert.equal(complete.comparisonStatus, 'MATCHED');
     assert.equal(complete.completeComparison, true);

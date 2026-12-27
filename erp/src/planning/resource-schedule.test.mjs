@@ -17,6 +17,8 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(createProductionResource(db, planner, { code: 'LINHA', name: 'Linha' }), { statusCode: 403 });
   await assert.rejects(createProductionResource(db, manager, { code: 'AA/BB', name: 'Linha' }), { statusCode: 400 });
   await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
+  await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2026-01-01', summary: '0' }),
+    { code: 'INVALID_PRODUCTION_SCHEDULE_SUMMARY' });
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(exportProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(listProductionResources(db, planner, { q: ['LINHA'] }), { code: 'INVALID_PRODUCTION_RESOURCE_SEARCH' });
@@ -145,6 +147,22 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.equal(secondPage.slots[0].startsAt, firstPage.slots[0].startsAt);
   assert.deepEqual(await exportProductionSchedule(db, manager, secondSelection), {
     schemaVersion: 1, filters: { ...secondSelection, limit: 1, cursor: firstPage.nextCursor }, ...secondPage,
+  });
+  const aggregatedPage = await listProductionSchedule(db, manager, { ...pagedSelection, summary: '1' });
+  const aggregatedNextSelection = { ...secondSelection, summary: '1' };
+  const aggregatedNext = await listProductionSchedule(db, manager, aggregatedNextSelection);
+  assert.deepEqual(aggregatedPage.summary, { scheduledCount: '2', cancelledCount: '1', reservedMinutes: '60',
+    resources: [{ resourceId: machine.id, resourceCode: machine.code, resourceName: machine.name,
+      scheduledCount: '2', cancelledCount: '1', reservedMinutes: '60' }] });
+  assert.deepEqual(aggregatedNext.summary, aggregatedPage.summary);
+  assert.deepEqual(await exportProductionSchedule(db, manager, aggregatedNextSelection), {
+    schemaVersion: 1, filters: { ...aggregatedNextSelection, limit: 1, cursor: firstPage.nextCursor }, ...aggregatedNext,
+  });
+  assert.deepEqual((await listProductionSchedule(db, manager, { ...slotSelection, summary: '1' })).summary, {
+    scheduledCount: '0', cancelledCount: '1', reservedMinutes: '0', resources: [{
+      resourceId: machine.id, resourceCode: machine.code, resourceName: machine.name,
+      scheduledCount: '0', cancelledCount: '1', reservedMinutes: '0',
+    }],
   });
   const lastPage = await listProductionSchedule(db, manager, { ...pagedSelection, cursor: secondPage.nextCursor });
   assert.deepEqual([...firstPage.slots, ...secondPage.slots, ...lastPage.slots], listing.slots);
@@ -325,5 +343,11 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
       dayStartsAt: '02:00', dayEndsAt: '04:00', minutes: 30,
     })).suggestion, null);
   });
+  const overnight = await book({ orderId: await order('main'), resourceId: otherMachine.id, startsOn: '2027-01-15', startsAt: '23:50' });
+  const nextDay = await listProductionSchedule(db, planner, { from: '2027-01-16', to: '2027-01-16', summary: '1' });
+  assert.deepEqual(nextDay.slots.map(slot => slot.id), [overnight.id]);
+  assert.equal(nextDay.summary.reservedMinutes, '20');
+  const remoteSummary = await listProductionSchedule(db, { ...planner, branchId: 'other' }, { ...range, summary: '1' });
+  assert.deepEqual(remoteSummary.summary, { scheduledCount: '0', cancelledCount: '0', reservedMinutes: '0', resources: [] });
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
 });

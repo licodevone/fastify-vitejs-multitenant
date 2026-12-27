@@ -488,7 +488,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const rehearsalPath = '/api/rollout/waves/:id/rehearsals';
   const rehearsalFilters = ({ query }) => ({ status: query.status, outcome: query.outcome, reference: query.reference,
-    limit: query.limit, cursor: query.cursor });
+    failureCause: query.failureCause, diagnosis: query.diagnosis, limit: query.limit, cursor: query.cursor });
   app.get(rehearsalPath, async request => listCutoverRehearsals(pool, requireActor(request), request.params.id, rehearsalFilters(request)));
   app.get(`${rehearsalPath}/export`, async (request, reply) => {
     const report = await exportCutoverRehearsals(pool, requireActor(request), request.params.id, rehearsalFilters(request));

@@ -3,6 +3,11 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const pageSize = 100;
+const recoveryCause = `CASE
+  WHEN evidence.baseline_count <> evidence.restored_count AND evidence.elapsed_minutes > evidence.target_minutes THEN 'BOTH'
+  WHEN evidence.baseline_count <> evidence.restored_count THEN 'COUNT_MISMATCH'
+  WHEN evidence.elapsed_minutes > evidence.target_minutes THEN 'TIME_EXCEEDED'
+END`;
 const fields = `evidence.id, evidence.cutover_id AS "cutoverId", evidence.reference,
   evidence.backup_reference AS "backupReference", evidence.restoration_reference AS "restorationReference",
   evidence.baseline_count::text AS "baselineCount", evidence.restored_count::text AS "restoredCount",
@@ -74,11 +79,15 @@ async function getRehearsal(client, cutoverId, id) {
   return rehearsal;
 }
 
-export async function listCutoverRehearsals(db, actor, waveId, { status, outcome, reference, limit, cursor } = {}) {
+export async function listCutoverRehearsals(db, actor, waveId, {
+  status, outcome, reference, failureCause, diagnosis, limit, cursor,
+} = {}) {
   const params = scope(actor, waveId);
   if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
-      || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))) {
-    fail(400, 'Informe uma situação e um resultado válidos para filtrar os ensaios.', 'INVALID_ROLLOUT_REHEARSAL_FILTERS');
+      || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))
+      || (failureCause !== undefined && !['BOTH', 'COUNT_MISMATCH', 'TIME_EXCEEDED'].includes(failureCause))
+      || (diagnosis !== undefined && diagnosis !== '1')) {
+    fail(400, 'Informe situação, resultado e causa válidos. Use diagnosis=1 para mostrar o diagnóstico.', 'INVALID_ROLLOUT_REHEARSAL_FILTERS');
   }
   const exactReference = reference === undefined ? undefined : requiredText(reference, 'a referência do ensaio', 160);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
@@ -95,13 +104,14 @@ export async function listCutoverRehearsals(db, actor, waveId, { status, outcome
       SELECT evidence.created_at, evidence.id FROM scoped
       JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id AND evidence.id = $8::uuid
     ), filtered AS NOT MATERIALIZED (
-      SELECT ${fields} FROM scoped
+      SELECT ${fields}, ${recoveryCause} AS "recoveryCause" FROM scoped
       JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id
       LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
       WHERE ($5::text IS NULL OR coalesce(review.status, 'PENDING') = $5)
         AND ($6::boolean IS NULL OR (evidence.baseline_count = evidence.restored_count
           AND evidence.elapsed_minutes <= evidence.target_minutes) = $6)
         AND ($7::text IS NULL OR lower(evidence.reference) = lower($7))
+        AND ($10::text IS NULL OR (${recoveryCause}) = $10)
     ), page AS (
       SELECT * FROM filtered WHERE $8::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $4
@@ -109,13 +119,19 @@ export async function listCutoverRehearsals(db, actor, waveId, { status, outcome
       CASE WHEN $9::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
     FROM scoped LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...params, size + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
-    after ?? null, paged,
+    after ?? null, paged, failureCause ?? null,
   ]);
   if (!rows.length) waveNotFound();
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio desta onda.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
-  const rehearsals = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...row }) => row) : [];
+  const rehearsals = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, recoveryCause, ...row }) => ({
+    ...row,
+    ...(diagnosis === '1' || failureCause !== undefined ? { diagnosis: {
+      failureCause: recoveryCause, countDelta: String(BigInt(row.restoredCount) - BigInt(row.baselineCount)),
+      minutesDelta: row.elapsedMinutes - row.targetMinutes,
+    } } : {}),
+  })) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, cursor: after,
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, cursor: after,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     rehearsals, truncated, ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? rehearsals.at(-1).id : null } : {}) };

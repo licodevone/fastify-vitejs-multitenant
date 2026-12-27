@@ -1895,7 +1895,7 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     submit.disabled = true;
     output.textContent = "Consultando agenda…";
     try {
-      const { slots, timeZone, nextCursor } = await api(`${scheduleUrl}?${params}`);
+      const { slots, timeZone, nextCursor, summary } = await api(`${scheduleUrl}?${params}`);
       const dateTime = new Intl.DateTimeFormat("pt-BR", { timeZone, dateStyle: "short", timeStyle: "short" });
       const rows = slots.map(slot => {
         const order = element("details");
@@ -1907,9 +1907,21 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
             `${scheduleUrl}/${encodeURIComponent(slot.id)}/cancel`, [reason])) : "—",
         ];
       });
-      output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`),
-        rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], rows)
-          : element("p", "Nenhuma etapa no recorte consultado."));
+      output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`));
+      if (summary) {
+        const { scheduledCount, cancelledCount, reservedMinutes, resources } = summary;
+        output.append(element("p", `${scheduledCount} horários agendados, ${cancelledCount} cancelados e ${reservedMinutes} minutos reservados no recorte.`));
+        if (resources.length) {
+          const breakdown = element("details");
+          breakdown.append(element("summary", "Reservas por recurso"),
+            makeTable(["Recurso", "Agendados", "Cancelados", "Minutos reservados"], resources.map(resource => [
+              `${resource.resourceCode} · ${resource.resourceName}`, resource.scheduledCount, resource.cancelledCount, resource.reservedMinutes,
+            ])));
+          output.append(breakdown);
+        }
+      }
+      output.append(rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], rows)
+        : element("p", "Nenhuma etapa no recorte consultado."));
       const controls = element("div", undefined, "filter");
       if (params.has("cursor")) {
         const firstPage = new URLSearchParams(params);
@@ -1931,6 +1943,7 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   form.addEventListener("submit", event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("summary", "1");
     void loadPage(params);
   });
   section.append(header, form, output, renderProductionResourceRegistry(registry, { api, element, field, makeTable }));

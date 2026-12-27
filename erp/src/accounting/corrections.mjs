@@ -68,7 +68,7 @@ export async function listCorrectionSources(db, actor, { entryId, period, refere
   return { sources: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
-async function readAccountingCorrections(db, actor, { status, period, entryId } = {}) {
+async function readAccountingCorrections(db, actor, { status, period, entryId, limit, cursor } = {}) {
   const params = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as retificações contábeis.', 'INVALID_ACCOUNTING_CORRECTION_STATUS');
@@ -78,12 +78,33 @@ async function readAccountingCorrections(db, actor, { status, period, entryId } 
         || !/^[1-9][0-9]{0,18}$/.test(entryId) || BigInt(entryId) > 9223372036854775807n))) {
     fail(400, 'Informe uma competência ou um identificador de lançamento original válido.', 'INVALID_ACCOUNTING_CORRECTION_FILTER');
   }
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_accounting_correction
-    WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR status = $3)
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 retificações.', 'INVALID_ACCOUNTING_CORRECTION_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !idFormat.test(cursor))) {
+    fail(400, 'Informe um cursor válido da fila de retificações.', 'INVALID_ACCOUNTING_CORRECTION_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+    SELECT * FROM erp_accounting_correction WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR status = $3)
       AND ($5::date IS NULL OR period = $5) AND ($6::bigint IS NULL OR entry_id = $6)
-    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1, period ? `${period}-01` : null, entryId ?? null]);
-  const filters = Object.fromEntries(Object.entries({ status, period, entryId }).filter(([, value]) => value !== undefined));
-  return { filters, report: { corrections: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize } };
+  ), anchor AS (
+    SELECT created_at, id FROM filtered WHERE id = $7::uuid
+  ), page AS (
+    SELECT ${columns} FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+    ORDER BY created_at DESC, id DESC LIMIT $4
+  ) SELECT page.*, counts.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+  FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
+  LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+  [...params, status ?? null, size + 1, period ? `${period}-01` : null, entryId ?? null, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Informe um cursor do recorte de retificações consultado.', 'INVALID_ACCOUNTING_CORRECTION_CURSOR');
+  const corrections = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => exactView(row)) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, period, entryId, limit: limit === undefined ? undefined : size,
+    cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
+  return { filters, report: { corrections, truncated,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? corrections.at(-1).id : null } : {}) } };
 }
 
 export async function listAccountingCorrections(db, actor, selection) {

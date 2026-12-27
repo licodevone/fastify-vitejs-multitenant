@@ -140,6 +140,8 @@ A consulta e o JSON também aceitam filtros combináveis por UUID da ordem (`ord
 
 A agenda ordena por instante inicial e UUID do horário. O limite padrão é de 200 e `limit` aceita valores de 1 a 200. Se houver mais registros, a resposta retorna `truncated: true` e `nextCursor`. Envie esse valor como `cursor` com os mesmos filtros para continuar. O cursor deve identificar um horário da própria filial. O painel mantém a seleção ao navegar e baixar a página atual.
 
+Com `summary=1`, a agenda e o JSON incluem contagens de horários agendados e cancelados e minutos reservados, no total e por recurso. Os indicadores consideram todo o recorte filtrado, antes do cursor. Os minutos correspondem à duração decorrida de horários ativos dentro do intervalo local consultado. Horários cancelados entram apenas na contagem e os valores numéricos são enviados como texto.
+
 ### Sugestão de horário
 
 A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.

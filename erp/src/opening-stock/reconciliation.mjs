@@ -232,12 +232,14 @@ export async function exportOpeningStockReconciliationQueue(db, actor, selection
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function readOpeningStockCoverage(db, actor, { from, to, status, differences, cursor } = {}) {
+export async function readOpeningStockCoverage(db, actor, { from, to, status, differences, reviewedFrom, reviewedTo, cursor } = {}) {
   const params = scope(actor);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
+      || (reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+      || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)
       || (status !== undefined && status !== 'UNCHECKED' && !statuses.has(status))
       || (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences))) {
-    fail(400, 'Informe datas, situação e divergências válidas para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
+    fail(400, 'Informe datas de corte e revisão, situação e divergências válidas para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(position[0]) || position[1].length !== 36 || !uuid.test(position[1]))) {
@@ -262,6 +264,8 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
   ), filtered AS (
     SELECT * FROM classified WHERE ($5::text IS NULL OR status = $5)
       AND ($9::boolean IS NULL OR ("differenceCount" > 0) = $9)
+      AND ($10::date IS NULL OR "reviewedAt" >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($11::date IS NULL OR "reviewedAt" < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), page AS (
     SELECT * FROM filtered WHERE ($6::date IS NULL OR (cutoff_date, "batchId") < ($6, $7::uuid))
     ORDER BY cutoff_date DESC, "batchId" DESC LIMIT $8
@@ -277,12 +281,14 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
   SELECT page."batchId", page.reference, to_char(page.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate",
     page."reconciliationId", page."differenceCount", page."checkedAt", page."reviewedAt", page.status, totals.summary, totals."matchingCount"
   FROM totals LEFT JOIN page ON true ORDER BY page.cutoff_date DESC, page."batchId" DESC`,
-  [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1, hasDifferences]);
+  [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1, hasDifferences,
+    reviewedFrom ?? null, reviewedTo ?? null]);
   const batches = rows[0].batchId ? rows.slice(0, pageSize).map(({ summary, matchingCount, ...batch }) => batch) : [];
   const truncated = rows.length > pageSize;
   const last = batches.at(-1);
   return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, status: status ?? null, cursor: cursor?.toLowerCase() ?? null,
-    ...(differences === undefined ? {} : { differences }) },
+    ...(differences === undefined ? {} : { differences }),
+    ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) },
     summary: rows[0].summary, matchingCount: rows[0].matchingCount, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
 }
 

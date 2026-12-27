@@ -26,6 +26,8 @@ Na fila gerencial, `cutoffFrom` e `cutoffTo` delimitam a data de corte de forma 
 
 O filtro `differences` em `/api/stock/opening-coverage` aceita `WITH_DIFFERENCES` e `WITHOUT_DIFFERENCES` e considera o que foi registrado na última conferência. Ambas as opções exigem que o lote já tenha sido conferido. `matchingCount` informa o total após os filtros e antes da paginação, em texto, no painel e no JSON.
 
+`reviewedFrom` e `reviewedTo` filtram a data UTC da revisão da última conferência, com limites inclusivos e independentes. Os filtros podem ser combinados com o período de corte e com as demais opções. A página, `matchingCount` e o JSON consideram a seleção. O resumo preserva os totais do período de corte. Conferências sem revisão ficam fora do recorte por data de revisão.
+
 A gerência contábil pode baixar o resumo da fila em `GET /api/stock/opening-reconciliations/export`. O JSON versionado mantém o filtro, a ordenação e o indicador de truncamento da consulta. Cada entrada inclui os identificadores da conferência e do lote, a data de corte, a situação, a contagem de divergências e as datas de registro e revisão.
 
 O painel permite baixar a conferência de um lote aplicado em `GET /api/stock/opening-batches/:id/reconciliations/export`. O JSON com `schemaVersion: 1` e `batchId` usa as permissões, a ordenação e os limites da consulta por lote. Preserva as quantidades e os identificadores de movimento como texto, a contagem de diferenças e os sinais de truncamento das conferências e das linhas.

@@ -1697,6 +1697,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(agendaDownload.json(), { schemaVersion: 1,
     filters: { from: '2026-12-21', to: '2026-12-21', resourceId: slotPayload.resourceId }, ...scopedAgenda,
   });
+  const agendaSummary = await get(`${agenda}?${agendaQuery}&summary=1`, planner);
+  assert.deepEqual(agendaSummary.slots, scopedAgenda.slots);
+  assert.equal(agendaSummary.summary.reservedMinutes, '30');
+  assert.equal(agendaSummary.summary.scheduledCount, '1');
+  assert.equal(agendaSummary.summary.resources[0].resourceId, slotPayload.resourceId);
+  assert.deepEqual(await get(`${agendaExportPath}&summary=1`, planner), { schemaVersion: 1,
+    filters: { from: '2026-12-21', to: '2026-12-21', resourceId: slotPayload.resourceId, summary: '1' }, ...agendaSummary,
+  });
   const suggestedSlot = await post(planner, agenda + '/suggestion', {
     orderId: production.id, stepSequence: 2, resourceIds: [slotPayload.resourceId],
     from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00', minutes: 15,
@@ -1724,6 +1732,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${agenda}/export?${agendaPageQuery}`, planner), {
     schemaVersion: 1, filters: agendaPageFilters, ...finalAgendaPage,
   });
+  const finalAgendaSummary = await get(`${agenda}?${agendaPageQuery}&summary=1`, planner);
+  assert.deepEqual(finalAgendaSummary.slots, []);
+  assert.equal(finalAgendaSummary.summary.cancelledCount, '1');
+  assert.equal(finalAgendaSummary.summary.reservedMinutes, '0');
   const batchAgenda = await post(planner, agenda + '/simulation', {
     resourceIds: [slotPayload.resourceId], from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00',
     requests: [1, 2].map(stepSequence => ({ orderId: production.id, stepSequence, minutes: 30 })),
@@ -5592,6 +5604,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${rehearsalExportPath}${rehearsalFilterQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, ...filteredRehearsalRegistry,
   });
+  const rehearsalDiagnosisQuery = `${rehearsalFilterQuery}&diagnosis=1`;
+  const rehearsalDiagnosis = await get(`${rehearsalPath}${rehearsalDiagnosisQuery}`, rolloutPlanner);
+  assert.deepEqual(rehearsalDiagnosis.rehearsals[0].diagnosis, { failureCause: null, countDelta: '0', minutesDelta: -3 });
+  assert.deepEqual(await get(`${rehearsalExportPath}${rehearsalDiagnosisQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalDiagnosis,
+  });
+  assert.deepEqual((await get(`${rehearsalPath}?failureCause=BOTH&limit=1`, rolloutPlanner)).rehearsals, []);
   const windowPath = `${wavePath}/cutover-windows`;
   const publishedWindow = await post(rolloutPlanner, windowPath, {
     startsAt: '2026-12-20T20:00:00-03:00', endsAt: '2026-12-20T23:00:00-03:00', communicatedAt: '2025-12-19T09:00:00-03:00',
@@ -5965,6 +5984,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(noOpeningDifference.batches.some(row => row.batchId === openingBatch.json().batch.id));
   assert.ok(BigInt(noOpeningDifference.matchingCount) >= 1n);
   assert.deepEqual(await get(`${noOpeningDifferencePath}&download=1`, warehouse), noOpeningDifference);
+  const openingCoverageReviewDay = openingCoverage.batches.find(row => row.reconciliationId === openingEvidenceId).reviewedAt.slice(0, 10);
+  const datedOpeningCoveragePath = `${openingCoveragePath}&reviewedFrom=${openingCoverageReviewDay}&reviewedTo=${openingCoverageReviewDay}`;
+  const datedOpeningCoverage = await get(datedOpeningCoveragePath, warehouse);
+  assert.ok(datedOpeningCoverage.batches.some(row => row.reconciliationId === openingEvidenceId));
+  assert.deepEqual(datedOpeningCoverage.summary, openingCoverage.summary);
+  assert.deepEqual(await get(`${datedOpeningCoveragePath}&download=1`, warehouse), datedOpeningCoverage);
 
   const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
     ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -6599,6 +6624,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(selectedCorrections.corrections.map(row => row.id), [reversalId]);
   assert.deepEqual(await get(`${correctionPath}/export?${correctionQuery}`, controller), {
     schemaVersion: 1, filters: correctionFilters, ...selectedCorrections,
+  });
+  correctionQuery.set('limit', '1');
+  correctionQuery.set('cursor', reversalId);
+  const terminalCorrectionPage = await get(`${correctionPath}?${correctionQuery}`, controller);
+  assert.deepEqual(terminalCorrectionPage, { corrections: [], truncated: false, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${correctionPath}/export?${correctionQuery}`, controller), {
+    schemaVersion: 1, filters: { ...correctionFilters, cursor: reversalId, limit: 1 }, ...terminalCorrectionPage,
   });
   const correctionDossier = await get(`${correctionPath}/${reversalId}/export`, controller);
   assert.deepEqual(correctionDossier, { schemaVersion: 1, correction: selectedCorrections.corrections[0],

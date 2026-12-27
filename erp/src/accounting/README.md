@@ -51,6 +51,8 @@ A consulta `GET /api/accounting/corrections` e a exportação aceitam `status=PE
 
 O registro e o JSON também aceitam a competência do estorno (`period`, em `AAAA-MM`) e o identificador decimal exato do lançamento original (`entryId`). O dossiê individual em `GET /api/accounting/corrections/:id/export` reúne a retificação, suas contrapartidas e até 100 lotes de abertura corrigida vinculados, inclusive os rejeitados, no mesmo escopo da filial.
 
+Para paginar as retificações, use `limit` entre 1 e 100 e envie `nextCursor` como `cursor` com os mesmos filtros. A lista usa data de criação e UUID em ordem decrescente. A consulta e o JSON incluem `total` em texto decimal para todo o recorte, inclusive quando a página está vazia.
+
 A preparação de estorno consulta as origens elegíveis em `GET /api/accounting/corrections/sources`. A consulta combina identificador decimal do lançamento original (`entryId`), competência original (`period`) e referência completa da abertura (`reference`, sem distinção entre maiúsculas e minúsculas). Os filtros são aplicados antes do limite de 100 origens. A elegibilidade é revalidada ao registrar a proposta.
 
 ## Estorno de encerramento

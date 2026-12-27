@@ -1208,15 +1208,18 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
   if (maker) details.insertBefore(renderCorrectionSources({ path, month, api, element, field, button, makeTable, openOperationalForm }), form);
   const openingPath = "/api/accounting/opening-balances";
   let corrected;
-  async function load() {
+  function firstPage() {
+    return new URLSearchParams([["limit", "50"], ...[...new FormData(form)]
+      .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)]);
+  }
+  async function load(params = firstPage()) {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     submit.disabled = true;
     output.textContent = "Consultando retificações…";
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
+    const query = `?${params}`;
     try {
-      const [{ corrections, truncated }, stagedCorrected] = await Promise.all([
+      const [{ corrections, total, nextCursor }, stagedCorrected] = await Promise.all([
         api(`${path}${query}`),
         maker ? corrected ?? api(`${openingPath}/corrected-sources`) : null,
       ]);
@@ -1238,7 +1241,7 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
         return [record.sourceReference, record.entryId, record.sourcePeriod, record.period, statuses[record.status], lines,
           record.reason, record.reviewReason ?? "—", record.postedEntryId ?? "—", controls];
       });
-      output.replaceChildren();
+      output.replaceChildren(element("p", `${total} retificação(ões) no recorte.`));
       if (corrected?.sources.length) output.append(button("Registrar abertura corrigida", () => openOperationalForm(
         "Registrar abertura corrigida", openingPath, [
           { name: "openingBatch", label: "Arquivo JSON com o saldo corrigido", jsonFile: true, options: { type: "file" } },
@@ -1247,7 +1250,15 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
         ], "Use reference, period, currency e lines no arquivo. Cada linha usa account, debitMinor e creditMinor. A competência deve ser igual ou posterior à do estorno.")));
       output.append(rows.length ? makeTable(["Abertura", "Lançamento original", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação neste recorte."));
-      if (truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      if (corrected?.truncated) output.append(element("p", "A seleção de estornos elegíveis exibe os 100 registros mais recentes."));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void load(page);
+      };
+      if (params.has("cursor")) output.append(button("Primeira página de retificações", () => visit()));
+      if (nextCursor) output.append(button("Próxima página de retificações", () => visit(nextCursor)));
       const download = element("a", "Baixar retificações em JSON", "secondary");
       download.href = `${path}/export${query}`;
       output.append(download);
