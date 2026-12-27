@@ -25,7 +25,7 @@ export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}
 }
 
 async function readProjectMilestoneDeadlines(db, actor,
-  { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName, limit, cursor } = {}) {
+  { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName, approvedEvidence, limit, cursor } = {}) {
   requirePortfolioRead(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
@@ -35,6 +35,9 @@ async function readProjectMilestoneDeadlines(db, actor,
   if (milestoneName !== undefined && (typeof milestoneName !== 'string' || !milestoneName.trim()
     || milestoneName.trim().length > 120 || milestoneName.includes('\0'))) {
     fail(400, 'Informe até 120 caracteres do nome do marco.', 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
+  }
+  if (approvedEvidence !== undefined && !['WITH_APPROVED', 'WITHOUT_APPROVED'].includes(approvedEvidence)) {
+    fail(400, 'Escolha marcos com ou sem medição aprovada.', 'INVALID_PROJECT_MILESTONE_APPROVED_EVIDENCE');
   }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -69,6 +72,11 @@ async function readProjectMilestoneDeadlines(db, actor,
       WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
         AND ($7::uuid IS NULL OR mark.project_id = $7)
         AND ($8::uuid IS NULL OR mark.id = $8) AND ($9::text IS NULL OR strpos(lower(mark.name), lower($9)) > 0)
+        AND ($12::boolean IS NULL OR $12 = EXISTS (
+          SELECT 1 FROM erp_project_contract contract JOIN erp_project_measurement measurement ON measurement.contract_id = contract.id
+          WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = mark.project_id
+            AND measurement.milestone_id = mark.id AND measurement.status = 'APPROVED'
+        ))
     ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
     ), project_summary AS (
@@ -118,7 +126,7 @@ async function readProjectMilestoneDeadlines(db, actor,
         FROM project_summary), '[]') AS "projectSummary",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
     FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, size + 1, acceptance, projectId ?? null, id ?? null,
-    name ?? null, cursorDate ?? null, cursorId ?? null]);
+    name ?? null, cursorDate ?? null, cursorId ?? null, approvedEvidence === undefined ? null : approvedEvidence === 'WITH_APPROVED']);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
   const { milestones, cursorFound, ...window } = result;
   if (!cursorFound) {
@@ -129,6 +137,7 @@ async function readProjectMilestoneDeadlines(db, actor,
   const last = page.at(-1);
   const filters = { days: horizon, status, acceptance, projectId: projectId?.toLowerCase() ?? null,
     ...(id === undefined ? {} : { milestoneId: id }), ...(name === undefined ? {} : { milestoneName: name }),
+    ...(approvedEvidence === undefined ? {} : { approvedEvidence }),
     ...(cursor === undefined ? {} : { cursor: `${cursorDate}|${cursorId.toLowerCase()}` }),
     ...(limit === undefined ? {} : { limit: size }) };
   return { filters, report: { ...window, days: horizon, status, acceptance, milestones: page, truncated,

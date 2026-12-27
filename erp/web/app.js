@@ -379,7 +379,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.governance = risks;
   } else if (["orcamentos", "patrimonio", "grupo"].includes(view)) {
-    const endpoints = { orcamentos: "/api/budget/registry", patrimonio: "/api/assets?limit=50", grupo: "/api/consolidation/groups" };
+    const endpoints = { orcamentos: "/api/budget/registry?limit=50", patrimonio: "/api/assets?limit=50", grupo: "/api/consolidation/groups" };
     const [data, assetLinks] = await Promise.all([api(endpoints[view]),
       view === "patrimonio" && state.actor.role === "asset_manager" ? api("/api/maintenance/asset-links") : null]);
     if (version !== state.selectionVersion) return;
@@ -5594,10 +5594,12 @@ function appendOperationalRecords(section, purchase) {
 
 function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
   const panel = element("details");
+  const form = element("form", undefined, "filter");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  panel.append(element("summary", `Conferir pagamentos da nota ${invoiceId} no extrato`), output);
-  const params = new URLSearchParams({ invoiceId });
+  const submit = element("button", "Consultar pagamentos", "secondary");
+  submit.type = "submit";
+  panel.append(element("summary", `Conferir pagamentos da nota ${invoiceId} no extrato`), form, output);
   const path = `/api/purchases/${encodeURIComponent(purchaseId)}/invoices/bank-coverage`;
   const statuses = { MATCHED: "Conferido", UNMATCHED: "Pendente de conciliação", DIVERGENT: "Divergente",
     REFERENCE_ONLY: "Conciliado por referência externa", REVERSED: "Estornado" };
@@ -5605,33 +5607,45 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     PAYMENT_STATUS_MISMATCH: "Situação do pagamento divergente", AMOUNT_MISMATCH: "Valor divergente",
     CURRENCY_MISMATCH: "Moeda divergente", DIRECTION_MISMATCH: "Direção divergente" };
   let loading = false;
-  panel.addEventListener("toggle", async () => {
-    if (!panel.open || loading) return;
+  form.append(field("status", "Situação da conferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }), submit);
+  async function load() {
+    if (loading) return;
     loading = true;
+    submit.disabled = true;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    params.set("invoiceId", invoiceId);
     output.textContent = "Conferindo pagamentos no extrato…";
     try {
-      const { currency, summary, records } = await api(`${path}?${params}`);
+      const { currency, summary, records, selection } = await api(`${path}?${params}`);
       const download = element("a", "Baixar conferência bancária em JSON", "secondary");
-      download.href = `${path}?${new URLSearchParams({ invoiceId, download: "1" })}`;
+      download.href = `${path}?${params}&download=1`;
       output.replaceChildren();
+      if (summary.length) output.append(makeTable(["Situação na nota", "Pagamentos", "Valor"], summary.map(row =>
+        [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
+      if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
-        output.append(makeTable(["Situação", "Pagamentos", "Valor"], summary.map(row =>
-          [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])),
-        makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+        output.append(makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
           row.paymentId, accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
           row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
           row.issues.map(code => issues[code]).join(", ") || "—",
         ])));
       } else {
-        output.append(element("p", "Nenhum pagamento nesta nota."));
+        output.append(element("p", selection ? "Nenhum pagamento neste recorte." : "Nenhum pagamento nesta nota."));
       }
       output.append(download);
     } catch (error) {
       output.textContent = error.message;
     } finally {
       loading = false;
+      submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
+  panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   return panel;
 }
 

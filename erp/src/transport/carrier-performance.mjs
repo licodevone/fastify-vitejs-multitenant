@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['transport_dispatcher', 'transport_receiver']);
 const pageSize = 100;
+const maximumDaysFromPromise = 3652058;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const statuses = new Set(['NO_PROMISE', 'ON_TIME_DELIVERED', 'LATE_DELIVERED', 'PENDING_WITHIN_PROMISE', 'PENDING_LATE']);
 
@@ -88,33 +89,54 @@ export async function exportCarrierPerformance(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function getCarrierPerformanceDispatches(db, actor, carrierId, { from, to, status, cursor } = {}) {
+function daysFromPromiseBound(value) {
+  if (value === undefined) return undefined;
+  const days = typeof value === 'string' && /^(?:0|-?[1-9]\d{0,6})$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(days) || Math.abs(days) > maximumDaysFromPromise) {
+    fail(400, 'Informe limites inteiros em dias para a diferença em relação ao prazo.', 'INVALID_CARRIER_PERFORMANCE_DAYS_RANGE');
+  }
+  return days;
+}
+
+export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
+  from, to, status, cursor, minDaysFromPromise, maxDaysFromPromise,
+} = {}) {
   const scope = performanceScope(actor, from, to);
   if (typeof carrierId !== 'string' || !uuid.test(carrierId) || (status !== undefined && !statuses.has(status))
     || (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor)))) {
     fail(400, 'Informe transportadora, situação e cursor válidos.', 'INVALID_CARRIER_PERFORMANCE_DISPATCH_FILTER');
   }
+  const minimum = daysFromPromiseBound(minDaysFromPromise);
+  const maximum = daysFromPromiseBound(maxDaysFromPromise);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    fail(400, 'Informe o intervalo em dias em ordem crescente.', 'INVALID_CARRIER_PERFORMANCE_DAYS_RANGE');
+  }
   const { rows: [report] } = await db.query(`${performanceCohort}, carrier_dispatches AS (
-      SELECT * FROM classified WHERE carrier_id = $5
-    ), status_totals AS (
-      SELECT status, count(*) AS total FROM carrier_dispatches GROUP BY status
-    ), selected AS (
       SELECT id AS "transportId", sale_id AS "saleId", shipment_id AS "shipmentId",
         dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt",
         (CASE WHEN delivered_at IS NULL THEN last_day ELSE delivered_on END) - promised_delivery_on AS "daysFromPromise", status
-      FROM carrier_dispatches WHERE ($6::text IS NULL OR status = $6)
-        AND ($7::uuid IS NULL OR id > $7)
-      ORDER BY id LIMIT $8
+      FROM classified WHERE carrier_id = $5
+    ), status_totals AS (
+      SELECT status, count(*) AS total FROM carrier_dispatches GROUP BY status
+    ), filtered AS (
+      SELECT * FROM carrier_dispatches WHERE ($6::text IS NULL OR status = $6)
+        AND ($9::integer IS NULL OR "daysFromPromise" >= $9)
+        AND ($10::integer IS NULL OR "daysFromPromise" <= $10)
+    ), selected AS (
+      SELECT * FROM filtered WHERE ($7::uuid IS NULL OR "transportId" > $7)
+      ORDER BY "transportId" LIMIT $8
     )
     ${reportBounds},
       coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "transportId") FROM selected), '[]') AS dispatches,
       coalesce((SELECT jsonb_object_agg(status, total::text) FROM status_totals), '{}') AS "statusTotals",
-      coalesce((SELECT sum(total) FILTER (WHERE $6::text IS NULL OR status = $6) FROM status_totals), 0)::text AS "filteredCount"
-    FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1]);
+      (SELECT count(*)::text FROM filtered) AS "filteredCount"
+    FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1, minimum ?? null, maximum ?? null]);
   validatePerformanceReport(report);
   const dispatches = report.dispatches.slice(0, pageSize);
   return { from: report.from, to: report.to, timeZone: report.timeZone, carrierId: carrierId.toLowerCase(),
     status: status ?? null, cursor: cursor ?? null,
+    ...(minimum === undefined ? {} : { minDaysFromPromise: minimum }),
+    ...(maximum === undefined ? {} : { maxDaysFromPromise: maximum }),
     statusCounts: Object.fromEntries([...statuses].map(status => [status, report.statusTotals[status] ?? '0'])),
     filteredCount: report.filteredCount, dispatches,
     nextCursor: report.dispatches.length > pageSize ? dispatches.at(-1).transportId : null };

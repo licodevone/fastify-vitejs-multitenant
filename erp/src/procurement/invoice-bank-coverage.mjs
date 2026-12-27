@@ -2,6 +2,9 @@ import { fail } from '../platform/errors.mjs';
 import { purchaseInvoice } from './index.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const coverageStatuses = new Set(['MATCHED', 'UNMATCHED', 'DIVERGENT', 'REFERENCE_ONLY', 'REVERSED']);
+const coverageIssues = new Set(['STATEMENT_MISSING', 'LINK_MISMATCH', 'PAYMENT_STATUS_MISMATCH',
+  'AMOUNT_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH']);
 
 export function requirePurchaseInvoiceBankReader(actor) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
@@ -9,12 +12,18 @@ export function requirePurchaseInvoiceBankReader(actor) {
   }
 }
 
-export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId) {
+export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, { status, issue } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
     fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
   }
   const invoice = purchaseInvoice(purchase, invoiceId);
+  if (status !== undefined && !coverageStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a conferência bancária da nota.', 'INVALID_PURCHASE_INVOICE_BANK_STATUS');
+  }
+  if (issue !== undefined && !coverageIssues.has(issue)) {
+    fail(400, 'Informe uma divergência válida para a conferência bancária da nota.', 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
+  }
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
   const referencedIds = payments.map(payment => payment.reconciliation?.bankStatement?.id)
     .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
@@ -56,6 +65,12 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
       statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
         direction: observed.direction, postedOn: observed.postedOn } : null };
   });
-  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+  const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
+  if (status === undefined && issue === undefined) return report;
+  const filtered = records.filter(record => (status === undefined || record.status === status)
+    && (issue === undefined || record.issues.includes(issue)));
+  return { ...report, filters: { ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }) },
+    selection: { count: filtered.length, amountMinor: String(filtered.reduce((total, record) => total + BigInt(record.amountMinor), 0n)) },
+    records: filtered };
 }

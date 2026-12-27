@@ -53,6 +53,8 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     field('milestoneName', 'Trecho do nome do marco', { maxLength: 120, optional: true }),
     field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
+    field('approvedEvidence', 'Medição aprovada', { optional: true,
+      choices: [['', 'Todas'], ['WITH_APPROVED', 'Com medição aprovada'], ['WITHOUT_APPROVED', 'Sem medição aprovada']] }),
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
@@ -70,7 +72,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
 
   function readFilters() {
     const params = new URLSearchParams(new FormData(filters));
-    for (const key of ['projectId', 'milestoneId', 'milestoneName']) {
+    for (const key of ['projectId', 'milestoneId', 'milestoneName', 'approvedEvidence']) {
       const value = params.get(key)?.trim();
       if (value) params.set(key, value);
       else params.delete(key);

@@ -67,7 +67,7 @@ function normalizeCostCenterCode(value) {
   return code;
 }
 
-async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency } = {}) {
+async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency, cursor, limit } = {}) {
   authorize(actor, readRoles);
   if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
@@ -75,29 +75,56 @@ async function readBudgetRegistry(db, actor, { status, costCenterCode, period, c
   const code = normalizeCostCenterCode(costCenterCode);
   const selectedPeriod = period === undefined ? null : periodDate(period);
   const selectedCurrency = currency === undefined ? null : validCurrency(currency);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? usagePageSize;
+  if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
+    fail(400, 'Informe um limite de 1 a 100 dotações.', 'INVALID_BUDGET_REGISTRY_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido de dotação.', 'INVALID_BUDGET_REGISTRY_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const scope = [actor.companyId, actor.branchId];
-  const centers = await db.query(
-    `SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2
-      AND ($3::text IS NULL OR code = $3) ORDER BY code LIMIT 100`, [...scope, code ?? null],
-  );
   const budgets = await db.query(
-    `SELECT lim.*, to_char(lim.period, 'YYYY-MM') AS period_text, totals.reserved_minor, totals.committed_minor
-     FROM erp_budget_limit lim
-     CROSS JOIN LATERAL (
+    `WITH filtered AS NOT MATERIALIZED (
+       SELECT lim.* FROM erp_budget_limit lim
+       WHERE lim.company_id = $1 AND lim.branch_id = $2 AND ($3::text IS NULL OR lim.status = $3)
+         AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_cost_center center
+           WHERE center.company_id = lim.company_id AND center.branch_id = lim.branch_id AND center.id = lim.cost_center_id AND center.code = $4))
+         AND ($5::date IS NULL OR lim.period = $5) AND ($6::text IS NULL OR lim.currency = $6)
+     ), anchor AS (
+       SELECT period, cost_center_id, currency FROM filtered WHERE id = $7::uuid
+     ), page AS (
+       SELECT * FROM filtered WHERE $7::uuid IS NULL OR EXISTS (
+         SELECT 1 FROM anchor WHERE filtered.period < anchor.period OR (filtered.period = anchor.period
+           AND (filtered.cost_center_id, filtered.currency) > (anchor.cost_center_id, anchor.currency))
+       )
+       ORDER BY period DESC, cost_center_id, currency LIMIT $8
+     )
+     SELECT lim.*, to_char(lim.period, 'YYYY-MM') AS period_text, totals.reserved_minor, totals.committed_minor,
+       meta.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+     FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+     LEFT JOIN page lim ON true
+     LEFT JOIN LATERAL (
        SELECT COALESCE(SUM(amount_minor) FILTER (WHERE status = 'RESERVED'), 0) AS reserved_minor,
               COALESCE(SUM(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed_minor
        FROM erp_purchase_budget_allocation WHERE budget_id = lim.id AND status IN ('RESERVED', 'COMMITTED')
-     ) totals
-     WHERE lim.company_id = $1 AND lim.branch_id = $2 AND ($3::text IS NULL OR lim.status = $3)
-       AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_cost_center center
-         WHERE center.company_id = lim.company_id AND center.branch_id = lim.branch_id AND center.id = lim.cost_center_id AND center.code = $4))
-       AND ($5::date IS NULL OR lim.period = $5) AND ($6::text IS NULL OR lim.currency = $6)
-     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, [
-      ...scope, status ?? null, code ?? null, selectedPeriod, selectedCurrency,
+     ) totals ON lim.id IS NOT NULL
+     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency`, [
+      ...scope, status ?? null, code ?? null, selectedPeriod, selectedCurrency, cursor ?? null, paged ? size + 1 : size, paged,
     ],
   );
-  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency }).filter(([, value]) => value !== undefined));
-  return { filters, registry: { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) } };
+  if (!budgets.rows[0].cursorFound) fail(400, 'Use um cursor do recorte de dotações consultado.', 'INVALID_BUDGET_REGISTRY_CURSOR');
+  const page = budgets.rows[0].id ? budgets.rows.slice(0, size).map(budgetRow) : [];
+  const centers = await db.query(
+    `(SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2
+       AND ($3::text IS NULL OR code = $3) ORDER BY code LIMIT 100)
+     UNION (SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 AND id = ANY($4::uuid[]))
+     ORDER BY code`, [...scope, code ?? null, paged ? page.map(row => row.costCenterId) : []],
+  );
+  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  return { filters, registry: { centers: centers.rows.map(centerRow), budgets: page,
+    ...(paged ? { total: budgets.rows[0].total, nextCursor: budgets.rows.length > size ? page.at(-1).id : null } : {}) } };
 }
 
 export async function listBudgetRegistry(db, actor, selection) {

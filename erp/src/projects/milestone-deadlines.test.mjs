@@ -104,6 +104,25 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(first.acceptanceStatus, 'OPEN');
   assert.equal(queue.milestones[1].latestEvidence, null);
   assert.equal(queue.truncated, false);
+  const readySelection = { days: 1, projectId: project.id, approvedEvidence: 'WITH_APPROVED' };
+  const withEvidence = await listProjectMilestoneDeadlines(db, reviewer, readySelection);
+  assert.deepEqual(withEvidence.milestones.map(row => [row.id, row.latestEvidence.id, row.latestApprovedEvidence.id]),
+    [[past.id, pending.id, approved.id]]);
+  assert.equal(withEvidence.projectSummary[0].open, '1');
+  assert.deepEqual(await exportProjectMilestoneDeadlines(db, reviewer, readySelection), {
+    schemaVersion: 1, ...withEvidence, filters: { ...readySelection, status: 'ALL', acceptance: 'ALL' },
+  });
+  const missingSelection = { ...readySelection, approvedEvidence: 'WITHOUT_APPROVED', limit: 1 };
+  const missingFirst = await listProjectMilestoneDeadlines(db, reviewer, missingSelection);
+  assert.deepEqual(missingFirst.milestones.map(row => row.id), [current.id]);
+  assert.equal(missingFirst.projectSummary[0].open, '2');
+  assert.ok(missingFirst.nextCursor);
+  const missingNext = await listProjectMilestoneDeadlines(db, reviewer, { ...missingSelection, cursor: missingFirst.nextCursor });
+  assert.deepEqual(missingNext.milestones.map(row => row.id), [next.id]);
+  assert.deepEqual(missingNext.projectSummary, missingFirst.projectSummary);
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, other, readySelection)).milestones, []);
+  await assert.rejects(listProjectMilestoneDeadlines(null, reviewer, { approvedEvidence: 'PENDING' }),
+    { code: 'INVALID_PROJECT_MILESTONE_APPROVED_EVIDENCE' });
   assert.deepEqual((await listProjectMilestoneDeadlines(db, manager, { status: 'UPCOMING', days: 1 })).milestones.map(row => row.id), [next.id]);
   const external = await listProjectMilestoneDeadlines(db, other);
   assert.equal(external.timeZone, 'Europe/Lisbon');

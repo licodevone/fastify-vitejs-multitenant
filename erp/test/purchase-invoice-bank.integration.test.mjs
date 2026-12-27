@@ -78,11 +78,29 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.equal(download.headers['cache-control'], 'private, no-store');
   assert.equal(download.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-nota-compra.json"');
   assert.deepEqual(download.json(), verified);
+  const pendingResponse = await get(controller, `${path}&status=UNMATCHED`);
+  assert.equal(pendingResponse.statusCode, 200, pendingResponse.payload);
+  const pending = pendingResponse.json();
+  assert.deepEqual(pending.summary, verified.summary);
+  assert.deepEqual(pending.filters, { status: 'UNMATCHED' });
+  assert.deepEqual(pending.selection, { count: 1, amountMinor: '1000' });
+  assert.deepEqual(pending.records.map(row => row.paymentId), ['P-PENDENTE']);
+  assert.equal((await get(controller, `${path}&status=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_STATUS');
+  assert.equal((await get(controller, `${path}&issue=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
 
   await pool.query('UPDATE erp_bank_statement_entry SET amount_minor = 999 WHERE id = $1', [statementEntryId]);
   const divergent = (await report()).records[0];
   assert.equal(divergent.status, 'DIVERGENT');
   assert.deepEqual(divergent.issues, ['AMOUNT_MISMATCH']);
+  const divergentPath = `${path}&status=DIVERGENT&issue=AMOUNT_MISMATCH`;
+  const selected = await get(controller, divergentPath);
+  assert.equal(selected.statusCode, 200, selected.payload);
+  assert.deepEqual(selected.json(), { ...await report(), filters: { status: 'DIVERGENT', issue: 'AMOUNT_MISMATCH' },
+    selection: { count: 1, amountMinor: '1000' }, records: [divergent] });
+  assert.deepEqual((await get(controller, `${divergentPath}&download=1`)).json(), selected.json());
+  const empty = (await get(controller, `${path}&issue=LINK_MISMATCH`)).json();
+  assert.deepEqual(empty.selection, { count: 0, amountMinor: '0' });
+  assert.deepEqual(empty.records, []);
   await pool.query('UPDATE erp_bank_statement_entry SET amount_minor = 1000 WHERE id = $1', [statementEntryId]);
   const setReference = id => pool.query(`UPDATE erp_purchase
     SET snapshot = jsonb_set(snapshot, '{payments,0,reconciliation,bankStatement,id}', to_jsonb($2::text)) WHERE id = $1`,

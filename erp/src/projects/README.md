@@ -97,6 +97,8 @@ O caminho `/api/projects/:id/indirect-costs/:costId/postings` lista o histórico
 
 O filtro opcional `projectId` recebe o UUID do projeto e pode ser combinado com os filtros de prazo e aceite no painel e na API. O campo `projectSummary` reúne contagens exatas por projeto para todo o recorte, antes do limite. Ele distingue marcos sem solicitação de aceite, aguardando decisão e aceitos. As contagens de prazos vencidos, de hoje e futuros abrangem os marcos cujo aceite ainda está pendente ou ainda precisa ser solicitado.
 
+`approvedEvidence=WITH_APPROVED` seleciona marcos com ao menos uma medição aprovada, inclusive quando a medição mais recente está em análise ou foi rejeitada. `WITHOUT_APPROVED` seleciona marcos sem medição aprovada. O filtro pode ser combinado com prazo, aceite e projeto e é aplicado antes dos totais e da paginação no painel e no JSON.
+
 O seletor do painel permite buscar projetos antigos em `GET /api/projects/milestone-deadlines/projects`. O parâmetro opcional `q` pesquisa até 120 caracteres como trecho literal do nome, sem distinguir maiúsculas e minúsculas, ou localiza um projeto pelo UUID completo. A consulta usa as mesmas permissões e filial da fila e devolve até 100 projetos. Quando `truncated` for verdadeiro, refine o nome ou informe o UUID.
 
 Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. O filtro `acceptance` permite selecionar `ALL`, `OPEN`, `PENDING` ou `APPROVED`. A classificação do prazo se baseia na data pactuada. O estado do aceite formal vem da solicitação ativa.

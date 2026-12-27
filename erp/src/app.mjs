@@ -1617,7 +1617,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     requirePurchaseInvoiceBankReader(actor);
     const report = await transaction(pool, async client => {
       const purchase = await purchases.get(actor, purchaseId(request), client);
-      return inspectPurchaseInvoiceBankCoverage(client, actor, purchase, request.query.invoiceId);
+      return inspectPurchaseInvoiceBankCoverage(client, actor, purchase, request.query.invoiceId, request.query);
     }, { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="conferencia-bancaria-nota-compra.json"');

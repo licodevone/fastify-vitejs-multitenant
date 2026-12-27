@@ -302,6 +302,17 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.ok(approvedRegistry.budgets.some(row => row.id === largeBudget.id));
   assert.ok(approvedRegistry.budgets.every(row => row.status === 'APPROVED'));
   assert.ok((await listBudgetRegistry(db, approver)).budgets.every(row => row.status === 'DRAFT'));
+  const budgetPage = await listBudgetRegistry(db, approver, { status: 'DRAFT', limit: '2' });
+  assert.equal(budgetPage.total, '101');
+  assert.deepEqual(budgetPage.budgets.map(row => row.period), ['2036-05', '2036-04']);
+  const nextBudgets = { status: 'DRAFT', limit: '2', cursor: budgetPage.nextCursor };
+  const budgetSecondPage = await listBudgetRegistry(db, approver, nextBudgets);
+  assert.deepEqual(budgetSecondPage.budgets.map(row => row.period), ['2036-03', '2036-02']);
+  assert.equal(budgetSecondPage.total, '101');
+  assert.deepEqual(await exportBudgetRegistry(db, approver, nextBudgets), {
+    schemaVersion: 1, filters: { ...nextBudgets, limit: 2 }, ...budgetSecondPage,
+  });
+  await assert.rejects(listBudgetRegistry(db, remote, nextBudgets), { code: 'INVALID_BUDGET_REGISTRY_CURSOR' });
   assert.deepEqual(await exportBudgetRegistry(db, approver, { status: 'APPROVED' }),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRegistry });
   const budgetSelection = { costCenterCode: ` ${center.code.toLowerCase()} `, period: largeBudget.period, currency: largeBudget.currency };

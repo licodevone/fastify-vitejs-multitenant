@@ -2877,6 +2877,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(projectDeadlinesDownload.json(), { schemaVersion: 1, ...scopedDeadlines, filters: {
     days: 90, status: 'ALL', acceptance: 'APPROVED', projectId: projectRes.json().project.id,
   } });
+  const withApprovedEvidence = '&approvedEvidence=WITH_APPROVED';
+  assert.deepEqual(await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}${withApprovedEvidence}`, controller), scopedDeadlines);
+  assert.deepEqual(await get(`${projectDeadlinesExportPath}${withApprovedEvidence}`, controller), {
+    schemaVersion: 1, ...scopedDeadlines, filters: { ...projectDeadlinesDownload.json().filters, approvedEvidence: 'WITH_APPROVED' },
+  });
   const milestoneSearchFilters = { milestoneId: milestone.json().milestone.id, milestoneName: milestone.json().milestone.name.toUpperCase() };
   const milestoneSearchQuery = new URLSearchParams(milestoneSearchFilters);
   assert.deepEqual(await get(`${projectDeadlinesPath}&acceptance=APPROVED&${milestoneSearchQuery}`, controller), scopedDeadlines);
@@ -3450,6 +3455,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(carrierDispatchDownload.headers['content-disposition'], 'attachment; filename="despachos-transportadora.json"');
   assert.equal(carrierDispatchDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(carrierDispatchDownload.json(), { schemaVersion: 1, ...carrierDispatchPage });
+  const carrierPromiseDelta = carrierDispatchPage.dispatches[0].daysFromPromise;
+  const carrierDeltaQuery = `&minDaysFromPromise=${carrierPromiseDelta}&maxDaysFromPromise=${carrierPromiseDelta}`;
+  const scopedDispatchDays = await get(`${carrierDispatchPath}?${carrierDispatchParams}${carrierDeltaQuery}`, deliveryReceiver);
+  assert.deepEqual(scopedDispatchDays.dispatches, carrierDispatchPage.dispatches);
+  assert.deepEqual(scopedDispatchDays.statusCounts, carrierDispatchPage.statusCounts);
+  assert.equal(scopedDispatchDays.minDaysFromPromise, carrierPromiseDelta);
+  assert.equal(scopedDispatchDays.maxDaysFromPromise, carrierPromiseDelta);
+  assert.deepEqual(await get(`${carrierDispatchExportPath}${carrierDeltaQuery}`, deliveryReceiver), {
+    schemaVersion: 1, ...scopedDispatchDays,
+  });
 
   const risks = '/api/governance/risks';
   const registeredRisk = await post(riskOwner, risks, { title: 'Atraso de entrega', description: 'Risco operacional de teste',
@@ -3740,6 +3755,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scopedAllocations.centers.map(row => row.id), [costCenterId]);
   assert.deepEqual(await get(`${budgetRegistryExportPath}?${budgetRegistryQuery}`, requester), {
     schemaVersion: 1, filters: budgetRegistryFilters, ...scopedAllocations,
+  });
+  budgetRegistryQuery.set('limit', '1');
+  budgetRegistryQuery.set('cursor', limit.json().budget.id);
+  const terminalBudgetPage = await get(`/api/budget/registry?${budgetRegistryQuery}`, requester);
+  assert.deepEqual(terminalBudgetPage, { centers: scopedAllocations.centers, budgets: [], total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${budgetRegistryExportPath}?${budgetRegistryQuery}`, requester), {
+    schemaVersion: 1, filters: { ...budgetRegistryFilters, limit: 1, cursor: limit.json().budget.id }, ...terminalBudgetPage,
   });
   const budgetUsagePath = `/api/budget/allocations/${limit.json().budget.id}/usage`;
   assert.equal((await app.inject({ url: budgetUsagePath, headers: { cookie: requester } })).statusCode, 403);

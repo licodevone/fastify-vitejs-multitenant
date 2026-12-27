@@ -4,9 +4,11 @@ O gerente orçamentário cadastra centros de custo e limites por filial, compet�
 
 O vínculo opcional de um pedido identifica centro de custo e competência. O envio para aprovação reserva o valor do pedido, na própria moeda, e o limite é travado durante o cálculo de saldo. A aprovação transforma a reserva em compromisso. Recebimento, fatura e pagamento preservam o compromisso. Revisão, rejeição e cancelamento que o fluxo de compras autorize liberam a reserva ou o compromisso e preservam a trilha da revisão. Um pedido reenviado após alteração precisa reservar novamente.
 
-O painel permite baixar o cadastro em `GET /api/budget/registry/export`. O JSON versionado contém até 100 centros de custo e 100 limites da filial, com situação, autoria e valores em unidades monetárias mínimas. O download consulta os dados vigentes em um mesmo retrato do banco e mantém as permissões da consulta do cadastro.
+O painel permite baixar o cadastro em `GET /api/budget/registry/export`. O JSON versionado contém a página de limites da filial e os centros de custo, com situação, autoria e valores em unidades monetárias mínimas. O download consulta os dados vigentes em um mesmo retrato do banco e mantém as permissões da consulta do cadastro.
 
 `GET /api/budget/registry` e a exportação aceitam filtros combináveis por situação (`status=DRAFT|APPROVED`), código exato do centro de custo (`costCenterCode`), competência (`period=AAAA-MM`) e moeda (`currency`). Os filtros são aplicados antes do limite de 100 dotações. O código também restringe a lista de centros de custo. O arquivo registra os filtros usados.
+
+Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` com os mesmos filtros para seguir pela competência decrescente, centro de custo e moeda. A consulta paginada e o JSON informam `total` como texto decimal para o recorte completo e incluem os centros de custo das dotações da página.
 
 ## Conferência do uso de orçamento aprovado
 

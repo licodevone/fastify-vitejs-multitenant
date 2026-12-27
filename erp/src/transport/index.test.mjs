@@ -551,6 +551,24 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(late.dispatches, detail.dispatches.filter(row => row.status === 'LATE_DELIVERED'));
     assert.equal(late.filteredCount, '1');
     assert.deepEqual(late.statusCounts, detail.statusCounts);
+    const delayRange = { ...range, minDaysFromPromise: '1', maxDaysFromPromise: '1' };
+    const delayed = await getCarrierPerformanceDispatches(db, receiver, carrier, delayRange);
+    assert.deepEqual(delayed.dispatches, detail.dispatches.filter(row => row.daysFromPromise === 1));
+    assert.equal(delayed.filteredCount, '2');
+    assert.equal(delayed.minDaysFromPromise, 1);
+    assert.equal(delayed.maxDaysFromPromise, 1);
+    assert.deepEqual(delayed.statusCounts, detail.statusCounts);
+    const afterDelay = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...delayRange, cursor: delayed.dispatches[0].transportId });
+    assert.deepEqual(afterDelay.dispatches, delayed.dispatches.slice(1));
+    assert.equal(afterDelay.filteredCount, '2');
+    const early = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, maxDaysFromPromise: '-1' });
+    assert.deepEqual(early.dispatches, detail.dispatches.filter(row => row.status === 'PENDING_WITHIN_PROMISE'));
+    assert.equal((await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range,
+      minDaysFromPromise: '0', status: 'NO_PROMISE' })).filteredCount, '0');
+    await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...delayRange, maxDaysFromPromise: '-1' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_DAYS_RANGE' });
+    await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, minDaysFromPromise: '1\n' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_DAYS_RANGE' });
     const afterFirst = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, cursor: detail.dispatches[0].transportId });
     assert.deepEqual(afterFirst.dispatches, detail.dispatches.slice(1));
     assert.equal(afterFirst.filteredCount, '5');

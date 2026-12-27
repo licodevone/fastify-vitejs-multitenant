@@ -49,39 +49,50 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");
-  function show({ budgets: records, centers: selectedCenters }, query = "") {
+  function show({ budgets: records, centers: selectedCenters, total, nextCursor }, params) {
     const names = new Map(selectedCenters.map(center => [center.id, center]));
     const download = element("a", "Baixar este recorte orçamentário em JSON", "secondary");
-    download.href = `${base}/registry/export${query}`;
+    download.href = `${base}/registry/export?${params}`;
     results.replaceChildren(records.length
       ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"],
         records.map(budget => budgetRow(budget, names.get(budget.costCenterId))))
       : element("p", "Nenhuma dotação neste recorte.", "empty"), download);
-    notice.textContent = records.length === 100 ? "Exibindo até 100 dotações." : "";
+    notice.textContent = `${total} dotações no recorte.`;
+    const visit = cursor => {
+      const page = new URLSearchParams(params);
+      if (cursor) page.set("cursor", cursor);
+      else page.delete("cursor");
+      void load(page);
+    };
+    if (params.has("cursor")) results.append(button("Primeira página de dotações", () => visit()));
+    if (nextCursor) results.append(button("Próxima página de dotações", () => visit(nextCursor)));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams();
-    for (const [key, value] of new FormData(form)) {
-      const input = value.trim();
-      if (input) params.set(key, key === "currency" ? input.toUpperCase() : input);
-    }
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando dotações…";
     try {
-      const result = await api(`${base}/registry${query}`);
+      const result = await api(`${base}/registry?${params}`);
       usageVersion += 1;
       usageOutput.replaceChildren();
-      show(result, query);
+      show(result, params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  const initial = new URLSearchParams({ limit: "50" });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams(initial);
+    for (const [key, value] of new FormData(form)) {
+      const input = value.trim();
+      if (input) params.set(key, key === "currency" ? input.toUpperCase() : input);
+    }
+    void load(params);
   });
-  show(data);
+  show(data, initial);
   container.replaceChildren(heading, form, notice, results, usageOutput);
   if (["budget_manager", "budget_approver", "controller"].includes(actor.role)) {
     container.append(renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMoney }));

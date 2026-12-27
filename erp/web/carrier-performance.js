@@ -21,7 +21,9 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar despachos', 'secondary');
   submit.type = 'submit';
-  form.append(field('status', 'Situação no corte', { choices: [['', 'Todas'], ...Object.entries(dispatchStatuses)], optional: true }), submit);
+  form.append(field('status', 'Situação no corte', { choices: [['', 'Todas'], ...Object.entries(dispatchStatuses)], optional: true }),
+    field('minDaysFromPromise', 'Dias em relação ao prazo, mínimo', { type: 'number', step: 1, optional: true }),
+    field('maxDaysFromPromise', 'Dias em relação ao prazo, máximo', { type: 'number', step: 1, optional: true }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   const dispatchPath = `${path}/${encodeURIComponent(carrier.carrierId)}/dispatches`;
@@ -62,8 +64,7 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
 
   function loadSelection() {
     const params = new URLSearchParams(dates);
-    const status = new FormData(form).get('status');
-    if (status) params.set('status', status);
+    for (const [name, value] of new FormData(form)) if (value) params.set(name, value);
     void load(params);
   }
   form.addEventListener('submit', event => { event.preventDefault(); loadSelection(); });
