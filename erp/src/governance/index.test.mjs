@@ -394,6 +394,19 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       ...await listControlTestSchedules(db, reviewer, scheduleFilter) });
     assert.deepEqual(exported.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.status).sort(), ['APPROVED', 'REJECTED']);
     assert.equal(exported.schedules.find(row => row.id === requested.id).reviewNote, 'Planejamento conferido.');
+    const schedulePageFilters = { ...scheduleFilter, controlCode: ' prazo-01 ', limit: '1' };
+    const schedulePage = await listControlTestSchedules(db, reviewer, schedulePageFilters);
+    assert.equal(schedulePage.total, '2');
+    assert.equal(schedulePage.truncated, true);
+    assert.deepEqual(schedulePage.schedules.map(row => row.id), [requested.id]);
+    const schedulePageCursor = schedulePage.nextCursor.toUpperCase();
+    const scheduleTail = await exportControlTestSchedules(db, reviewer, { ...schedulePageFilters, cursor: schedulePageCursor });
+    assert.equal(scheduleTail.total, '2');
+    assert.equal(scheduleTail.nextCursor, null);
+    assert.deepEqual(scheduleTail.schedules.map(row => row.id), [first.id]);
+    assert.deepEqual(scheduleTail.filters, { ...scheduleFilter, controlCode: 'PRAZO-01', limit: 1, cursor: requested.id });
+    await assert.rejects(listControlTestSchedules(db, outsider, { ...schedulePageFilters, cursor: schedulePageCursor }),
+      { code: 'CONTROL_TEST_SCHEDULE_INVALID_CURSOR' });
     const reviewedFilter = { period: input.period, status: 'APPROVED' };
     const reviewed = await listControlTestSchedules(db, reviewer, reviewedFilter);
     assert.deepEqual(reviewed.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.id), [requested.id]);

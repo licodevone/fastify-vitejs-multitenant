@@ -83,24 +83,58 @@ async function recordEvent(client, actor, id, action, status, reason) {
   );
 }
 
-export async function listFreightContracts(db, actor, loadId, { status } = {}) {
+async function readFreightContracts(db, actor, loadId, { status, reference, limit, cursor } = {}) {
   const scoped = scope(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as contratações de frete.', 'INVALID_FREIGHT_CONTRACT_STATUS');
   }
+  const term = reference === undefined ? undefined : text(reference, 'um trecho da referência', 120);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? rowsLimit : limit;
+  if (!Number.isInteger(size) || size < 1 || size > rowsLimit) {
+    fail(400, 'Informe um limite entre 1 e 100 contratações.', 'INVALID_FREIGHT_CONTRACT_LIMIT');
+  }
+  if (cursor !== undefined && (!validId(cursor) || cursor.length !== 36)) {
+    fail(400, 'Informe um cursor de contratação desta carga.', 'INVALID_FREIGHT_CONTRACT_CURSOR');
+  }
+  const after = cursor?.toLowerCase();
+  const paged = limit !== undefined || after !== undefined;
   await loadRow(db, scoped, loadId);
-  const { rows } = await db.query(
-    `${selectContracts} WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.load_id = $3
-      AND ($4::text IS NULL OR contract.status = $4)
-      ORDER BY (status IN ('PENDING','CONFIRMED')) DESC, created_at DESC, id DESC LIMIT $5`,
-    [...scoped, loadId, status ?? null, rowsLimit + 1],
+  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+      SELECT id, reference, status, created_at FROM erp_transport_freight_contract
+      WHERE company_id = $1 AND branch_id = $2 AND load_id = $3
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE ($4::text IS NULL OR status = $4)
+        AND ($6::text IS NULL OR strpos(lower(reference), lower($6)) > 0)
+    ), anchor AS (
+      SELECT id, created_at FROM scoped WHERE id = $7::uuid
+    ), page AS (
+      SELECT id FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY (NOT $8::boolean AND status IN ('PENDING','CONFIRMED')) DESC, created_at DESC, id DESC LIMIT $5
+    ), details AS (
+      ${selectContracts} JOIN page ON page.id = contract.id
+    ) SELECT details.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+      CASE WHEN $8::boolean THEN EXISTS (SELECT 1 FROM scoped WHERE status IN ('PENDING','CONFIRMED')) END AS "activeContract"
+    FROM (SELECT 1) meta LEFT JOIN details ON true
+    ORDER BY (NOT $8::boolean AND details.status IN ('PENDING','CONFIRMED')) DESC, "createdAt" DESC, id DESC`,
+    [...scoped, loadId, status ?? null, size + 1, term ?? null, after ?? null, paged],
   );
-  return { contracts: rows.slice(0, rowsLimit), truncated: rows.length > rowsLimit };
+  if (!rows[0].cursorFound) fail(400, 'Informe um cursor de contratação desta carga.', 'INVALID_FREIGHT_CONTRACT_CURSOR');
+  const contracts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, activeContract, ...row }) => row) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, reference: term, limit: limit === undefined ? undefined : size, cursor: after })
+    .filter(([, value]) => value !== undefined));
+  return { filters, registry: { contracts, truncated, ...(paged ? { total: rows[0].total,
+    activeContract: rows[0].activeContract, nextCursor: truncated ? contracts.at(-1).id : null } : {}) } };
 }
 
-export async function exportFreightContracts(db, actor, loadId, { status } = {}) {
-  const registry = await listFreightContracts(db, actor, loadId, { status });
-  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...registry };
+export async function listFreightContracts(db, actor, loadId, selection) {
+  return (await readFreightContracts(db, actor, loadId, selection)).registry;
+}
+
+export async function exportFreightContracts(db, actor, loadId, selection) {
+  const { filters, registry } = await readFreightContracts(db, actor, loadId, selection);
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
 export async function readFreightContractCoverage(db, actor, { from, to, carrierId, coverage, cursor } = {}) {

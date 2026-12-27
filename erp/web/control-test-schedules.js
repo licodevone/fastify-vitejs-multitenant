@@ -92,13 +92,18 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
   const owned = (data.risks ?? []).filter(risk => risk.ownerId === actor.id);
   let loaded = false;
 
-  async function load() {
+  function selection() {
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('limit', '50');
+    return params;
+  }
+
+  async function load(params = selection()) {
     if (search.disabled) return;
     search.disabled = true;
     output.textContent = 'Consultando programação…';
     try {
-      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { schedules, truncated } = await api(`${path}?${params}`);
+      const { schedules, total, nextCursor } = await api(`${path}?${params}`);
       const rows = schedules.map(item => {
         const evidence = element('details');
         evidence.append(element('summary', item.evidenceReference), element('p', `UUID do risco: ${item.riskId}`), element('p', item.reason),
@@ -116,7 +121,15 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
       });
       output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Programação', 'Teste vigente', 'Evidência', 'Ações'], rows)
         : element('p', 'Nenhuma programação registrada no recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as programações mais recentes. Refine os filtros para consultar as demais.'));
+      output.prepend(element('p', `${total} programações no recorte. ${rows.length} nesta página.`));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void load(page);
+      };
+      if (params.has('cursor')) output.append(button('Primeira página', () => visit()));
+      if (nextCursor) output.append(button('Próxima página', () => visit(nextCursor)));
       const download = element('a', 'Baixar programação de testes em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       output.append(download);

@@ -68,6 +68,13 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.deepEqual(history.totals, { starts: '1', ends: '1', transfersIn: '0', transfersOut: '0', internalTransfers: '1' });
   assert.deepEqual(history.teams, [{ teamId: operations.id, name: operations.name, ...history.totals }]);
   assert.ok(!JSON.stringify(history).includes(person.id));
+  const monthlyHistory = await listHrStaffingMovements(db, reader, { ...movementWindow, teamId: operations.id, monthly: '1' });
+  assert.deepEqual(monthlyHistory.totals, history.totals);
+  assert.deepEqual(monthlyHistory.teams, history.teams);
+  assert.deepEqual(monthlyHistory.months.map(row => [row.month, row.starts, row.internalTransfers, row.ends]), [
+    ['2000-01', '1', '0', '0'], ['2000-03', '0', '1', '0'], ['2000-07', '0', '0', '1'],
+  ]);
+  assert.ok(!JSON.stringify(monthlyHistory).includes(person.id));
   const comparisonDates = { from: '2000-02-29', to: '2000-03-01' };
   const comparisonSelection = { ...comparisonDates, teamId: operations.id.toUpperCase() };
   const comparison = await compareHrStaffing(db, reader, comparisonSelection);

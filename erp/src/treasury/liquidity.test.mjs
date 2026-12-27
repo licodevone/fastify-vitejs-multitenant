@@ -34,7 +34,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
   try {
     await admin.query(`CREATE SCHEMA ${schema}`);
     for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-      '../bank/022-bank-statement.sql', './079-liquidity-plans.sql']) {
+      '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql', './079-liquidity-plans.sql']) {
       await pool.query(await readFile(new URL(file, import.meta.url), 'utf8'));
     }
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
@@ -51,7 +51,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     ] };
     await pool.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$5),($2,'comp1','mg',$5),($3,'comp2','sp',$5),($4,'comp1','sp',$6)",
       [randomUUID(), randomUUID(), randomUUID(), randomUUID(), purchase, { ...purchase, currency: 'EUR' }]);
-    await pool.query("INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$2)", [randomUUID(), sale]);
+    const saleId = randomUUID();
+    await pool.query("INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$2)", [saleId, sale]);
     const create = data => transaction(pool, client => createLiquidityPlan(client, treasury, data));
     const plan = await create(scenario);
     const alternative = { openingMinor: '9007199254741000', minimumMinor: '9007199254740899' };
@@ -115,6 +116,22 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(multiple.totals, { baselineMinor: '9007199254740899', entryCount: '3',
       creditMinor: '18014398509481982', debitMinor: '10', netMinor: '18014398509481972', calculatedOpeningMinor: '27021597764222871' });
     assert.equal(multiple.differenceMinor, '18014398509481872');
+    await pool.query(`UPDATE erp_bank_statement_entry SET matched_sale_id = $1, matched_receipt_id = 'REC-01',
+      sale_matched_by = $2, sale_matched_at = now() WHERE account_id = $3 AND reference = 'C1'`, [saleId, treasury.id, localAccount]);
+    const bankAudit = await compareLiquidityBankOpenings(pool, controller, plan.id, { ...portfolio, reconciliation: '1' });
+    const expectedBankAudit = {
+      matched: { entryCount: '1', creditMinor: '9007199254740991', debitMinor: '0', netMinor: '9007199254740991' },
+      unmatched: { entryCount: '2', creditMinor: '9007199254740991', debitMinor: '10', netMinor: '9007199254740981' },
+    };
+    assert.deepEqual(bankAudit.reconciliation, expectedBankAudit);
+    assert.deepEqual(bankAudit.accounts[0].reconciliation, expectedBankAudit);
+    assert.equal(bankAudit.accounts[1].reconciliation.unmatched.entryCount, '0');
+    assert.deepEqual(bankAudit.totals, multiple.totals);
+    assert.equal(bankAudit.differenceMinor, multiple.differenceMinor);
+    const singleBankAudit = await compareLiquidityBankOpening(pool, controller, plan.id, { ...bankSelection, reconciliation: '1' });
+    assert.deepEqual(singleBankAudit.reconciliation, expectedBankAudit);
+    await assert.rejects(compareLiquidityBankOpenings(pool, controller, plan.id, { ...portfolio, reconciliation: '0' }),
+      { code: 'INVALID_LIQUIDITY_BANK_RECONCILIATION' });
     await assert.rejects(compareLiquidityBankOpenings(pool, controller, plan.id, { ...portfolio, accounts: [
       ...portfolio.accounts, { accountCode: 'C-01', baselineMinor: '0' },
     ] }), { code: 'DUPLICATE_LIQUIDITY_BANK_ACCOUNT' });

@@ -323,11 +323,14 @@ export async function compareHrStaffing(db, actor, { from, to, teamId, compareCo
     ...(comparePeople ? { compareCollaborators } : {}) }, teams: report, totals };
 }
 
-export async function listHrStaffingMovements(db, actor, { from, to, teamId } = {}) {
+export async function listHrStaffingMovements(db, actor, { from, to, teamId, monthly } = {}) {
   authorize(actor);
   const start = requiredDate(from);
   const end = requiredDate(to);
   if (start > end) fail(400, 'A data inicial deve ser anterior ou igual à final.', 'INVALID_HR_MOVEMENT_RANGE');
+  if (monthly !== undefined && monthly !== '1') {
+    fail(400, 'Use monthly=1 para resumir as movimentações por mês.', 'INVALID_HR_MOVEMENT_MONTHLY');
+  }
   if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
   }
@@ -343,26 +346,37 @@ export async function listHrStaffingMovements(db, actor, { from, to, teamId } = 
     WHERE assignment.company_id = $1 AND assignment.branch_id = $2
     WINDOW history AS (PARTITION BY assignment.collaborator_id ORDER BY assignment.starts_on, assignment.id)
   ), movements AS (
-    SELECT team_id, CASE WHEN previous_end IS DISTINCT FROM starts_on THEN 'START'
+    SELECT team_id, starts_on AS effective_on, CASE WHEN previous_end IS DISTINCT FROM starts_on THEN 'START'
       WHEN previous_team = team_id THEN 'INTERNAL_TRANSFER' ELSE 'TRANSFER_IN' END AS kind
     FROM timeline WHERE starts_on BETWEEN $3::date AND $4::date
     UNION ALL
-    SELECT team_id, CASE WHEN next_start IS DISTINCT FROM ends_on THEN 'END' ELSE 'TRANSFER_OUT' END
+    SELECT team_id, ends_on, CASE WHEN next_start IS DISTINCT FROM ends_on THEN 'END' ELSE 'TRANSFER_OUT' END
     FROM timeline WHERE ends_on BETWEEN $3::date AND $4::date
       AND (next_start IS DISTINCT FROM ends_on OR next_team IS DISTINCT FROM team_id)
+  ), scoped AS (
+    SELECT team.id, team.name, kind, to_char(effective_on, 'YYYY-MM') AS month
+    FROM movements JOIN erp_hr_team team ON team.id = movements.team_id
+    WHERE team.company_id = $1 AND team.branch_id = $2 AND ($5::uuid IS NULL OR team.id = $5)
   )
-  SELECT team.id AS "teamId", team.name,
+  SELECT id AS "teamId", name, month,
     (count(*) FILTER (WHERE kind = 'START'))::text AS "starts",
     (count(*) FILTER (WHERE kind = 'END'))::text AS "ends",
     (count(*) FILTER (WHERE kind = 'TRANSFER_IN'))::text AS "transfersIn",
     (count(*) FILTER (WHERE kind = 'TRANSFER_OUT'))::text AS "transfersOut",
     (count(*) FILTER (WHERE kind = 'INTERNAL_TRANSFER'))::text AS "internalTransfers"
-  FROM movements JOIN erp_hr_team team ON team.id = movements.team_id
-  WHERE team.company_id = $1 AND team.branch_id = $2 AND ($5::uuid IS NULL OR team.id = $5)
-  GROUP BY GROUPING SETS ((team.id, team.name), ())
-  ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, start, end, teamId ?? null]);
-  const { teamId: _, name, ...totals } = rows.pop();
-  return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null }, teams: rows, totals };
+  FROM scoped GROUP BY GROUPING SETS ((id, name), (), (month))
+  HAVING GROUPING(month) = 1 OR $6::boolean
+  ORDER BY month NULLS FIRST, lower(name) NULLS LAST, id`, [actor.companyId, actor.branchId, start, end, teamId ?? null, monthly === '1']);
+  const teams = [];
+  const months = [];
+  let totals;
+  for (const { teamId: id, name, month, ...counts } of rows) {
+    if (month !== null) months.push({ month, ...counts });
+    else if (id !== null) teams.push({ teamId: id, name, ...counts });
+    else totals = counts;
+  }
+  return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null,
+    ...(monthly === '1' ? { monthly } : {}) }, teams, totals, ...(monthly === '1' ? { months } : {}) };
 }
 
 export async function createHrTeam(client, actor, payload) {

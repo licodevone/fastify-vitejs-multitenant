@@ -212,6 +212,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       await assert.rejects(decide({ ...receiver, id: contract.createdBy }, 'confirm'), { code: 'FREIGHT_CONTRACT_SEGREGATION' });
       const confirmed = await decide(receiver, 'confirm');
       assert.equal(confirmed.status, 'CONFIRMED');
+      const hiddenContract = await listFreightContracts(db, receiver, load.id, { reference: 'outro', limit: '1' });
+      assert.deepEqual(hiddenContract, { contracts: [], truncated: false, total: '0', activeContract: true, nextCursor: null });
       const confirmedCoverage = await readFreightContractCoverage(db, receiver, { carrierId: load.carrierId, coverage: 'CONFIRMED' });
       assert.deepEqual(confirmedCoverage.summary, [{ coverage: 'CONFIRMED', loadCount: '1' }]);
       assert.deepEqual(confirmedCoverage.contractTotals, [{ status: 'CONFIRMED', currency: 'BRL', contractCount: '1', totalMinor: contract.totalMinor }]);
@@ -256,6 +258,21 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.equal(rejected.contracts.length, 100);
       assert.equal(rejected.truncated, true);
       assert.ok(rejected.contracts.every(row => row.status === 'REJECTED'));
+      const historyFilters = { status: 'REJECTED', reference: ' rejeitada- ', limit: '1' };
+      const historyPage = await listFreightContracts(db, receiver, load.id, historyFilters);
+      assert.equal(historyPage.total, '101');
+      assert.equal(historyPage.nextCursor, historyPage.contracts[0].id);
+      assert.equal(historyPage.activeContract, false);
+      const nextHistoryFilters = { ...historyFilters, cursor: historyPage.nextCursor };
+      const historyTail = await listFreightContracts(db, receiver, load.id, nextHistoryFilters);
+      assert.equal(historyTail.total, historyPage.total);
+      assert.notEqual(historyTail.contracts[0].id, historyPage.contracts[0].id);
+      assert.deepEqual(await exportFreightContracts(db, receiver, load.id, nextHistoryFilters), {
+        schemaVersion: 1, loadId: load.id, ...historyTail,
+        filters: { ...nextHistoryFilters, reference: 'rejeitada-', limit: 1 },
+      });
+      await assert.rejects(listFreightContracts(db, receiver, load.id, { limit: '101' }), { code: 'INVALID_FREIGHT_CONTRACT_LIMIT' });
+      await assert.rejects(listFreightContracts(db, receiver, load.id, { cursor: randomUUID() }), { code: 'INVALID_FREIGHT_CONTRACT_CURSOR' });
       assert.ok(!(await listFreightContracts(db, receiver, load.id)).contracts.some(row => row.id === contract.id));
       assert.deepEqual(await listFreightContracts(db, receiver, load.id, { status: 'CANCELLED' }), registry);
       assert.deepEqual(await exportFreightContracts(db, receiver, load.id, { status: 'CANCELLED' }),

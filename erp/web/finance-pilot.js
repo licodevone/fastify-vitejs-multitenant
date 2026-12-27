@@ -1473,12 +1473,16 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       submit.disabled = true;
       result.textContent = "Conferindo os lançamentos do extrato…";
       try {
-        const report = await api(endpoint, { baselineOn: formData.get("baselineOn"), accounts });
+        const report = await api(endpoint, { baselineOn: formData.get("baselineOn"), accounts, reconciliation: "1" });
         if (current !== version) return;
         const amount = value => accountingMoney(value, plan.currency);
-        result.replaceChildren(makeTable(["Conta", "Lançamentos importados", "Saldo informado", "Créditos", "Débitos", "Abertura calculada"],
+        result.replaceChildren(makeTable(["Conta", "Lançamentos importados", "A conciliar", "Saldo informado", "Créditos", "Débitos", "Abertura calculada"],
           report.accounts.map(row => [`${row.account.code} · ${row.account.label}`, row.entryCount,
+            row.reconciliation.unmatched.entryCount,
             ...[row.baselineMinor, row.creditMinor, row.debitMinor, row.calculatedOpeningMinor].map(amount)])),
+        makeTable(["Conciliação dos lançamentos", "Lançamentos", "Créditos", "Débitos", "Movimento líquido"],
+          [["Conciliados", report.reconciliation.matched], ["A conciliar", report.reconciliation.unmatched]].map(([label, row]) =>
+            [label, row.entryCount, ...[row.creditMinor, row.debitMinor, row.netMinor].map(amount)])),
         makeTable(["Abertura calculada das contas", "Abertura do plano", "Diferença"],
           [[report.totals.calculatedOpeningMinor, report.planOpeningMinor, report.differenceMinor].map(amount)]),
         button("Baixar conferência em JSON", () => downloadJson(element, report, "conferencia-abertura-liquidez.json")));

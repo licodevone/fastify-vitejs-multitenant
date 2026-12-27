@@ -148,8 +148,19 @@ async function approvedPlan(db, actor, id) {
   return plan;
 }
 
-export async function compareLiquidityBankOpenings(db, actor, id, { baselineOn, accounts } = {}) {
+const bankMovementColumns = ['entryCount', 'creditMinor', 'debitMinor'];
+
+function reconcileBankMovements(totals, matched) {
+  const unmatched = Object.fromEntries(bankMovementColumns.map(key => [key, String(BigInt(totals[key]) - BigInt(matched[key]))]));
+  const net = row => String(BigInt(row.creditMinor) - BigInt(row.debitMinor));
+  return { matched: { ...matched, netMinor: net(matched) }, unmatched: { ...unmatched, netMinor: net(unmatched) } };
+}
+
+export async function compareLiquidityBankOpenings(db, actor, id, { baselineOn, accounts, reconciliation } = {}) {
   const plan = await approvedPlan(db, actor, id);
+  if (reconciliation !== undefined && reconciliation !== '1') {
+    fail(400, 'Use reconciliation=1 para detalhar a conciliação bancária.', 'INVALID_LIQUIDITY_BANK_RECONCILIATION');
+  }
   if (!Array.isArray(accounts) || accounts.length < 1 || accounts.length > 30) {
     fail(400, 'Informe de 1 a 30 contas de extrato.', 'INVALID_LIQUIDITY_BANK_ACCOUNTS');
   }
@@ -165,32 +176,44 @@ export async function compareLiquidityBankOpenings(db, actor, id, { baselineOn, 
     if (baselines.has(code)) fail(400, 'Informe cada conta de extrato uma única vez.', 'DUPLICATE_LIQUIDITY_BANK_ACCOUNT');
     baselines.set(code, amount(account.baselineMinor, true));
   }
+  const includeReconciliation = reconciliation === '1';
+  const matched = '(entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL)';
   const { rows } = await db.query(`SELECT account.code, account.label, count(entry.id)::text AS "entryCount",
       coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'CREDIT'), 0)::text AS "creditMinor",
-      coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'DEBIT'), 0)::text AS "debitMinor"
+      coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'DEBIT'), 0)::text AS "debitMinor",
+      CASE WHEN $7::boolean THEN jsonb_build_object(
+        'entryCount', (count(*) FILTER (WHERE ${matched}))::text,
+        'creditMinor', coalesce(sum(entry.amount_minor) FILTER (WHERE ${matched} AND entry.direction = 'CREDIT'), 0)::text,
+        'debitMinor', coalesce(sum(entry.amount_minor) FILTER (WHERE ${matched} AND entry.direction = 'DEBIT'), 0)::text
+      ) END AS matched
     FROM erp_bank_statement_account account LEFT JOIN erp_bank_statement_entry entry
       ON (entry.company_id, entry.branch_id, entry.account_id) = (account.company_id, account.branch_id, account.id)
       AND entry.currency = $4 AND entry.posted_on > $5::date AND entry.posted_on < $6::date
     WHERE account.company_id = $1 AND account.branch_id = $2 AND account.code = ANY($3::text[])
-    GROUP BY account.id`, [...scope(actor), [...baselines.keys()], plan.currency, baselineOn, plan.asOf]);
+    GROUP BY account.id`, [...scope(actor), [...baselines.keys()], plan.currency, baselineOn, plan.asOf, includeReconciliation]);
   if (rows.length !== baselines.size) fail(404, 'Conta de extrato não encontrada nesta filial.', 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND');
   const statements = new Map(rows.map(row => [row.code, row]));
   const evidence = [...baselines].map(([code, baselineMinor]) => {
-    const { label, entryCount, creditMinor, debitMinor } = statements.get(code);
+    const { label, entryCount, creditMinor, debitMinor, matched } = statements.get(code);
     const net = BigInt(creditMinor) - BigInt(debitMinor);
     return { account: { code, label }, baselineMinor, entryCount, creditMinor, debitMinor, netMinor: String(net),
-      calculatedOpeningMinor: String(BigInt(baselineMinor) + net) };
+      calculatedOpeningMinor: String(BigInt(baselineMinor) + net),
+      ...(includeReconciliation ? { reconciliation: reconcileBankMovements({ entryCount, creditMinor, debitMinor }, matched) } : {}) };
   });
   const columns = ['baselineMinor', 'entryCount', 'creditMinor', 'debitMinor', 'netMinor', 'calculatedOpeningMinor'];
   const totals = Object.fromEntries(columns.map(key => [key, String(evidence.reduce((sum, row) => sum + BigInt(row[key]), 0n))]));
+  const reconciliationEvidence = includeReconciliation ? {
+    reconciliation: reconcileBankMovements(totals, Object.fromEntries(bankMovementColumns.map(key => [key,
+      String(evidence.reduce((sum, row) => sum + BigInt(row.reconciliation.matched[key]), 0n))]))),
+  } : {};
   return { schemaVersion: 1, basis: 'DECLARED_CLOSING_AND_IMPORTED_ENTRIES', planId: plan.id, currency: plan.currency, baselineOn,
     planAsOf: plan.asOf, accounts: evidence, totals, planOpeningMinor: plan.openingMinor,
-    differenceMinor: String(BigInt(totals.calculatedOpeningMinor) - BigInt(plan.openingMinor)) };
+    differenceMinor: String(BigInt(totals.calculatedOpeningMinor) - BigInt(plan.openingMinor)), ...reconciliationEvidence };
 }
 
-export async function compareLiquidityBankOpening(db, actor, id, { accountCode, baselineOn, baselineMinor } = {}) {
+export async function compareLiquidityBankOpening(db, actor, id, { accountCode, baselineOn, baselineMinor, reconciliation } = {}) {
   const { accounts, totals, ...report } = await compareLiquidityBankOpenings(db, actor, id, {
-    baselineOn, accounts: [{ accountCode, baselineMinor }],
+    baselineOn, accounts: [{ accountCode, baselineMinor }], reconciliation,
   });
   return { ...report, ...totals, account: accounts[0].account };
 }

@@ -69,7 +69,8 @@ export function renderHrStaffingMovements({ api, element, field, makeTable }, te
   const submit = element('button', 'Consultar movimentações', 'secondary');
   submit.type = 'submit';
   form.append(field('from', 'Data inicial', { type: 'date' }), field('to', 'Data final', { type: 'date' }),
-    field('teamId', 'Equipe', { optional: true, choices: [['', 'Todas as equipes'], ...teams.map(team => [team.id, team.name])] }), submit);
+    field('teamId', 'Equipe', { optional: true, choices: [['', 'Todas as equipes'], ...teams.map(team => [team.id, team.name])] }),
+    field('monthly', 'Detalhamento', { optional: true, choices: [['', 'Por equipe'], ['1', 'Por equipe e por mês']] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   form.addEventListener('submit', async event => {
@@ -81,12 +82,15 @@ export function renderHrStaffingMovements({ api, element, field, makeTable }, te
     try {
       const report = await api(`${path}?${params}`);
       const counts = row => [row.starts, row.ends, row.transfersIn, row.transfersOut, row.internalTransfers];
+      const headers = ['Inícios de lotação', 'Encerramentos', 'Transferências recebidas', 'Transferências enviadas', 'Transferências internas'];
       const download = element('a', 'Baixar movimentações em JSON', 'secondary');
       download.href = `${path}?${params}&download=1`;
       result.replaceChildren(report.teams.length ? makeTable(
-        ['Equipe', 'Inícios de lotação', 'Encerramentos', 'Transferências recebidas', 'Transferências enviadas', 'Transferências internas'],
+        ['Equipe', ...headers],
         [['Total do recorte', ...counts(report.totals)], ...report.teams.map(row => [row.name, ...counts(row)])])
-        : element('p', 'Nenhuma movimentação neste período.'), download);
+        : element('p', 'Nenhuma movimentação neste período.'));
+      if (report.months?.length) result.append(makeTable(['Mês de vigência', ...headers], report.months.map(row => [row.month, ...counts(row)])));
+      result.append(download);
     } catch (error) {
       result.textContent = error.message;
     } finally {

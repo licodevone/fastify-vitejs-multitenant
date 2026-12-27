@@ -845,11 +845,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
-    pool, requireActor(request), request.params.id, { status: request.query.status },
+    pool, requireActor(request), request.params.id, request.query,
   ));
   app.get('/api/transport/loads/:id/freight-contracts/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id, { status: request.query.status }),
+    const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="contratacoes-frete.json"')
       .header('Cache-Control', 'private, no-store').send(report);

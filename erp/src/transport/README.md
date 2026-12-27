@@ -50,6 +50,8 @@ O registro é interno. A confirmação preserva o fluxo independente de despacho
 
 A consulta e a exportação de contratações aceitam `status` com `PENDING`, `CONFIRMED`, `REJECTED` ou `CANCELLED`. O filtro é aplicado antes do limite de 100. Quando selecionado, o arquivo inclui `filters.status`. A disponibilidade de uma nova solicitação considera os contratos ativos da carga inteira.
 
+O histórico aceita `reference` para busca literal e sem distinção entre maiúsculas e minúsculas. Com `limit` de 1 a 100, o GET e o JSON informam `total` antes do cursor, `nextCursor` para a próxima página e `activeContract` para a carga inteira. Preserve os filtros ao enviar o `nextCursor` como `cursor`. O painel exibe 25 contratações por página ordenadas pela data de registro e UUID, da mais recente para a mais antiga.
+
 ## Desempenho de transportadoras
 
 O despacho pode registrar a data local prometida de entrega no momento da criação do transporte, no campo opcional `promisedDeliveryOn` no formato AAAA-MM-DD. O prazo fica congelado, e o detalhe do transporte exibe a data registrada. Registros antigos e novos sem prazo permanecem na contagem de despachos e entregas. A classificação de pontualidade usa somente registros com prazo explícito.

@@ -84,7 +84,7 @@ export async function exportControlTestScheduleDossier(db, actor, riskId, schedu
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, schedule, recurrence: recurrence ?? null, verification };
 }
 
-async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment } = {}) {
+async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment, limit, cursor } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (status !== undefined && !scheduleStatuses.includes(status)) {
@@ -98,17 +98,40 @@ async function readControlTestSchedules(db, actor, { period, status, riskId, con
   }
   const code = controlCode === undefined ? undefined : requiredText(controlCode, 'o código do controle', 60).toUpperCase();
   if (code !== undefined && !codePattern.test(code)) fail(400, 'Informe um código de controle válido.', 'CONTROL_TEST_SCHEDULE_INVALID_INPUT');
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 programações.', 'CONTROL_TEST_SCHEDULE_INVALID_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de programação válido.', 'CONTROL_TEST_SCHEDULE_INVALID_CURSOR');
+  }
   const id = riskId?.toLowerCase();
-  const { rows } = await db.query(`WITH matching AS (
+  const anchor = cursor?.toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH matching AS NOT MATERIALIZED (
       ${projection} AND ($3::date IS NULL OR schedule.period = $3) AND ($4::text IS NULL OR schedule.status = $4)
         AND ($6::uuid IS NULL OR schedule.risk_id = $6) AND ($7::text IS NULL OR schedule.control_code = $7)
-    ) SELECT * FROM matching WHERE ($8::text IS NULL OR fulfillment = $8)
-    ORDER BY period DESC, "createdAt" DESC, id DESC LIMIT $5`, [
-    ...keys, date, status ?? null, pageSize + 1, id ?? null, code ?? null, fulfillment ?? null,
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM matching WHERE ($8::text IS NULL OR fulfillment = $8)
+    ), anchor AS (
+      SELECT to_char(period, 'YYYY-MM') AS period, created_at, id FROM erp_control_test_schedule
+      WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+    ), page AS (
+      SELECT * FROM filtered WHERE $9::uuid IS NULL OR (period, "createdAt", id) < (SELECT period, created_at, id FROM anchor)
+      ORDER BY period DESC, "createdAt" DESC, id DESC LIMIT $5
+    ) SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", counts.total
+    FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
+    LEFT JOIN page ON true ORDER BY period DESC, "createdAt" DESC, id DESC`, [
+    ...keys, date, status ?? null, size + 1, id ?? null, code ?? null, fulfillment ?? null, anchor ?? null, paged,
   ]);
+  if (!rows[0].cursorFound) fail(400, 'Informe um cursor de programação desta filial.', 'CONTROL_TEST_SCHEDULE_INVALID_CURSOR');
+  const schedules = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => row);
+  const truncated = rows.length > size;
   const filters = { period: period ?? null,
-    ...Object.fromEntries(Object.entries({ status, riskId: id, controlCode: code, fulfillment }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
+    ...Object.fromEntries(Object.entries({ status, riskId: id, controlCode: code, fulfillment,
+      limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { schedules, truncated,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? schedules.at(-1).id : null } : {}) } };
 }
 
 export async function listControlTestSchedules(db, actor, selection) {

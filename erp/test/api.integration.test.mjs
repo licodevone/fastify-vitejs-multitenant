@@ -3153,6 +3153,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementsDownload.statusCode, 200, movementsDownload.payload);
   assert.equal(movementsDownload.headers['content-disposition'], 'attachment; filename="movimentacoes-lotacao.json"');
   assert.deepEqual(movementsDownload.json(), staffingMovements);
+  const monthlyStaffingMovements = await get(`${staffingMovementsPath}&monthly=1`, hrReader);
+  assert.deepEqual(monthlyStaffingMovements.totals, staffingMovements.totals);
+  assert.deepEqual(monthlyStaffingMovements.months, [{ month: '2026-12', ...staffingMovements.totals }]);
+  assert.deepEqual(await get(`${staffingMovementsPath}&monthly=1&download=1`, hrReader), monthlyStaffingMovements);
   const staffingHistoryPath = `${hr}/staffing-history?from=2026-11-01&to=2026-12-19&teamId=${teamId}`;
   await get(staffingHistoryPath, controller, 403);
   const staffingHistory = await get(staffingHistoryPath, hrReader);
@@ -3403,6 +3407,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scheduledControlScope.schedules.map(row => row.id), [plannedTestId]);
   assert.deepEqual(await get(`${scheduleRegistryExportPath}&${scheduledControlQuery}`, controller), {
     schemaVersion: 1, filters: { period: '2026-12', ...scheduledControlFilters }, ...scheduledControlScope,
+  });
+  const pagedScheduleQuery = `${scheduledControlQuery}&limit=1`;
+  const pagedSchedule = await get(`${controlSchedulesPath}&${pagedScheduleQuery}`, controller);
+  assert.deepEqual(pagedSchedule, { ...scheduledControlScope, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${scheduleRegistryExportPath}&${pagedScheduleQuery}`, controller), {
+    schemaVersion: 1, filters: { period: '2026-12', ...scheduledControlFilters, limit: 1 }, ...pagedSchedule,
   });
   const overdueSchedulesPath = '/api/governance/control-test-schedules/overdue';
   await get(overdueSchedulesPath, warehouse, 403);
@@ -4140,6 +4150,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankOpeningDownload.statusCode, 200, bankOpeningDownload.payload);
   assert.equal(bankOpeningDownload.headers['content-disposition'], 'attachment; filename="conferencia-abertura-liquidez.json"');
   assert.deepEqual(bankOpeningDownload.json(), bankOpening);
+  const reconciledBankOpening = await get(`${bankOpeningPath}&reconciliation=1`, treasury);
+  const zeroReconciliationMovements = { entryCount: '0', creditMinor: '0', debitMinor: '0', netMinor: '0' };
+  assert.deepEqual(reconciledBankOpening, { ...bankOpening, reconciliation: {
+    matched: zeroReconciliationMovements, unmatched: zeroReconciliationMovements,
+  } });
+  assert.deepEqual(await get(`${bankOpeningPath}&reconciliation=1&download=1`, controller), reconciledBankOpening);
   const bankOpeningsPath = `${liquidityRecordPath}/bank-opening/accounts`;
   const bankOpeningsInput = { baselineOn: '2026-12-19', accounts: [{ accountCode: 'TES-01', baselineMinor: '7000' }] };
   const bankOpenings = await post(treasury, bankOpeningsPath, bankOpeningsInput);
@@ -4150,6 +4166,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankOpeningsDownload.statusCode, 200, bankOpeningsDownload.payload);
   assert.equal(bankOpeningsDownload.headers['content-disposition'], 'attachment; filename="conferencia-abertura-liquidez.json"');
   assert.deepEqual(bankOpeningsDownload.json(), bankOpenings.json());
+  const reconciledBankOpenings = await post(treasury, `${bankOpeningsPath}?download=1`, { ...bankOpeningsInput, reconciliation: '1' });
+  assert.equal(reconciledBankOpenings.statusCode, 200, reconciledBankOpenings.payload);
+  assert.deepEqual(reconciledBankOpenings.json().totals, bankOpenings.json().totals);
+  assert.deepEqual(reconciledBankOpenings.json().accounts[0].reconciliation, reconciledBankOpening.reconciliation);
   assert.equal((await post(requester, bankOpeningsPath, bankOpeningsInput)).statusCode, 403);
   const entryDossierPath = `${bankUrl}/${bankEntries[0].id}`;
   const entryDossier = await get(entryDossierPath, controller);
@@ -7171,6 +7191,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${contractsPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_FREIGHT_CONTRACT_STATUS');
   assert.deepEqual(await get(`${freightContractExportPath}?status=CONFIRMED`, deliveryReceiver),
     { schemaVersion: 1, filters: { status: 'CONFIRMED' }, loadId: stagedLoad.json().load.id, ...confirmedContracts });
+  const freightContractPageQuery = '?status=CONFIRMED&reference=frete-piloto&limit=1';
+  const freightContractPage = await get(`${contractsPath}${freightContractPageQuery}`, deliveryReceiver);
+  assert.deepEqual(freightContractPage, { ...confirmedContracts, total: '1', nextCursor: null, activeContract: true });
+  assert.deepEqual(await get(`${freightContractExportPath}${freightContractPageQuery}`, deliveryReceiver), {
+    schemaVersion: 1, filters: { status: 'CONFIRMED', reference: 'frete-piloto', limit: 1 }, loadId: stagedLoad.json().load.id, ...freightContractPage,
+  });
   const blockedLoadCancellation = await post(dispatcher, loadUrl + '/actions/cancel', { reason: 'Teste de dependência da contratação' });
   assert.equal(blockedLoadCancellation.statusCode, 409, blockedLoadCancellation.payload);
   const revisedFreightEstimate = await post(dispatcher, freightPath, {

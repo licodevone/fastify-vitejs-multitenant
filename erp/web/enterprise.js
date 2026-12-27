@@ -474,22 +474,24 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar contratações", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  form.append(field("status", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), submit);
   result.setAttribute("aria-live", "polite");
   details.append(element("summary", "Contratação de frete"), form, result);
 
-  async function refresh(status = "") {
+  function selected() {
+    const params = new URLSearchParams({ limit: "25" });
+    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    return params;
+  }
+
+  async function refresh(params = selected()) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const query = `?${params}`;
     result.textContent = "Carregando contratações…";
     try {
-      const [registry, unfiltered] = await Promise.all([
-        api(`${path}${query}`),
-        canRequest && status ? api(path) : null,
-      ]);
-      const { contracts, truncated } = registry;
-      const activeContract = (unfiltered ?? registry).contracts.some(item => ["PENDING", "CONFIRMED"].includes(item.status));
+      const { contracts, total, nextCursor, activeContract } = await api(`${path}${query}`);
       const actions = { create: "Solicitação", confirm: "Confirmar", reject: "Rejeitar", cancel: "Cancelar" };
       const rows = contracts.map(contract => {
         const controls = element("div", undefined, "filter");
@@ -506,7 +508,15 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
       });
       result.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Valor", "Ações"], rows)
         : element("p", "Nenhuma contratação neste recorte."));
-      if (truncated) result.append(element("p", "Exibindo as contratações mais recentes."));
+      result.append(element("p", `${total} contratações no recorte.`));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void refresh(page);
+      };
+      if (params.has("cursor")) result.append(button("Primeira página", () => visit()));
+      if (nextCursor) result.append(button("Próxima página", () => visit(nextCursor)));
       const download = element("a", "Baixar contratações de frete em JSON", "secondary");
       download.href = `${path}/export${query}`;
       result.append(download);
@@ -523,10 +533,10 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void refresh(new FormData(form).get("status"));
+    void refresh();
   });
   details.addEventListener("toggle", () => {
-    if (details.open && !details.dataset.loaded) void refresh(new FormData(form).get("status"));
+    if (details.open && !details.dataset.loaded) void refresh();
   });
   return details;
 }
