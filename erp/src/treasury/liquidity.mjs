@@ -254,20 +254,25 @@ async function projectionFlows(db, actor, plan, selection) {
   return buildProjectionFlows(forecast, plan, selection);
 }
 
-function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }, adjustment) {
+function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }, adjustments = []) {
   const days = [];
   const shortfallPeriods = [];
   let closing = BigInt(openingMinor);
   const minimum = BigInt(minimumMinor);
-  const adjustmentMinor = adjustment ? BigInt(adjustment.amountMinor) : 0n;
+  const adjustmentFlows = new Map();
+  for (const { date, direction, amountMinor } of adjustments) {
+    const adjustment = adjustmentFlows.get(date) ?? flow();
+    const field = direction === 'INFLOW' ? 'inflow' : 'outflow';
+    adjustment[field] += BigInt(amountMinor);
+    adjustmentFlows.set(date, adjustment);
+  }
   let period = null;
   for (let cursor = utcMillis(asOf); cursor <= utcMillis(through); cursor += dayLength) {
     const date = new Date(cursor).toISOString().slice(0, 10);
-    let { inflow, outflow } = byDay.get(date) ?? flow();
-    if (date === adjustment?.date) {
-      if (adjustment.direction === 'INFLOW') inflow += adjustmentMinor;
-      else outflow += adjustmentMinor;
-    }
+    const projected = byDay.get(date) ?? flow();
+    const extraordinary = adjustmentFlows.get(date) ?? flow();
+    const inflow = projected.inflow + extraordinary.inflow;
+    const outflow = projected.outflow + extraordinary.outflow;
     closing += inflow - outflow;
     const shortfall = closing < minimum ? minimum - closing : 0n;
     if (!shortfall && period) {
@@ -430,7 +435,6 @@ function scenarioDays(value, message, code) {
 }
 
 function scenarioAdjustment(plan, date, direction, value) {
-  if (date === undefined && direction === undefined && value === undefined) return undefined;
   const amountMinor = Number.isSafeInteger(value) ? String(value) : value;
   if (!isBusinessDate(date) || date < plan.asOf || date > plan.through || !['INFLOW', 'OUTFLOW'].includes(direction)
     || typeof amountMinor !== 'string' || amountMinor.trim() !== amountMinor || !/^[1-9][0-9]{0,29}$/.test(amountMinor)) {
@@ -440,13 +444,30 @@ function scenarioAdjustment(plan, date, direction, value) {
   return { date, direction, amountMinor };
 }
 
+function scenarioAdjustmentList(plan, input, hasSingleAdjustment) {
+  const invalidList = () => fail(400, 'Informe de um a dez movimentos extraordinários. Use a lista ou os campos de um único movimento.',
+    'INVALID_LIQUIDITY_SCENARIO_ADJUSTMENT');
+  if (hasSingleAdjustment) invalidList();
+  let entries = input;
+  if (typeof input === 'string') {
+    if (input.length > 2048) invalidList();
+    try { entries = JSON.parse(input); }
+    catch { invalidList(); }
+  }
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 10) invalidList();
+  return entries.map(entry => scenarioAdjustment(plan, entry?.date, entry?.direction, entry?.amountMinor));
+}
+
 export async function compareLiquidityPlanScenario(db, actor, id, {
   openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays, shiftedLimit, shiftedOffset,
-  adjustmentDate, adjustmentDirection, adjustmentMinor,
+  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
-  const adjustment = scenarioAdjustment(plan, adjustmentDate, adjustmentDirection, adjustmentMinor);
+  const hasSingleAdjustment = [adjustmentDate, adjustmentDirection, adjustmentMinor].some(value => value !== undefined);
+  const adjustment = hasSingleAdjustment && adjustments === undefined
+    ? scenarioAdjustment(plan, adjustmentDate, adjustmentDirection, adjustmentMinor) : undefined;
+  const listedAdjustments = adjustments === undefined ? undefined : scenarioAdjustmentList(plan, adjustments, hasSingleAdjustment);
   const delay = scenarioDays(receiptDelayDays, 'Informe um atraso entre 0 e 365 dias para os recebimentos.', 'INVALID_LIQUIDITY_RECEIPT_DELAY');
   const advance = scenarioDays(outflowAdvanceDays, 'Informe uma antecipação entre 0 e 365 dias para as saídas.', 'INVALID_LIQUIDITY_OUTFLOW_ADVANCE');
   const includeShifted = shiftedLimit !== undefined || shiftedOffset !== undefined;
@@ -459,13 +480,15 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
   const receiptDelay = { days: delay, count: 0, amount: 0n, beyond: 0n };
   const outflowAdvance = { days: advance, count: 0, amount: 0n };
   const alternative = projectDays({ ...plan, ...scenario },
-    delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance, shiftedDocuments }) : flows, adjustment);
+    delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance, shiftedDocuments }) : flows,
+    listedAdjustments ?? (adjustment ? [adjustment] : []));
   return { plan, projection, scenario: { ...scenario, projection: alternative,
     ...(delay === undefined ? {} : { receiptDelay: { days: delay, affectedDocumentCount: receiptDelay.count,
       affectedMinor: String(receiptDelay.amount), deferredBeyondHorizonMinor: String(receiptDelay.beyond) } }),
     ...(advance === undefined ? {} : { outflowAdvance: { days: advance, affectedDocumentCount: outflowAdvance.count,
       affectedMinor: String(outflowAdvance.amount) } }),
     ...(adjustment ? { adjustment } : {}),
+    ...(listedAdjustments ? { adjustments: listedAdjustments } : {}),
     ...(includeShifted ? { shiftedDocuments: documentPage(shiftedDocuments, size, start) } : {}) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
 }

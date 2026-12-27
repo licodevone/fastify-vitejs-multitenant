@@ -72,7 +72,8 @@ import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertRepl
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
   getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
   previewReplenishmentSuggestion, reviewReplenishmentProposal } from '../planning/proposals.mjs';
-import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
+import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications,
+  readQualitySpecificationDossier } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { compareFreightEstimates, createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from '../transport/freight-contracts.mjs';
@@ -1449,6 +1450,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportQualitySpecifications(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="especificacoes-qualidade.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/quality/specifications/:id/dossier', async (request, reply) => {
+    const report = await readQualitySpecificationDossier(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="dossie-especificacao-qualidade.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/quality/specifications', async (request, reply) => {
     const actor = requireActor(request);

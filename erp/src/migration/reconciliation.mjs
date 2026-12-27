@@ -49,7 +49,9 @@ export async function recordMasterImportBatch(client, actor, created) {
   return id;
 }
 
-async function readMasterImportRegistry(db, actor, { status, q = '', composition, importedFrom, importedTo, limit, cursor } = {}, projection) {
+async function readMasterImportRegistry(db, actor, {
+  status, q = '', composition, importedFrom, importedTo, reviewedFrom, reviewedTo, limit, cursor,
+} = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_STATUS');
@@ -63,6 +65,10 @@ async function readMasterImportRegistry(db, actor, { status, q = '', composition
   if ((importedFrom !== undefined && !isBusinessDate(importedFrom)) || (importedTo !== undefined && !isBusinessDate(importedTo))
       || (importedFrom && importedTo && importedFrom > importedTo)) {
     fail(400, 'Informe um intervalo válido de datas de importação em UTC.', 'INVALID_MASTER_IMPORT_BATCH_DATE_RANGE');
+  }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+      || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de revisão em UTC.', 'INVALID_MASTER_IMPORT_BATCH_REVIEW_DATE_RANGE');
   }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -81,19 +87,22 @@ async function readMasterImportRegistry(db, actor, { status, q = '', composition
       AND ($6::text IS NULL OR CASE WHEN batch.product_count = 0 THEN 'PARTNERS' WHEN batch.partner_count = 0 THEN 'PRODUCTS' ELSE 'MIXED' END = $6)
       AND ($7::date IS NULL OR batch.created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
       AND ($8::date IS NULL OR batch.created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), page AS (
     SELECT * FROM filtered WHERE ($9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
     ORDER BY "createdAt" DESC, id DESC LIMIT $5
   ) SELECT page.*, meta."filteredCount", ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
     LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
-  [...keys, status ?? null, term, size + 1, composition ?? null, importedFrom ?? null, importedTo ?? null, cursor ?? null, paged]);
+  [...keys, status ?? null, term, size + 1, composition ?? null, importedFrom ?? null, importedTo ?? null, cursor ?? null, paged,
+    reviewedFrom ?? null, reviewedTo ?? null]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de lote da filial consultada.', 'INVALID_MASTER_IMPORT_BATCH_CURSOR');
   const batches = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...batch }) => batch) : [];
   const truncated = rows.length > size;
   const filters = { status: status ?? null, searchApplied: Boolean(term),
-    ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, cursor: cursor?.toLowerCase(),
+    ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, reviewedFrom, reviewedTo, cursor: cursor?.toLowerCase(),
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, batches, truncated,
     ...(paged ? { filteredCount, nextCursor: truncated ? batches.at(-1).id : null } : {}) };

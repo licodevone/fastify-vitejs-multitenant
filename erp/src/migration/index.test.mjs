@@ -305,6 +305,18 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
     schemaVersion: 1, filters: { status: null, searchApplied: true, ...migrationFilters },
     batches: byImportDate.batches.map(registryProjection), truncated: false,
   });
+  const reviewDay = new Date(dossier.batch.reviewedAt).toISOString().slice(0, 10);
+  const reviewedSelection = { reviewedFrom: reviewDay, reviewedTo: reviewDay, status: 'APPROVED', limit: 1 };
+  const reviewedPage = await listMasterImportBatches(db, reviewer, reviewedSelection);
+  assert.deepEqual(reviewedPage, { ...approvedByEvidence, filteredCount: '1', nextCursor: null });
+  assert.deepEqual(await exportMasterImportRegistry(db, reviewer, reviewedSelection), {
+    schemaVersion: 1, ...reviewedPage, batches: reviewedPage.batches.map(registryProjection),
+    filters: { ...reviewedSelection, searchApplied: false },
+  });
+  assert.deepEqual(await listMasterImportBatches(db, reviewer, { status: 'PENDING', reviewedTo: reviewDay }), { batches: [], truncated: false });
+  assert.deepEqual(await listMasterImportBatches(db, foreignBranch, { reviewedFrom: reviewDay }), { batches: [], truncated: false });
+  await assert.rejects(listMasterImportBatches(db, reviewer, { reviewedFrom: '2099-04-05', reviewedTo: '2099-04-04' }),
+    { code: 'INVALID_MASTER_IMPORT_BATCH_REVIEW_DATE_RANGE' });
   assert.deepEqual(await listMasterImportBatches(db, reviewer, { composition: 'MIXED', importedTo: '2099-04-04', importedFrom: '2099-04-04' }), all);
   assert.deepEqual(await listMasterImportBatches(db, reviewer, { importedFrom: '2099-04-05' }), { batches: [], truncated: false });
   assert.deepEqual((await listMasterImportBatches(db, reviewer, { composition: 'PRODUCTS' })).batches.map(batch => batch.id), [rejected.batchId]);

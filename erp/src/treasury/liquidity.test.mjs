@@ -246,12 +246,30 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(expense.scenario.projection.firstShortfallDate, '2026-12-21');
     assert.equal(expense.shortfall.alternative.additionalOpeningMinor, '9007199254741001');
     assert.deepEqual(await exportLiquidityPlanScenario(pool, controller, plan.id, expenseSelection), { schemaVersion: 1, ...expense });
+    const adjustments = [
+      expense.scenario.adjustment,
+      { date: '2026-12-21', direction: 'INFLOW', amountMinor: '9007199254741000' },
+      { date: '2026-12-22', direction: 'INFLOW', amountMinor: '2' },
+    ];
+    const batchSelection = { ...alternative, adjustments: JSON.stringify(adjustments) };
+    const batch = await compareLiquidityPlanScenario(pool, controller, plan.id, batchSelection);
+    assert.deepEqual(batch.projection, projection);
+    assert.deepEqual(batch.scenario.adjustments, adjustments);
+    assert.deepEqual(batch.scenario.projection.days.map(row => [row.inflowMinor, row.outflowMinor, row.closingMinor]), [
+      ['0', '100', '9007199254740900'], ['9007199254741000', '9007199254741002', '9007199254740898'],
+      ['52', '0', '9007199254740950'],
+    ]);
+    assert.equal(batch.scenario.projection.firstShortfallDate, '2026-12-21');
+    assert.deepEqual(await exportLiquidityPlanScenario(pool, controller, plan.id, batchSelection), { schemaVersion: 1, ...batch });
     for (const assumptions of [
       { ...alternative, adjustmentDate: expenseSelection.adjustmentDate },
       { ...expenseSelection, adjustmentDate: '2026-12-19' }, { ...expenseSelection, adjustmentDate: '2026-12-23' },
       { ...expenseSelection, adjustmentDate: '2026-02-30' }, { ...expenseSelection, adjustmentDirection: 'DEBIT' },
       { ...expenseSelection, adjustmentMinor: '0' }, { ...expenseSelection, adjustmentMinor: '-1' },
       { ...expenseSelection, adjustmentMinor: Number.MAX_SAFE_INTEGER + 1 },
+      { ...alternative, adjustments: 'not-json' }, { ...alternative, adjustments: [] },
+      { ...alternative, adjustments: [null] }, { ...alternative, adjustments: Array(11).fill(adjustments[0]) },
+      { ...expenseSelection, adjustments },
     ]) await assert.rejects(compareLiquidityPlanScenario(pool, controller, plan.id, assumptions),
       { code: 'INVALID_LIQUIDITY_SCENARIO_ADJUSTMENT' });
     const stressed = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, openingMinor: '-9007199254741000' });

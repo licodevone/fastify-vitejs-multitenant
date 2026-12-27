@@ -641,6 +641,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(importRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true },
     batches: importMetadata, truncated: importByReference.truncated });
   const importCreatedDay = importedBatch.createdAt.slice(0, 10);
+  const importReviewedDay = importMetadata[0].reviewedAt.slice(0, 10);
+  const importReviewFilters = { reviewedFrom: importReviewedDay, reviewedTo: importReviewedDay };
+  const importReviewQuery = new URLSearchParams({ status: 'APPROVED', q: importedBatchPrefix, ...importReviewFilters });
+  assert.deepEqual(await get(`${importRegistryPath}?${importReviewQuery}`, controller), importByReference);
+  assert.deepEqual(await get(`${importRegistryPath}/export?${importReviewQuery}`, controller), {
+    schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true, ...importReviewFilters },
+    batches: importMetadata, truncated: false,
+  });
   const importReportFilters = { composition: 'PRODUCTS', importedFrom: importCreatedDay, importedTo: importCreatedDay };
   const importFilterQuery = new URLSearchParams({ ...importReportFilters, status: 'APPROVED', q: importedBatchPrefix });
   assert.deepEqual(await get(`${importRegistryPath}?${importFilterQuery}`, controller), importByReference);
@@ -1050,6 +1058,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(adjustedLiquidity.scenario.adjustment, { date: '2026-12-20', direction: 'OUTFLOW', amountMinor: '1200' });
   assert.equal(adjustedLiquidity.scenario.projection.days[0].closingMinor, '1800');
   assert.deepEqual(await get(`${scenarioExportPath}${adjustmentQuery}`, treasury), { schemaVersion: 1, ...adjustedLiquidity });
+  const extraordinaryFlows = [
+    { date: '2026-12-20', direction: 'OUTFLOW', amountMinor: '1200' },
+    { date: '2026-12-20', direction: 'INFLOW', amountMinor: '500' },
+  ];
+  const extraordinaryQuery = `&${new URLSearchParams({ adjustments: JSON.stringify(extraordinaryFlows) })}`;
+  const extraordinaryScenario = await get(`${scenarioPath}${extraordinaryQuery}`, treasury);
+  assert.deepEqual(extraordinaryScenario.scenario.adjustments, extraordinaryFlows);
+  assert.equal(extraordinaryScenario.scenario.projection.days[0].closingMinor, '2300');
+  assert.deepEqual(await get(`${scenarioExportPath}${extraordinaryQuery}`, treasury), { schemaVersion: 1, ...extraordinaryScenario });
   const delayedLiquidity = await get(`${scenarioPath}&receiptDelayDays=1`, treasury);
   assert.deepEqual(delayedLiquidity.projection, cashProjection);
   assert.equal(delayedLiquidity.scenario.receiptDelay.days, 1);
@@ -1912,6 +1929,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inspected = inspection.json().inspection;
   assert.equal(inspected.result, 'FAIL');
   assert.equal(inspected.specification.id, specificationId);
+  const specificationDossierPath = `${specificationUrl}/${specificationId}/dossier`;
+  await get(specificationDossierPath, requester, 403);
+  const specificationDossier = await get(specificationDossierPath, inspector);
+  assert.equal(specificationDossier.specification.id, specificationId);
+  assert.equal(specificationDossier.usage.inspectionCount, '1');
+  assert.deepEqual(await get(`${specificationDossierPath}?download=1`, inspector), specificationDossier);
   const usageDay = new Date(inspected.inspectedAt).toISOString().slice(0, 10);
   const specificationUsagePath = `${qualityUrl}/specification-usage?inspectedFrom=${usageDay}&inspectedTo=${usageDay}&sku=KIT`;
   await get(specificationUsagePath, requester, 403);
@@ -7916,6 +7939,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...alertStage, filters: { status: 'ACKNOWLEDGED', reference: 'ops-piloto-01', minStageHours: 0, limit: 100 },
   });
   const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
+  const observedAlertDay = observedAlert.json().alert.createdAt.slice(0, 10);
+  const datedAlertQuery = new URLSearchParams({ createdFrom: observedAlertDay, createdTo: observedAlertDay,
+    reference: observedAlert.json().alert.reference });
+  const datedAlertPage = await get(`${operationalAlertsPath}?${datedAlertQuery}`, technicalActor);
+  assert.equal(datedAlertPage.alerts[0].id, observedAlert.json().alert.id);
+  assert.deepEqual(datedAlertPage.statusCounts, { OPEN: '0', ACKNOWLEDGED: '0', CLOSED: '1' });
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${datedAlertQuery}`, technicalActor), {
+    schemaVersion: 1, ...datedAlertPage, filters: { status: null, limit: 100, ...Object.fromEntries(datedAlertQuery) },
+  });
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
   const closedOperationalAlerts = await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor);
   assert.equal(closedOperationalAlerts.alerts[0].history.length, 2);

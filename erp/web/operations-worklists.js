@@ -817,6 +817,33 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
   const result = element("div");
   const renderRow = specification => {
     const controls = element("div", undefined, "filter");
+    const dossierPath = `${base}/${encodeURIComponent(specification.id)}/dossier`;
+    const dossier = element("details");
+    const evidence = element("div");
+    evidence.setAttribute("aria-live", "polite");
+    dossier.append(element("summary", "Ver dossiê da revisão"), evidence);
+    dossier.addEventListener("toggle", async () => {
+      if (!dossier.open || dossier.dataset.loaded || dossier.dataset.loading) return;
+      dossier.dataset.loading = "true";
+      evidence.textContent = "Consultando revisão…";
+      try {
+        const { specification: current, previousRevision, variation, usage } = await api(dossierPath);
+        const events = [["Criação", current.createdBy, current.createdAt, current.creationReason]];
+        if (current.activatedAt) events.push(["Ativação", current.activatedBy, current.activatedAt, current.activationReason]);
+        if (current.retiredAt) events.push(["Retirada", current.retiredBy, current.retiredAt, current.retirementReason]);
+        const download = element("a", "Baixar dossiê da revisão em JSON", "secondary");
+        download.href = `${dossierPath}?download=1`;
+        evidence.replaceChildren(makeTable(["Evento", "Responsável", "Data", "Justificativa"], events),
+          previousRevision ? makeTable(["Critério", `Revisão ${previousRevision.revision}`, `Revisão ${current.revision}`, "Diferença"], [
+            ["Amostra mínima", previousRevision.minSampleQuantity, current.minSampleQuantity, variation.minSampleQuantity],
+            ["Limite de defeituosas", previousRevision.maxDefectiveQuantity, current.maxDefectiveQuantity, variation.maxDefectiveQuantity],
+          ]) : element("p", "Primeira revisão registrada para o SKU."),
+          element("p", `${usage.inspectionCount} inspeções e ${usage.failureCount} reprovações. ${usage.inspectedQuantity} unidades inspecionadas e ${usage.defectiveQuantity} com defeito.`), download);
+        dossier.dataset.loaded = "true";
+      } catch (error) { evidence.textContent = error.message; }
+      finally { delete dossier.dataset.loading; }
+    });
+    controls.append(dossier);
     if (actor.role === "quality_manager" && ["DRAFT", "ACTIVE"].includes(specification.status)) {
       const [action, label] = specification.status === "DRAFT" ? ["activate", "Ativar revisão"] : ["retire", "Retirar revisão"];
       controls.append(button(label, () => openOperationalForm(label, `${base}/${encodeURIComponent(specification.id)}/actions/${action}`,

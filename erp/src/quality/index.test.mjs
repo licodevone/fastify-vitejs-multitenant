@@ -9,7 +9,8 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
   previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment, verifyCorrectiveTreatment } from './index.mjs';
-import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
+import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications,
+  readQualitySpecificationDossier } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const summaryOfInspection = row => [{ result: row.result, treatmentStatus: row.treatment?.status ?? null, inspectionCount: '1',
@@ -320,6 +321,24 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const failed = await record(inspector, fourth.id, { specificationId: strict.id });
     assert.equal(failed.result, 'FAIL');
     assert.equal(failed.treatment.status, 'OPEN');
+    const strictDossier = await readQualitySpecificationDossier(db, owner, strict.id.toUpperCase());
+    assert.equal(strictDossier.specification.id, strict.id);
+    assert.equal(strictDossier.specification.activatedBy, manager.id);
+    assert.deepEqual(strictDossier.previousRevision, {
+      id: specification.id, revision: 1, minSampleQuantity: 3, maxDefectiveQuantity: 1,
+    });
+    assert.deepEqual(strictDossier.variation, { minSampleQuantity: 1, maxDefectiveQuantity: -1 });
+    assert.deepEqual(strictDossier.usage, {
+      inspectionCount: '1', failureCount: '1', inspectedQuantity: String(failed.inspectedQuantity), defectiveQuantity: String(failed.defectiveQuantity),
+    });
+    const firstDossier = await readQualitySpecificationDossier(db, manager, specification.id);
+    assert.equal(firstDossier.previousRevision, null);
+    assert.equal(firstDossier.variation, null);
+    assert.equal(firstDossier.specification.retiredBy, manager.id);
+    await assert.rejects(readQualitySpecificationDossier(db, other, strict.id), { code: 'QUALITY_SPECIFICATION_NOT_FOUND' });
+    await assert.rejects(readQualitySpecificationDossier(db, external, strict.id), { code: 'QUALITY_SPECIFICATION_NOT_FOUND' });
+    await assert.rejects(readQualitySpecificationDossier(null, planner, strict.id), { code: 'QUALITY_SPECIFICATION_ACCESS_DENIED' });
+    await assert.rejects(readQualitySpecificationDossier(null, owner, '2'), { code: 'INVALID_QUALITY_SPECIFICATION_ID' });
     assert.deepEqual((await getInspection(db, inspector, observed.id)).specification, preview);
     assert.equal((await decide(manager, strict.id, 'retire')).status, 'RETIRED');
     const retired = await compareInspectionSpecification(db, manager, observed.id);

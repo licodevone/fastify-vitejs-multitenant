@@ -262,7 +262,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
-    reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours, cursor: query.cursor, limit: query.limit });
+    reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours,
+    createdFrom: query.createdFrom, createdTo: query.createdTo, cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async (request, reply) =>
     reply.header('Cache-Control', 'private, no-store').send(await listOperationalAlerts(pool, alertActor(request), alertFilters(request))));

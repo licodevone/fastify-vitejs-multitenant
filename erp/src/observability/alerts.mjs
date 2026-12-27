@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const readers = ['operations', 'controller'];
 const categories = ['DATABASE', 'HTTP', 'INTEGRATION', 'PROCESS'];
@@ -53,8 +54,15 @@ function validateAlertId(id) {
   }
 }
 
-async function readOperationalAlerts(db, actor, { status, category, severity, reference, ageBand, minStageHours, cursor, limit = pageSize } = {}) {
+async function readOperationalAlerts(db, actor, {
+  status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, cursor, limit = pageSize,
+} = {}) {
   const params = scope(actor);
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+    || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe datas inicial e final de registro válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_CREATION_RANGE');
+  }
+  const dated = createdFrom !== undefined || createdTo !== undefined;
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
   }
@@ -86,6 +94,8 @@ async function readOperationalAlerts(db, actor, { status, category, severity, re
           ELSE 'AT_LEAST_72H' END AS "ageBand"
       FROM erp_operational_alert alert WHERE alert.company_id = $1 AND alert.branch_id = $2
         AND ($7::text IS NULL OR strpos(lower(alert.reference), lower($7)) > 0)
+        AND ($11::date IS NULL OR alert.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR alert.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), filtered AS (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR category = $4)
@@ -95,6 +105,8 @@ async function readOperationalAlerts(db, actor, { status, category, severity, re
     ), buckets AS (
       SELECT category, severity, "ageBand", count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
+    ), status_counts AS (
+      SELECT status, count(*)::text AS count FROM filtered WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL GROUP BY status
     ), anchor AS (
       SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
     ), page AS (
@@ -107,17 +119,21 @@ async function readOperationalAlerts(db, actor, { status, category, severity, re
     )
     SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
+      coalesce((SELECT jsonb_object_agg(status, count) FROM status_counts), '{}'::jsonb) AS "statusCounts",
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
-  [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null]);
+  [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
+    createdFrom ?? null, createdTo ?? null]);
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
-    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, cursor: cursor?.toLowerCase() })
+    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
-  return { filters, report: { alerts, truncated, summary: report.summary, ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
+  const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
+  return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
+    ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
 }
 
 export async function listOperationalAlerts(db, actor, selection) {

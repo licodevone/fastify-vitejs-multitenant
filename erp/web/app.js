@@ -2883,7 +2883,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, nextCursor, summary }, params = new URLSearchParams()) {
+  function display({ alerts, nextCursor, summary, statusCounts }, params = new URLSearchParams()) {
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
@@ -2909,6 +2909,8 @@ function renderOperationalAlerts(container) {
     if (summary.groups.length) pending.append(makeTable(["Categoria", "Gravidade", "Tempo desde o registro", "Alertas"],
       summary.groups.map(row => [categories[row.category], severities[row.severity], ages[row.ageBand], row.count])));
     result.prepend(pending);
+    if (statusCounts) result.prepend(makeTable(["Situação no recorte", "Alertas"],
+      Object.entries(statuses).map(([status, label]) => [label, statusCounts[status]])));
     const navigation = element("div", undefined, "filter");
     if (params.has("cursor")) {
       const firstPage = new URLSearchParams(params);
@@ -2932,6 +2934,8 @@ function renderOperationalAlerts(container) {
     field("category", "Categoria", { optional: true, choices: [["", "Todas"], ...Object.entries(categories)] }),
     field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("createdFrom", "Registro inicial (UTC)", { type: "date", optional: true }),
+    field("createdTo", "Registro final (UTC)", { type: "date", optional: true }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
     field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {
@@ -4527,7 +4531,9 @@ function renderMasterImportBatches() {
     field("composition", "Composição do lote", { optional: true, choices: [["", "Todas"], ["PARTNERS", "Somente parceiros"],
       ["PRODUCTS", "Somente produtos"], ["MIXED", "Parceiros e produtos"]] }),
     field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
-    field("importedTo", "Importado até (UTC)", { type: "date", optional: true }), submit);
+    field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
+    field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
   function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));

@@ -84,6 +84,33 @@ export async function exportQualitySpecifications(db, actor, { sku, status, curs
   return { schemaVersion: 1, filters, ...registry };
 }
 
+export async function readQualitySpecificationDossier(db, actor, id) {
+  authorize(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuidFormat.test(id)) {
+    fail(400, 'Identificador de especificação inválido.', 'INVALID_QUALITY_SPECIFICATION_ID');
+  }
+  const { rows: [report] } = await db.query(`WITH selected AS (
+    SELECT ${fields} FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ) SELECT to_jsonb(selected) AS specification, to_jsonb(previous) AS "previousRevision", to_jsonb(usage) AS usage
+    FROM selected LEFT JOIN LATERAL (
+      SELECT id, revision, min_sample_quantity AS "minSampleQuantity", max_defective_quantity AS "maxDefectiveQuantity"
+      FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND sku = selected.sku AND revision < selected.revision
+      ORDER BY revision DESC LIMIT 1
+    ) previous ON true CROSS JOIN LATERAL (
+      SELECT count(*)::text AS "inspectionCount", (count(*) FILTER (WHERE result = 'FAIL'))::text AS "failureCount",
+        coalesce(sum(inspected_quantity), 0)::text AS "inspectedQuantity", coalesce(sum(defective_quantity), 0)::text AS "defectiveQuantity"
+      FROM erp_quality_inspection WHERE company_id = $1 AND branch_id = $2 AND sku = selected.sku AND specification_id = $3
+    ) usage`, [actor.companyId, actor.branchId, id]);
+  if (!report) fail(404, 'Especificação não encontrada nesta filial.', 'QUALITY_SPECIFICATION_NOT_FOUND');
+  const specification = expose(report.specification);
+  const previousRevision = report.previousRevision ? expose(report.previousRevision) : null;
+  const variation = previousRevision ? {
+    minSampleQuantity: specification.minSampleQuantity - previousRevision.minSampleQuantity,
+    maxDefectiveQuantity: specification.maxDefectiveQuantity - previousRevision.maxDefectiveQuantity,
+  } : null;
+  return { schemaVersion: 1, specification, previousRevision, variation, usage: report.usage };
+}
+
 export async function createQualitySpecification(client, actor, payload) {
   authorize(actor, ['quality_inspector']);
   const { minSampleQuantity, maxDefectiveQuantity } = payload;

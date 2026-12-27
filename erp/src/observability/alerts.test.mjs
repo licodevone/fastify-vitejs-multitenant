@@ -187,6 +187,24 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'CLOSED', minStageHours: 0 }), empty);
   assert.equal(closedOnly.alerts[0].stageAgeHours, null);
   await assert.rejects(listOperationalAlerts(null, controller, { minStageHours: '-1' }), { code: 'INVALID_OPERATIONAL_ALERT_MIN_STAGE_HOURS' });
+
+  await db.query(`INSERT INTO erp_operational_alert
+    (id, company_id, branch_id, reference, category, severity, summary, evidence_reference, created_by, created_at)
+    SELECT gen_random_uuid(), 'co', branch, reference, 'PROCESS', 'LOW', 'Sintoma', 'EVID', 'ops', created_at::timestamptz
+    FROM (VALUES ('main', 'DATA-ANTES', '2022-04-01T23:59:59.999999Z'), ('main', 'DATA-INICIO', '2022-04-02T00:00:00Z'),
+      ('main', 'DATA-FIM', '2022-04-02T23:59:59.999999Z'), ('main', 'DATA-DEPOIS', '2022-04-03T00:00:00Z'),
+      ('other', 'DATA-OUTRA-FILIAL', '2022-04-02T00:00:00Z')) AS examples(branch, reference, created_at)`);
+  const dateFilters = { createdFrom: '2022-04-02', createdTo: '2022-04-02', limit: 1, reference: 'DATA-' };
+  const datePage = await listOperationalAlerts(db, controller, dateFilters);
+  assert.equal(datePage.alerts[0].reference, 'DATA-FIM');
+  assert.deepEqual(datePage.statusCounts, { OPEN: '2', ACKNOWLEDGED: '0', CLOSED: '0' });
+  const dateNext = await exportOperationalAlerts(db, controller, { ...dateFilters, cursor: datePage.nextCursor });
+  assert.equal(dateNext.alerts[0].reference, 'DATA-INICIO');
+  assert.deepEqual(dateNext.statusCounts, datePage.statusCounts);
+  assert.deepEqual(dateNext.filters, { status: null, ...dateFilters, cursor: datePage.nextCursor });
+  for (const invalid of [{ createdFrom: '2022-02-29' }, { createdFrom: '2022-04-03', createdTo: '2022-04-02' }]) {
+    await assert.rejects(listOperationalAlerts(null, controller, invalid), { code: 'INVALID_OPERATIONAL_ALERT_CREATION_RANGE' });
+  }
 });
 
 test('detector usa somente respostas elegíveis, separa janelas e aguarda após falha de gravação', async () => {
