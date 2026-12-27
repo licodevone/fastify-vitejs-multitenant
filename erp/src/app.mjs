@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
@@ -1263,6 +1263,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => readLiabilityAccountMovements(client, actor, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-contas-passivo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/cash-movements', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readCashMovements(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-caixa.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {

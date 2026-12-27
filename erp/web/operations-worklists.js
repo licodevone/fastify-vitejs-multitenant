@@ -440,6 +440,8 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
   form.append(field("sku", "SKU"), field("from", "Data inicial", { type: "date", value: `${today.slice(0, 7)}-01` }),
     field("to", "Data final", { type: "date", value: today }),
     field("sourceType", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(sourceLabels)] }),
+    field("effect", "Efeito do movimento", { optional: true, choices: [["", "Todos"], ["ON_HAND_ONLY", "Só altera o físico"],
+      ["RESERVED_ONLY", "Só altera a reserva"], ["BOTH", "Altera físico e reserva"], ["NONE", "Sem alteração"]] }),
     field("sourceId", "UUID da referência", { optional: true, maxLength: 36 }), submit);
   const summary = element("div");
   const output = element("div");

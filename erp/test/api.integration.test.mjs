@@ -936,6 +936,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(productNfeExport.documents.map(row => row.id), [incoming.id]);
   assert.equal(productNfeExport.filters.productCode, 'CAIXA');
   assert.equal((await get(`${fiscalUrl}?${productNfeQuery}&issue=ZERO_QUANTITY`, accounts)).filteredCount, '0');
+  const nfeSummaryQuery = `${terminalNfeQueue}&issueSummary=1`;
+  const nfeSummary = await get(`${fiscalUrl}?${nfeSummaryQuery}`, accounts);
+  assert.deepEqual(nfeSummary.documents, []);
+  assert.equal(nfeSummary.filteredCount, '1');
+  assert.deepEqual((await get(`${fiscalUrl}/export?${nfeSummaryQuery}`, accounts)).issueCounts, nfeSummary.issueCounts);
+  await get(`${fiscalUrl}?${nfeSummaryQuery}`, warehouse, 403);
   const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
   assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
   assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
@@ -3076,6 +3082,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const fiscalReferencePath = `${projectBillingPath}/${preparedBilling.json().draft.id}/fiscal-references`;
   const referenceDeclaration = { reference: 'OPERACAO-INTERNA-PROJETO-01', reason: 'Referência declarada para conferência' };
   assert.equal((await post(projectMember, fiscalReferencePath, referenceDeclaration)).statusCode, 403);
+  const rejectedFiscalReference = await post(projectManager, fiscalReferencePath,
+    { ...referenceDeclaration, reference: 'REFERENCIA-FISCAL-RESERVADA' });
+  assert.equal(rejectedFiscalReference.statusCode, 201, rejectedFiscalReference.payload);
+  const rejectedFiscalReferenceId = rejectedFiscalReference.json().reference.id;
+  const rejectedFiscalReview = await post(controller, `${fiscalReferencePath}/${rejectedFiscalReferenceId}/review`,
+    { decision: 'reject', reason: 'PARECER-FISCAL-RESERVADO' });
+  assert.equal(rejectedFiscalReview.statusCode, 200, rejectedFiscalReview.payload);
   const proposedFiscalReference = await post(projectManager, fiscalReferencePath, referenceDeclaration);
   assert.equal(proposedFiscalReference.statusCode, 201, proposedFiscalReference.payload);
   const fiscalReferenceId = proposedFiscalReference.json().reference.id;
@@ -3098,7 +3111,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectMember, 403);
   const fiscalReferenceHistory = await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectManager);
   assert.deepEqual(fiscalReferenceHistory.references.map(row => [row.id, row.status]), [[fiscalReferenceId, 'APPROVED']]);
-  assert.deepEqual((await get(`${fiscalReferencePath}?status=REJECTED`, controller)).references, []);
+  assert.deepEqual((await get(`${fiscalReferencePath}?status=REJECTED`, controller)).references.map(row => row.id),
+    [rejectedFiscalReferenceId]);
   const fiscalReferenceHistoryFile = await app.inject({
     url: `${fiscalReferencePath}/export${fiscalReferenceQuery}`, headers: { cookie: controller },
   });
@@ -6809,6 +6823,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const payable = january.balances.find(row => row.currency === 'BRL' && row.account === 'ACCOUNTS_PAYABLE');
   assert.equal(liabilityMovements.currencies[0].totals.closingMinor, String(-BigInt(payable.closingMinor)));
   assert.deepEqual(await get(`${liabilityMovementsPath}&download=1`, controller), liabilityMovements);
+  const cashMovementsPath = '/api/accounting/cash-movements?period=2027-01&accounts=BANK&currency=BRL';
+  await get(cashMovementsPath, warehouse, 403);
+  const cashMovements = await get(cashMovementsPath, controller);
+  const cashBalance = january.balances.find(row => row.currency === 'BRL' && row.account === 'BANK');
+  assert.equal(cashMovements.currencies[0].totals.closingMinor, cashBalance.closingMinor);
+  const cashMovementsDownload = await app.inject({ url: `${cashMovementsPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(cashMovementsDownload.statusCode, 200, cashMovementsDownload.payload);
+  assert.equal(cashMovementsDownload.headers['content-disposition'], 'attachment; filename="movimentos-caixa.json"');
+  assert.deepEqual(cashMovementsDownload.json(), cashMovements);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
@@ -7756,6 +7779,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedMovement.sourceId, movementReference);
   assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection, warehouse),
     { schemaVersion: 1, ...scopedMovement });
+  const physicalSelection = movementSelection + '&effect=ON_HAND_ONLY';
+  const physicalStock = await get(stockHistory + physicalSelection, warehouse);
+  assert.equal(physicalStock.effect, 'ON_HAND_ONLY');
+  assert.deepEqual(physicalStock.movements, scopedMovement.movements);
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + physicalSelection, warehouse),
+    { schemaVersion: 1, ...physicalStock });
+  const reservedStock = await get(stockHistory + movementSelection + '&effect=RESERVED_ONLY', warehouse);
+  assert.equal(reservedStock.summary.count, '0');
+  await get(stockHistory + '&effect=bad', warehouse, 400);
   const checkedStock = await get(stockHistory + '&checkPosition=1', warehouse);
   const scopedStock = await get(stockHistory + movementSelection + '&checkPosition=1', warehouse);
   assert.deepEqual(scopedStock.positionCheck, checkedStock.positionCheck);
@@ -8905,7 +8937,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(integrationCoveragePath, warehouse, 403);
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
-    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION']);
+    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -8962,6 +8994,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(taxAlertExport.schemaVersion, 1);
   assert.deepEqual(taxAlertExport.sources, taxAlertCoverage.sources);
   assert.deepEqual(taxAlertExport.detail, taxAlertCoverage.detail);
+  const projectFiscalAlertSource = 'PROJECT_BILLING_FISCAL_REFERENCE';
+  const projectFiscalAlertReference = `PROJECT-BILLING-FISCAL-REFERENCE:${rejectedFiscalReferenceId}`;
+  const projectFiscalAlertQuery = new URLSearchParams({ detailSource: projectFiscalAlertSource });
+  const projectFiscalCoverage = await get(`${integrationCoveragePath}?${projectFiscalAlertQuery}`, technicalActor);
+  assert.deepEqual(projectFiscalCoverage.sources.find(row => row.source === projectFiscalAlertSource),
+    { source: projectFiscalAlertSource, eligible: '1', materialized: '1', pending: '0' });
+  assert.deepEqual(projectFiscalCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
+    [[projectFiscalAlertReference, 'MATERIALIZED']]);
+  projectFiscalAlertQuery.set('detailReference', projectFiscalAlertReference.toLowerCase());
+  const projectFiscalExport = await get(`${integrationCoveragePath}/export?${projectFiscalAlertQuery}`, controller);
+  assert.deepEqual(projectFiscalExport.detail.entries, projectFiscalCoverage.detail.entries);
+  const [{ alertId: projectFiscalAlertId }] = projectFiscalExport.detail.entries;
+  const projectFiscalAlert = await get(`${operationalAlertsPath}/${projectFiscalAlertId}/export`, controller);
+  assert.ok(JSON.stringify(projectFiscalAlert).includes(projectFiscalAlertReference));
+  assert.ok(!JSON.stringify({ projectFiscalExport, projectFiscalAlert }).includes('FISCAL-RESERVAD'));
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);

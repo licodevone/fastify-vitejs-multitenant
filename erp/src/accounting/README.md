@@ -135,6 +135,8 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 
 `GET /api/accounting/liability-account-movements` usa os mesmos parâmetros para contas lançáveis do passivo. O saldo anterior, a abertura, os movimentos líquidos e o saldo final usam natureza credora. Os débitos e créditos brutos permanecem em colunas próprias. O painel e `download=1` incluem os movimentos por módulo de origem.
 
+`GET /api/accounting/cash-movements` usa os parâmetros da consulta de contas do ativo. Selecione as contas usadas como caixa na filial. O painel e o JSON de `download=1` mostram saldo anterior, ajuste de abertura, saldo inicial, entradas, saídas e saldo final por moeda. A consulta calcula primeiro o efeito líquido de cada partida sobre as contas escolhidas. Partidas sem efeito líquido, como transferências internas entre duas contas selecionadas, entram apenas na contagem por origem. Cada origem corresponde ao módulo do razão. As categorias normativas de fluxo de caixa e seu aceite contábil permanecem pendentes.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
 
 ## Regras de receita de vendas

@@ -22,6 +22,8 @@ Cada linha preserva a origem, a referência interna, a variação física e a va
 
 Os filtros opcionais `sourceType` e `sourceId` aceitam o código exato da origem e o UUID da referência. Eles podem ser combinados e se aplicam à seleção dos movimentos e ao resumo. Os saldos de cada linha continuam a considerar todos os movimentos anteriores do SKU na filial.
 
+O filtro opcional `effect` recorta movimentos que alteram somente o físico (`ON_HAND_ONLY`), somente a reserva (`RESERVED_ONLY`), ambos (`BOTH`) ou nenhum (`NONE`). O efeito pode ser combinado com a origem e a referência no painel, na API e no JSON. Ele afeta a lista e o resumo e preserva os saldos históricos e as conferências integrais.
+
 O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, independentemente do cursor e do limite da lista. `bySource` separa as origens observadas. As contagens e as variações física, reservada e disponível são textos decimais. A variação disponível é a diferença entre a variação física e a reservada.
 
 `checkPosition=1` acrescenta ao painel, à API e ao JSON a conferência da posição atual do SKU na filial. Os saldos físico, reservado e disponível registrados são comparados com a soma de todos os movimentos do SKU, inclusive fora do intervalo e dos filtros da página. A diferença é a posição registrada menos a soma dos movimentos. O resultado distingue posição ausente (`NO_POSITION`), conferida (`MATCHED`) e divergente (`DIVERGENT`).

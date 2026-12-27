@@ -43,7 +43,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../regulatory/024-regulatory-changes.sql', '../tax-rules/025-tax-rule-versions.sql', '../tax-rules/094-tax-catalog-publications.sql',
     './099-operational-alerts.sql',
     '../migration/100-master-import-reconciliation.sql', '../opening-stock/103-opening-stock-reconciliation.sql',
-    './195-tax-publication-alert-index.sql']) {
+    '../projects/014-projects.sql', '../projects/104-project-contracts.sql', '../projects/106-project-billing.sql',
+    '../projects/183-project-billing-fiscal-reference.sql',
+    './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -108,6 +110,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '0', '1'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
+    evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -134,6 +137,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
       evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
       evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
+      evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -178,12 +182,14 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '1', '0'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
+    evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT', '1', '1', '0'),
     evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
     evidenceCounts('TAX_CATALOG_PUBLICATION', '0', '0', '0'),
+    evidenceCounts('PROJECT_BILLING_FISCAL_REFERENCE', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -288,13 +294,15 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       now() - interval '1 day', 'reviewer', now(), 'Teste');`, [taxPublication, taxRuleVersion]);
   const taxSelection = { detailSource: 'TAX_CATALOG_PUBLICATION', detailReference: taxReference.toLowerCase() };
   const taxCoverage = await getIntegrationAlertCoverage(db, actor, taxSelection);
-  assert.deepEqual(taxCoverage.sources.at(-1), evidenceCounts('TAX_CATALOG_PUBLICATION', '1', '0', '1'));
+  assert.deepEqual(taxCoverage.sources.find(row => row.source === 'TAX_CATALOG_PUBLICATION'),
+    evidenceCounts('TAX_CATALOG_PUBLICATION', '1', '0', '1'));
   assert.deepEqual(taxCoverage.detail.entries.map(row => row.evidenceReference), [taxReference]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, taxSelection)).detail.entries, []);
   assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
   assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
   const coveredTax = await getIntegrationAlertCoverage(db, actor, taxSelection);
-  assert.deepEqual(coveredTax.sources.at(-1), evidenceCounts('TAX_CATALOG_PUBLICATION', '1', '1', '0'));
+  assert.deepEqual(coveredTax.sources.find(row => row.source === 'TAX_CATALOG_PUBLICATION'),
+    evidenceCounts('TAX_CATALOG_PUBLICATION', '1', '1', '0'));
   const taxAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === taxReference);
   assert.equal(coveredTax.detail.entries[0].alertId, taxAlert.id);
   assert.ok(!JSON.stringify({ coveredTax, taxAlert }).includes('RESERVAD'));

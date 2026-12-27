@@ -19,6 +19,9 @@ test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta',
   for (const invalid of [{ sourceType: 'purchase\n' }, { sourceId: '123' }]) {
     await assert.rejects(listStockMovements(db, actor, { ...filter, ...invalid }), { code: 'INVALID_STOCK_HISTORY_SOURCE' });
   }
+  for (const effect of ['', 'BOTH\n', ['NONE']]) {
+    await assert.rejects(listStockMovements(db, actor, { ...filter, effect }), { code: 'INVALID_STOCK_HISTORY_EFFECT' });
+  }
   await assert.rejects(listStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
   await assert.rejects(exportStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
@@ -147,4 +150,30 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.equal(otherPeriod.periodBalances.closing.onHand, '99');
   const exactPeriod = await listStockMovements(db, actor, { ...filter, sku: 'ABC-02', checkPeriod: '1' });
   assert.equal(exactPeriod.periodBalances.closing.available, '9007199254740997');
+
+  await movement('9007199254741004', 'inventory_count', '2026-12-20T13:00:00Z', 0, 0);
+  await movement('9007199254741005', 'transfer', '2026-12-20T13:00:00Z', -1, 0);
+  const effects = { ...filter, checkPeriod: '1', checkPosition: '1', limit: 1 };
+  const full = await listStockMovements(db, actor, effects);
+  const physical = await listStockMovements(db, actor, { ...effects, effect: 'ON_HAND_ONLY' });
+  assert.equal(physical.summary.count, '2');
+  assert.equal(physical.summary.onHandDelta, '1');
+  assert.equal(physical.summary.reservedDelta, '0');
+  assert.equal(physical.nextCursor, '9007199254741005');
+  const physicalNext = { ...effects, effect: 'ON_HAND_ONLY', cursor: physical.nextCursor };
+  const secondPhysical = await listStockMovements(db, actor, physicalNext);
+  assert.deepEqual(secondPhysical.movements, nextPage.movements);
+  assert.deepEqual(secondPhysical.summary, physical.summary);
+  assert.deepEqual(secondPhysical.positionCheck, full.positionCheck);
+  assert.deepEqual(secondPhysical.periodBalances, full.periodBalances);
+  assert.deepEqual(await exportStockMovements(db, actor, physicalNext), { schemaVersion: 1, ...secondPhysical });
+  const reserved = await listStockMovements(db, actor, { ...effects, effect: 'RESERVED_ONLY' });
+  assert.deepEqual(reserved.movements, [page.movements[1]]);
+  const combined = await listStockMovements(db, actor, { ...effects, ...selection, effect: 'BOTH' });
+  assert.deepEqual(combined.movements, [selected]);
+  const neutral = await listStockMovements(db, actor, { ...effects, effect: 'NONE' });
+  assert.deepEqual(neutral.movements.map(row => row.id), ['9007199254741004']);
+  assert.equal(neutral.summary.count, '1');
+  const excluded = await listStockMovements(db, actor, { ...effects, ...selection, effect: 'NONE' });
+  assert.deepEqual(excluded.movements, []);
 });

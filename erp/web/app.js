@@ -3049,7 +3049,8 @@ function renderIntegrationAlertCoverage() {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
-    OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário" };
+    OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
+    PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -3816,20 +3817,24 @@ function renderFinancialPositionComparison(path, month, statuses) {
   return panel;
 }
 
-function renderBalanceAccountMovements(month, { liability = false } = {}) {
-  const nature = liability ? "passivo" : "ativo";
-  const path = liability ? "/api/accounting/liability-account-movements" : "/api/accounting/asset-account-movements";
+function renderBalanceAccountMovements(month, kind = "asset") {
+  const cash = kind === "cash";
+  const nature = kind === "liability" ? "passivo" : "ativo";
+  const path = cash ? "/api/accounting/cash-movements" : `/api/accounting/${kind}-account-movements`;
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar movimentos", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: month }),
-    field("accounts", `Códigos de contas do ${nature}, separados por vírgula`, { maxLength: 819 }),
+    field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
+      { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const fields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", "debitMinor", "creditMinor", "netMinor", "closingMinor"];
-  const headers = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", "Débitos", "Créditos", "Movimento líquido", "Saldo final"];
+  const flowFields = cash ? ["inflowMinor", "outflowMinor"] : ["debitMinor", "creditMinor"];
+  const flowHeaders = cash ? ["Entradas", "Saídas"] : ["Débitos", "Créditos"];
+  const fields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", ...flowFields, "netMinor", "closingMinor"];
+  const headers = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", ...flowHeaders, "Movimento líquido", "Saldo final"];
   const origins = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
     asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
     project_indirect_cost: "Custo indireto de projeto" };
@@ -3848,20 +3853,24 @@ function renderBalanceAccountMovements(month, { liability = false } = {}) {
       output.replaceChildren(currencies.length ? makeTable(["Moeda", ...headers],
         currencies.map(group => [group.currency, ...values(group.totals, group.currency)]))
         : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
-      const accounts = currencies.flatMap(group => group.accounts.map(row => [
+      const accounts = currencies.flatMap(group => (group.accounts ?? []).map(row => [
         row.account, group.currency, row.active ? "Ativa" : "Inativa", ...values(row, group.currency),
       ]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Plano atual", ...headers], accounts));
       const modules = currencies.flatMap(group => group.origins.map(row => [origins[row.module] ?? row.module, group.currency,
-        ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, group.currency))]));
-      if (modules.length) output.append(makeTable(["Origem no razão", "Moeda", "Débitos", "Créditos", "Movimento líquido"], modules));
+        ...[...flowFields, "netMinor"].map(key => accountingMoney(row[key], group.currency)),
+        ...(cash ? [row.zeroNetEntryCount] : [])]));
+      if (modules.length) output.append(makeTable(["Origem no razão", "Moeda", ...flowHeaders, "Movimento líquido",
+        ...(cash ? ["Partidas sem efeito líquido"] : [])], modules));
       const download = element("a", "Baixar movimentos em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  section.append(element("summary", `Movimentos de contas do ${nature}`), form, output);
+  section.append(element("summary", cash ? "Movimentos de caixa por origem" : `Movimentos de contas do ${nature}`));
+  if (cash) section.append(element("p", "Selecione todas as contas de caixa para excluir o efeito das transferências entre elas."));
+  section.append(form, output);
   return section;
 }
 
@@ -4699,7 +4708,8 @@ function renderAccounting(container) {
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
     renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentDiagnosis(), renderPurchasePaymentRuleApplications(), renderPurchasePaymentSimulation(month),
-    renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
+    renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, "liability"),
+    renderBalanceAccountMovements(month, "cash"), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
@@ -6182,9 +6192,10 @@ async function loadIncomingNfe(section, container, purchaseId, params = new URLS
   const query = new URLSearchParams(params);
   query.set("purchaseId", purchaseId);
   query.set("limit", "50");
+  query.set("issueSummary", "1");
   container.replaceChildren(element("p", "Carregando pré-entradas…"));
   try {
-    const { documents, filteredCount, nextCursor } = await api(`/api/fiscal/nfe/incoming?${query}`);
+    const { documents, filteredCount, nextCursor, issueCounts } = await api(`/api/fiscal/nfe/incoming?${query}`);
     if (!section.isConnected || section.dataset.nfeRequest !== request) return;
     section.dataset.nfeFilters = params.toString();
     const download = element("a", "Baixar registro de pré-entradas em JSON", "secondary");
@@ -6201,7 +6212,10 @@ async function loadIncomingNfe(section, container, purchaseId, params = new URLS
       next.set("cursor", nextCursor);
       void loadIncomingNfe(section, container, purchaseId, next);
     }));
+    const foundIssues = Object.entries(issueCounts).filter(([, count]) => count !== "0");
     container.replaceChildren(element("p", `${filteredCount} pré-entrada(s) no recorte.`),
+      ...(foundIssues.length ? [makeTable(["Divergência registrada", "Pré-entradas no recorte"],
+        foundIssues.map(([code, count]) => [nfeLabels[code] ?? code, count]))] : []),
       ...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhuma pré-entrada neste recorte.")]), navigation);
   } catch (error) {
     if (section.isConnected && section.dataset.nfeRequest === request) container.replaceChildren(element("p", error.message, "feedback error"));

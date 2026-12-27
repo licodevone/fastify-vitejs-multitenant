@@ -98,7 +98,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     await db.query(`INSERT INTO erp_incoming_nfe
       (id, company_id, branch_id, purchase_id, access_key, preview, comparison, xml_bytes, source, imported_by, imported_at)
       SELECT gen_random_uuid(), 'a', 'sp', $1, lpad(seq::text, 44, '0'), $2,
-        CASE seq WHEN 1 THEN '{"status":"REVIEW_REQUIRED","lines":[{"productCode":"OTHER","issues":["UNIT_PRICE_MISMATCH"]},{"productCode":"VALVE","issues":[]}]}'
+        CASE seq WHEN 1 THEN '{"status":"REVIEW_REQUIRED","lines":[{"productCode":"OTHER","issues":["UNIT_PRICE_MISMATCH"]},{"productCode":"OTHER","issues":["UNIT_PRICE_MISMATCH"]},{"productCode":"VALVE","issues":[]}]}'
           WHEN 2 THEN '{"status":"REVIEW_REQUIRED","lines":[{"productCode":"VALVE","issues":[]}],"quantities":[{"sku":"VALVE","status":"EXCEEDS_ORDER"}]}'
           ELSE '{"status":"REVIEW_REQUIRED"}' END::jsonb, 1, 'manual-homologation-upload', 'fiscal-fixture', $3::timestamptz + interval '1 day'
       FROM generate_series(1, 101) seq`, [purchaseId, stored.preview, stored.provenance.importedAt]);
@@ -106,6 +106,23 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const firstPage = await listIncomingNfePage(db, actor, { purchaseId, limit: '100' });
     assert.equal(firstPage.documents.length, 100);
     assert.equal(firstPage.filteredCount, '102');
+    const summarySelection = { purchaseId, limit: '1', issueSummary: '1' };
+    const summaryPage = await listIncomingNfePage(db, actor, summarySelection);
+    assert.equal(summaryPage.filteredCount, '102');
+    assert.deepEqual(summaryPage.issueCounts, {
+      ZERO_QUANTITY: '0', UNMAPPED_PRODUCT_CODE: '0', CURRENCY_REVIEW_REQUIRED: '0',
+      UNIT_PRICE_MISMATCH: '1', PRODUCT_TOTAL_MISMATCH: '0', EXCEEDS_ORDER: '1',
+    });
+    const summaryExport = await exportIncomingNfeRegistry(db, actor, { ...summarySelection, cursor: summaryPage.nextCursor });
+    assert.deepEqual(summaryExport.issueCounts, summaryPage.issueCounts);
+    assert.equal(summaryExport.filters.issueSummary, '1');
+    assert.doesNotMatch(JSON.stringify(summaryExport), /accessKey|preview|provenance|issue_evidence|OTHER/);
+    const valveSummary = await listIncomingNfePage(db, actor, { ...summarySelection, productCode: 'VALVE' });
+    assert.equal(valveSummary.issueCounts.UNIT_PRICE_MISMATCH, '0');
+    assert.equal(valveSummary.issueCounts.EXCEEDS_ORDER, '1');
+    const isolatedSummary = await listIncomingNfePage(db, other, summarySelection);
+    assert.ok(Object.values(isolatedSummary.issueCounts).every(count => count === '0'));
+    await assert.rejects(listIncomingNfePage(null, actor, { issueSummary: '0' }), { code: 'INVALID_NFE_ISSUE_SUMMARY' });
     const issueSelection = { purchaseId, limit: '1', issue: 'UNIT_PRICE_MISMATCH' };
     const issuePage = await listIncomingNfePage(db, actor, issueSelection);
     assert.equal(issuePage.filteredCount, '1');

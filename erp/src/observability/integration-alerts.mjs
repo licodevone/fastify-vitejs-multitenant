@@ -7,9 +7,10 @@ const batchSize = 250;
 const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
-const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION'];
+const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
+  'PROJECT_BILLING_FISCAL_REFERENCE'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -64,6 +65,14 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     FROM erp_tax_catalog_publication publication CROSS JOIN bounds
     WHERE ${when('publication.reviewed_at')}
       AND publication.status = 'REJECTED' ${scope('publication')}
+    UNION ALL
+    SELECT 'PROJECT_BILLING_FISCAL_REFERENCE', fiscal.company_id, fiscal.branch_id,
+      'AUTO-INTEGRATION:PROJECT-BILLING-FISCAL-REFERENCE:' || fiscal.id,
+      'PROJECT-BILLING-FISCAL-REFERENCE:' || fiscal.id, fiscal.reviewed_at,
+      'Uma referência fiscal de faturamento de projeto foi rejeitada na conferência independente.'
+    FROM erp_project_billing_fiscal_reference fiscal CROSS JOIN bounds
+    WHERE ${when('fiscal.reviewed_at')}
+      AND fiscal.status = 'REJECTED' ${scope('fiscal')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

@@ -10,6 +10,8 @@ O registro `/api/fiscal/nfe/incoming` e seu `/export` aceitam `issue` para local
 
 O painel, a lista e o JSON também aceitam `productCode` com o valor completo de `cProd`, com distinção entre maiúsculas e minúsculas. Em conjunto com `issue`, a divergência deve pertencer ao mesmo item ou ao SKU agregado no caso de `EXCEEDS_ORDER`. O filtro antecede a contagem e a paginação.
 
+O painel solicita `issueSummary=1` para exibir a quantidade de pré-entradas por divergência registrada antes da paginação. Cada pré-entrada conta uma vez por código, mesmo quando várias linhas têm a mesma divergência. Os totais respeitam os filtros da consulta e acompanham o JSON do registro em `issueCounts`.
+
 A conferência em `GET /api/fiscal/nfe/incoming/:id/comparison` compara a prévia preservada com a compra vigente na filial. O painel e o JSON mostram a revisão, o resultado da identidade do emitente, quantidades agregadas por SKU, valores exatos e pendências antigas e atuais por item. O relatório contém somente os metadados desses testes, sem chave de acesso, nomes das partes, identificadores fiscais, protocolo ou XML. A consulta preserva o retrato original e mantém a verificação `unverified`. Use `download=1` para baixar o JSON.
 
 O registro `GET /api/fiscal/nfe/incoming` e o JSON em `/export` aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. A fila avança pela data da importação e pelo UUID, conserva os filtros de compra, situação e datas, e inclui `filteredCount` de todo o recorte. O download da fila contém os metadados da página, no escopo da filial e da compra consultadas.

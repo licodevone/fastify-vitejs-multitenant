@@ -629,9 +629,7 @@ export async function readEquityMovements(db, actor, { period, currency, account
     ...(account === undefined ? {} : { account: selectedAccount }), currencies: [...groups.values()] };
 }
 
-async function readBalanceAccountMovements(db, actor, { period, accounts, currency }, type) {
-  requireRead(actor);
-  const date = periodDate(period);
+async function selectMovementAccounts(db, actor, accounts, currency, type) {
   const liability = type === 'LIABILITY';
   const nature = liability ? 'passivo' : 'ativo';
   const accountsError = liability ? 'INVALID_LIABILITY_MOVEMENT_ACCOUNTS' : 'INVALID_ASSET_MOVEMENT_ACCOUNTS';
@@ -648,6 +646,14 @@ async function readBalanceAccountMovements(db, actor, { period, accounts, curren
   if (codes.some(code => chart.get(code)?.type !== type || !chart.get(code).postable)) {
     fail(400, `As contas selecionadas devem ser contas lançáveis do ${nature} no plano da empresa.`, accountsError);
   }
+  return { codes, chart };
+}
+
+async function readBalanceAccountMovements(db, actor, { period, accounts, currency }, type) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const { codes, chart } = await selectMovementAccounts(db, actor, accounts, currency, type);
+  const liability = type === 'LIABILITY';
   const sign = liability ? -1 : 1;
   const { rows: [{ balances, origins }] } = await db.query(`WITH selected AS (
     SELECT entry.currency, entry.module, entry.period, line.account, line.debit_minor AS debit, line.credit_minor AS credit
@@ -692,6 +698,51 @@ export function readAssetAccountMovements(db, actor, selection = {}) {
 
 export function readLiabilityAccountMovements(db, actor, selection = {}) {
   return readBalanceAccountMovements(db, actor, selection, 'LIABILITY');
+}
+
+export async function readCashMovements(db, actor, { period, accounts, currency } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
+  const { rows } = await db.query(`WITH entry_movements AS (
+    SELECT entry.currency, entry.period, entry.module, sum(line.debit_minor - line.credit_minor) AS net
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+      AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+    GROUP BY entry.id, entry.currency, entry.period, entry.module
+  )
+  SELECT currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END AS module,
+    coalesce(sum(net) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
+    coalesce(sum(net) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
+    coalesce(sum(net) FILTER (WHERE period = $3 AND module <> 'opening_balance' AND net > 0), 0)::text AS "inflowMinor",
+    coalesce(sum(-net) FILTER (WHERE period = $3 AND module <> 'opening_balance' AND net < 0), 0)::text AS "outflowMinor",
+    (count(*) FILTER (WHERE period = $3 AND module <> 'opening_balance' AND net = 0))::text AS "zeroNetEntryCount"
+  FROM entry_movements
+  GROUP BY currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END
+  ORDER BY currency, module NULLS FIRST`, [actor.companyId, actor.branchId, date, codes, currency ?? null]);
+  const groups = new Map();
+  const amountKeys = ['previousMinor', 'openingAdjustmentMinor', 'inflowMinor', 'outflowMinor', 'zeroNetEntryCount'];
+  for (const { currency: code, module, ...amounts } of rows) {
+    if (!groups.has(code)) {
+      groups.set(code, { currency: code, totals: Object.fromEntries(amountKeys.map(key => [key, 0n])), origins: [] });
+    }
+    const group = groups.get(code);
+    for (const key of amountKeys) group.totals[key] += BigInt(amounts[key]);
+    if (module !== null) {
+      const { inflowMinor, outflowMinor, zeroNetEntryCount } = amounts;
+      group.origins.push({ module, inflowMinor, outflowMinor, zeroNetEntryCount,
+        netMinor: String(BigInt(inflowMinor) - BigInt(outflowMinor)) });
+    }
+  }
+  const currencies = [...groups.values()].map(({ totals, ...group }) => {
+    const opening = totals.previousMinor + totals.openingAdjustmentMinor;
+    const net = totals.inflowMinor - totals.outflowMinor;
+    return { ...group, totals: {
+      ...Object.fromEntries(amountKeys.map(key => [key, String(totals[key])])),
+      openingMinor: String(opening), netMinor: String(net), closingMinor: String(opening + net),
+    } };
+  });
+  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, currencies };
 }
 
 function closingAmounts(netDebit) {

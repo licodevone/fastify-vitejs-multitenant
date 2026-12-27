@@ -186,7 +186,7 @@ const registryLimit = 100;
 const registryColumns = `id, purchase_id AS "purchaseId", comparison->>'status' AS "comparisonStatus",
   comparison->'purchaseRevision' AS "purchaseRevision", imported_at AS "importedAt"`;
 
-async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to, cursor, limit, issue, productCode }, projection) {
+async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to, cursor, limit, issue, productCode, issueSummary }, projection) {
   requireRole(actor);
   if (purchaseId !== undefined) checkId(purchaseId);
   if (comparisonStatus !== undefined && !comparisonStatuses.has(comparisonStatus)) {
@@ -194,6 +194,9 @@ async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from
   }
   if (issue !== undefined && !comparisonIssues.has(issue)) {
     fail(400, 'Informe uma divergência válida para a pré-entrada.', 'INVALID_NFE_COMPARISON_ISSUE');
+  }
+  if (issueSummary !== undefined && issueSummary !== '1') {
+    fail(400, 'Use issueSummary=1 para incluir os totais de divergências.', 'INVALID_NFE_ISSUE_SUMMARY');
   }
   const code = typeof productCode === 'string' ? productCode.trim() : '';
   if (productCode !== undefined && (!code || code.length > 60 || code.includes('\0'))) {
@@ -215,7 +218,7 @@ async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from
        SELECT imported_at, id FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
          AND ($3::uuid IS NULL OR purchase_id = $3) AND id = $8
      ), filtered AS NOT MATERIALIZED (
-       SELECT ${projection}, imported_at AS sort_date FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
+       SELECT * FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
      AND ($3::uuid IS NULL OR purchase_id = $3)
      AND ($4::text IS NULL OR comparison->>'status' = $4)
      AND ($5::date IS NULL OR imported_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
@@ -228,22 +231,37 @@ async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from
          'productCode', $11::text, 'issues', CASE WHEN $10::text IS NOT NULL THEN jsonb_build_array($10::text) END)))
      END
      ), page AS (
-       SELECT * FROM filtered WHERE ($8::uuid IS NULL OR (sort_date, id) < (SELECT imported_at, id FROM anchor))
+       SELECT ${projection}, imported_at AS sort_date FROM filtered
+       WHERE ($8::uuid IS NULL OR (imported_at, id) < (SELECT imported_at, id FROM anchor))
        ORDER BY sort_date DESC, id DESC LIMIT $7
-     ) SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta."filteredCount"
+     ) SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta."filteredCount",
+       CASE WHEN $12::text[] IS NOT NULL THEN (
+         SELECT jsonb_object_agg(code, total) FROM (
+           SELECT issues.code, count(filtered.id)::text AS total
+           FROM unnest($12::text[]) AS issues(code)
+           LEFT JOIN filtered ON CASE WHEN issues.code = 'EXCEEDS_ORDER'
+             THEN filtered.comparison->'quantities' @> jsonb_build_array(jsonb_strip_nulls(
+               jsonb_build_object('status', issues.code, 'sku', $11::text)))
+             ELSE filtered.comparison->'lines' @> jsonb_build_array(jsonb_strip_nulls(
+               jsonb_build_object('issues', jsonb_build_array(issues.code), 'productCode', $11::text)))
+           END
+           GROUP BY issues.code
+         ) counts
+       ) END AS "issueCounts"
      FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
      LEFT JOIN page ON true ORDER BY sort_date DESC, id DESC`,
     [actor.companyId, actor.branchId, purchaseId ?? null, comparisonStatus ?? null, from ?? null, to ?? null, size + 1, cursor ?? null, paged,
-      issue ?? null, code || null],
+      issue ?? null, code || null, issueSummary ? [...comparisonIssues] : null],
   );
-  const { cursorFound, filteredCount } = rows[0];
+  const { cursorFound, filteredCount, issueCounts } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de pré-entrada da filial e da compra consultadas.', 'INVALID_NFE_REGISTRY_CURSOR');
-  const documents = rows[0].id ? rows.slice(0, size).map(({ sort_date, cursorFound, filteredCount, ...row }) => row) : [];
+  const documents = rows[0].id ? rows.slice(0, size)
+    .map(({ sort_date, cursorFound, filteredCount, issueCounts, ...row }) => row) : [];
   const truncated = rows.length > size;
   const pagination = paged ? { filteredCount, nextCursor: truncated ? documents.at(-1).id : null, truncated } : {};
   const filters = Object.fromEntries(Object.entries({ purchaseId: purchaseId?.toLowerCase(), comparisonStatus, issue, productCode: code || undefined, from, to,
-    ...(limit === undefined ? {} : { limit: size }), cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
-  return { documents, truncated, pagination, filters };
+    issueSummary, ...(limit === undefined ? {} : { limit: size }), cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
+  return { documents, truncated, pagination, filters, summary: issueSummary ? { issueCounts } : {} };
 }
 
 export async function listIncomingNfe(pool, actor, selection = {}) {
@@ -251,11 +269,11 @@ export async function listIncomingNfe(pool, actor, selection = {}) {
 }
 
 export async function listIncomingNfePage(pool, actor, selection = {}) {
-  const { documents, pagination } = await readIncomingNfe(pool, actor, selection, selectColumns);
-  return { documents: documents.map(toDocument), ...pagination };
+  const { documents, pagination, summary } = await readIncomingNfe(pool, actor, selection, selectColumns);
+  return { documents: documents.map(toDocument), ...pagination, ...summary };
 }
 
 export async function exportIncomingNfeRegistry(pool, actor, selection = {}) {
-  const { documents, filters, truncated, pagination } = await readIncomingNfe(pool, actor, selection, registryColumns);
-  return { schemaVersion: 1, filters, documents, truncated, ...pagination };
+  const { documents, filters, truncated, pagination, summary } = await readIncomingNfe(pool, actor, selection, registryColumns);
+  return { schemaVersion: 1, filters, documents, truncated, ...pagination, ...summary };
 }

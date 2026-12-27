@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -599,5 +599,43 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual((await listLedger(pool, { ...actor, branchId: 'mg' }, scope)).entries, []);
     await assert.rejects(listLedger(null, actor, { ...scope, documentId: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_DOCUMENT' });
     await assert.rejects(listLedger(null, actor, { ...scope, entryKind: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_ENTRY_KIND' });
+  });
+
+  await t.test('separa fluxos de caixa, abertura e transferências internas com valores exatos', async () => {
+    const cashEntry = (id, amount, date, debit = 'BANK', credit = 'RECEIPT_CLEARING') => ({
+      ...post(id, 'JPY', amount, date),
+      lines: [{ account: debit, debitMinor: amount, creditMinor: 0 },
+        { account: credit, debitMinor: 0, creditMinor: amount }],
+    });
+    await withTransaction(pool, async client => {
+      await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable, active)
+        VALUES ('main', 'BANK_OLD', 'Conta bancária histórica', 'ASSET', true, false)`);
+      await postJournalDelta(client, actor, { module: 'purchase', documentId: randomUUID(), entries: [
+        cashEntry('prior', Number.MAX_SAFE_INTEGER, '2026-09-02T12:00:00Z'),
+        cashEntry('prior-small', 2, '2026-09-03T12:00:00Z'),
+        cashEntry('in', 11, '2026-10-02T12:00:00Z'),
+        cashEntry('out', 5, '2026-10-02T12:00:00Z', 'RECEIPT_CLEARING', 'BANK'),
+        cashEntry('transfer', 20, '2026-10-02T12:00:00Z', 'BANK_OLD', 'BANK'),
+        cashEntry('future', 30, '2026-11-02T12:00:00Z'),
+      ] });
+      await postJournalDelta(client, actor, { module: 'opening_balance', documentId: randomUUID(),
+        entries: [{ ...cashEntry('opening', 7, '2026-10-01T12:00:00Z'), sourceType: 'opening_balance' }] });
+    });
+    const filters = { period: '2026-10', accounts: 'bank, bank_old', currency: 'JPY' };
+    assert.deepEqual(await readCashMovements(pool, actor, filters), {
+      schemaVersion: 1, period: '2026-10', accounts: ['BANK', 'BANK_OLD'], currency: 'JPY', currencies: [{
+        currency: 'JPY', totals: { previousMinor: '9007199254740993', openingAdjustmentMinor: '7',
+          openingMinor: '9007199254741000', inflowMinor: '11', outflowMinor: '5', netMinor: '6',
+          closingMinor: '9007199254741006', zeroNetEntryCount: '1' },
+        origins: [{ module: 'purchase', inflowMinor: '11', outflowMinor: '5', netMinor: '6', zeroNetEntryCount: '1' }],
+      }],
+    });
+    const bankOnly = await readCashMovements(pool, actor, { ...filters, accounts: 'BANK' });
+    assert.equal(bankOnly.currencies[0].totals.outflowMinor, '25');
+    assert.equal(bankOnly.currencies[0].totals.zeroNetEntryCount, '0');
+    assert.deepEqual((await readCashMovements(pool, { ...actor, branchId: 'mg' }, filters)).currencies, []);
+    await assert.rejects(readCashMovements(pool, actor, { ...filters, accounts: 'RECEIPT_CLEARING' }),
+      { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
+    await assert.rejects(readCashMovements(null, { ...actor, role: 'warehouse' }, filters), { code: 'ACCOUNTING_ACCESS_DENIED' });
   });
 });
