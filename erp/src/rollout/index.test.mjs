@@ -525,6 +525,26 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       schemaVersion: 1, waveId: id, ...filteredRehearsals,
     });
     assert.deepEqual((await listCutoverRehearsals(db, planner, id, { ...rehearsalFilters, outcome: 'WITHIN_TARGET' })).rehearsals, []);
+    const returnedPage = await listCutoverRehearsals(db, planner, id, { status: 'RETURNED', limit: '1' });
+    assert.deepEqual(returnedPage.rehearsals.map(item => item.id), [overdue.id]);
+    assert.equal(returnedPage.filteredCount, 2);
+    assert.equal(returnedPage.nextCursor, overdue.id);
+    assert.equal(returnedPage.truncated, true);
+    const returnedNextFilters = { status: 'RETURNED', limit: 1, cursor: returnedPage.nextCursor.toUpperCase() };
+    const returnedNext = await listCutoverRehearsals(db, approver, id, returnedNextFilters);
+    assert.deepEqual(returnedNext.rehearsals.map(item => item.id), [failed.id]);
+    assert.deepEqual(returnedNext.filters, { ...returnedNextFilters, cursor: overdue.id });
+    assert.equal(returnedNext.filteredCount, 2);
+    assert.equal(returnedNext.nextCursor, null);
+    assert.equal(returnedNext.truncated, false);
+    assert.deepEqual(await exportCutoverRehearsals(db, planner, id, returnedNextFilters), {
+      schemaVersion: 1, waveId: id, ...returnedNext,
+    });
+    const exhaustedPage = await listCutoverRehearsals(db, planner, id, { status: 'RETURNED', cursor: failed.id });
+    assert.deepEqual(exhaustedPage.rehearsals, []);
+    assert.equal(exhaustedPage.filteredCount, 2);
+    await assert.rejects(listCutoverRehearsals(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { limit: 101 }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
     await assert.rejects(listCutoverRehearsals(null, planner, id, { status: 'APPROVED' }), { code: 'INVALID_ROLLOUT_REHEARSAL_FILTERS' });
     await assert.rejects(listCutoverRehearsals(db, other, id, rehearsalFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(exportCutoverRehearsals(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

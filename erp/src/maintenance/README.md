@@ -78,9 +78,9 @@ O planejamento solicita estorno integral ou parcial de peça com consumo confirm
 
 O procedimento registra somente o retorno físico. Custos e lançamentos contábeis da manutenção seguem a política do módulo financeiro.
 
-A fila da controladoria, `GET /api/maintenance/part-reversals`, aceita `status=PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica antes do limite de 100 solicitações e mantém o escopo da filial. A consulta geral apresenta as pendências primeiro.
+A fila da controladoria, `GET /api/maintenance/part-reversals`, aceita `status=PENDING`, `APPROVED` ou `REJECTED`, o UUID da ordem em `orderId` e o SKU completo em `sku`. Os filtros mantêm o escopo da filial e se aplicam antes da paginação. A consulta apresenta as pendências primeiro e ordena cada grupo pelos registros mais recentes.
 
-O download em `GET /api/maintenance/part-reversals/export` retorna JSON versionado com o filtro aplicado, os mesmos estornos e a indicação de truncamento. O painel usa a situação da última consulta.
+Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` com os mesmos filtros para navegar. `total` informa o número de solicitações no recorte consultado antes da paginação. Sem os novos parâmetros, a API mantém o limite de 100 solicitações e o indicador de truncamento. O download em `GET /api/maintenance/part-reversals/export` retorna JSON versionado com os filtros e a página da última consulta.
 
 ## Conferência para custeio de peças
 

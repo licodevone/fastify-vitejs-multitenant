@@ -665,12 +665,18 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     field("approvalUse", "Uso da versão aprovada", { optional: true, choices: [["", "Todos"], ...Object.entries(approvalUses)] }), search);
   const history = element("div");
   history.setAttribute("aria-live", "polite");
-  function display({ quotes, nextCursor }, query) {
+  function display({ quotes, nextCursor, total }, query) {
     const download = element("a", "Baixar página em JSON", "secondary");
     download.href = `${base}/export?${query}`;
     download.download = "historico-cotacoes-cambiais.json";
     history.replaceChildren(quotes.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Uso", "Ações"],
       quotes.map(quoteRow)) : element("p", "Nenhuma cotação no recorte."), download);
+    if (total !== undefined) history.prepend(element("p", `${total} cotações no recorte.`));
+    if (query.has("cursor")) history.append(button("Primeira página", () => {
+      const firstQuery = new URLSearchParams(query);
+      firstQuery.delete("cursor");
+      void loadPage(firstQuery);
+    }));
     if (nextCursor) history.append(button("Próxima página", () => {
       const nextQuery = new URLSearchParams(query);
       nextQuery.set("cursor", nextCursor);
@@ -687,14 +693,14 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   }
   filters.addEventListener("submit", event => {
     event.preventDefault();
-    const query = new URLSearchParams();
+    const query = new URLSearchParams({ limit: "50" });
     for (const [key, input] of new FormData(filters)) {
       const value = input.trim();
       if (value) query.set(key, ["baseCurrency", "quoteCurrency"].includes(key) ? value.toUpperCase() : value);
     }
     void loadPage(query);
   });
-  display(data, new URLSearchParams());
+  display(data, new URLSearchParams({ limit: "50" }));
   const form = element("form", undefined, "filter");
   const calculate = element("button", "Simular conversão", "secondary");
   calculate.type = "submit";

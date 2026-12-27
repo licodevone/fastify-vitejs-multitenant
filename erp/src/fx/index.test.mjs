@@ -18,6 +18,7 @@ test('exige dezena decimal textual, data real, escala explícita e papéis próp
   await assert.rejects(exportFxQuotes(null, maker, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listFxQuotes(null, maker, { status: 'ARCHIVED' }), { code: 'FX_INVALID_STATUS' });
   await assert.rejects(listFxQuotes(null, maker, { approvalUse: 'ANY' }), { code: 'INVALID_FX_APPROVAL_USE' });
+  await assert.rejects(listFxQuotes(null, maker, { limit: '101' }), { code: 'INVALID_FX_LIMIT' });
   await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
   for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
     await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
@@ -119,6 +120,15 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal(secondPage.quotes.length, 1);
   assert.equal(secondPage.nextCursor, null);
   assert.equal(secondPage.filters.cursor, firstPage.nextCursor);
+  const smallPage = await listFxQuotes(db, maker, { ...filters, limit: '2', approvalUse: 'HISTORICAL' });
+  assert.equal(smallPage.total, '100');
+  assert.deepEqual(smallPage.quotes.map(row => row.version), [1, 2]);
+  const smallNextFilters = { ...filters, limit: '2', approvalUse: 'HISTORICAL', cursor: smallPage.nextCursor };
+  const smallNext = await exportFxQuotes(db, maker, smallNextFilters);
+  assert.equal(smallNext.total, smallPage.total);
+  assert.equal(smallNext.filters.limit, 2);
+  assert.deepEqual(smallNext.quotes.map(row => row.version), [3, 4]);
+  assert.deepEqual(await listFxQuotes(db, { ...maker, companyId: 'b' }, smallNextFilters), { quotes: [], nextCursor: null, total: '0' });
   const currentPage = await listFxQuotes(db, maker, { ...filters, approvalUse: 'CURRENT' });
   assert.equal(currentPage.nextCursor, null);
   assert.deepEqual(currentPage.quotes.map(row => [row.version, row.approvalUse]), [[101, 'CURRENT']]);

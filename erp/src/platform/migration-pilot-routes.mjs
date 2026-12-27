@@ -1401,10 +1401,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const partReversalPath = '/api/maintenance/orders/:id/part-reversals';
   app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(
-    pool, requireActor(request), undefined, { status: request.query.status },
+    pool, requireActor(request), undefined, request.query,
   ));
   app.get('/api/maintenance/part-reversals/export', async (request, reply) => {
-    const report = await exportMaintenancePartReversals(pool, requireActor(request), { status: request.query.status });
+    const report = await exportMaintenancePartReversals(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="estornos-pecas-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

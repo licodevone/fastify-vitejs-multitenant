@@ -26,6 +26,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
     { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
   await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { limit: 101 }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { refundProgress: 'PENDING' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -104,6 +106,15 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   ];
   assert.deepEqual(invoiceWithRefunds.refundSummaryByStatus, byStatus);
   assert.deepEqual(invoiceWithRefunds.invoiceRefundSummaryByStatus, byStatus);
+  const filteredDossier = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { refundProgress: 'PARTIAL', refundReconciliationStatus: 'PARTIAL', exception: 'REFUND_DUE', limit: 1 });
+  assert.equal(filteredDossier.refundProgress, 'PARTIAL');
+  assert.equal(filteredDossier.refundReconciliationStatus, 'PARTIAL');
+  assert.equal(filteredDossier.summary.returnCount, '1');
+  assert.deepEqual(filteredDossier.returns.map(row => row.returnId), [document.id]);
+  assert.deepEqual(filteredDossier.refundSummaryByStatus, [{ status: 'PENDING', refundCount: '1', amountMinor: '75' }, ...byStatus.slice(1)]);
+  assert.deepEqual(filteredDossier.invoiceRefundSummaryByStatus, byStatus);
+  assert.deepEqual(filteredDossier.invoiceSummary, invoiceWithRefunds.invoiceSummary);
   const invoiceRefundDue = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { exception: 'REFUND_DUE', limit: 1 });
   assert.equal(invoiceRefundDue.exception, 'REFUND_DUE');
   assert.equal(invoiceRefundDue.summary.returnCount, '1');
@@ -273,6 +284,15 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.deepEqual(pendingDossier.refundAllocation, allocation);
   const tiedDossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id);
   assert.deepEqual(tiedDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [['DEV-C', '4'], ['DEV-D', '8']]);
+  const noRefundFilters = { refundProgress: 'NO_REFUND', refundReconciliationStatus: 'NO_REFUND', before: '2025-01-04', limit: 1 };
+  const noRefundFirst = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id, noRefundFilters);
+  const noRefundNext = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id,
+    { ...noRefundFilters, cursor: noRefundFirst.nextCursor });
+  assert.deepEqual([...noRefundFirst.returns, ...noRefundNext.returns], tiedDossier.returns);
+  assert.equal(noRefundNext.selectedAllocatedMinor, '12');
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id,
+    { ...noRefundFilters, refundReconciliationStatus: 'PENDING', cursor: noRefundFirst.nextCursor }),
+  { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const worklistFilters = { from: '2025-01-01', to: '2025-01-03', orderId: dossierOrder.toUpperCase(), currency: 'BRL', limit: 1 };
   const worklist = await listSalesInvoiceRefundWorklist(db, actor, worklistFilters);
   assert.equal(worklist.orderId, dossierOrder);

@@ -895,6 +895,23 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
         { code: 'MAINTENANCE_PART_REVERSAL_ACCESS_DENIED' });
       await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { status: '' }),
         { code: 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS', statusCode: 400 });
+      const selection = { status: 'PENDING', orderId: active.id, sku: item.sku, limit: '2' };
+      const page = await listMaintenancePartReversals(probe, controller, undefined, selection);
+      assert.equal(page.total, '101');
+      assert.equal(page.truncated, true);
+      assert.deepEqual(page.reversals, defaultQueue.reversals.slice(0, 2));
+      const nextSelection = { ...selection, cursor: page.nextCursor };
+      const nextPage = await listMaintenancePartReversals(probe, controller, undefined, nextSelection);
+      assert.equal(nextPage.total, page.total);
+      assert.deepEqual(nextPage.reversals, defaultQueue.reversals.slice(2, 4));
+      assert.deepEqual(await exportMaintenancePartReversals(probe, controller, nextSelection), {
+        schemaVersion: 1, filters: { ...nextSelection, limit: 2 }, ...nextPage,
+      });
+      assert.equal((await listMaintenancePartReversals(probe, controller, undefined, { ...selection, sku: 'SEM-ESTORNO' })).total, '0');
+      await assert.rejects(listMaintenancePartReversals(probe, { ...controller, branchId: 'mg' }, undefined, nextSelection),
+        { code: 'INVALID_MAINTENANCE_PART_REVERSAL_CURSOR', statusCode: 400 });
+      await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { ...selection, limit: '101' }),
+        { code: 'INVALID_MAINTENANCE_PART_REVERSAL_LIMIT', statusCode: 400 });
       await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
         SELECT 'a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0 FROM generate_series(1, 20)`, [item.sku, last.id]);
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);

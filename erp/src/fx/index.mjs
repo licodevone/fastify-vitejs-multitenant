@@ -124,9 +124,13 @@ export async function reviewFxQuote(client, actor, id, input) {
 }
 
 async function queryFxQuotes(db, actor, {
-  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo, approvalUse,
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo, approvalUse, limit,
 } = {}) {
   readPermission(actor);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (limit === null || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 cotações.', 'INVALID_FX_LIMIT');
+  }
   if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação de revisão válida.', 'FX_INVALID_STATUS');
@@ -148,7 +152,7 @@ async function queryFxQuotes(db, actor, {
     ...(approvalUse === undefined ? {} : { approvalUse }),
   };
   const { rows } = await db.query(
-    `SELECT ${fields}, usage.approval_use AS "approvalUse"
+    `WITH scoped AS NOT MATERIALIZED (SELECT ${fields}, usage.approval_use AS "approvalUse"
     FROM erp_fx_quote quote
     CROSS JOIN LATERAL (
       SELECT CASE WHEN quote.status <> 'APPROVED' THEN NULL
@@ -161,24 +165,31 @@ async function queryFxQuotes(db, actor, {
     ) usage
     WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
-     AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
+     AND ($5::text IS NULL OR source = $5)
      AND ($7::text IS NULL OR status = $7) AND ($9::date IS NULL OR rate_date >= $9)
      AND ($10::date IS NULL OR rate_date <= $10)
-     AND ($11::text IS NULL OR usage.approval_use = $11) ORDER BY id LIMIT $8`,
+     AND ($11::text IS NULL OR usage.approval_use = $11)
+    ), page AS (
+      SELECT * FROM scoped WHERE ($6::uuid IS NULL OR id > $6) ORDER BY id LIMIT $8
+    ) SELECT page.*, summary.total FROM (
+      SELECT CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM scoped) END AS total
+    ) summary LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
-      filters.source, filters.cursor, status ?? null, pageSize + 1, from ?? null, to ?? null, approvalUse ?? null],
+      filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined],
   );
-  return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null, filters };
+  const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, ...quote }) => quote);
+  const nextCursor = rows.length > size ? quotes.at(-1).id : null;
+  return { size, filters, report: { quotes, nextCursor, ...(limit === undefined ? {} : { total: rows[0].total }) } };
 }
 
 export async function listFxQuotes(db, actor, filters) {
-  const { quotes, nextCursor } = await queryFxQuotes(db, actor, filters);
-  return { quotes, nextCursor };
+  const { report } = await queryFxQuotes(db, actor, filters);
+  return report;
 }
 
 export async function exportFxQuotes(db, actor, filters) {
-  const { quotes, nextCursor, filters: applied } = await queryFxQuotes(db, actor, filters);
-  return { schemaVersion: 1, quotes, nextCursor, filters: { ...applied, limit: pageSize } };
+  const { report, filters: applied, size } = await queryFxQuotes(db, actor, filters);
+  return { schemaVersion: 1, ...report, filters: { ...applied, limit: size } };
 }
 
 export async function exportFxQuoteDossier(db, actor, id) {

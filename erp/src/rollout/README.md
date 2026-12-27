@@ -39,6 +39,8 @@ Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distint
 
 Na tela, na consulta e no JSON, os ensaios podem ser filtrados por situação da revisão (`status=PENDING|CONFIRMED|RETURNED`), resultado da recuperação (`outcome=WITHIN_TARGET|OUTSIDE_TARGET`) e referência exata (`reference`, sem distinção de maiúsculas). Os filtros atuam antes do limite e a exportação registra o recorte aplicado.
 
+Envie `limit` de 1 a 100 para obter `filteredCount`, a contagem de todo o recorte. Quando `nextCursor` estiver preenchido, envie esse UUID em `cursor` com os mesmos filtros para avançar pela ordem decrescente de criação e UUID. O painel mantém a contagem do recorte e os filtros no JSON da página selecionada.
+
 `GET /api/rollout/waves/:id/rehearsals/:rehearsalId/comparison` compara um ensaio com o registro imediatamente anterior na mesma autorização, por data de criação e identificador. Mostra os resultados e decisões dos dois ensaios, as referências de backup e restauração que mudaram e a variação exata, em texto, das contagens e dos tempos. `previous` e `variation` são nulos para o primeiro ensaio. As diferenças comparam as medições declaradas em cada registro. O painel oferece a consulta por ensaio e o mesmo arquivo JSON com `download=1`.
 
 ## Janela de corte e registro de comunicação

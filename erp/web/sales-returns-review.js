@@ -1,5 +1,12 @@
 const exceptionChoices = [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
   ['RECONCILIATION_PENDING', 'Reembolso a conciliar'], ['CEILING_UNKNOWN', 'Crédito residual com teto sem evidência']];
+const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
+const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
+
+function refundStatusFields(field) {
+  return [field('refundProgress', 'Situação do reembolso', { choices: [['', 'Todas'], ...Object.entries(progress)], optional: true }),
+    field('refundReconciliationStatus', 'Situação da conciliação', { choices: [['', 'Todas'], ...Object.entries(reconciliation)], optional: true })];
+}
 
 export function renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }) {
   const path = '/api/sales/returns-review';
@@ -9,16 +16,13 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   submit.type = 'submit';
   const orderField = field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true });
   const orderInput = orderField.querySelector('input');
-  const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
-  const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
   form.append(orderField, field('returnId', 'ID completo da devolução', { maxLength: 120, optional: true }),
     field('refundId', 'ID completo do reembolso', { maxLength: 120, optional: true }),
     field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
-    field('refundProgress', 'Situação do reembolso', { choices: [['', 'Todas'], ...Object.entries(progress)], optional: true }),
-    field('refundReconciliationStatus', 'Situação da conciliação', { choices: [['', 'Todas'], ...Object.entries(reconciliation)], optional: true }), submit);
+    ...refundStatusFields(field), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo bancário divergente' };
@@ -202,6 +206,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   const submit = element('button', 'Consultar fatura', 'secondary');
   submit.type = 'submit';
   filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }),
+    ...refundStatusFields(field),
     field('window', 'Recorte de devoluções', { choices: [
       ['', 'Fatura inteira'], ['PERIOD', `De ${period.from} a ${period.to}`], ['BEFORE', `Anteriores a ${period.from}`],
     ], optional: true }), submit);
@@ -224,8 +229,10 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       params.set('from', period.from);
       params.set('to', period.to);
     }
-    const exception = data.get('exception');
-    if (exception) params.set('exception', exception);
+    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus']) {
+      const value = data.get(key);
+      if (value) params.set(key, value);
+    }
     return params;
   }
   async function load(params) {

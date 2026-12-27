@@ -737,24 +737,35 @@ export function renderMaintenanceReversalQueue({ actor, api, element, field, but
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar estornos", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(maintenanceReversalStates)] }), submit);
+  filters.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(maintenanceReversalStates)] }),
+    field("orderId", "UUID da ordem", { optional: true, maxLength: 36 }),
+    field("sku", "SKU da peça", { optional: true, maxLength: 120 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Revisão de estornos de manutenção"), filters, output);
-  async function load() {
+  function selection() {
+    const query = new URLSearchParams({ limit: "50" });
+    for (const [key, value] of new FormData(filters)) {
+      if (value.trim()) query.set(key, value.trim());
+    }
+    return query;
+  }
+  async function load(selected = selection(), cursor) {
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const query = new URLSearchParams(selected);
+    if (cursor) query.set("cursor", cursor);
     submit.disabled = true;
     output.textContent = "Consultando estornos…";
     try {
-      const { reversals, truncated } = await api(`${path}${query}`);
+      const { reversals, total, nextCursor } = await api(`${path}?${query}`);
       output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate })
         : element("p", "Nenhuma solicitação de estorno nesta consulta."));
-      if (truncated) output.append(element("p", "Exibindo até 100 solicitações de estorno."));
+      output.append(element("p", `${total} solicitações de estorno no recorte.`));
       const download = element("a", "Baixar estornos de peças em JSON", "secondary");
-      download.href = `${path}/export${query}`;
+      download.href = `${path}/export?${query}`;
       output.append(download);
+      if (cursor) output.append(button("Primeira página", () => void load(selected)));
+      if (nextCursor) output.append(button("Próxima página", () => void load(selected, nextCursor)));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

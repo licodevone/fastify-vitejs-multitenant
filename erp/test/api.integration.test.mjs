@@ -4454,6 +4454,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);
   assert.equal(invoiceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-devolucoes-fatura.json"');
   assert.deepEqual(invoiceDossierFile.json(), invoiceReturns);
+  const invoiceRefundFilters = `?refundProgress=${reviewedReturn.refundProgress}&refundReconciliationStatus=${reviewedReturn.refundReconciliationStatus}`;
+  const invoiceRefundDossier = await get(`${invoiceReturnsPath}${invoiceRefundFilters}`, treasury);
+  assert.ok(invoiceRefundDossier.returns.some(row => row.returnId === reviewedReturn.returnId));
+  assert.deepEqual(invoiceRefundDossier.invoiceSummary, invoiceReturns.invoiceSummary);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export${invoiceRefundFilters}`, treasury), invoiceRefundDossier);
   const olderDossierQuery = `?before=${reviewedReturn.returnedOn}`;
   const olderInvoiceDossier = await get(`${invoiceReturnsPath}${olderDossierQuery}`, treasury);
   assert.equal(olderInvoiceDossier.before, reviewedReturn.returnedOn);
@@ -4503,6 +4508,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fxDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fxDownload.json(), { schemaVersion: 1, ...fxQuoteReport, filters: { ...quoteKey, cursor: null, limit: 100 } });
   const approvedFxQuotes = await get(`/api/fx/quotes?${fxQuotesQuery}&status=APPROVED`, fxChecker);
+  const fxPageQuery = `${fxQuotesQuery}&limit=1&status=APPROVED`;
+  const fxPage = await get(`/api/fx/quotes?${fxPageQuery}`, fxChecker);
+  assert.equal(fxPage.total, '1');
+  assert.deepEqual(fxPage.quotes, approvedFxQuotes.quotes);
+  const fxPageExport = await get(`/api/fx/quotes/export?${fxPageQuery}`, fxChecker);
+  assert.equal(fxPageExport.filters.limit, 1);
+  assert.equal(fxPageExport.total, fxPage.total);
+  assert.deepEqual(fxPageExport.quotes, fxPage.quotes);
   assert.deepEqual(approvedFxQuotes.quotes.map(row => row.id), [quote.id]);
   assert.deepEqual(await get(`${fxExportPath}&status=APPROVED`, fxChecker),
     { schemaVersion: 1, ...approvedFxQuotes, filters: { ...quoteKey, cursor: null, limit: 100, status: 'APPROVED' } });
@@ -5215,6 +5228,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rehearsalDownload.headers['content-disposition'], 'attachment; filename="ensaios-corte-retorno.json"');
   assert.equal(rehearsalDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(rehearsalDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalRegistry });
+  const pagedRehearsalQuery = '?status=CONFIRMED&limit=1';
+  const pagedRehearsal = await get(`${rehearsalPath}${pagedRehearsalQuery}`, rolloutPlanner);
+  assert.equal(pagedRehearsal.filteredCount, 1);
+  assert.equal(pagedRehearsal.rehearsals[0].id, rehearsalId);
+  assert.deepEqual(await get(`${rehearsalExportPath}${pagedRehearsalQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, ...pagedRehearsal,
+  });
   const rehearsalFilterQuery = '?status=CONFIRMED&outcome=WITHIN_TARGET&reference=piloto-retorno-01';
   const filteredRehearsalRegistry = await get(`${rehearsalPath}${rehearsalFilterQuery}`, rolloutPlanner);
   assert.deepEqual(filteredRehearsalRegistry, {
@@ -7697,6 +7717,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenanceReversalFile.headers['content-disposition'], 'attachment; filename="estornos-pecas-manutencao.json"');
   assert.equal(maintenanceReversalFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(maintenanceReversalFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedMaintenanceReversals });
+  const maintenanceOrderId = approvedMaintenanceReversals.reversals.find(row => row.id === reversalIdForPart).orderId;
+  const partReversalQuery = `?status=APPROVED&limit=1&orderId=${maintenanceOrderId}&sku=CAIXA`;
+  const scopedPartReversal = await get(`${maintenanceReversalQueue}${partReversalQuery}`, controller);
+  assert.equal(scopedPartReversal.total, '1');
+  assert.equal(scopedPartReversal.reversals[0].id, reversalIdForPart);
+  assert.deepEqual(await get(`${maintenanceReversalQueue}/export${partReversalQuery}`, controller), {
+    schemaVersion: 1, filters: { status: 'APPROVED', limit: 1, orderId: maintenanceOrderId, sku: 'CAIXA' }, ...scopedPartReversal,
+  });
   assert.ok(!(await get(`${maintenanceReversalQueue}?status=PENDING`, controller)).reversals.some(row => row.id === reversalIdForPart));
   assert.equal((await get(`${maintenanceReversalQueue}?status=INVALID`, controller, 400)).code, 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS');
   await get(`${maintenanceReversalQueue}?status=APPROVED`, maintenancePlanner, 403);

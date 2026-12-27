@@ -74,35 +74,51 @@ async function getRehearsal(client, cutoverId, id) {
   return rehearsal;
 }
 
-export async function listCutoverRehearsals(db, actor, waveId, { status, outcome, reference } = {}) {
+export async function listCutoverRehearsals(db, actor, waveId, { status, outcome, reference, limit, cursor } = {}) {
   const params = scope(actor, waveId);
   if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
       || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))) {
     fail(400, 'Informe uma situação e um resultado válidos para filtrar os ensaios.', 'INVALID_ROLLOUT_REHEARSAL_FILTERS');
   }
   const exactReference = reference === undefined ? undefined : requiredText(reference, 'a referência do ensaio', 160);
-  const { rows } = await db.query(`SELECT ${fields}
-    FROM erp_rollout_wave wave
-    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
-    LEFT JOIN LATERAL (
-      SELECT candidate.* FROM erp_rollout_cutover_rehearsal candidate
-      LEFT JOIN erp_rollout_cutover_rehearsal_review decision ON decision.rehearsal_id = candidate.id
-      WHERE candidate.cutover_id = cutover.id
-        AND ($5::text IS NULL OR coalesce(decision.status, 'PENDING') = $5)
-        AND ($6::boolean IS NULL OR (candidate.baseline_count = candidate.restored_count
-          AND candidate.elapsed_minutes <= candidate.target_minutes) = $6)
-        AND ($7::text IS NULL OR lower(candidate.reference) = lower($7))
-      ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT $4
-    ) evidence ON true
-    LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
-    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
-    ORDER BY evidence.created_at DESC, evidence.id DESC`, [
-    ...params, pageSize + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 ensaios.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
+  }
+  const after = cursor === undefined ? undefined : identifier(cursor).toLowerCase();
+  const paged = limit !== undefined || after !== undefined;
+  const { rows } = await db.query(`WITH scoped AS (
+      SELECT cutover.id FROM erp_rollout_wave wave
+      LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+      WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ), anchor AS (
+      SELECT evidence.created_at, evidence.id FROM scoped
+      JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id AND evidence.id = $8::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT ${fields} FROM scoped
+      JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id
+      LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+      WHERE ($5::text IS NULL OR coalesce(review.status, 'PENDING') = $5)
+        AND ($6::boolean IS NULL OR (evidence.baseline_count = evidence.restored_count
+          AND evidence.elapsed_minutes <= evidence.target_minutes) = $6)
+        AND ($7::text IS NULL OR lower(evidence.reference) = lower($7))
+    ), page AS (
+      SELECT * FROM filtered WHERE $8::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $4
+    ) SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $9::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
+    FROM scoped LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
+    ...params, size + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
+    after ?? null, paged,
   ]);
   if (!rows.length) waveNotFound();
-  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference }).filter(([, value]) => value !== undefined));
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio desta onda.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
+  const rehearsals = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...row }) => row) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, cursor: after,
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
-    rehearsals: rows[0].id ? rows.slice(0, pageSize) : [], truncated: rows.length > pageSize };
+    rehearsals, truncated, ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? rehearsals.at(-1).id : null } : {}) };
 }
 
 export async function exportCutoverRehearsals(db, actor, waveId, filters) {

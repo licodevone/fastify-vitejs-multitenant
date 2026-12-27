@@ -834,12 +834,16 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       ['', 'Todos'], ['WITHIN_TARGET', 'Meta atingida'], ['OUTSIDE_TARGET', 'Meta não atingida'],
     ] }), submit);
   section.append(form, notice, results, download);
-  async function loadRehearsals() {
-    submit.disabled = true;
+  function selectedRehearsalFilters() {
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : '';
+    params.set('limit', '25');
+    return params;
+  }
+  async function loadRehearsals(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     try {
-      const { rehearsals, truncated } = await api(`${path}${query}`);
+      const { rehearsals, filteredCount, nextCursor } = await api(`${path}?${params}`);
       const rows = rehearsals.map(row => {
         const controls = element('div', undefined, 'filter');
         controls.append(renderRehearsalComparison(`${path}/${encodeURIComponent(row.id)}/comparison`,
@@ -856,8 +860,16 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       });
       results.replaceChildren(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
         'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio neste recorte.'));
-      notice.textContent = truncated ? 'Exibindo os ensaios mais recentes do recorte.' : '';
-      download.href = `${path}/export${query}`;
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void loadRehearsals(page);
+      };
+      if (params.has('cursor')) results.append(button('Primeira página', () => visit()));
+      if (nextCursor) results.append(button('Próxima página', () => visit(nextCursor)));
+      notice.textContent = `${filteredCount} ensaios no recorte. ${rehearsals.length} nesta página.`;
+      download.href = `${path}/export?${params}`;
       download.hidden = false;
     } catch (error) {
       notice.textContent = error.message;
@@ -867,9 +879,9 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
   }
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!submit.disabled) void loadRehearsals();
+    void loadRehearsals(selectedRehearsalFilters());
   });
-  await loadRehearsals();
+  await loadRehearsals(selectedRehearsalFilters());
   return section;
 }
 

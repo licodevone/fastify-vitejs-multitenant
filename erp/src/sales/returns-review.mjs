@@ -127,11 +127,12 @@ const query = `${reviewedQuery('$12::text', '$16::text', '$17::text')}, invoice_
     OR ($7 = 'CEILING_UNKNOWN' AND invoice_found AND refundable IS NULL AND residual > 0))
     AND ($13::date IS NULL OR occurred_at < ($13::date::timestamp AT TIME ZONE zone))
     AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE zone))
-    AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone)) AS included
+    AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone))
+    AND ($18::text IS NULL OR progress = $18)
+    AND ($19::text IS NULL OR reconciliation_status = $19) AS included
   FROM classified
 ), filtered AS (
-  SELECT * FROM scoped WHERE included AND ($18::text IS NULL OR progress = $18)
-    AND ($19::text IS NULL OR reconciliation_status = $19)
+  SELECT * FROM scoped WHERE included
 ), summary AS (
   SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
     sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
@@ -369,7 +370,9 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...await listSalesInvoiceRefundWorklist(db, actor, filters) };
 }
 
-export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, exception, before, from, to, limit = 50 } = {}) {
+export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
+  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, limit = 50,
+} = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   const hasPeriod = from !== undefined || to !== undefined;
@@ -377,18 +380,22 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || invoiceId.length > 120 || invoiceId.includes('\0') || (exception !== undefined && !exceptions.has(exception))
     || (before !== undefined && !isBusinessDate(before))
     || (hasPeriod && (before !== undefined || !isBusinessDate(from) || !isBusinessDate(to) || from > to))
+    || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
+    || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId.toLowerCase();
-  const windowKey = hasPeriod ? `${from}/${to}` : before;
+  const dateWindow = hasPeriod ? `${from}/${to}` : before;
+  const windowKey = refundProgress === undefined && refundReconciliationStatus === undefined
+    ? dateWindow : JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus]);
   const position = readCursor(cursor, invoiceId, exception, windowKey);
   if (position[1] !== null && position[1] !== normalizedOrderId) {
     fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
-      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, null, null]);
+      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
@@ -405,9 +412,11 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     },
     refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
     ...(exception === undefined ? {} : { exception }),
+    ...(refundProgress === undefined ? {} : { refundProgress }),
+    ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(before === undefined ? {} : { before }),
     ...(hasPeriod ? { from, to } : {}),
-    ...(windowKey === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),
+    ...(dateWindow === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(report.returns, size, invoiceId, exception, windowKey),
   };
