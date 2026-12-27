@@ -68,20 +68,41 @@ async function getContract(db, keys) {
   return contract ?? null;
 }
 
-export async function listProjectContracts(db, actor, projectId) {
+export async function listProjectContracts(db, actor, projectId, { status, limit, cursor } = {}) {
   const keys = scope(actor, projectId);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as medições.', 'INVALID_PROJECT_MEASUREMENT_STATUS');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) fail(400, 'Informe um limite entre 1 e 100 medições.', 'INVALID_PROJECT_MEASUREMENT_LIMIT');
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as medições.', 'INVALID_PROJECT_MEASUREMENT_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   await findProject(db, keys);
   const contract = await getContract(db, keys);
-  if (!contract) return { contract, measurements: [], truncated: false };
-  const { rows } = await db.query(`SELECT ${measurementColumns} FROM erp_project_measurement
-    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND contract_id = $4
-    ORDER BY created_at DESC, id DESC LIMIT $5`, [...keys, contract.id, pageSize + 1]);
-  return { contract, measurements: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (!contract && cursor === undefined) return { contract, measurements: [], truncated: false, ...(paged ? { total: '0', nextCursor: null } : {}) };
+  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_project_measurement WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND contract_id = $4
+    ), anchor AS (SELECT created_at, id FROM scoped WHERE id = $7::uuid), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE $6::text IS NULL OR status = $6
+    ), page AS (
+      SELECT ${measurementColumns} FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY created_at DESC, id DESC LIMIT $5
+    ) SELECT page.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta.total
+    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+    LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [...keys, contract?.id ?? null, size + 1, status ?? null, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de medição deste projeto.', 'INVALID_PROJECT_MEASUREMENT_CURSOR');
+  const measurements = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => row);
+  const truncated = rows.length > size;
+  return { contract, measurements, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? measurements.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectContract(db, actor, projectId) {
-  const report = await listProjectContracts(db, actor, projectId);
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report };
+export async function exportProjectContract(db, actor, projectId, { status, limit, cursor } = {}) {
+  const report = await listProjectContracts(db, actor, projectId, { status, limit, cursor });
+  const filters = { ...(status === undefined ? {} : { status }), ...(limit === undefined ? {} : { limit: Number(limit) }),
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function exportProjectMeasurementDossier(db, actor, projectId, measurementId) {

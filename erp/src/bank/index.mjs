@@ -167,7 +167,7 @@ export async function listBankStatementEntries(db, actor, filters) {
 }
 
 export async function listBankReconciliationEvents(db, actor, {
-  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, cursor, limit = 50,
+  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, documentType, orderId, cursor, limit = 50,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -194,6 +194,12 @@ export async function listBankReconciliationEvents(db, actor, {
   if (statementEntryId !== undefined && (typeof statementEntryId !== 'string' || statementEntryId.length !== 36 || !uuid.test(statementEntryId))) {
     fail(400, 'Informe o UUID completo da linha do extrato.', 'INVALID_BANK_EVENT_STATEMENT_ENTRY');
   }
+  if (documentType !== undefined && !['PURCHASE_PAYMENT', 'SALE_RECEIPT', 'SALE_REFUND'].includes(documentType)) {
+    fail(400, 'Informe um tipo de documento válido para a trilha de conciliação.', 'INVALID_BANK_EVENT_DOCUMENT_TYPE');
+  }
+  if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
+    fail(400, 'Informe o UUID completo do pedido.', 'INVALID_BANK_EVENT_ORDER');
+  }
   const { rows: [report] } = await db.query(`
     WITH scoped_events AS (
       SELECT event.id, event.statement_entry_id, event.action, event.document_type, event.order_id, event.document_id,
@@ -213,6 +219,7 @@ export async function listBankReconciliationEvents(db, actor, {
     ), selected AS (
       SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
         AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
+        AND ($13::text IS NULL OR document_type = $13) AND ($14::uuid IS NULL OR order_id = $14)
     ), groups AS (
       SELECT action, document_type AS "documentType", currency, count(*)::text AS "eventCount",
         count(DISTINCT statement_entry_id)::text AS "statementEntryCount", sum(amount_minor)::text AS "amountMinor"
@@ -235,13 +242,15 @@ export async function listBankReconciliationEvents(db, actor, {
         'currency', currency, 'direction', direction, 'amountMinor', amount_minor::text,
         'entryUnmatchedEventCount', entry_unmatched_count::text) FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
-    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null]);
+    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null,
+    documentType ?? null, orderId ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
     action: action ?? null, currency: currency ?? null, ...(direction === undefined ? {} : { direction }),
     ...(threshold === undefined ? {} : { minimumUnmatches: threshold }),
     ...(statementEntryId === undefined ? {} : { statementEntryId: statementEntryId.toLowerCase() }),
+    ...(documentType === undefined ? {} : { documentType }), ...(orderId === undefined ? {} : { orderId: orderId.toLowerCase() }),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
   nextCursor: truncated ? events.at(-1).id : null };

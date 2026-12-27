@@ -2612,6 +2612,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(contractDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...projectContractRegistry });
   assert.equal(projectContractRegistry.contract.approvedMinor, '12500');
   assert.equal(projectContractRegistry.contract.availableMinor, '7500');
+  const approvedContractQuery = '?status=APPROVED&limit=1';
+  const approvedContract = await get(`${projectContractPath}${approvedContractQuery}`, controller);
+  assert.equal(approvedContract.total, '1');
+  assert.equal(approvedContract.measurements[0].status, 'APPROVED');
+  assert.equal(approvedContract.contract.availableMinor, '7500');
+  assert.deepEqual(await get(`${contractExportPath}${approvedContractQuery}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', limit: 1 }, ...approvedContract,
+  });
   const individualMeasurementPath = `${projectMeasurementPath}/${requestedMeasurement.json().measurement.id}/export`;
   const measurementDownload = await app.inject({ url: individualMeasurementPath, headers: { cookie: controller } });
   assert.equal(measurementDownload.statusCode, 200, measurementDownload.payload);
@@ -3842,6 +3850,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(branchIssues.branchId, 'horizonte-sp');
   assert.ok(branchIssues.entries.every(row => row.issues.length > 0));
   assert.deepEqual(await get(`${branchIssuesPath}&download=1`, groupController), branchIssues);
+  const filteredBranchIssues = await get(`${branchIssuesPath}&module=inexistente`, groupController);
+  assert.equal(filteredBranchIssues.filters.module, 'inexistente');
+  assert.deepEqual(filteredBranchIssues.entries, []);
+  assert.deepEqual(await get(`${branchIssuesPath}&module=inexistente&download=1`, groupController), filteredBranchIssues);
   await get(branchIssuesPath, controller, 403);
   const mappingGapsPath = `${groupUrl}/${groupId}/mapping-gaps?period=${date}&companyId=horizonte&currency=BRL`;
   await get(mappingGapsPath, controller, 403);
@@ -4275,6 +4287,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankActivityDownload.statusCode, 200, bankActivityDownload.payload);
   assert.equal(bankActivityDownload.headers['content-disposition'], 'attachment; filename="trilha-conciliacao-bancaria.json"');
   assert.deepEqual(bankActivityDownload.json(), bankActivity);
+  const { documentType, orderId } = bankActivity.events[0];
+  const orderActivityPath = `${bankActivityPath}&documentType=${documentType}&orderId=${orderId}`;
+  const orderActivity = await get(orderActivityPath, treasury);
+  assert.equal(orderActivity.filters.documentType, documentType);
+  assert.equal(orderActivity.filters.orderId, orderId);
+  assert.equal(orderActivity.events[0].id, bankActivity.events[0].id);
+  assert.deepEqual(await get(`${orderActivityPath}&download=1`, treasury), orderActivity);
   const repeatedUnmatches = await get(`${bankActivityPath}&minimumUnmatches=1`, treasury);
   assert.equal(repeatedUnmatches.filters.minimumUnmatches, 1);
   assert.ok(BigInt(repeatedUnmatches.events[0].entryUnmatchedEventCount) >= 1n);
@@ -6811,6 +6830,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(loadDeadlineEvidenceDownload.headers['content-disposition'], 'attachment; filename="prazos-embarques-carga.json"');
   assert.equal(loadDeadlineEvidenceDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(loadDeadlineEvidenceDownload.json(), loadDeadlineEvidence);
+  const timedShipmentsPath = `${loadDeadlineEvidencePath}?timing=1`;
+  const timedShipments = await get(timedShipmentsPath, dispatcher);
+  assert.equal(timedShipments.filters.timing, '1');
+  assert.ok(timedShipments.shipments.every(row => row.promiseVarianceDays === null && row.transitMinutes === null));
+  assert.deepEqual(await get(`${timedShipmentsPath}&download=1`, dispatcher), timedShipments);
   const firstLoadShipmentPage = await get(`${loadDeadlineEvidencePath}?deadlineStatus=NO_DEADLINE&limit=1`, dispatcher);
   assert.equal(firstLoadShipmentPage.filteredCount, 2);
   assert.equal(firstLoadShipmentPage.shipments.length, 1);

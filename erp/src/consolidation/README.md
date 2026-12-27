@@ -20,6 +20,8 @@ A opção **Conferir cobertura das filiais** utiliza `GET /api/consolidation/gro
 
 Em **Ver lançamentos com ocorrências**, a consulta `GET /api/consolidation/groups/:id/branch-review/issues` recebe `period`, `companyId` e `branchId`. O filtro opcional `issue` aceita `MISSING_LINES`, `INVALID_LINES` ou `UNMAPPED_LINES`. Cada lançamento aparece uma vez e pode ter mais de uma ocorrência. A consulta mostra o total do recorte e até 100 lançamentos ordenados pelo identificador do razão. Use `nextAfterEntry` em `afterEntry` para avançar e `download=1` para exportar a página com os mesmos filtros.
 
+`module`, `currency` e `account` selecionam códigos exatos de módulo, moeda e conta local. O filtro por conta inclui lançamentos que contenham essa conta, mantendo a contagem de partidas e os valores do lançamento inteiro. O total considera os filtros antes do cursor.
+
 ## Prévia de eliminação intercompanhia
 
 Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.

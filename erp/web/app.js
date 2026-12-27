@@ -1970,12 +1970,23 @@ function renderProjectContract(project) {
   const actor = state.actor;
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+  const filters = element("form", undefined, "filter");
+  filters.hidden = true;
+  const submit = element("button", "Consultar medições", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da medição", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  output.before(filters);
+  async function load(selected, cursor) {
+    if (details.dataset.loading) return;
     details.dataset.loading = "true";
+    submit.disabled = true;
+    const params = new URLSearchParams({ limit: "50" });
+    if (selected) params.set("status", selected);
+    if (cursor) params.set("cursor", cursor);
     output.textContent = "Consultando o contrato do projeto…";
     try {
-      const { contract, measurements, truncated } = await api(path);
+      const { contract, measurements, total, nextCursor } = await api(`${path}?${params}`);
+      filters.hidden = !contract;
       if (!contract) {
         output.replaceChildren(element("p", "Nenhum contrato interno registrado neste projeto."));
         if (actor.role === "project_manager") output.append(button("Registrar contrato", () => openOperationalForm("Registrar contrato interno", path, [
@@ -2018,15 +2029,28 @@ function renderProjectContract(project) {
         });
         output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma medição registrada."));
-        if (truncated) output.append(element("p", "Exibindo as medições mais recentes."));
+        output.append(element("p", `${total} medições no recorte.`));
         const download = element("a", "Baixar contrato e medições em JSON", "secondary");
-        download.href = `${path}/export`;
+        download.href = `${path}/export?${params}`;
         download.download = "contrato-e-medicoes-projeto.json";
-        output.append(download, renderProjectBilling(project));
+        output.append(download);
+        if (cursor) output.append(button("Primeira página", () => void load(selected)));
+        if (nextCursor) output.append(button("Próxima página", () => void load(selected, nextCursor)));
+        if (!details.dataset.billingLoaded) {
+          details.append(renderProjectBilling(project));
+          details.dataset.billingLoaded = "true";
+        }
       }
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { delete details.dataset.loading; submit.disabled = false; }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load();
+  });
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(filters).get("status"));
   });
   return details;
 }

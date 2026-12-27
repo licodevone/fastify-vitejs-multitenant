@@ -80,6 +80,18 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
   assert.equal(dossier.measurements.length, 100);
   assert.equal(dossier.contract.approvedMinor, contract.agreedMinor);
   assert.equal(dossier.measurements[0].reviewedBy, reviewer.id);
+  const firstMeasurementPage = await listProjectContracts(db, reviewer, project.id, { status: 'REJECTED', limit: '100' });
+  assert.equal(firstMeasurementPage.total, '101');
+  const remainderSelection = { status: 'REJECTED', limit: 100, cursor: firstMeasurementPage.nextCursor };
+  const remainder = await exportProjectContract(db, reviewer, project.id, remainderSelection);
+  assert.equal(remainder.total, '101');
+  assert.equal(remainder.nextCursor, null);
+  assert.equal(remainder.measurements.length, 1);
+  assert.ok(!firstMeasurementPage.measurements.some(row => row.id === remainder.measurements[0].id));
+  assert.deepEqual(remainder.contract, snapshot.contract);
+  assert.deepEqual(remainder.filters, remainderSelection);
+  await assert.rejects(listProjectContracts(db, reviewer, project.id, { cursor: randomUUID() }),
+    { code: 'INVALID_PROJECT_MEASUREMENT_CURSOR' });
   const billingId = randomUUID();
   await db.query(`INSERT INTO erp_project_billing (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by)
     VALUES ($1, $2, $3, $4, $5, 'COBRANCA-01', 'Preparação vinculada', $6)`,

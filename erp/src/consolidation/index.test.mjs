@@ -195,6 +195,18 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     assert.equal(invalid.entries[0].entryId, String(inconsistent.id));
     assert.equal(invalid.entries[0].debitMinor, '1');
     assert.equal(invalid.filteredCount, '1');
+    const selection = { issue: 'INVALID_LINES', module: 'purchase', currency: 'BRL', account: 'INVENTORY' };
+    const scoped = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, ...selection });
+    assert.deepEqual(scoped.filters, { ...selection, afterEntry: null });
+    assert.deepEqual(scoped.entries, invalid.entries);
+    for (const mismatch of [{ module: 'sales' }, { currency: 'USD' }, { account: 'UNKNOWN' }]) {
+      const empty = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, ...selection, ...mismatch });
+      assert.equal(empty.filteredCount, '0');
+      assert.deepEqual(empty.entries, []);
+    }
+    const after = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, ...selection, afterEntry: String(inconsistent.id) });
+    assert.equal(after.filteredCount, '1');
+    assert.deepEqual(after.entries, []);
     await client.query(`INSERT INTO erp_ledger_entry
       (company_id, branch_id, period, module, document_id, source_entry_id, source_type, source_reference, currency, occurred_at)
       SELECT 'horizonte', 'horizonte-sp', date '2026-04-01', 'purchase', gen_random_uuid(), position::text,

@@ -814,15 +814,17 @@ function renderConsolidationBranchIssues(path, scope, { api, element, field, mak
   const labels = { MISSING_LINES: "Sem partidas", INVALID_LINES: "Partidas inconsistentes", UNMAPPED_LINES: "Sem equivalência" };
   const submit = element("button", "Filtrar ocorrências", "secondary");
   submit.type = "submit";
-  form.append(field("issue", "Ocorrência", { choices: [["", "Todas"], ...Object.entries(labels)], optional: true }), submit);
+  form.append(field("issue", "Ocorrência", { choices: [["", "Todas"], ...Object.entries(labels)], optional: true }),
+    field("module", "Código do módulo", { maxLength: 120, optional: true }),
+    field("currency", "Moeda", { maxLength: 3, optional: true }),
+    field("account", "Código da conta local", { maxLength: 120, optional: true }), submit);
   let loaded = false;
-  async function load(issue, afterEntry) {
+  async function load(selection = {}, afterEntry) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando ocorrências…";
     try {
-      const query = new URLSearchParams(scope);
-      if (issue) query.set("issue", issue);
+      const query = new URLSearchParams({ ...scope, ...selection });
       if (afterEntry) query.set("afterEntry", afterEntry);
       const url = `${path}/issues?${query}`;
       const { entries, filteredCount, nextAfterEntry } = await api(url);
@@ -837,14 +839,19 @@ function renderConsolidationBranchIssues(path, scope, { api, element, field, mak
         if (cursor === null) continue;
         const navigate = element("button", label, "secondary");
         navigate.type = "button";
-        navigate.addEventListener("click", async () => { await load(issue, cursor); output.focus(); });
+        navigate.addEventListener("click", async () => { await load(selection, cursor); output.focus(); });
         output.append(navigate);
       }
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
-  form.addEventListener("submit", event => { event.preventDefault(); void load(new FormData(form).get("issue")); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (selection.currency) selection.currency = selection.currency.toUpperCase();
+    void load(selection);
+  });
   details.addEventListener("toggle", () => { if (details.open && !loaded) void load(); });
   details.append(element("summary", "Ver lançamentos com ocorrências"), form, output);
   return details;

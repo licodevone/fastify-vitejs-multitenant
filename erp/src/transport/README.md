@@ -78,6 +78,8 @@ Em cada carga, **Conferir embarques** usa `GET /api/transport/load-deadlines/:id
 
 A conferência de embarques aceita `deadlineStatus` para filtrar pelo cumprimento, `limit` de 1 a 30 e `afterPosition` para continuar pela posição do vínculo. `nextAfterPosition` indica a próxima página, ou `null` no fim. `filteredCount` totaliza os embarques no recorte e `summary` agrupa todos os vínculos ativos da carga por faixa de prazo. O painel e o JSON mantêm esses totais em todas as páginas.
 
+`timing=1` mostra a diferença em dias civis entre a promessa e a data local de entrega ou de consulta. Um valor positivo indica atraso. O resultado também mostra minutos completos desde o despacho até a entrega ou a consulta para embarques em trânsito. Embarques sem promessa ou sem despacho têm, respectivamente, diferença ou duração nulas. O painel e o JSON usam o mesmo recorte.
+
 ## Cobertura da contratação de frete
 
 O painel de cargas e `GET /api/transport/loads/freight-coverage` conferem a contratação interna das cargas liberadas na filial. A consulta mostra a contratação ativa e a revisão mais recente da estimativa. Na ausência de contratação ativa, indica se a estimativa mais recente está aprovada, segue sem aprovação ou inexiste. Cancelamentos e rejeições de contratos permanecem no histórico de cada carga.

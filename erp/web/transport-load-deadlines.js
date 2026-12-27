@@ -45,9 +45,11 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
         if (summary.length) evidence.append(makeTable(['Cumprimento na carga', 'Embarques'],
           summary.map(row => [shipmentDeadlineLabels[row.deadlineStatus], row.shipmentCount])));
         evidence.append(
-          shipments.length ? makeTable(['Expedição', 'Venda', 'Situação', 'Prazo prometido', 'Despacho local', 'Entrega local', 'Cumprimento'],
+          shipments.length ? makeTable(['Expedição', 'Venda', 'Situação', 'Prazo prometido', 'Despacho local', 'Entrega local', 'Cumprimento',
+            'Diferença do prazo (dias)', 'Tempo em trânsito (min)'],
             shipments.map(row => [row.shipmentId, row.saleId, shipmentLabels[row.status], row.promisedDeliveryOn ?? '—',
-              row.dispatchedOn ?? '—', row.deliveredOn ?? '—', shipmentDeadlineLabels[row.deadlineStatus]]))
+              row.dispatchedOn ?? '—', row.deliveredOn ?? '—', shipmentDeadlineLabels[row.deadlineStatus], row.promiseVarianceDays ?? '—',
+              row.transitMinutes ?? '—']))
             : element('p', 'Nenhum embarque nesta página.'), download);
         const visit = position => {
           const page = new URLSearchParams(params);
@@ -61,7 +63,7 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
       } catch (error) { evidence.textContent = error.message; }
       finally { consult.disabled = false; }
     }
-    const selected = () => new URLSearchParams([...new FormData(form), ['limit', '10']]);
+    const selected = () => new URLSearchParams([...new FormData(form), ['limit', '10'], ['timing', '1']]);
     form.addEventListener('submit', event => {
       event.preventDefault();
       void fetchEvidence(selected());

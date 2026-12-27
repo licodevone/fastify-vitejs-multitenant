@@ -102,7 +102,7 @@ export async function exportTransportLoadDeadlines(db, actor, filters) {
 }
 
 export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
-  { deadlineStatus = 'ALL', afterPosition, limit = shipmentPageSize } = {}) {
+  { deadlineStatus = 'ALL', afterPosition, limit = shipmentPageSize, timing } = {}) {
   const scope = deadlineScope(actor);
   if (!validId(loadId)) {
     fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
@@ -112,6 +112,9 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
   if (!shipmentDeadlineStatuses.has(deadlineStatus) || !Number.isInteger(size) || size < 1 || size > shipmentPageSize
       || (after !== undefined && (!Number.isInteger(after) || after < 1 || after > shipmentPageSize))) {
     fail(400, 'Informe uma faixa de prazo e um limite ou posição entre 1 e 30.', 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_FILTER');
+  }
+  if (timing !== undefined && timing !== '1') {
+    fail(400, 'Use timing=1 para consultar a diferença de prazo e o tempo em trânsito.', 'INVALID_TRANSPORT_SHIPMENT_DEADLINE_TIMING');
   }
   const { rows: [report] } = await db.query(`${localClock}, selected_load AS (
       SELECT load.id AS "loadId", load.reference, load.status AS "loadStatus", load.carrier_name AS "carrierName",
@@ -124,6 +127,9 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
           to_char(record.promised_delivery_on, 'YYYY-MM-DD') AS "promisedDeliveryOn",
           to_char(record.dispatched_at AT TIME ZONE load."timeZone", 'YYYY-MM-DD') AS "dispatchedOn",
           to_char(record.delivered_at AT TIME ZONE load."timeZone", 'YYYY-MM-DD') AS "deliveredOn",
+          coalesce((record.delivered_at AT TIME ZONE load."timeZone")::date, load.as_of)
+            - record.promised_delivery_on AS "promiseVarianceDays",
+          floor(extract(epoch FROM coalesce(record.delivered_at, statement_timestamp()) - record.dispatched_at) / 60)::bigint AS "transitMinutes",
           CASE WHEN record.status = 'DELIVERED' AND record.promised_delivery_on IS NOT NULL
             THEN CASE WHEN (record.delivered_at AT TIME ZONE load."timeZone")::date <= record.promised_delivery_on
               THEN 'ON_TIME_DELIVERED' ELSE 'LATE_DELIVERED' END
@@ -141,10 +147,12 @@ export async function getTransportLoadDeadlineEvidence(db, actor, loadId,
     SELECT "loadId", reference, "loadStatus", "carrierName", "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
       ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY "deadlineStatus") AS summary,
       (SELECT count(*)::integer FROM matched) AS "filteredCount",
-      ARRAY(SELECT to_jsonb(page) FROM page ORDER BY position) AS shipments
-    FROM selected_load`, [...scope, loadId, deadlineStatus, after ?? null, size + 1]);
+      ARRAY(SELECT CASE WHEN $7::boolean THEN to_jsonb(page) ELSE to_jsonb(page) - ARRAY['promiseVarianceDays', 'transitMinutes'] END
+        FROM page ORDER BY position) AS shipments
+    FROM selected_load`, [...scope, loadId, deadlineStatus, after ?? null, size + 1, timing === '1']);
   if (!report) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
   const shipments = report.shipments.slice(0, size);
-  return { schemaVersion: 1, ...report, filters: { deadlineStatus, afterPosition: after ?? null, limit: size }, shipments,
+  return { schemaVersion: 1, ...report, filters: { deadlineStatus, afterPosition: after ?? null, limit: size,
+    ...(timing === '1' ? { timing } : {}) }, shipments,
     nextAfterPosition: report.shipments.length > size ? shipments.at(-1).position : null };
 }

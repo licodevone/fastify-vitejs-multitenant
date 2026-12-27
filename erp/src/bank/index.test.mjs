@@ -372,6 +372,20 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(olderStatement.nextCursor, null);
   assert.deepEqual(olderStatement.summary, statementEvents.summary);
   assert.ok(olderStatement.events.every(row => row.statementEntryId === statementEntryId && row.entryUnmatchedEventCount === '2'));
+  const byDocument = { ...repeatedScope, documentType: 'PURCHASE_PAYMENT', orderId: purchase.id.toUpperCase() };
+  const documentEvents = await listBankReconciliationEvents(db, treasury, byDocument);
+  assert.equal(documentEvents.filters.orderId, purchase.id);
+  assert.equal(documentEvents.filters.documentType, 'PURCHASE_PAYMENT');
+  assert.deepEqual(documentEvents.events, repeatedPage.events);
+  assert.deepEqual((await listBankReconciliationEvents(db, treasury, { ...byDocument, cursor: documentEvents.nextCursor })).summary,
+    documentEvents.summary);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...byDocument, documentType: 'SALE_RECEIPT' })).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...byDocument, orderId: randomUUID() })).summary, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { documentType: 'SALE_RECEIPT', limit: 1 })).activityByDirection,
+    creditReport.activityByDirection);
+  assert.deepEqual((await listBankReconciliationEvents(db, remote, byDocument)).events, []);
+  await assert.rejects(listBankReconciliationEvents(null, controller, { documentType: 'REFUND' }), { code: 'INVALID_BANK_EVENT_DOCUMENT_TYPE' });
+  await assert.rejects(listBankReconciliationEvents(null, controller, { orderId: 'inválido' }), { code: 'INVALID_BANK_EVENT_ORDER' });
   assert.deepEqual((await listBankReconciliationEvents(db, remote, byStatement)).events, []);
   assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...byStatement, direction: 'CREDIT' })).summary, []);
   await assert.rejects(listBankReconciliationEvents(null, controller, { statementEntryId: `${statementEntryId}\n` }),

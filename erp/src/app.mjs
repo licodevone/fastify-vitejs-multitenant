@@ -405,10 +405,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/projects/milestone-deadlines/projects', async request =>
     searchMilestoneDeadlineProjects(pool, requireActor(request), { q: request.query.q }));
   const contractPath = '/api/projects/:id/contract';
-  app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));
+  app.get(contractPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listProjectContracts(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+  });
   app.get(`${contractPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportProjectContract(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportProjectContract(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="contrato-e-medicoes-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
