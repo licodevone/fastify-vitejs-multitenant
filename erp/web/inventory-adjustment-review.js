@@ -158,6 +158,22 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           recordDownload.href = `${recordEndpoint}?download=1`;
           const details = element('details');
           const output = element('div');
+          const reviewPanel = element('div');
+          if (record.review) {
+            const { decision, reason, reviewedBy, reviewedAt } = record.review;
+            reviewPanel.append(element('p', decision === 'APPROVED' ? 'Minuta aprovada' : 'Minuta rejeitada'),
+              element('p', `${reviewedBy} · ${activityDate(reviewedAt)} · ${reason}`));
+          } else if (record.hasPostingDraft) {
+            reviewPanel.append(element('p', 'Aguardando parecer'));
+            if (actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
+              const choices = [['reject', 'Rejeitar']];
+              if (record.validity === 'CURRENT') choices.unshift(['approve', 'Aprovar']);
+              reviewPanel.append(button('Emitir parecer', () => openOperationalForm('Emitir parecer sobre a minuta',
+                `${recordEndpoint}/review`, [{ name: 'decision', label: 'Decisão', options: { choices } },
+                  { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+                'O parecer registra a conferência interna da minuta.')));
+            }
+          } else reviewPanel.textContent = '—';
           output.setAttribute('aria-live', 'polite');
           details.append(element('summary', 'Comparar com a documentação vigente'), output);
           details.addEventListener('toggle', async () => {
@@ -179,14 +195,14 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           });
           return [activityDate(record.recordedAt), record.recordedBy, record.reason,
             record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizado',
-            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', recordDownload, details];
+            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', reviewPanel, recordDownload, details];
         });
         const { current, outdated } = report.validitySummary;
         const download = element('a', 'Baixar página do histórico em JSON', 'secondary');
         download.href = `${endpoint}?${params}&download=1`;
         entries.replaceChildren(rows.length ? element('p', `Nesta página: ${current} vigente(s) e ${outdated} desatualizado(s).`)
           : element('p', 'Nenhum registro documental para este ajuste.'));
-        if (rows.length) entries.append(makeTable(['Data', 'Responsável', 'Justificativa', 'Vigência', 'Minuta', 'Registro', 'Comparação'], rows));
+        if (rows.length) entries.append(makeTable(['Data', 'Responsável', 'Justificativa', 'Vigência', 'Minuta', 'Parecer', 'Registro', 'Comparação'], rows));
         entries.append(download);
         if (cursor) entries.append(button('Primeira página', () => void loadHistory()));
         if (report.nextCursor) entries.append(button('Próxima página', () => void loadHistory(report.nextCursor)));

@@ -1003,6 +1003,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(internalNfeCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-ensaios-internos-nfe.json"');
   assert.equal(internalNfeCoverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(internalNfeCoverageDownload.json(), internalNfeCoverage);
+  const nfeCoverageDetailPath = `${internalNfeCoveragePath}?outcome=NO_TEST&limit=1`;
+  const nfeCoverageDetail = await get(nfeCoverageDetailPath, accounts);
+  assert.deepEqual(nfeCoverageDetail, { ...internalNfeCoverage, detail: { outcome: 'NO_TEST', nextCursor: null,
+    entries: [{ documentId: incoming.id, purchaseId: linkedPurchase.id, importedAt: incoming.provenance.importedAt,
+      outcome: 'NO_TEST', recordedAt: null }] } });
+  assert.deepEqual(await get(`${nfeCoverageDetailPath}&download=1`, controller), nfeCoverageDetail);
+  assert.deepEqual((await get(nfeCoverageDetailPath, remoteController)).detail.entries, []);
+  await get(`${internalNfeCoveragePath}?outcome=FAILED&cursor=${incoming.id}`, accounts, 404);
   const nfeValidityPagePath = `${fiscalUrl}/internal-test-validity`;
   const nfeValidityPage = await get(nfeValidityPagePath, accounts);
   assert.deepEqual(nfeValidityPage.pageSummary, { NO_TEST: 1, CURRENT_PASSED: 0, CURRENT_FAILED: 0, OUTDATED: 0 });
@@ -2779,6 +2787,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(evidenceValidityFile.json(), evidenceValidity);
   const validityAfterLast = await get(`${evidenceValidityPath}&cursor=${evidenceValidity.records.at(-1).id}`, controller);
   assert.deepEqual(validityAfterLast, { schemaVersion: 1, records: [], nextCursor: null, validitySummary: { current: 0, outdated: 0 } });
+  const evidenceReviewPath = `${evidenceRecordPath}/review`;
+  const evidenceReviewInput = { decision: 'approve', reason: 'Partidas e documentação conferidas' };
+  assert.equal((await post(controller, evidenceReviewPath, evidenceReviewInput)).statusCode, 403);
+  assert.equal((await post(accountingManager, evidenceReviewPath, evidenceReviewInput)).statusCode, 404);
+  assert.equal((await post(localAccountingManager, evidenceReviewPath, { ...evidenceReviewInput, decision: 'post' })).statusCode, 400);
+  assert.equal((await post(localAccountingManager, `${postingEvidenceRecordsPath}/${historicalEvidenceId}/review`, evidenceReviewInput)).json().code,
+    'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED');
+  await assert.rejects(pool.query(`INSERT INTO erp_inventory_posting_evidence_review (evidence_id, decision, reason, reviewed_by)
+    VALUES ($1, 'APPROVED', $2, $3)`, [postingEvidenceRecord.id, evidenceReviewInput.reason, postingEvidenceRecord.recordedBy]),
+  { code: '23514' });
   const evidencePeriod = ['horizonte', `${documentedPostingEvidence.period}-01`];
   await pool.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = $1 AND period = $2", evidencePeriod);
   try {
@@ -2793,9 +2811,38 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.deepEqual(outdatedValidity.validitySummary, { current: 0, outdated: 2 });
     assert.ok(outdatedValidity.records.every(row => row.validity === 'OUTDATED'));
     assert.deepEqual(await get(evidenceRecordPath, controller), postingEvidenceRecord);
+    assert.equal((await post(localAccountingManager, evidenceReviewPath, evidenceReviewInput)).json().code,
+      'INVENTORY_POSTING_EVIDENCE_OUTDATED');
   } finally {
     await pool.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = $1 AND period = $2", evidencePeriod);
   }
+  const evidenceJournalTotal = async () => (await pool.query(
+    "SELECT count(*)::text AS total FROM erp_ledger_entry WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp'",
+  )).rows[0].total;
+  const beforeEvidenceReview = await evidenceJournalTotal();
+  const evidenceReviewKeys = [randomUUID(), randomUUID()];
+  const evidenceReviewAttempts = await Promise.all(evidenceReviewKeys.map(key =>
+    post(localAccountingManager, evidenceReviewPath, evidenceReviewInput, key)));
+  assert.deepEqual(evidenceReviewAttempts.map(response => response.statusCode).sort(), [200, 409]);
+  const successfulReviewIndex = evidenceReviewAttempts.findIndex(response => response.statusCode === 200);
+  const reviewedEvidence = evidenceReviewAttempts[successfulReviewIndex].json();
+  assert.deepEqual(reviewedEvidence.report, postingEvidenceRecord.report);
+  assert.equal(reviewedEvidence.review.decision, 'APPROVED');
+  assert.equal(reviewedEvidence.review.reviewedBy, 'horizonte-sp-accounting_manager');
+  assert.equal(reviewedEvidence.review.reason, evidenceReviewInput.reason);
+  assert.deepEqual((await post(localAccountingManager, evidenceReviewPath, evidenceReviewInput,
+    evidenceReviewKeys[successfulReviewIndex])).json(), reviewedEvidence);
+  assert.deepEqual(await get(`${evidenceRecordPath}?download=1`, controller), reviewedEvidence);
+  assert.deepEqual((await get(evidenceValidityPath, controller)).records.find(row => row.id === postingEvidenceRecord.id).review,
+    reviewedEvidence.review);
+  const secondEvidence = (await post(controller, postingEvidenceRecordsPath, postingEvidenceInput)).json();
+  const rejectedEvidence = await post(localAccountingManager, `${postingEvidenceRecordsPath}/${secondEvidence.id}/review`,
+    { decision: 'reject', reason: 'A revisão requer documentação complementar' });
+  assert.equal(rejectedEvidence.statusCode, 200, rejectedEvidence.payload);
+  assert.equal(rejectedEvidence.json().review.decision, 'REJECTED');
+  assert.equal(await evidenceJournalTotal(), beforeEvidenceReview);
+  await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_review WHERE evidence_id = $1',
+    [postingEvidenceRecord.id]), { code: 'P0001' });
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_record WHERE id = $1', [postingEvidenceRecord.id]), { code: 'P0001' });
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
@@ -4867,6 +4914,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(candidateCoverageExport.filters.invoiceId, 'NOTA-COM-VENCIMENTO');
   assert.deepEqual(candidateCoverageExport.candidateSummary, candidateCoverageReport.candidateSummary);
   assert.deepEqual(candidateCoverageExport.lines, candidateCoverageReport.lines);
+  const statementCoverageQuery = new URLSearchParams({ asOf: '2027-01-31', candidatePerspective: 'STATEMENT',
+    receiptId: originalImportReceipt.id, reference: correctEntry.reference });
+  const statementCoverageReport = await get(`/api/bank/reconciliation-worklist?${statementCoverageQuery}`, treasury);
+  assert.ok(statementCoverageReport.lines.some(row => row.statementEntryId === correctEntry.id));
+  const statementCoverageExport = await get(`/api/bank/reconciliation-worklist/export?${statementCoverageQuery}`, controller);
+  assert.equal(statementCoverageExport.filters.candidatePerspective, 'STATEMENT');
+  assert.deepEqual(statementCoverageExport.lines, statementCoverageReport.lines);
+  const coveredDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31`, controller);
+  assert.equal(coveredDocuments.dateEvidence.through, '2027-01-31');
+  assert.ok(coveredDocuments.candidates.some(row => row.reference === 'P-EXTRATO'));
+  assert.equal(statementCoverageReport.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
+    coveredDocuments.dateEvidence.candidateCount);
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
   const filteredCandidatesPath = `${matchCandidatesPath(correctEntry)}?${candidateFilters}`;
   assert.deepEqual((await get(filteredCandidatesPath, controller)).candidates.map(row => row.reference), ['P-EXTRATO']);
@@ -8214,6 +8273,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const afterVerification = await get(overdueVerificationPath, accessVerifier);
   assert.equal(afterVerification.summary.removalSummary.verificationOverdue, 0);
   assert.deepEqual(afterVerification.entries, []);
+  const verifiedLate = await get(`${removalFollowUpPath}VERIFIED_LATE&verificationDeadlineDays=0&download=1`, accessVerifier);
+  assert.equal(verifiedLate.summary.removalSummary.verifiedLate, 1);
+  assert.equal(verifiedLate.summary.removalSummary.verifiedOnTime, 0);
+  assert.equal(verifiedLate.entries[0].latestDecision.reviewId, review.id);
+  assert.equal(verifiedLate.entries[0].removalFollowUp.verificationTimeliness, 'VERIFIED_LATE');
+  const verifiedOnTime = await get(`${removalFollowUpPath}VERIFIED_ON_TIME&verificationDeadlineDays=1`, accessVerifier);
+  assert.equal(verifiedOnTime.summary.removalSummary.verifiedOnTime, 1);
+  assert.equal(verifiedOnTime.entries[0].removalFollowUp.verificationTimeliness, 'VERIFIED_ON_TIME');
   const verifiedRegistry = await get(`${accessUrl}/export?id=${review.id}&removalEvidence=VERIFIED&limit=1`, accessVerifier);
   assert.equal(verifiedRegistry.reviews[0].removalVerifiedAt, removalVerification.verifiedAt);
   assert.doesNotMatch(JSON.stringify(verifiedRegistry), /IAM-EXT|verifiedBy|recordedBy/);

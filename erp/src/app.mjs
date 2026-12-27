@@ -56,7 +56,8 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, inspectInventoryAdjustmentPostingEvidence,
-  listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence }
+  listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
+  reviewInventoryAdjustmentPostingEvidence }
   from './inventory/adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
   listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
@@ -994,6 +995,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const { id, recordId } = request.params;
     const record = await readInventoryAdjustmentPostingEvidenceRecord(pool, requireActor(request), id, recordId);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="registro-documental-ajuste.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(record);
+  });
+  app.post(`${postingEvidenceRecordsPath}/:recordId/review`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, recordId } = request.params;
+    const payload = bodyObject(request);
+    const record = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-posting-evidence-review', id, recordId, payload },
+      client => reviewInventoryAdjustmentPostingEvidence(client, actor, id, recordId, payload), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(record);
   });
   app.get(`${postingEvidenceRecordsPath}/:recordId/comparison`, async (request, reply) => {

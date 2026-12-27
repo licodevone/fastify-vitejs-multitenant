@@ -522,7 +522,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
   return section;
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument) {
+function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument, through) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -548,6 +548,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   async function load(query) {
     if (search.disabled) return;
     query.set("dateEvidence", "1");
+    if (through) query.set("through", through);
     search.disabled = true;
     if (targetSearch) targetSearch.disabled = true;
     status.textContent = "Consultando documentos…";
@@ -584,6 +585,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   }
   actions.append(element("summary", "Buscar documentos pendentes"));
   actions.append(element("p", `Extrato de ${entry.postedOn} · ${entry.reference} · ${accountingMoney(entry.amountMinor, entry.currency)}`));
+  if (through) actions.append(element("p", `Documentos registrados até ${through}.`));
   if (targetSearch) {
     actions.open = true;
     actions.append(targetSearch);
@@ -811,7 +813,9 @@ function renderBankWorklist(context) {
     field("minAmountMinor", "Valor mínimo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
     field("maxAmountMinor", "Valor máximo em unidades monetárias mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }),
     field("sort", "Ordenação", { optional: true, choices: [["", "Mais antigas primeiro"], ["HIGHEST_AMOUNT", "Maior valor (selecione uma moeda)"]] }),
-    field("candidateState", "Candidatos no extrato", { optional: true,
+    field("candidatePerspective", "Em quais registros conferir candidatos", { optional: true,
+      choices: [["", "Documentos do ERP"], ["STATEMENT", "Linhas de extrato"]] }),
+    field("candidateState", "Disponibilidade de candidatos", { optional: true,
       choices: [["", "—"], ["ALL", "Conferir todos"], ...Object.entries(candidateLabels)] }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
@@ -820,7 +824,7 @@ function renderBankWorklist(context) {
   const canMatch = actor.role === "controller";
   const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Nota ou fatura", "Data", "Dias", "Direção", "Valor", "Dossiê do lançamento"];
   if (canMatch) columns.push("Conciliação");
-  function worklistRow(row, candidateCutoff) {
+  function worklistRow(row, candidateCutoff, statementPerspective) {
     const dossier = row.statementEntryId ? bankEntryDossierLink(element, row.statementEntryId, row.reference) : "—";
     const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.invoiceId ?? "—", row.recordedOn, row.ageDays,
       direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
@@ -829,7 +833,7 @@ function renderBankWorklist(context) {
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato", () => openMatchingStatements(row, candidateCutoff))];
     return [...cells, renderBankMatchCandidates({
       id: row.statementEntryId, reference: row.reference, postedOn: row.recordedOn, amountMinor: row.amountMinor, currency: row.currency,
-    }, context)];
+    }, context, undefined, statementPerspective ? candidateCutoff : null)];
   }
   let queryVersion = 0;
   function worklistParams() {
@@ -854,6 +858,7 @@ function renderBankWorklist(context) {
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
     if (fields.get("sort")) params.set("sort", fields.get("sort"));
     const candidateState = fields.get("candidateState");
+    if (fields.get("candidatePerspective")) params.set("candidatePerspective", fields.get("candidatePerspective"));
     if (candidateState === "ALL") params.set("candidateCoverage", "1");
     else if (candidateState) params.set("candidateState", candidateState);
     for (const bound of ["minAmountMinor", "maxAmountMinor"]) {
@@ -885,7 +890,9 @@ function renderBankWorklist(context) {
         void load(next);
       }, "secondary"));
       output.replaceChildren(pagination);
-      if (data.candidateSummary) output.append(element("h4", "Documentos com candidatos no extrato"),
+      const statementPerspective = params.get("candidatePerspective") === "STATEMENT";
+      if (data.candidateSummary) output.append(element("h4", statementPerspective
+        ? "Candidatos do ERP por linha de extrato" : "Candidatos no extrato por documento"),
         makeTable(Object.values(candidateLabels), [[data.candidateSummary.none, data.candidateSummary.unique, data.candidateSummary.multiple]]));
       if (data.currencyTotals.length) {
         output.append(element("h4", "Resumo das pendências por moeda"), makeTable(
@@ -905,9 +912,10 @@ function renderBankWorklist(context) {
       }
       if (data.lines.length) {
         const shownColumns = [...columns];
-        if (data.candidateSummary) shownColumns.splice(9, 0, "Candidatos no extrato");
+        if (data.candidateSummary) shownColumns.splice(9, 0, statementPerspective ? "Candidatos do ERP" : "Candidatos no extrato");
         const candidateCutoff = data.candidateSummary ? data.asOf : null;
-        output.append(element("h4", "Pendências da página"), makeTable(shownColumns, data.lines.map(row => worklistRow(row, candidateCutoff))));
+        output.append(element("h4", "Pendências da página"),
+          makeTable(shownColumns, data.lines.map(row => worklistRow(row, candidateCutoff, statementPerspective))));
       } else {
         output.append(element("p", "Nenhuma pendência nesta página."));
       }

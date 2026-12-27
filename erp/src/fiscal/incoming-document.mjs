@@ -302,30 +302,56 @@ export async function readIncomingNfeInternalTestValidityPage(db, actor, { from,
     filters, filteredCount, nextCursor, pageSummary, entries };
 }
 
-export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf } = {}) {
+export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, outcome, cursor, limit } = {}) {
   requireRole(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   }
-  const { rows: [counts] } = await db.query(`WITH bounds AS (
+  if ((outcome !== undefined && !['NO_TEST', 'PASSED', 'FAILED'].includes(outcome))
+    || (outcome === undefined && (cursor !== undefined || limit !== undefined))) {
+    fail(400, 'Selecione um resultado histórico para consultar as pré-entradas.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_OUTCOME');
+  }
+  if (cursor !== undefined) checkId(cursor);
+  const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit ?? 25;
+  if (!Number.isInteger(size) || size < 1 || size > 50) {
+    fail(400, 'Informe um limite entre 1 e 50 pré-entradas por página.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_LIMIT');
+  }
+  const { rows: [row] } = await db.query(`WITH bounds AS (
       SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), coverage AS (
+      SELECT document.id AS "documentId", document.purchase_id AS "purchaseId", document.imported_at AS "importedAt",
+        coalesce(latest.outcome, 'NO_TEST') AS outcome, latest.recorded_at AS "recordedAt"
+      FROM erp_incoming_nfe AS document CROSS JOIN bounds
+      LEFT JOIN LATERAL (
+        SELECT outcome, recorded_at FROM erp_incoming_nfe_internal_test
+        WHERE document_id = document.id AND (ends_at IS NULL OR recorded_at < ends_at)
+        ORDER BY recorded_at DESC, id DESC LIMIT 1
+      ) AS latest ON true
+      WHERE document.company_id = $1 AND document.branch_id = $2
+        AND (ends_at IS NULL OR document.imported_at < ends_at)
+    ), anchor AS (
+      SELECT "importedAt", "documentId" FROM coverage WHERE outcome = $4 AND "documentId" = $5::uuid
+    ), page AS (
+      SELECT * FROM coverage WHERE outcome = $4
+        AND ($5::uuid IS NULL OR ("importedAt", "documentId") < (SELECT "importedAt", "documentId" FROM anchor))
+      ORDER BY "importedAt" DESC, "documentId" DESC LIMIT $6
     )
-    SELECT count(*)::text AS "documentCount",
-      count(*) FILTER (WHERE latest.outcome IS NULL)::text AS "noTestCount",
-      count(*) FILTER (WHERE latest.outcome = 'PASSED')::text AS "passedCount",
-      count(*) FILTER (WHERE latest.outcome = 'FAILED')::text AS "failedCount",
-      max(latest.recorded_at) AS "latestRecordedAt"
-    FROM erp_incoming_nfe AS document CROSS JOIN bounds
-    LEFT JOIN LATERAL (
-      SELECT outcome, recorded_at FROM erp_incoming_nfe_internal_test
-      WHERE document_id = document.id AND (ends_at IS NULL OR recorded_at < ends_at)
-      ORDER BY recorded_at DESC, id DESC LIMIT 1
-    ) AS latest ON true
-    WHERE document.company_id = $1 AND document.branch_id = $2
-      AND (ends_at IS NULL OR document.imported_at < ends_at)`, [actor.companyId, actor.branchId, asOf ?? null]);
+    SELECT count(*)::text AS "documentCount", count(*) FILTER (WHERE outcome = 'NO_TEST')::text AS "noTestCount",
+      count(*) FILTER (WHERE outcome = 'PASSED')::text AS "passedCount",
+      count(*) FILTER (WHERE outcome = 'FAILED')::text AS "failedCount", max("recordedAt") AS "latestRecordedAt",
+      ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      (SELECT coalesce(jsonb_agg(page ORDER BY "importedAt" DESC, "documentId" DESC), '[]'::jsonb) FROM page) AS entries
+    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1]);
+  const { cursorFound, entries, ...counts } = row;
+  if (!cursorFound) fail(404, 'A pré-entrada do cursor não pertence a este recorte.', 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND');
+  const page = entries.slice(0, size).map(entry => ({
+    ...entry, importedAt: new Date(entry.importedAt),
+    recordedAt: entry.recordedAt === null ? null : new Date(entry.recordedAt),
+  }));
   return {
     schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, asOf: asOf ?? null,
     basis: 'LATEST_RECORDED_INTERNAL_TEST', verification: 'unverified', ...counts,
+    ...(outcome ? { detail: { outcome, entries: page, nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
   };
 }
 

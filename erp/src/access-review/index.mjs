@@ -10,7 +10,9 @@ const grantRoles = new Set(personas.map(persona => persona.role));
 const grantComparisonFields = ['role', 'approvalLimitMinor'];
 const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
   'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
-const removalFollowUpFilters = ['ALL', 'PENDING', 'RECORDED', 'OVERDUE', 'AWAITING_VERIFICATION', 'VERIFIED', 'VERIFICATION_OVERDUE'];
+const verificationTimelinessFilters = ['VERIFIED_ON_TIME', 'VERIFIED_LATE'];
+const removalFollowUpFilters = ['ALL', 'PENDING', 'RECORDED', 'OVERDUE', 'AWAITING_VERIFICATION', 'VERIFIED', 'VERIFICATION_OVERDUE',
+  ...verificationTimelinessFilters];
 const millisecondsPerDay = 86_400_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pageSize = 100;
@@ -126,8 +128,8 @@ export async function readAccessReviewFollowUp(db, actor, {
     || (removalFilter === 'OVERDUE' && removalDeadline === null)) {
     fail(400, 'Informe um filtro válido de evidência de retirada e defina um prazo para consultar atrasos.', 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_FILTER');
   }
-  if (removalFilter === 'VERIFICATION_OVERDUE' && verificationDeadline === null) {
-    fail(400, 'Defina o prazo da conferência para consultar atrasos.', 'INVALID_ACCESS_FOLLOW_UP_VERIFICATION_DEADLINE');
+  if (verificationDeadline === null && (removalFilter === 'VERIFICATION_OVERDUE' || verificationTimelinessFilters.includes(removalFilter))) {
+    fail(400, 'Defina o prazo da conferência para consultar pontualidade.', 'INVALID_ACCESS_FOLLOW_UP_VERIFICATION_DEADLINE');
   }
   if (reason !== undefined && !followUpReasons.includes(reason)) {
     fail(400, 'Informe um motivo válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_REASON');
@@ -173,6 +175,9 @@ export async function readAccessReviewFollowUp(db, actor, {
         ? Math.max(0, Math.floor((removalVerifiedAt.getTime() - removalRecordedAt.getTime()) / millisecondsPerDay))
         : ageDays(removalRecordedAt))
       : null;
+    const verificationTimeliness = removalVerifiedAt && verificationElapsedDays !== null
+      ? (verificationElapsedDays >= verificationDeadline ? 'VERIFIED_LATE' : 'VERIFIED_ON_TIME')
+      : null;
     const removalFollowUp = removal ? {
       status: removalRecordedAt ? 'RECORDED' : 'PENDING',
       recordedAt: removalRecordedAt,
@@ -185,6 +190,7 @@ export async function readAccessReviewFollowUp(db, actor, {
       } : {}),
       ...(verificationElapsedDays === null ? {} : { verificationElapsedDays,
         verificationOverdue: !removalVerifiedAt && verificationElapsedDays >= verificationDeadline }),
+      ...(verificationTimeliness ? { verificationTimeliness } : {}),
     } : null;
     pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons, ...(removal ? { removalFollowUp } : {}) });
   }
@@ -194,7 +200,7 @@ export async function readAccessReviewFollowUp(db, actor, {
     && (changedField === undefined || row.changedFields.includes(changedField))
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit)));
   const removalSummary = { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 };
-  if (verificationDeadline !== null) removalSummary.verificationOverdue = 0;
+  if (verificationDeadline !== null) Object.assign(removalSummary, { verificationOverdue: 0, verifiedOnTime: 0, verifiedLate: 0 });
   const matching = removalFilter === undefined ? baseMatches : baseMatches.filter(({ removalFollowUp }) => {
     if (!removalFollowUp) return false;
     if (removalFollowUp.status === 'RECORDED') removalSummary.recorded += 1;
@@ -203,8 +209,11 @@ export async function readAccessReviewFollowUp(db, actor, {
     if (removalFollowUp.verificationStatus === 'AWAITING_VERIFICATION') removalSummary.awaitingVerification += 1;
     if (removalFollowUp.verificationStatus === 'VERIFIED') removalSummary.verified += 1;
     if (removalFollowUp.verificationOverdue) removalSummary.verificationOverdue += 1;
+    if (removalFollowUp.verificationTimeliness === 'VERIFIED_ON_TIME') removalSummary.verifiedOnTime += 1;
+    if (removalFollowUp.verificationTimeliness === 'VERIFIED_LATE') removalSummary.verifiedLate += 1;
     return removalFilter === 'ALL' || removalFilter === removalFollowUp.status
       || removalFilter === removalFollowUp.verificationStatus || (removalFilter === 'OVERDUE' && removalFollowUp.overdue)
+      || removalFilter === removalFollowUp.verificationTimeliness
       || (removalFilter === 'VERIFICATION_OVERDUE' && removalFollowUp.verificationOverdue);
   });
   matching.sort((left, right) =>

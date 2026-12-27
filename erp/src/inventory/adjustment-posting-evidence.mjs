@@ -40,18 +40,27 @@ async function inspectAdjustmentEvidence(client, actor, adjustment) {
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const fields = `id, count_id AS "countId", reason, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
+const reviewFields = `decision, reason, reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt"`;
+const reviewProjection = `(SELECT to_jsonb(review) FROM (
+  SELECT ${reviewFields} FROM erp_inventory_posting_evidence_review WHERE evidence_id = evidence.id
+) review) AS review`;
 
-export async function recordInventoryAdjustmentPostingEvidence(client, actor, countId, { reason } = {}) {
-  if (actor?.role !== 'controller') fail(403, 'Perfil sem acesso ao registro documental.', 'INVENTORY_POSTING_EVIDENCE_ACCESS_DENIED');
+function requiredReason(reason) {
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || /[\u0000-\u001f\u007f]/.test(reason.trim())) {
     fail(400, 'Informe uma justificativa em uma linha, com até 400 caracteres.', 'INVALID_INVENTORY_POSTING_EVIDENCE_REASON');
   }
+  return reason.trim();
+}
+
+export async function recordInventoryAdjustmentPostingEvidence(client, actor, countId, { reason } = {}) {
+  if (actor?.role !== 'controller') fail(403, 'Perfil sem acesso ao registro documental.', 'INVENTORY_POSTING_EVIDENCE_ACCESS_DENIED');
+  const justification = requiredReason(reason);
   const report = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   if (report.status !== 'DOCUMENTARY_READY') {
     fail(409, 'O registro exige conferência documental sem pendências.', 'INVENTORY_POSTING_EVIDENCE_NOT_READY');
   }
   const { rows: [record] } = await client.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by)
-    VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`, [randomUUID(), report.countId, report, reason.trim(), actor.id]);
+    VALUES ($1,$2,$3,$4,$5) RETURNING ${fields}`, [randomUUID(), report.countId, report, justification, actor.id]);
   return { ...record, report };
 }
 
@@ -66,7 +75,8 @@ export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, c
   const { rows } = await db.query(`WITH anchor AS (
       SELECT recorded_at, id FROM erp_inventory_posting_evidence_record WHERE count_id = $1 AND id = $2
     ), page AS (
-      SELECT ${fields}${validity ? ', report' : ''} FROM erp_inventory_posting_evidence_record WHERE count_id = $1
+      SELECT ${fields}, ${reviewProjection}${validity ? ', report' : ''}
+      FROM erp_inventory_posting_evidence_record evidence WHERE count_id = $1
         AND ($2::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT 51
     )
@@ -77,7 +87,8 @@ export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, c
   const current = validity && page.length
     ? JSON.parse(JSON.stringify(await inspectAdjustmentEvidence(db, actor, adjustment))) : null;
   const validitySummary = { current: 0, outdated: 0 };
-  const records = page.map(({ cursorFound, report, ...record }) => {
+  const records = page.map(({ cursorFound, report, review, ...row }) => {
+    const record = review ? { ...row, review } : row;
     if (!current) return record;
     const validityStatus = changedEvidenceFields(report, current).length ? 'OUTDATED' : 'CURRENT';
     validitySummary[validityStatus === 'CURRENT' ? 'current' : 'outdated'] += 1;
@@ -91,12 +102,45 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   validateInventoryAdjustmentScope(actor, countId);
   const notFound = () => fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   if (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId)) notFound();
-  const { rows: [record] } = await db.query(`SELECT ${fields}, report FROM erp_inventory_posting_evidence_record
+  const { rows: [record] } = await db.query(`SELECT ${fields}, report, ${reviewProjection} FROM erp_inventory_posting_evidence_record evidence
     WHERE id = $4 AND count_id = (SELECT id FROM erp_inventory_count
       WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'APPROVED')`,
   [countId, actor.companyId, actor.branchId, evidenceId]);
   if (!record) notFound();
-  return record;
+  const { review, ...evidence } = record;
+  return review ? { ...evidence, review } : evidence;
+}
+
+export async function reviewInventoryAdjustmentPostingEvidence(client, actor, countId, evidenceId, { decision, reason } = {}) {
+  if (actor?.role !== 'accounting_manager') {
+    fail(403, 'Perfil sem acesso ao parecer documental.', 'INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED');
+  }
+  if (!['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe aprovação ou rejeição.', 'INVALID_INVENTORY_POSTING_EVIDENCE_DECISION');
+  }
+  const justification = requiredReason(reason);
+  const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId);
+  if (record.recordedBy === actor.id) {
+    fail(403, 'O parecer exige revisão independente.', 'INVENTORY_POSTING_EVIDENCE_SEGREGATION');
+  }
+  if (record.review) fail(409, 'O registro já recebeu um parecer.', 'INVENTORY_POSTING_EVIDENCE_REVIEWED');
+  if (!record.report.postingDraft) {
+    fail(409, 'O parecer exige um registro com minuta de partidas.', 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED');
+  }
+  if (decision === 'approve') {
+    await client.query('SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2 FOR SHARE',
+      [actor.companyId, `${record.report.postingDraft.period}-01`]);
+    const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+    if (current.status !== 'DOCUMENTARY_READY' || changedEvidenceFields(record.report, JSON.parse(JSON.stringify(current))).length) {
+      fail(409, 'A documentação mudou desde o registro. Confira a minuta vigente.', 'INVENTORY_POSTING_EVIDENCE_OUTDATED');
+    }
+  }
+  const { rowCount } = await client.query(`INSERT INTO erp_inventory_posting_evidence_review
+    (evidence_id, decision, reason, reviewed_by) VALUES ($1,$2,$3,$4)
+    ON CONFLICT (evidence_id) DO NOTHING`,
+  [record.id, decision === 'approve' ? 'APPROVED' : 'REJECTED', justification, actor.id]);
+  if (!rowCount) fail(409, 'O registro já recebeu um parecer.', 'INVENTORY_POSTING_EVIDENCE_REVIEWED');
+  return readInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId);
 }
 
 export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {

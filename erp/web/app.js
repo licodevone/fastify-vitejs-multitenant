@@ -6618,11 +6618,15 @@ function incomingNfeInternalTestCoverage() {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar cobertura", "secondary");
   submit.type = "submit";
-  form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }), submit);
+  const outcomes = { NO_TEST: "Sem ensaio", PASSED: "Aprovado", FAILED: "Reprovado" };
+  form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
+    field("outcome", "Detalhar pré-entradas por resultado", { optional: true,
+      choices: [["", "Somente totais"], ...Object.entries(outcomes)] }), submit);
   let request = 0;
-  const load = async () => {
+  const load = async (filters = [...new FormData(form)].filter(([, value]) => value), cursor) => {
     const serial = ++request;
-    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = new URLSearchParams(filters);
+    if (cursor) query.set("cursor", cursor);
     const endpoint = "/api/fiscal/nfe/incoming/internal-test-coverage";
     const path = query.size ? `${endpoint}?${query}` : endpoint;
     output.replaceChildren(element("p", "Consultando ensaios internos…"));
@@ -6635,7 +6639,19 @@ function incomingNfeInternalTestCoverage() {
       output.replaceChildren(element("p", `Pré-entradas no recorte: ${report.documentCount}.`),
         makeTable(["Último resultado registrado", "Pré-entradas"], [
           ["Sem ensaio", report.noTestCount], ["Aprovado", report.passedCount], ["Reprovado", report.failedCount],
-        ]), download);
+        ]));
+      if (report.detail) {
+        output.append(report.detail.entries.length
+          ? makeTable(["Pré-entrada", "Importação", "Último resultado", "Registro do ensaio"], report.detail.entries.map(row => {
+            const link = element("a", row.documentId);
+            link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
+            link.setAttribute("aria-label", `Baixar vigência atual da pré-entrada ${row.documentId}`);
+            return [link, activityDate(row.importedAt), outcomes[row.outcome], row.recordedAt ? activityDate(row.recordedAt) : "—"];
+          })) : element("p", "Nenhuma pré-entrada corresponde ao resultado selecionado."));
+        if (cursor) output.append(button("Primeira página", () => void load(filters)));
+        if (report.detail.nextCursor) output.append(button("Próxima página", () => void load(filters, report.detail.nextCursor)));
+      }
+      output.append(download);
     } catch (error) {
       if (details.isConnected && serial === request) output.replaceChildren(element("p", error.message, "feedback error"));
     }

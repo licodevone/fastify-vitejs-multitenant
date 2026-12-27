@@ -1162,7 +1162,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays,
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -1184,7 +1184,10 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     || (maxDays !== undefined && (typeof maxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
     fail(400, 'Use dateEvidence=1 ou uma distância de 0 a 366 dias.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW');
   }
-  const includeDates = dateEvidence === '1' || maxDays !== undefined;
+  if (through !== undefined && !isBusinessDate(through)) {
+    fail(400, 'Informe uma data final válida para os candidatos.', 'INVALID_BANK_MATCH_CANDIDATE_CUTOFF');
+  }
+  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -1231,15 +1234,17 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     )` : ''}, numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY
         ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position
-      FROM ${includeDates ? 'dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)' : 'selected'}
+      FROM ${includeDates ? `dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
+        AND ($9::date IS NULL OR "documentOn"::date <= $9)` : 'selected'}
     )
     SELECT id AS "statementEntryId", matched, coalesce((
       SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
     ${includeDates ? `, jsonb_build_object('statementOn', to_char(posted_on, 'YYYY-MM-DD'), 'timeZone', zone,
-      'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)) AS "dateEvidence"` : ''}
+      'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)
+      ${through === undefined ? '' : ", 'through', to_char($9::date, 'YYYY-MM-DD')"}) AS "dateEvidence"` : ''}
     FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT',
-    ...(includeDates ? [maxDays ?? null] : [])]);
+    ...(includeDates ? [maxDays ?? null, through ?? null] : [])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return report;
 }

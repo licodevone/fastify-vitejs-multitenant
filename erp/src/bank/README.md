@@ -142,6 +142,8 @@ A consulta de extratos aceita `ledgerStatus=ALL|CONSISTENT|DIVERGENT|MISSING_ENT
 
 Com `candidateCoverage=1`, a fila informa quantas linhas bancárias atualmente livres na filial correspondem à moeda, direção e valor exato de cada documento pendente até a data de referência. `candidateState=NONE|UNIQUE|MULTIPLE` filtra os documentos pela quantidade de candidatos e mantém o resumo por situação antes desse filtro e da paginação. A contagem não associa documentos a linhas ou reserva candidatos. O painel e o JSON mostram a mesma cobertura.
 
+Use `candidatePerspective=STATEMENT` para conferir, em cada linha bancária livre, quantos pagamentos de fornecedores, recebimentos ou reembolsos de clientes registrados na filial poderiam conciliá-la. A cobertura usa moeda, direção e valor exato, com documentos efetivos até `asOf` no fuso contábil da empresa. O recorte aceita filtros de linhas bancárias, como conta, referência e recibo de importação, além de `candidateState`. O resumo por disponibilidade considera as linhas antes do filtro de situação de candidatos e da paginação. Ao abrir a busca de documentos nesta perspectiva, o painel aplica o mesmo limite de data com `through` ao endpoint `GET /api/bank/statements/:id/match-candidates`.
+
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
 ## Conferência de saldo do extrato

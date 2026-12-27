@@ -972,7 +972,7 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   const upload = (actor, entries) => transaction(db, client => importBankStatement(client, actor,
     { accountCode: 'B01', accountLabel: 'Conta de teste', entries }));
   const base = { postedOn, currency: 'BRL', amountMinor, direction: 'DEBIT' };
-  const { entries: [matched] } = await upload(treasury, [
+  const { entries: [matched, firstPending], receipt: bankReceipt } = await upload(treasury, [
     { ...base, reference: 'D-QUITADO' },
     { ...base, reference: 'D-01' },
     { ...base, reference: 'D-02' },
@@ -1014,10 +1014,33 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const unique = await listBankReconciliationWorklist(client, treasury, { asOf, candidateState: 'UNIQUE' });
     assert.deepEqual(unique.lines.map(row => [row.reference, row.candidateCount]), [['C-ERP', '1']]);
     assert.deepEqual((await listBankReconciliationWorklist(client, remote, { asOf, candidateState: 'MULTIPLE' })).lines, []);
+
+    const statementSelection = { asOf, candidatePerspective: 'STATEMENT', receiptId: bankReceipt.id, limit: '1' };
+    const statementPage = await exportBankReconciliationWorklist(client, treasury, statementSelection);
+    assert.deepEqual(statementPage.candidateSummary, { none: '0', unique: '3', multiple: '0' });
+    assert.deepEqual(statementPage.lines.map(row => [row.reference, row.candidateCount]), [['C-01', '1']]);
+    assert.equal(statementPage.filters.source, 'STATEMENT');
+    assert.equal(statementPage.filters.candidatePerspective, 'STATEMENT');
+    assert.ok(statementPage.nextCursor);
+    const nextStatementPage = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, cursor: statementPage.nextCursor });
+    assert.deepEqual(nextStatementPage.lines.map(row => [row.reference, row.candidateState]), [['D-01', 'UNIQUE']]);
+    assert.deepEqual(nextStatementPage.candidateSummary, statementPage.candidateSummary);
+    report.payments.push({ ...purchase.payments[0], id: 'P-FUTURO', amountMinor, occurredAt: '2026-12-20T03:00:00Z' });
+    await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, report]);
+    const followingDay = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, asOf: '2026-12-20', candidateState: 'MULTIPLE' });
+    assert.deepEqual(followingDay.lines.map(row => [row.reference, row.candidateCount]), [['D-01', '2']]);
+    assert.deepEqual(followingDay.candidateSummary, { none: '0', unique: '1', multiple: '2' });
+    const details = await listBankStatementMatchCandidates(client, controller, firstPending.id, { through: asOf });
+    assert.deepEqual(details.candidates.map(row => row.reference), ['P-MULTI']);
+    assert.equal(details.dateEvidence.through, asOf);
+    const remoteStatementPage = await listBankReconciliationWorklist(client, remote, { asOf, candidatePerspective: 'STATEMENT', candidateState: 'NONE' });
+    assert.deepEqual(remoteStatementPage.lines.map(row => [row.reference, row.candidateCount]), [['OUTRA-FILIAL', '0']]);
     await client.query('ROLLBACK TO SAVEPOINT bank_candidate_coverage');
   });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidatePerspective: 'STATEMENT', source: 'SUPPLIER_PAYMENT' }),
+    { code: 'INVALID_BANK_WORKLIST_CANDIDATE_PERSPECTIVE' });
   const { summary, agingBuckets, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });
   assert.equal(truncated, true);
   assert.equal(lines.length, 1);

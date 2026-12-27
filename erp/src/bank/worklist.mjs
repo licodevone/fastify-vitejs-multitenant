@@ -69,7 +69,7 @@ WITH receipt_scope AS (
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'receipts') receipt
-  WHERE $11::uuid IS NULL AND sale.company_id = $1 AND sale.branch_id = $2
+  WHERE ($11::uuid IS NULL OR $27::boolean) AND sale.company_id = $1 AND sale.branch_id = $2
     AND COALESCE(jsonb_typeof(receipt->'reconciliation'), 'null') = 'null'
   UNION ALL
   SELECT 'CUSTOMER_REFUND', 'DEBIT', sale.snapshot->>'currency',
@@ -78,7 +78,7 @@ WITH receipt_scope AS (
   FROM erp_sales_order sale
   JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'refunds') refund
-  WHERE $11::uuid IS NULL AND sale.company_id = $1 AND sale.branch_id = $2
+  WHERE ($11::uuid IS NULL OR $27::boolean) AND sale.company_id = $1 AND sale.branch_id = $2
     AND COALESCE(jsonb_typeof(refund->'reconciliation'), 'null') = 'null'
   UNION ALL
   SELECT 'SUPPLIER_PAYMENT', 'DEBIT', purchase.snapshot->>'currency',
@@ -87,7 +87,7 @@ WITH receipt_scope AS (
   FROM erp_purchase purchase
   JOIN erp_accounting_policy policy ON policy.company_id = purchase.company_id
   CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
-  WHERE $11::uuid IS NULL AND purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
+  WHERE ($11::uuid IS NULL OR $27::boolean) AND purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
 ), dated AS (
   SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
@@ -106,20 +106,27 @@ WITH receipt_scope AS (
                  WHEN age_days <= 60 THEN 'DAYS_31_60'
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
-), statement_candidates AS (
+), candidates_by_amount AS (
   SELECT entry.currency, entry.direction, entry.amount_minor::numeric AS amount, count(*) AS candidates
   FROM erp_bank_statement_entry entry
-  WHERE $24::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.posted_on <= $3::date
+  WHERE $24::boolean AND NOT $27::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.posted_on <= $3::date
     AND entry.matched_purchase_id IS NULL AND entry.matched_sale_id IS NULL
     AND EXISTS (SELECT 1 FROM pending
       WHERE source <> 'STATEMENT' AND (currency, direction, amount) = (entry.currency, entry.direction, entry.amount_minor))
   GROUP BY entry.currency, entry.direction, entry.amount_minor
+  UNION ALL
+  SELECT document.currency, document.direction, document.amount, count(*)
+  FROM source_rows document
+  WHERE $27::boolean AND document.source <> 'STATEMENT' AND document.recorded_on <= $3::date
+    AND EXISTS (SELECT 1 FROM pending
+      WHERE (currency, direction, amount) = (document.currency, document.direction, document.amount))
+  GROUP BY document.currency, document.direction, document.amount
 ), assessed AS (
-  SELECT pending.*, CASE WHEN $24::boolean AND source <> 'STATEMENT'
+  SELECT pending.*, CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean
       THEN coalesce(candidates, 0)::text END AS candidate_count,
-    CASE WHEN $24::boolean AND source <> 'STATEMENT' THEN CASE coalesce(candidates, 0)
+    CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean THEN CASE coalesce(candidates, 0)
       WHEN 0 THEN 'NONE' WHEN 1 THEN 'UNIQUE' ELSE 'MULTIPLE' END END AS candidate_state
-  FROM pending LEFT JOIN statement_candidates USING (currency, direction, amount)
+  FROM pending LEFT JOIN candidates_by_amount USING (currency, direction, amount)
 ), available AS (
   SELECT * FROM assessed WHERE $25::text IS NULL OR candidate_state = $25
 ), filtered AS (
@@ -171,7 +178,7 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
-  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
+  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -200,11 +207,17 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Use currencyTotals=1 para consultar os totais por moeda.', 'INVALID_BANK_WORKLIST_CURRENCY_TOTALS');
   }
   if ((candidateCoverage !== undefined && candidateCoverage !== '1')
-    || (candidateState !== undefined && !candidateStates.has(candidateState))) {
+    || (candidateState !== undefined && !candidateStates.has(candidateState))
+    || (candidatePerspective !== undefined && candidatePerspective !== 'STATEMENT')) {
     fail(400, 'Informe uma situação válida da disponibilidade de candidatos ou use candidateCoverage=1.',
       'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE');
   }
-  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined;
+  const statementPerspective = candidatePerspective === 'STATEMENT';
+  if (statementPerspective && ((source !== undefined && source !== 'STATEMENT') || documentId !== undefined || invoiceId !== undefined)) {
+    fail(400, 'Consulte os candidatos de extrato com filtros de linhas bancárias.', 'INVALID_BANK_WORKLIST_CANDIDATE_PERSPECTIVE');
+  }
+  const effectiveSource = statementPerspective ? 'STATEMENT' : source;
+  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective;
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -215,10 +228,10 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines, currencyTotals: totals, candidateSummary }] } = await db.query(worklist,
-    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
+    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, effectiveSource ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
-      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null]);
+      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -234,7 +247,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(includeCandidates ? { candidateSummary } : {}),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
-    filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
+    filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: effectiveSource ?? null,
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
@@ -246,6 +259,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(currencyTotals ? { currencyTotals } : {}),
       ...(candidateCoverage === undefined ? {} : { candidateCoverage }),
       ...(candidateState === undefined ? {} : { candidateState }),
+      ...(candidatePerspective === undefined ? {} : { candidatePerspective }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

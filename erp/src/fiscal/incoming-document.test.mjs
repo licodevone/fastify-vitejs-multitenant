@@ -278,6 +278,15 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const coverageBeforeRun = await readIncomingNfeInternalTestCoverage(db, actor);
     assert.equal(coverageBeforeRun.noTestCount, coverageBeforeRun.documentCount);
     assert.equal(coverageBeforeRun.latestRecordedAt, null);
+    const noTest = { outcome: 'NO_TEST', limit: '1' };
+    const firstHistoricalPage = await readIncomingNfeInternalTestCoverage(db, actor, noTest);
+    assert.equal(firstHistoricalPage.detail.entries.length, 1);
+    assert.ok(firstHistoricalPage.detail.nextCursor);
+    const nextHistoricalPage = await readIncomingNfeInternalTestCoverage(db, actor, { ...noTest, cursor: firstHistoricalPage.detail.nextCursor });
+    assert.notEqual(nextHistoricalPage.detail.entries[0].documentId, firstHistoricalPage.detail.entries[0].documentId);
+    assert.equal(nextHistoricalPage.noTestCount, coverageBeforeRun.noTestCount);
+    await assert.rejects(readIncomingNfeInternalTestCoverage(db, actor,
+      { ...noTest, outcome: 'FAILED', cursor: firstHistoricalPage.detail.nextCursor }), { code: 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND' });
     const emptyBranch = await readIncomingNfeInternalTestCoverage(db, other);
     assert.equal(emptyBranch.branchId, other.branchId);
     assert.equal(emptyBranch.documentCount, '0');
@@ -334,6 +343,10 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const changedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(changedValidity.status, 'OUTDATED');
     const historicalCoverage = await readIncomingNfeInternalTestCoverage(db, actor);
+    const failures = await readIncomingNfeInternalTestCoverage(db, actor, { outcome: 'FAILED' });
+    assert.deepEqual(failures.detail.entries.map(item => item.outcome), ['FAILED']);
+    assert.equal(failures.failedCount, historicalCoverage.failedCount);
+    assert.deepEqual((await readIncomingNfeInternalTestCoverage(db, actor, { outcome: 'FAILED', asOf: '2000-01-01' })).detail.entries, []);
     assert.deepEqual(historicalCoverage, { ...coverageBeforeRun,
       noTestCount: (BigInt(coverageBeforeRun.noTestCount) - 1n).toString(),
       failedCount: '1', latestRecordedAt: failedRun.recordedAt });
