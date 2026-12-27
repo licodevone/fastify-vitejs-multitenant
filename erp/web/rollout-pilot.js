@@ -319,6 +319,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     start: 'Registrar início', pause: 'Pausar onda', resume: 'Retomar onda', conclude: 'Concluir acompanhamento' };
   container.replaceChildren(heading, element('p', 'O acompanhamento registra o estado da implantação. Nenhuma ação nesta tela publica software ou migra dados.'));
   container.append(renderEvidenceAttestationWorklist({ api, actor, element, field, button, makeTable, openOperationalForm }));
+  container.append(renderBranchSupportOverview({ api, element, field, button, makeTable, activityDate }));
   const renderWave = wave => {
     const path = `${base}/${encodeURIComponent(wave.id)}`;
     const section = element('section', undefined, 'accounting-section');
@@ -396,6 +397,71 @@ export function renderRollout(container, { data, actor, api, element, field, but
   });
   show(data.waves);
   container.append(filters, notice, download, results);
+}
+
+function renderBranchSupportOverview({ api, element, field, button, makeTable, activityDate }) {
+  const path = '/api/rollout/support/overview';
+  const panel = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const submit = element('button', 'Consultar pendências', 'secondary');
+  submit.type = 'submit';
+  const stage = { OPEN: 'Aberta', IN_PROGRESS: 'Em atendimento', RESOLVED: 'Aguardando validação' };
+  const category = { DOCUMENT_REJECTION: 'Rejeição de documento', RECONCILIATION: 'Conciliação', PERFORMANCE: 'Desempenho', OPERATIONAL: 'Operacional' };
+  const severity = { LOW: 'Baixa', MEDIUM: 'Média', HIGH: 'Alta', CRITICAL: 'Crítica' };
+  form.append(field('status', 'Etapa', { optional: true, choices: [['', 'Todas'], ...Object.entries(stage)] }),
+    field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(category)] }),
+    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severity)] }), submit);
+  const download = element('a', 'Baixar visão da filial em JSON', 'secondary');
+  download.hidden = true;
+  let loaded = false;
+  async function load(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando pendências…';
+    download.hidden = true;
+    try {
+      const report = await api(`${path}?${query}`);
+      const { waves, pending, open, inProgress, resolved, high, critical } = report.summary;
+      output.replaceChildren(element('p', `${pending} pendências em ${waves} ondas no recorte.`), makeTable(
+        ['Abertas', 'Em atendimento', 'Aguardando validação', 'Altas', 'Críticas'], [[open, inProgress, resolved, high, critical]],
+      ));
+      if (report.waves.length) {
+        const detailFilters = new URLSearchParams(query);
+        detailFilters.delete('cursor');
+        output.append(makeTable(['Onda', 'Pendências', 'Abertas', 'Em atendimento', 'Aguardando validação', 'Altas', 'Críticas', 'Mais antiga', 'Abertura'],
+          report.waves.map(row => {
+            const link = element('a', row.oldestReference);
+            const filters = new URLSearchParams(detailFilters);
+            filters.set('reference', row.oldestReference);
+            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/support/export?${filters}`;
+            link.setAttribute('aria-label', `Baixar pendências de ${row.name} com referência ${row.oldestReference}`);
+            const oldest = element('span');
+            oldest.append(link, element('span', ` · ${severity[row.oldestSeverity]} · ${stage[row.oldestStatus]}`));
+            return [row.name, row.pending, row.open, row.inProgress, row.resolved, row.high, row.critical, oldest, activityDate(row.oldestOpenedAt)];
+          })));
+      }
+      if (report.nextCursor) output.append(button('Próximas ondas', () => {
+        const next = new URLSearchParams(query);
+        next.set('cursor', report.nextCursor);
+        void load(next);
+      }));
+      const downloadQuery = new URLSearchParams(query);
+      downloadQuery.set('download', '1');
+      download.href = `${path}?${downloadQuery}`;
+      download.hidden = false;
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
+  });
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(new URLSearchParams()); });
+  panel.append(element('summary', 'Pendências pós-corte da filial'), form, output, download);
+  return panel;
 }
 
 function renderParallelRevisionComparison(path, { api, element, makeTable }) {

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { compareMasterImportBatch, compareMasterImportCutovers, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
+import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
   reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -325,6 +325,29 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
     { statusCode: 409, code: 'MASTER_IMPORT_BATCH_AFTER_CUTOFF' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-02-30' }),
     { statusCode: 400, code: 'INVALID_MASTER_IMPORT_CUTOFF_DATE' });
+  const { batchId: otherBatchId } = await withTransaction(db, client => applyMasterImport(client, actor,
+    { products: [product('MOTOR-CORTE-B'), product('MOTOR-CORTE-C')] }));
+  await withTransaction(db, client => reviseProduct(client, actor, 'MOTOR-CORTE-B', { version: 1, active: false }));
+  await db.query(`UPDATE erp_master_change SET occurred_at = (CASE version
+    WHEN 1 THEN '2026-04-09 20:00:00+00' ELSE '2026-04-10 20:00:00+00' END)::timestamptz
+    WHERE company_id = 'a' AND entity = 'product' AND entity_id IN ('MOTOR-CORTE-B', 'MOTOR-CORTE-C')`);
+  const selection = { otherBatchId, cutoffDate: '2026-04-10' };
+  const quality = await compareMasterImportQuality(db, actor, batchId, selection);
+  assert.deepEqual(quality.baseline, { batchId, status: 'PENDING', records: 1 });
+  assert.deepEqual(quality.compared, { batchId: otherBatchId, status: 'PENDING', records: 2 });
+  assert.deepEqual(quality.metrics.find(row => row.code === 'RECORD_INACTIVE'), {
+    code: 'RECORD_INACTIVE', baselineCount: 1, comparedCount: 1, countDelta: 0,
+    baselineBasisPoints: 10000, comparedBasisPoints: 5000, basisPointDelta: -5000,
+  });
+  assert.deepEqual(quality.metrics.find(row => row.code === 'AUDIT_MATCHED'), {
+    code: 'AUDIT_MATCHED', baselineCount: 1, comparedCount: 2, countDelta: 1,
+    baselineBasisPoints: 10000, comparedBasisPoints: 10000, basisPointDelta: 0,
+  });
+  assert.doesNotMatch(JSON.stringify(quality), /MOTOR-CORTE/);
+  await assert.rejects(compareMasterImportQuality(db, { ...reviewer, branchId: 'mg' }, batchId, selection),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(compareMasterImportQuality(db, reviewer, batchId, { ...selection, otherBatchId: batchId.toUpperCase() }),
+    { code: 'INVALID_MASTER_IMPORT_QUALITY_COMPARISON' });
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, branchId: 'mg' }, batchId, filters),
     { statusCode: 404, code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
 });

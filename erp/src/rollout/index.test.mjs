@@ -8,7 +8,8 @@ import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRoll
 import { auditParallelCutover, authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
-import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport, readRolloutSupportTrend } from './support.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport, readBranchRolloutSupport,
+  readRolloutSupportTrend } from './support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, exportEvidenceAttestations, getEvidenceAttestation,
@@ -63,6 +64,58 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.deepEqual(await listRolloutWaves(db, other), []);
   assert.deepEqual(await listRolloutWaves(db, external), []);
   await assert.rejects(getRolloutWave(db, other, draft.id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+
+  await t.test('consolida pendências pós-corte das ondas da filial antes da paginação', async () => {
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT branch_support_fixture');
+      const addWave = async (actor, name) => {
+        const wave = await createRolloutWave(client, actor, { name });
+        const cutoverId = randomUUID();
+        await client.query(`INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by)
+          VALUES ($1, $2, $3, 'Autorização de teste', 'approver')`, [cutoverId, wave.id, [randomUUID(), randomUUID()]]);
+        return { wave, cutoverId };
+      };
+      const addIssue = async (cutoverId, reference, severity, date) => {
+        const id = randomUUID();
+        await client.query(`INSERT INTO erp_rollout_support_issue
+          (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+          VALUES ($1, $2, 'OPERATIONAL', $3, $4, 'Ocorrência de teste', 'planner', $5)`, [id, cutoverId, severity, reference, date]);
+        return id;
+      };
+      const first = await addWave(planner, 'Onda mais antiga');
+      const second = await addWave(planner, 'Onda posterior');
+      const remoteBranch = await addWave(other, 'Outra filial');
+      const remoteCompany = await addWave(external, 'Outra empresa');
+      await addIssue(remoteBranch.cutoverId, 'OUTRA-FILIAL', 'HIGH', '2026-12-01T00:00:00Z');
+      await addIssue(remoteCompany.cutoverId, 'OUTRA-EMPRESA', 'HIGH', '2026-12-01T00:00:00Z');
+      const oldest = await addIssue(first.cutoverId, 'PENDENTE-ANTIGA', 'HIGH', '2026-12-01T00:00:00Z');
+      const resolved = await addIssue(first.cutoverId, 'VALIDAR', 'LOW', '2026-12-02T00:00:00Z');
+      const closed = await addIssue(first.cutoverId, 'ENCERRADA', 'CRITICAL', '2026-11-30T00:00:00Z');
+      await addIssue(second.cutoverId, 'PENDENTE-POSTERIOR', 'CRITICAL', '2026-12-03T00:00:00Z');
+      await client.query(`INSERT INTO erp_rollout_support_issue_event
+        (issue_id, sequence, action, status, reason, evidence_reference, actor_id) VALUES
+        ($1, 1, 'start', 'IN_PROGRESS', 'Validar', NULL, 'planner'),
+        ($1, 2, 'resolve', 'RESOLVED', 'Validar', 'TESTE', 'planner'),
+        ($2, 1, 'start', 'IN_PROGRESS', 'Encerrar', NULL, 'planner'),
+        ($2, 2, 'resolve', 'RESOLVED', 'Encerrar', 'TESTE', 'planner'),
+        ($2, 3, 'close', 'CLOSED', 'Encerrar', NULL, 'approver')`, [resolved, closed]);
+
+      const report = await readBranchRolloutSupport(client, approver, { limit: '1' });
+      assert.deepEqual(report.summary, { waves: '2', pending: '3', open: '2', inProgress: '0', resolved: '1', high: '1', critical: '1' });
+      assert.deepEqual(report.waves.map(row => [row.waveId, row.pending, row.oldestIssueId]), [[first.wave.id, '2', oldest]]);
+      assert.equal(report.nextCursor, first.wave.id);
+      const next = await readBranchRolloutSupport(client, planner, { limit: '1', cursor: report.nextCursor });
+      assert.deepEqual(next.summary, report.summary);
+      assert.deepEqual(next.waves.map(row => row.waveId), [second.wave.id]);
+      assert.equal(next.nextCursor, null);
+      const critical = await readBranchRolloutSupport(client, planner, { severity: 'CRITICAL', status: 'OPEN', category: 'OPERATIONAL' });
+      assert.deepEqual(critical.waves.map(row => row.waveId), [second.wave.id]);
+      assert.deepEqual((await readBranchRolloutSupport(client, other)).waves.map(row => row.waveId), [remoteBranch.wave.id]);
+      await assert.rejects(readBranchRolloutSupport(client, planner, { cursor: remoteCompany.wave.id }), { code: 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR' });
+      await assert.rejects(readBranchRolloutSupport(null, { ...planner, role: 'requester' }), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
+      await client.query('ROLLBACK TO SAVEPOINT branch_support_fixture');
+    });
+  });
 
   const act = (actor, action, fields = {}) => transaction(db, client =>
     actOnRolloutWave(client, actor, draft.id, action, { reason: 'Evidência da onda piloto', ...fields }));

@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const matchedDocumentTypes = new Set(['PURCHASE_PAYMENT', 'SALE_RECEIPT', 'SALE_REFUND']);
+const ledgerStates = ['CONSISTENT', 'DIVERGENT', 'MISSING_ENTRY', 'AMBIGUOUS', 'UNMATCHED'];
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de extrato.', 'BANK_STATEMENT_ACCESS_DENIED');
@@ -62,7 +63,7 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
-  linkStatus, nearDate, maxDays, pendingAge, minimumPendingHours,
+  linkStatus, nearDate, maxDays, pendingAge, minimumPendingHours, ledgerStatus,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -71,6 +72,13 @@ async function statementRegistry(db, actor, {
   }
   if (linkStatus !== undefined && !['ALL', 'CONSISTENT', 'DIVERGENT', 'NO_HISTORY'].includes(linkStatus)) {
     fail(400, 'Informe uma situação válida da trilha de conciliação.', 'INVALID_BANK_STATEMENT_LINK_STATUS');
+  }
+  const includeLedger = ledgerStatus !== undefined;
+  if (includeLedger) {
+    authorize(actor, ['controller']);
+    if (ledgerStatus !== 'ALL' && !ledgerStates.includes(ledgerStatus)) {
+      fail(400, 'Informe uma situação válida da conferência do razão.', 'INVALID_BANK_STATEMENT_LEDGER_STATUS');
+    }
   }
   const term = statementReferenceTerm(reference);
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
@@ -112,7 +120,7 @@ async function statementRegistry(db, actor, {
   }
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
-  const { rows: [{ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary }] } = await db.query(
+  const { rows: [{ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
@@ -159,9 +167,14 @@ async function statementRegistry(db, actor, {
        SELECT audited.*, CASE WHEN pending_since <= statement_timestamp()
          THEN floor(extract(epoch FROM statement_timestamp() - pending_since) / 3600) END AS pending_hours
        FROM audited
+     ), ledger_scope AS (
+       SELECT target.*${includeLedger ? `, ledger_audit.status AS ledger_status,
+         CASE WHEN cardinality(candidates.entries) = 1 THEN candidates.entries[1]->>'id' END AS ledger_entry_id` : ''}
+       FROM aged target ${includeLedger ? ledgerAuditJoin : ''}
+       WHERE $21::integer IS NULL OR pending_hours >= $21
      ), filtered AS (
-       SELECT * FROM aged WHERE ($21::integer IS NULL OR pending_hours >= $21)
-         AND ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
+       SELECT * FROM ledger_scope WHERE ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
+         ${includeLedger ? "AND ($22::text = 'ALL' OR ledger_status = $22)" : ''}
      ), totals AS (
        SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
@@ -190,11 +203,18 @@ async function statementRegistry(db, actor, {
          'consistent', count(*) FILTER (WHERE link_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE link_status = 'DIVERGENT')::text,
          'noHistory', count(*) FILTER (WHERE link_status = 'NO_HISTORY')::text
-       ) FROM aged WHERE $21::integer IS NULL OR pending_hours >= $21) END AS "linkAuditSummary"`,
+       ) FROM ledger_scope ${includeLedger ? "WHERE $22::text = 'ALL' OR ledger_status = $22" : ''}) END AS "linkAuditSummary"
+       ${includeLedger ? `, (SELECT jsonb_build_object(
+         'consistent', count(*) FILTER (WHERE ledger_status = 'CONSISTENT')::text,
+         'divergent', count(*) FILTER (WHERE ledger_status = 'DIVERGENT')::text,
+         'missingEntry', count(*) FILTER (WHERE ledger_status = 'MISSING_ENTRY')::text,
+         'ambiguous', count(*) FILTER (WHERE ledger_status = 'AMBIGUOUS')::text,
+         'unmatched', count(*) FILTER (WHERE ledger_status = 'UNMATCHED')::text
+       ) FROM ledger_scope WHERE $17::text IS NULL OR $17 = 'ALL' OR link_status = $17) AS "ledgerAuditSummary"` : ''}`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
       matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null,
-      includePendingAge, minimumHours ?? null],
+      includePendingAge, minimumHours ?? null, ...(includeLedger ? [ledgerStatus] : [])],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -208,6 +228,7 @@ async function statementRegistry(db, actor, {
       ...(matchedDocumentType === undefined ? {} : { matchedDocumentType }),
       ...(accountTotals === undefined ? {} : { accountTotals }),
       ...(linkStatus === undefined ? {} : { linkStatus }),
+      ...(includeLedger ? { ledgerStatus } : {}),
       ...(nearDate === undefined ? {} : { nearDate }), ...(maxDays === undefined ? {} : { maxDays: Number(maxDays) }),
       ...(pendingAge === undefined ? {} : { pendingAge }),
       ...(minimumHours === undefined ? {} : { minimumPendingHours: minimumHours }),
@@ -219,12 +240,14 @@ async function statementRegistry(db, actor, {
           ...(nearDate === undefined ? {} : { daysFromReference: entry.days_from_reference }),
           ...(includePendingAge ? { pendingSince: entry.pending_since === null ? null : new Date(entry.pending_since).toISOString(),
             pendingHours: entry.pending_hours === null ? null : String(entry.pending_hours) } : {}),
+          ...(includeLedger ? { ledgerAudit: { status: entry.ledger_status, entryId: entry.ledger_entry_id } } : {}),
           ...(linkStatus === undefined ? {} : { linkAudit: { status: entry.link_status, latestEventId: entry.latest_event_id } }) };
       }),
       summary,
       netByCurrency,
       ...(accountTotals === '1' ? { movementsByAccount } : {}),
       ...(linkStatus === undefined ? {} : { linkAuditSummary }),
+      ...(includeLedger ? { ledgerAuditSummary } : {}),
       truncated,
       nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },
@@ -441,15 +464,25 @@ const matchedLedgerEvidence = `SELECT journal.id::text AS id, to_char(journal.pe
       WHEN target.matched_receipt_id IS NOT NULL THEN 'COLLECTION' ELSE 'REFUND' END
   ORDER BY journal.id LIMIT 2`;
 
-function auditStatementLedger(entry, candidates) {
-  if (!linkedStatementDocument(entry).documentType) return { status: 'UNMATCHED', entry: null, differences: [] };
-  if (!candidates.length) return { status: 'MISSING_ENTRY', entry: null, differences: [] };
-  if (candidates.length > 1) return { status: 'AMBIGUOUS', entry: null, differences: [] };
+const ledgerAuditJoin = `CROSS JOIN LATERAL (
+    SELECT ARRAY(SELECT to_jsonb(journal) FROM (${matchedLedgerEvidence}) journal) AS entries
+  ) candidates CROSS JOIN LATERAL (
+    SELECT CASE WHEN target.matched_purchase_id IS NULL AND target.matched_sale_id IS NULL THEN 'UNMATCHED'
+      WHEN cardinality(candidates.entries) = 0 THEN 'MISSING_ENTRY'
+      WHEN cardinality(candidates.entries) > 1 THEN 'AMBIGUOUS'
+      WHEN candidates.entries[1]->>'currency' IS DISTINCT FROM target.currency
+        OR candidates.entries[1]->>'amountMinor' IS DISTINCT FROM target.amount_minor::text
+        OR candidates.entries[1]->'reversed' IS DISTINCT FROM 'false'::jsonb THEN 'DIVERGENT'
+      ELSE 'CONSISTENT' END AS status
+  ) ledger_audit`;
+
+function auditStatementLedger(entry, candidates, status) {
+  if (candidates.length !== 1) return { status, entry: null, differences: [] };
   const [ledger] = candidates;
   const expected = { currency: entry.currency, amountMinor: String(entry.amountMinor), reversed: false };
   const differences = Object.entries(expected).filter(([field, value]) => value !== ledger[field])
     .map(([field, value]) => ({ field, expected: value, recorded: ledger[field] }));
-  return { status: differences.length ? 'DIVERGENT' : 'CONSISTENT', entry: ledger, differences };
+  return { status, entry: ledger, differences };
 }
 
 export async function getBankStatementEntryDossier(db, actor, id, {
@@ -511,10 +544,10 @@ export async function getBankStatementEntryDossier(db, actor, id, {
     CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND ($5::text IS NULL OR event.action = $5)) END AS "historyTotal",
     CASE WHEN $10::boolean THEN (SELECT to_jsonb(document) FROM (${matchedDocumentEvidence}) document LIMIT 1) END AS "linkedDocument",
-    ${auditLedger === '1' ? `ARRAY(SELECT to_jsonb(journal) FROM (${matchedLedgerEvidence}) journal) AS "ledgerCandidates",` : ''}
+    ${auditLedger === '1' ? 'candidates.entries AS "ledgerCandidates", ledger_audit.status AS "ledgerStatus",' : ''}
     ($6::bigint IS NULL OR EXISTS (SELECT 1 FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND event.id = $6 AND ($5::text IS NULL OR event.action = $5))) AS "cursorFound"
-    FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1, historyAction ?? null, historyCursor ?? null,
+    FROM target ${auditLedger === '1' ? ledgerAuditJoin : ''}`, [actor.companyId, actor.branchId, id, receiptLimit + 1, historyAction ?? null, historyCursor ?? null,
     size + 1, auditLink === '1', paged, auditDocument === '1']);
   if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   if (!row.cursorFound) fail(400, 'Use um cursor do histórico deste lançamento e recorte.', 'INVALID_BANK_STATEMENT_HISTORY_CURSOR');
@@ -530,7 +563,7 @@ export async function getBankStatementEntryDossier(db, actor, id, {
       total: row.historyTotal, nextCursor: truncated ? reconciliationHistory.at(-1).id : null } } : {}),
     ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.latestEvent) } : {}),
     ...(auditDocument === '1' ? { documentAudit: auditStatementDocument(entry, row.linkedDocument) } : {}),
-    ...(auditLedger === '1' ? { ledgerAudit: auditStatementLedger(entry, row.ledgerCandidates) } : {}) };
+    ...(auditLedger === '1' ? { ledgerAudit: auditStatementLedger(entry, row.ledgerCandidates, row.ledgerStatus) } : {}) };
 }
 
 function readBankStatementImport(payload) {

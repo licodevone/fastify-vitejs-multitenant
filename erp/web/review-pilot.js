@@ -126,7 +126,12 @@ export function renderBank(container, context) {
       choices: [["", "Todos"], ["PURCHASE_PAYMENT", "Pagamento de compra"], ["SALE_RECEIPT", "Recebimento de venda"], ["SALE_REFUND", "Reembolso de venda"]] }),
     field("linkStatus", "Confronto com a trilha", { optional: true,
       choices: [["", "—"], ["ALL", "Conferir todos"], ["CONSISTENT", "Consistente"], ["DIVERGENT", "Divergente"], ["NO_HISTORY", "Sem histórico"]] }),
-    field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
+    field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }));
+  const ledgerLabels = { CONSISTENT: "Confere", DIVERGENT: "Divergente", MISSING_ENTRY: "Partida ausente",
+    AMBIGUOUS: "Mais de uma partida", UNMATCHED: "A conciliar" };
+  if (actor.role === "controller") form.append(field("ledgerStatus", "Conferência com o razão", { optional: true,
+    choices: [["", "—"], ["ALL", "Conferir todos"], ...Object.entries(ledgerLabels)] }));
+  form.append(submit);
   const output = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
@@ -139,7 +144,7 @@ export function renderBank(container, context) {
     params.set("cursor", cursor);
     void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, truncated, nextCursor },
+  function show({ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary, truncated, nextCursor },
     params = new URLSearchParams({ accountTotals: "1" }), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
@@ -164,6 +169,12 @@ export function renderBank(container, context) {
         makeTable(["Consistentes", "Divergentes", "Sem histórico"],
           [[linkAuditSummary.consistent, linkAuditSummary.divergent, linkAuditSummary.noHistory]]));
     }
+    if (ledgerAuditSummary) {
+      const { consistent, divergent, missingEntry, ambiguous, unmatched } = ledgerAuditSummary;
+      columns.push("Razão");
+      output.append(element("h3", "Conferência das partidas no razão"),
+        makeTable(Object.values(ledgerLabels), [[consistent, divergent, missingEntry, ambiguous, unmatched]]));
+    }
     output.append(entries.length
       ? makeTable(columns, entries.map(entry => {
         const row = entryRow(entry, targetDocument);
@@ -171,6 +182,7 @@ export function renderBank(container, context) {
         if (showingPendingAge) row.push(entry.pendingSince ? context.activityDate(entry.pendingSince) : "—",
           entry.pendingHours ?? "—");
         if (linkAuditSummary) row.push(linkLabels[entry.linkAudit.status]);
+        if (ledgerAuditSummary) row.push(ledgerLabels[entry.ledgerAudit.status]);
         return row;
       }))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));

@@ -33,12 +33,16 @@ function identifier(value) {
   return value;
 }
 
-function scope(actor, waveId, role) {
+function branchScope(actor, role) {
   const roles = role ? [role] : ['rollout_planner', 'rollout_approver'];
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
     fail(403, 'O perfil não tem acesso a esta operação de suporte da implantação.', 'ROLLOUT_SUPPORT_ACCESS_DENIED');
   }
-  return [actor.companyId, actor.branchId, identifier(waveId)];
+  return [actor.companyId, actor.branchId];
+}
+
+function scope(actor, waveId, role) {
+  return [...branchScope(actor, role), identifier(waveId)];
 }
 
 function requiredText(value, field, max) {
@@ -61,6 +65,67 @@ async function getIssue(db, cutoverId, issueId) {
   const { rows: [issue] } = await db.query(`SELECT ${fields} FROM erp_rollout_support_issue issue
     ${joinedHistory} WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
   return issue;
+}
+
+const pendingCounts = `
+  count(*)::text AS pending,
+  count(*) FILTER (WHERE status = 'OPEN')::text AS open,
+  count(*) FILTER (WHERE status = 'IN_PROGRESS')::text AS "inProgress",
+  count(*) FILTER (WHERE status = 'RESOLVED')::text AS resolved,
+  count(*) FILTER (WHERE severity = 'HIGH')::text AS high,
+  count(*) FILTER (WHERE severity = 'CRITICAL')::text AS critical`;
+
+export async function readBranchRolloutSupport(db, actor, { status, category, severity, cursor, limit: pageLimit = '25' } = {}) {
+  const keys = branchScope(actor);
+  if ((status !== undefined && !['OPEN', 'IN_PROGRESS', 'RESOLVED'].includes(status))
+      || (category !== undefined && !categories.includes(category)) || (severity !== undefined && !severities.includes(severity))) {
+    fail(400, 'Informe categoria, gravidade e etapa pendente válidas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_FILTER');
+  }
+  const size = typeof pageLimit === 'string' && /^[1-9][0-9]{0,2}$/.test(pageLimit) ? Number(pageLimit) : pageLimit;
+  if (!Number.isInteger(size) || size < 1 || size > limit) {
+    fail(400, 'Informe um limite de 1 a 100 ondas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_LIMIT');
+  }
+  const cursorId = cursor === undefined ? null : identifier(cursor).toLowerCase();
+  const { rows: [report] } = await db.query(`WITH scoped AS (
+    SELECT wave.id AS wave_id, wave.name, wave.status AS wave_status, issue.id, issue.reference, issue.severity, issue.created_at,
+      coalesce(latest.status, 'OPEN') AS status
+    FROM erp_rollout_wave wave
+    JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    JOIN erp_rollout_support_issue issue ON issue.cutover_id = cutover.id
+    LEFT JOIN LATERAL (
+      SELECT event.status FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+      ORDER BY event.sequence DESC LIMIT 1
+    ) latest ON true
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND ($4::text IS NULL OR issue.category = $4)
+      AND ($5::text IS NULL OR issue.severity = $5)
+  ), pending AS (
+    SELECT * FROM scoped WHERE status <> 'CLOSED' AND ($3::text IS NULL OR status = $3)
+  ), oldest AS (
+    SELECT DISTINCT ON (wave_id) wave_id, id, reference, severity, status, created_at
+    FROM pending ORDER BY wave_id, created_at, id
+  ), wave_counts AS (
+    SELECT wave_id, name, wave_status, ${pendingCounts} FROM pending GROUP BY wave_id, name, wave_status
+  ), waves AS (
+    SELECT wave_counts.wave_id AS "waveId", name, wave_status AS "waveStatus", pending, open, "inProgress", resolved, high, critical,
+      oldest.created_at AS "oldestOpenedAt", oldest.id AS "oldestIssueId", oldest.reference AS "oldestReference",
+      oldest.status AS "oldestStatus", oldest.severity AS "oldestSeverity"
+    FROM wave_counts JOIN oldest USING (wave_id)
+  ), anchor AS (
+    SELECT "oldestOpenedAt", "waveId" FROM waves WHERE "waveId" = $6::uuid
+  ), page AS (
+    SELECT * FROM waves WHERE $6::uuid IS NULL OR ("oldestOpenedAt", "waveId") > (SELECT "oldestOpenedAt", "waveId" FROM anchor)
+    ORDER BY "oldestOpenedAt", "waveId" LIMIT $7
+  ), totals AS (
+    SELECT (SELECT count(*)::text FROM waves) AS waves, ${pendingCounts} FROM pending
+  )
+  SELECT to_jsonb(totals) AS summary,
+    ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "oldestOpenedAt", "waveId") AS waves,
+    ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+  FROM totals`, [...keys, status ?? null, category ?? null, severity ?? null, cursorId, size + 1]);
+  if (!report.cursorFound) fail(400, 'Use um cursor de onda deste recorte da filial.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR');
+  const waves = report.waves.slice(0, size);
+  return { schemaVersion: 1, filters: { status: status ?? null, category: category ?? null, severity: severity ?? null, cursor: cursorId, limit: size },
+    summary: report.summary, waves, nextCursor: report.waves.length > size ? waves.at(-1).waveId : null };
 }
 
 export async function readRolloutSupportTrend(db, actor, waveId, {

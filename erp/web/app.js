@@ -4489,6 +4489,57 @@ function renderPurchasePaymentRules() {
   return panel;
 }
 
+function renderPurchasePaymentRuleApplications() {
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir pagamentos", "secondary");
+  submit.type = "submit";
+  form.append(field("orderId", "UUID do pedido de compra", { maxLength: 36 }), submit);
+  const statuses = { MATCHED: "Confere", DIVERGENT: "Divergente", MISSING_JOURNAL: "Diário ausente", MISSING_ENTRY: "Partida ausente" };
+  const paymentStatuses = { RECORDED: "Registrado", RECONCILED: "Conciliado", REVERSED: "Estornado" };
+  function postingDetails(entry) {
+    const details = element("details");
+    details.append(element("summary", statuses[entry.status]));
+    if (entry.ledgerEntryId) details.append(element("p", `Partida ${entry.ledgerEntryId} · competência ${entry.period}`));
+    const amounts = [["Diário", entry.recordedLines], ["Razão", entry.postedLines]].flatMap(([source, lines]) =>
+      lines.map(line => [source, line.account, line.debitMinor, line.creditMinor]));
+    if (amounts.length) details.append(makeTable(["Origem", "Conta", "Débito em unidades mínimas", "Crédito em unidades mínimas"], amounts));
+    return details;
+  }
+  async function load(orderId, before) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Conferindo pagamentos…";
+    const path = `/api/accounting/purchases/${encodeURIComponent(orderId)}/payment-rule-applications`;
+    const params = new URLSearchParams();
+    if (before) params.set("before", before);
+    try {
+      const report = await api(`${path}?${params}`);
+      output.replaceChildren(report.entries.length
+        ? makeTable(["Pagamento", "Nota", "Situação", "Valor", "Regra", "Pagamento no razão", "Estorno no razão"],
+          report.entries.map(row => [row.paymentId, row.invoiceId, paymentStatuses[row.paymentStatus] ?? row.paymentStatus,
+            accountingMoney(row.amountMinor, row.currency), row.rule ? `${row.rule.creditAccount} · ${row.rule.id}` : row.ruleId ?? "Padrão",
+            postingDetails(row.posting), row.reversal ? postingDetails(row.reversal) : "—"]))
+        : element("p", "Nenhum pagamento nesta página."));
+      params.set("download", "1");
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      download.href = `${path}?${params}`;
+      output.append(download);
+      if (before) output.append(button("Primeira página", () => void load(orderId)));
+      if (report.nextBefore) output.append(button("Próxima página", () => void load(orderId, report.nextBefore)));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(form).get("orderId").trim());
+  });
+  panel.append(element("summary", "Conferência de pagamentos de compras"), form, output);
+  return panel;
+}
+
 function renderPurchasePaymentSimulation(month) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -4606,7 +4657,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
-    renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentSimulation(month),
+    renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentRuleApplications(), renderPurchasePaymentSimulation(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
@@ -5353,12 +5404,60 @@ function renderMasterImportComparison(path) {
   return details;
 }
 
+function renderMasterImportQuality(path, statuses) {
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Comparar qualidade", "secondary");
+  submit.type = "submit";
+  form.append(field("baselineBatchId", "UUID do lote de referência", { maxLength: 36 }),
+    field("otherBatchId", "UUID do lote comparado", { maxLength: 36 }),
+    field("cutoffDate", "Data de corte comum (UTC)", { type: "date", value: new Date().toISOString().slice(0, 10) }), submit);
+  const labels = { AUDIT_MATCHED: "Cadastros com trilha", AFFECTED: "Cadastros com ocorrência", AUDIT_MISSING: "Origem ausente",
+    RECORD_MISSING: "Cadastro ausente", RECORD_INACTIVE: "Cadastro inativo", RECORD_REVISED: "Cadastro revisado" };
+  const percent = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 });
+  const formatCount = (count, bp) => bp === null ? String(count) : `${count} (${percent.format(bp / 100)}%)`;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ otherBatchId: data.get("otherBatchId").trim(), cutoffDate: data.get("cutoffDate") });
+    const endpoint = `${path}/${encodeURIComponent(data.get("baselineBatchId").trim())}/quality-comparison`;
+    submit.disabled = true;
+    output.textContent = "Comparando lotes…";
+    try {
+      const report = await api(`${endpoint}?${params}`);
+      const { baseline, compared } = report;
+      const summary = [baseline, compared].map(row => [row.batchId, statuses[row.status], row.records]);
+      const download = element("a", "Baixar comparação de lotes em JSON", "secondary");
+      params.set("download", "1");
+      download.href = `${endpoint}?${params}`;
+      output.replaceChildren(makeTable(["Lote", "Situação no corte", "Cadastros"], summary),
+        makeTable(["Indicador", "Referência", "Comparado", "Diferença em cadastros", "Diferença em pontos percentuais"],
+          report.metrics.map(row => [labels[row.code], formatCount(row.baselineCount, row.baselineBasisPoints),
+            formatCount(row.comparedCount, row.comparedBasisPoints), row.countDelta,
+            row.basisPointDelta === null ? "—" : percent.format(row.basisPointDelta / 100)])), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Comparar qualidade de dois lotes"), form, output);
+  return { panel, useBatch(id) {
+    const baseline = form.elements.namedItem("baselineBatchId");
+    const compared = form.elements.namedItem("otherBatchId");
+    (baseline.value ? compared : baseline).value = id;
+    panel.open = true;
+    (compared.value ? submit : compared).focus();
+  } };
+}
+
 function renderMasterImportBatches() {
   const path = "/api/catalog/imports/batches";
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
+  const quality = renderMasterImportQuality(path, labels);
   const evidenceLabels = { COMPLETE: "Completa", PARTIAL: "Parcial", MISSING: "Sem evidência" };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar lotes", "secondary");
@@ -5372,7 +5471,7 @@ function renderMasterImportBatches() {
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
     field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }), submit);
-  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
+  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel);
   function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     if (params.get("evidenceStatus") === "ALL") {
@@ -5419,7 +5518,8 @@ function renderMasterImportBatches() {
           finally { delete audit.dataset.loading; }
         });
         const evidence = element("div");
-        evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`));
+        evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`),
+          button("Usar na comparação de lotes", () => quality.useBatch(batch.id)));
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
           for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,

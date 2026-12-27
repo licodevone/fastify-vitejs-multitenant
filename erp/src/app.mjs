@@ -8,7 +8,8 @@ import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRe
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
-import { createPurchasePaymentRule, listPurchasePaymentRules, reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
+import { createPurchasePaymentRule, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
+  reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
@@ -83,7 +84,7 @@ import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurch
 import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } from './procurement/invoice-bank-coverage.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { compareMasterImportBatch, compareMasterImportCutovers, exportMasterImportBatch, exportMasterImportRegistry,
+import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry,
   getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -847,6 +848,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-cortes-cadastrais.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get(`${masterImportBatchPath}/:id/quality-comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareMasterImportQuality(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="qualidade-lotes-cadastrais.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -1295,6 +1303,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const rule = await idempotentMutation(pool, actor, idempotencyKey(request),
       { module: 'purchase-payment-rules', action: 'review', id, payload }, client => reviewPurchasePaymentRule(client, actor, id, payload));
     return { rule };
+  });
+  app.get('/api/accounting/purchases/:orderId/payment-rule-applications', async (request, reply) => {
+    const report = await reportPurchasePaymentRuleApplications(pool, requireActor(request), request.params.orderId, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="trilha-pagamentos-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/purchases/:orderId/payment-simulation', async (request, reply) => {
     const report = await simulatePurchasePayment(pool, requireActor(request), request.params.orderId, request.query);

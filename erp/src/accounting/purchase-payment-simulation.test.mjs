@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { simulatePurchasePayment } from './purchase-payment-simulation.mjs';
-import { createPurchasePaymentRule, listPurchasePaymentRules, reviewPurchasePaymentRule } from './purchase-payment-rules.mjs';
+import { createPurchasePaymentRule, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
+  reviewPurchasePaymentRule } from './purchase-payment-rules.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -101,4 +102,36 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
     AND line.account = 'BANK-LOCAL' ORDER BY entry.id`, [orderId]);
   assert.deepEqual(ledger, [{ account: 'BANK-LOCAL', debit: '0', credit: '3250' },
     { account: 'BANK-LOCAL', debit: '3250', credit: '0' }]);
+  const applications = await reportPurchasePaymentRuleApplications(db, actor, orderId);
+  const [payment] = applications.entries;
+  assert.equal(applications.nextBefore, null);
+  assert.deepEqual([payment.paymentId, payment.invoiceId, payment.paymentStatus], ['P-NEW', 'N1', 'REVERSED']);
+  assert.equal(payment.rule.id, first.id);
+  assert.equal(payment.rule.creditAccount, 'BANK-LOCAL');
+  assert.equal(payment.posting.status, 'MATCHED');
+  assert.equal(payment.reversal.status, 'MATCHED');
+  assert.deepEqual(payment.posting.recordedLines, payment.posting.postedLines);
+  assert.deepEqual(payment.reversal.recordedLines, payment.reversal.postedLines);
+  assert.equal(payment.reversal.postedLines[1].debitMinor, '3250');
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT audit_purchase_payment');
+    const divergent = structuredClone(reversal);
+    const document = divergent.payments.at(-1);
+    const journal = divergent.journal.find(row => row.id === document.journalId);
+    journal.lines[1].account = 'BANK';
+    await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [orderId, divergent]);
+    assert.equal((await reportPurchasePaymentRuleApplications(client, actor, orderId)).entries[0].posting.status, 'DIVERGENT');
+    journal.id = document.journalId = 'AUSENTE-NO-RAZAO';
+    await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [orderId, divergent]);
+    assert.equal((await reportPurchasePaymentRuleApplications(client, actor, orderId)).entries[0].posting.status, 'MISSING_ENTRY');
+    document.journalId = 'AUSENTE-NO-DIARIO';
+    await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [orderId, divergent]);
+    assert.equal((await reportPurchasePaymentRuleApplications(client, actor, orderId)).entries[0].posting.status, 'MISSING_JOURNAL');
+    await client.query('ROLLBACK TO SAVEPOINT audit_purchase_payment');
+  });
+  assert.deepEqual((await reportPurchasePaymentRuleApplications(db, actor, orderId, { before: '1' })).entries, []);
+  await assert.rejects(reportPurchasePaymentRuleApplications(db, { ...actor, branchId: 'other' }, orderId),
+    { code: 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND' });
+  await assert.rejects(reportPurchasePaymentRuleApplications(db, { ...actor, role: 'treasury' }, orderId),
+    { code: 'PURCHASE_PAYMENT_RULE_DENIED' });
 });

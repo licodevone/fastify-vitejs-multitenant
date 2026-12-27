@@ -412,6 +412,35 @@ export async function compareMasterImportCutovers(db, actor, id, {
     lines: page.map(({ line }) => line), nextCursor: remaining.length > size ? page.at(-1).position : null };
 }
 
+export async function compareMasterImportQuality(db, actor, id, { otherBatchId, cutoffDate } = {}) {
+  scope(actor);
+  if (typeof id !== 'string' || !uuid.test(id) || typeof otherBatchId !== 'string' || !uuid.test(otherBatchId)
+      || otherBatchId.toLowerCase() === id.toLowerCase()
+      || !isBusinessDate(cutoffDate)) {
+    fail(400, 'Informe dois lotes distintos e uma data de corte válida no formato AAAA-MM-DD.',
+      'INVALID_MASTER_IMPORT_QUALITY_COMPARISON');
+  }
+  const baseline = await readMasterImportCutover(db, actor, id, { cutoffDate, limit: 1 });
+  const compared = await readMasterImportCutover(db, actor, otherBatchId, { cutoffDate, limit: 1 });
+  function indicators(report) {
+    const { total, distinctAuditMatches, affected, byIssue } = report.summary;
+    return { AUDIT_MATCHED: distinctAuditMatches, AFFECTED: affected, ...byIssue };
+  }
+  const first = indicators(baseline);
+  const second = indicators(compared);
+  const basisPoints = (count, total) => total ? Math.round(count * 10000 / total) : null;
+  const metrics = Object.entries(first).map(([code, baselineCount]) => {
+    const comparedCount = second[code];
+    const baselineBasisPoints = basisPoints(baselineCount, baseline.summary.total);
+    const comparedBasisPoints = basisPoints(comparedCount, compared.summary.total);
+    return { code, baselineCount, comparedCount, countDelta: comparedCount - baselineCount,
+      baselineBasisPoints, comparedBasisPoints,
+      basisPointDelta: baselineBasisPoints === null || comparedBasisPoints === null ? null : comparedBasisPoints - baselineBasisPoints };
+  });
+  const describe = report => ({ batchId: report.batchId, status: report.batchStatus, records: report.summary.total });
+  return { schemaVersion: 1, cutoffDate, baseline: describe(baseline), compared: describe(compared), metrics };
+}
+
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
   const keys = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');

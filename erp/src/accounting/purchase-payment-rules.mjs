@@ -94,3 +94,75 @@ export async function applyPurchasePaymentRule(client, actor, purchase) {
   purchase.journal.at(-1).lines.find(line => line.account === 'BANK').account = rule.credit_account;
   payment.paymentRuleId = rule.id;
 }
+
+function comparePaymentPosting(snapshot, ledger, paymentId, currency, reversalOf) {
+  const recordedLines = (snapshot?.lines ?? []).map(({ account, debitMinor, creditMinor }) =>
+    ({ account, debitMinor: String(debitMinor), creditMinor: String(creditMinor) }));
+  const postedLines = ledger?.lines ?? [];
+  const sameLines = recordedLines.length === postedLines.length && postedLines.every((line, index) =>
+    line.account === recordedLines[index].account && line.debitMinor === recordedLines[index].debitMinor
+      && line.creditMinor === recordedLines[index].creditMinor);
+  const sameMetadata = ledger?.sourceType === 'payment' && ledger.sourceReference === paymentId
+    && ledger.currency === currency && ledger.reversalOf === reversalOf
+    && snapshot?.sourceType === 'payment' && snapshot.sourceId === paymentId && snapshot.currency === currency
+    && (snapshot.reversalOf ?? null) === reversalOf && Date.parse(ledger.occurredAt) === Date.parse(snapshot.occurredAt);
+  const status = !snapshot ? 'MISSING_JOURNAL' : !ledger ? 'MISSING_ENTRY' : sameLines && sameMetadata ? 'MATCHED' : 'DIVERGENT';
+  return { status, journalId: snapshot?.id ?? null, ledgerEntryId: ledger?.id ?? null, period: ledger?.period ?? null,
+    recordedLines, postedLines };
+}
+
+export async function reportPurchasePaymentRuleApplications(db, actor, orderId, { before } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (typeof orderId !== 'string' || !uuid.test(orderId)) {
+    fail(404, 'Pedido de compra não encontrado na filial.', 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND');
+  }
+  if (before !== undefined && (typeof before !== 'string' || !/^[1-9][0-9]{0,15}$/.test(before)
+    || !Number.isSafeInteger(Number(before)))) {
+    fail(400, 'Use o cursor recebido na consulta anterior.', 'INVALID_PURCHASE_PAYMENT_RULE_APPLICATION_CURSOR');
+  }
+  const size = 50;
+  const { rows: [report] } = await db.query(`WITH purchase AS (
+    SELECT id, company_id, branch_id, snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ), candidates AS (
+    SELECT purchase.*, payment.item, payment.position
+    FROM purchase CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') WITH ORDINALITY payment(item, position)
+    WHERE $4::bigint IS NULL OR payment.position < $4
+    ORDER BY payment.position DESC LIMIT $5
+  ), details AS (
+    SELECT candidate.position, candidate.item->>'id' AS "paymentId", candidate.item->>'invoiceId' AS "invoiceId",
+      candidate.item->>'status' AS "paymentStatus", candidate.item->>'amountMinor' AS "amountMinor",
+      candidate.item->>'paymentRuleId' AS "ruleId",
+      candidate.snapshot->>'currency' AS currency,
+      CASE WHEN rule.id IS NOT NULL THEN jsonb_build_object('id', rule.id, 'creditAccount', rule.credit_account,
+        'approvedAt', rule.reviewed_at) END AS rule,
+      ARRAY(SELECT jsonb_build_object('journal', snapshot.entry, 'ledger', CASE WHEN ledger.id IS NOT NULL THEN jsonb_build_object(
+        'id', ledger.id::text, 'sourceType', ledger.source_type, 'sourceReference', ledger.source_reference,
+        'currency', ledger.currency, 'occurredAt', ledger.occurred_at, 'reversalOf', ledger.reversal_of,
+        'period', to_char(ledger.period, 'YYYY-MM'),
+        'lines', ARRAY(SELECT jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
+          FROM erp_ledger_line line WHERE line.entry_id = ledger.id ORDER BY line.line_number)
+      ) END)
+      FROM (VALUES (1, candidate.item->>'journalId'), (2, candidate.item->'reversal'->>'journalId')) requested(position, journal_id)
+      LEFT JOIN LATERAL (
+        SELECT entry FROM jsonb_array_elements(candidate.snapshot->'journal') entry WHERE entry->>'id' = requested.journal_id LIMIT 1
+      ) snapshot ON true
+      LEFT JOIN erp_ledger_entry ledger ON ledger.company_id = candidate.company_id AND ledger.branch_id = candidate.branch_id
+        AND ledger.module = 'purchase' AND ledger.document_id = candidate.id AND ledger.source_entry_id = requested.journal_id
+      ORDER BY requested.position) AS postings
+    FROM candidates candidate LEFT JOIN erp_purchase_payment_rule rule ON rule.company_id = candidate.company_id
+      AND rule.branch_id = candidate.branch_id AND rule.id::text = candidate.item->>'paymentRuleId'
+      AND rule.currency = candidate.snapshot->>'currency' AND rule.status = 'APPROVED'
+  )
+  SELECT id AS "orderId", ARRAY(SELECT to_jsonb(details) FROM details ORDER BY position DESC) AS entries FROM purchase`,
+  [...keys, orderId, before ?? null, size + 1]);
+  if (!report) fail(404, 'Pedido de compra não encontrado na filial.', 'PURCHASE_PAYMENT_RULE_APPLICATION_ORDER_NOT_FOUND');
+  const entries = report.entries.slice(0, size).map(({ postings, position, ...payment }) => {
+    const [original, reversed] = postings;
+    const posting = comparePaymentPosting(original.journal, original.ledger, payment.paymentId, payment.currency, null);
+    const reversal = payment.paymentStatus !== 'REVERSED' ? null : comparePaymentPosting(
+      reversed.journal, reversed.ledger, payment.paymentId, payment.currency, posting.journalId);
+    return { ...payment, posting, reversal };
+  });
+  return { schemaVersion: 1, orderId: report.orderId, entries,
+    nextBefore: report.entries.length > size ? String(report.entries[size - 1].position) : null };
+}

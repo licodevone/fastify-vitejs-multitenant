@@ -135,3 +135,5 @@ Use `pendingAge=1` para incluir no extrato e na exportação o início da pendê
 ## Conferência da partida no razão
 
 A controladoria pode usar `auditLedger=1` no dossiê de uma linha conciliada para comparar moeda e valor com a partida original de pagamento, recebimento ou reembolso. O relatório mostra o lado financeiro da partida, com contas, competência, valor exato e ocorrência de estorno. Partidas ausentes, ambíguas ou divergentes têm estados próprios. A conferência usa a mesma empresa e filial da linha e pode ser exportada pelo painel.
+
+A consulta de extratos aceita `ledgerStatus=ALL|CONSISTENT|DIVERGENT|MISSING_ENTRY|AMBIGUOUS|UNMATCHED` para a controladoria. O painel e a exportação mostram a classificação por linha e o ID da partida quando única. O resumo por situação considera os outros filtros antes da seleção do estado do razão e da paginação. O dossiê leva aos valores e às contas conferidos.
