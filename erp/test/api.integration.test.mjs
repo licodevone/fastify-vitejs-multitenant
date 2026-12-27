@@ -3935,6 +3935,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.deepEqual(dossier.posting, posting);
     assert.equal(dossier.ledgerEntry.id, posting.postedEntryId);
     assert.deepEqual(dossier.ledgerEntry.lines, ledger.entries.find(row => row.module === module).lines);
+    assert.deepEqual(await get(`${url}?check=1`, assetManager), {
+      ...dossier, ledgerCheck: { status: 'MATCHED', differences: [] },
+    });
   }
   assert.equal(disposalLedger.entries.find(row => row.module === 'asset_disposal').lines.find(line => line.account === '1.46').creditMinor, '10001');
   assert.equal((await get('/api/accounting/reconciliation?period=2026-11', controller)).balanced, true);
@@ -6470,6 +6473,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replenishmentRegistryFile.headers['content-disposition'], 'attachment; filename="propostas-reposicao.json"');
   assert.equal(replenishmentRegistryFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(replenishmentRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedReplenishment });
+  const reviewedProposalDay = proposalReview.json().proposal.reviewedAt.slice(0, 10);
+  const reviewedProposalQuery = `?status=APPROVED&reviewedFrom=${reviewedProposalDay}&reviewedTo=${reviewedProposalDay}`;
+  const reviewedProposals = await get(`${proposalsUrl}${reviewedProposalQuery}`, planner);
+  assert.ok(reviewedProposals.proposals.some(row => row.id === proposal.id));
+  assert.ok(reviewedProposals.proposals.every(row => row.reviewedAt.startsWith(reviewedProposalDay)));
+  assert.deepEqual(await get(`${proposalsUrl}/export${reviewedProposalQuery}`, planner), {
+    schemaVersion: 1, filters: { status: 'APPROVED', reviewedFrom: reviewedProposalDay, reviewedTo: reviewedProposalDay },
+    ...reviewedProposals,
+  });
+  assert.equal((await get(`${proposalsUrl}?reviewedFrom=2026-02-30`, planner, 400)).code, 'INVALID_REPLENISHMENT_REVIEW_RANGE');
   const buildLine = proposal.plan.suggestions.findIndex(row => row.action === 'MANUFACTURE' && row.sku === 'KIT') + 1;
   assert.ok(buildLine > 0);
   const conversionUrl = proposalsUrl + '/' + proposal.id + '/production-orders';
@@ -6788,6 +6801,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ));
   assert.deepEqual(contactDownload.json(), { schemaVersion: 1, filters: { partnerId: customerId, cursor: null, status: 'INACTIVE' },
     contacts: minimizedContacts, nextCursor: inactiveContacts.nextCursor });
+  const contactSearchQuery = `?partnerId=${customerId}&status=INACTIVE&name=CONtato&limit=1`;
+  assert.deepEqual(await get(`${contactsUrl}${contactSearchQuery}`, crmWriter), { ...inactiveContacts, total: '1' });
+  assert.deepEqual(await get(`${contactsUrl}/export${contactSearchQuery}`, crmWriter), {
+    schemaVersion: 1, filters: { partnerId: customerId, cursor: null, status: 'INACTIVE', nameSearchApplied: true, limit: 1 },
+    contacts: minimizedContacts, nextCursor: null, total: '1',
+  });
 
   const accessUrl = '/api/access-review/reviews';
   const { grants } = await get('/api/access-review/grants', accessRequester);
@@ -6838,6 +6857,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${accessUrl}?${accessSearch}`, accessReviewer), { reviews: [decision.json().review], truncated: false });
   assert.deepEqual(await get(`${accessUrl}/export?${accessSearch}`, accessReviewer), {
     schemaVersion: 1, filters: accessSelection, reviews: minimizedAccessReviews.filter(row => row.id === review.id), truncated: false,
+  });
+  const decidedAccessDay = decision.json().review.decidedAt.slice(0, 10);
+  const decidedAccessFilters = { decidedFrom: decidedAccessDay, decidedTo: decidedAccessDay };
+  const decidedAccessQuery = `${accessSearch}&${new URLSearchParams(decidedAccessFilters)}&limit=1`;
+  const decidedAccessPage = await get(`${accessUrl}?${decidedAccessQuery}`, accessReviewer);
+  assert.deepEqual(decidedAccessPage, { reviews: [decision.json().review], truncated: false, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${accessUrl}/export?${decidedAccessQuery}`, accessReviewer), {
+    schemaVersion: 1, ...decidedAccessPage, reviews: minimizedAccessReviews.filter(row => row.id === review.id),
+    filters: { ...accessSelection, ...decidedAccessFilters, limit: 1 },
   });
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
   const reviewedAccessPath = `${accessUrl}/${review.id}/export`;

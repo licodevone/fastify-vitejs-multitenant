@@ -540,10 +540,13 @@ export function renderFixedAssets(container, {
                 checkOutput.textContent = "Consultando lançamento…";
                 try {
                   const { ledgerCheck } = await api(download.href);
-                  const fields = { PERIOD: "competência", CURRENCY: "moeda", LINES: "partidas" };
+                  const fields = { PERIOD: "competência", CURRENCY: "moeda", LINES: "partidas", REVERSED: "estorno registrado" };
                   const labels = { MATCHED: "Lançamento confere com a proposta.", MISSING: "Lançamento vinculado ausente no razão.",
                     DIVERGENT: `Diferenças no lançamento: ${ledgerCheck.differences.map(field => fields[field]).join(", ")}.` };
-                  checkOutput.textContent = labels[ledgerCheck.status];
+                  const reversal = ledgerCheck.reversalEvidence;
+                  checkOutput.textContent = reversal
+                    ? `${labels[ledgerCheck.status]} Estorno mais recente no razão ${reversal.id} · ${reversal.period} · ${activityDate(reversal.occurredAt)}.`
+                    : labels[ledgerCheck.status];
                   check.dataset.loaded = "true";
                 } catch (error) { checkOutput.textContent = error.message; }
                 finally { delete check.dataset.loading; }

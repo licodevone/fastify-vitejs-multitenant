@@ -68,31 +68,45 @@ async function addEvent(client, actor, contact, action, reason, changedFields) {
 }
 
 async function readContactPage(db, actor, selection, columns) {
-  const { partnerId, cursor, status = 'ALL' } = selection ?? {};
+  const { partnerId, cursor, status = 'ALL', name, limit } = selection ?? {};
   authorize(actor);
+  const term = name === undefined ? null : text(name, 'um trecho do nome profissional', 120);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite de 1 a 100 contatos.', 'CRM_CONTACT_INVALID_LIMIT');
+  }
   const filters = {
     partnerId: partnerId === undefined ? null : identifier(partnerId, 'um cliente').toLowerCase(),
     cursor: cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase(),
     status,
+    ...(term === null ? {} : { nameSearchApplied: true }),
+    ...(limit === undefined ? {} : { limit: size }),
   };
   if (!['ALL', 'ACTIVE', 'INACTIVE'].includes(status)) {
     fail(400, 'Informe uma situação válida para filtrar os contatos comerciais.', 'CRM_CONTACT_INVALID_STATUS');
   }
   const active = status === 'ALL' ? null : status === 'ACTIVE';
   const { rows } = await db.query(
-    `SELECT ${columns}
+    `WITH filtered AS NOT MATERIALIZED (SELECT ${columns}
      FROM erp_crm_contact contact ${partnerJoin}
      WHERE contact.company_id = $1 AND contact.branch_id = $2 AND ($3::uuid IS NULL OR contact.partner_id = $3)
-       AND ($4::uuid IS NULL OR contact.id > $4)
        AND ($5::boolean IS NULL OR contact.active = $5)
-     ORDER BY contact.id LIMIT $6`, [...scope(actor, filters.partnerId), filters.cursor, active, pageSize + 1],
+       AND ($7::text IS NULL OR strpos(lower(contact.name), lower($7)) > 0)
+    ), page AS (
+      SELECT * FROM filtered WHERE ($4::uuid IS NULL OR id > $4) ORDER BY id LIMIT $6
+    ) SELECT page.*, counts.total FROM (
+      SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+    ) counts LEFT JOIN page ON true ORDER BY page.id`,
+    [...scope(actor, filters.partnerId), filters.cursor, active, size + 1, term, limit !== undefined],
   );
-  return { filters, contacts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+  const contacts = rows[0].id ? rows.slice(0, size).map(({ total, ...contact }) => contact) : [];
+  return { filters, contacts, nextCursor: rows.length > size ? contacts.at(-1).id : null,
+    ...(limit === undefined ? {} : { total: rows[0].total }) };
 }
 
 export async function listContacts(db, actor, selection) {
-  const { contacts, nextCursor } = await readContactPage(db, actor, selection, `${fields}, partner.name AS "partnerName"`);
-  return { contacts, nextCursor };
+  const { filters, ...page } = await readContactPage(db, actor, selection, `${fields}, partner.name AS "partnerName"`);
+  return page;
 }
 
 export async function exportContactRegistry(db, actor, selection) {

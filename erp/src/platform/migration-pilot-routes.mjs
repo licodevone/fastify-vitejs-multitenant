@@ -979,13 +979,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { ticket };
   });
 
-  app.get('/api/crm/contacts', async request => {
-    const { partnerId, cursor, status } = request.query;
-    return listContacts(pool, requireActor(request), { partnerId, cursor, status });
-  });
-  app.get('/api/crm/contacts/export', async (request, reply) => {
-    const { partnerId, cursor, status } = request.query;
-    const report = await exportContactRegistry(pool, requireActor(request), { partnerId, cursor, status });
+  const contactLookupOptions = {
+    logSerializers: {
+      req: request => ({ method: request.method, url: request.routeOptions?.url,
+        host: request.host, remoteAddress: request.ip, remotePort: request.socket?.remotePort }),
+    },
+  };
+  app.get('/api/crm/contacts', contactLookupOptions, async request => listContacts(pool, requireActor(request), request.query));
+  app.get('/api/crm/contacts/export', contactLookupOptions, async (request, reply) => {
+    const report = await exportContactRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="metadados-contatos-crm.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1057,7 +1059,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku,
-    cursor: query.cursor, limit: query.limit });
+    reviewedFrom: query.reviewedFrom, reviewedTo: query.reviewedTo, cursor: query.cursor, limit: query.limit });
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), proposalFilters(request)));
   app.get('/api/planning/proposals/export', async (request, reply) => {
     const report = await exportReplenishmentProposals(pool, requireActor(request), proposalFilters(request));

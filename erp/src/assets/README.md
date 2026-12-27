@@ -60,4 +60,6 @@ Em cada linha da capitalização por aporte ou da baixa contábil, o painel ofer
 
 Nos dossiês individuais de aquisição, depreciação e baixa, `check=1` compara competência, moeda e a sequência de partidas da proposta com o lançamento vinculado. `ledgerCheck` informa se o lançamento confere, diverge, está ausente ou ainda não foi contabilizado. O painel permite consultar a conferência de propostas aprovadas e baixar o resultado no mesmo JSON.
 
+Se o razão contiver um estorno vinculado ao lançamento, a conferência inclui `REVERSED` entre as divergências e `reversalEvidence` com a contagem exata e a identificação, competência e data do estorno mais recente. O dossiê continua exibindo as partidas do lançamento original.
+
 Os históricos de capitalização por aporte, depreciação e baixa aceitam o parâmetro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 lançamentos e acompanha a exportação, onde aparece em `filters.status`.

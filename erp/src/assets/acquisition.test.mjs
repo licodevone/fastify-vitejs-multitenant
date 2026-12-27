@@ -109,6 +109,31 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   ]);
   assert.equal((await reconcileLedger(db, independent, { period: '2026-01' })).balanced, true);
   await assert.rejects(db.query('UPDATE erp_asset_acquisition SET source_reference = $2 WHERE id = $1', [accepted.id, 'ALTERADO']), /immutable/);
+  await t.test('o dossiê identifica o estorno do lançamento original do ativo', async () => {
+    const reversalId = randomUUID();
+    const occurredAt = '2026-02-03T14:00:00.000Z';
+    await transaction(db, client => postJournalDelta(client, independent, {
+      module: 'asset_acquisition',
+      documentId: posting.id,
+      entries: [{
+        id: reversalId, reversalOf: posting.id, sourceType: 'capital_contribution_reversal', sourceId: posting.sourceReference,
+        occurredAt, currency: posting.currency,
+        lines: entries[0].lines.map(line => ({
+          account: line.account, debitMinor: Number(line.creditMinor), creditMinor: Number(line.debitMinor),
+        })),
+      }],
+    }));
+    const { rows: [{ id }] } = await db.query('SELECT id::text FROM erp_ledger_entry WHERE source_entry_id = $1', [reversalId]);
+    assert.deepEqual(await exportAssetAcquisitionPosting(db, registrar, posting.assetId, posting.id, { check: '1' }), {
+      ...acquisitionDossier,
+      ledgerCheck: {
+        status: 'DIVERGENT',
+        differences: ['REVERSED'],
+        reversalEvidence: { id, period: '2026-02', occurredAt, count: '1' },
+      },
+    });
+    assert.deepEqual(await exportAssetAcquisitionPosting(db, registrar, posting.assetId, posting.id), acquisitionDossier);
+  });
   await t.test('confronta a compra e o lançamento original sem alterar o razão ou o patrimônio', async () => {
     const scope = { companyId: 'horizonte', branchId: 'horizonte-sp' };
     const purchaseId = randomUUID();

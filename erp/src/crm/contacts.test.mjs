@@ -16,6 +16,9 @@ test('contatos validam perfil, campos e filtros antes de acessar o banco', async
   await assert.rejects(listContacts(offline, outsider), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(listContacts(offline, agent, { cursor: '' }), { code: 'CRM_CONTACT_INVALID_ID' });
   await assert.rejects(listContacts(offline, agent, { status: '' }), { code: 'CRM_CONTACT_INVALID_STATUS' });
+  await assert.rejects(listContacts(offline, agent, { name: ' ' }), { code: 'CRM_CONTACT_INVALID_FIELDS' });
+  await assert.rejects(listContacts(offline, agent, { limit: '0' }), { code: 'CRM_CONTACT_INVALID_LIMIT' });
+  await assert.rejects(exportContactRegistry(offline, agent, { limit: '101' }), { code: 'CRM_CONTACT_INVALID_LIMIT' });
   await assert.rejects(exportContactRegistry(offline, outsider), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(exportContactRegistry(offline, agent, { partnerId: 'INVÁLIDO' }), { code: 'CRM_CONTACT_INVALID_ID' });
   await assert.rejects(createContact(offline, manager, {}), { code: 'CRM_CONTACT_ACCESS_DENIED' });
@@ -99,6 +102,23 @@ test('contatos comerciais versionam revisões e decisões com escopo e históric
   assert.equal(lastActive.contacts.length, 1);
   assert.equal(lastActive.contacts[0].active, true);
   assert.equal(lastActive.nextCursor, null);
+  const search = { partnerId: customer, status: 'ACTIVE', name: '  ATIVOS PARA paginação  ', limit: '50' };
+  const firstSearch = await listContacts(db, manager, search);
+  assert.deepEqual(firstSearch, { ...activePage, total: '51' });
+  const secondSearch = await listContacts(db, manager, { ...search, cursor: firstSearch.nextCursor });
+  assert.deepEqual(secondSearch, { ...lastActive, total: '51' });
+  const finalSearch = await listContacts(db, manager, { ...search, cursor: secondSearch.contacts[0].id });
+  assert.deepEqual(finalSearch, { contacts: [], nextCursor: null, total: '51' });
+  const absentSearch = await listContacts(db, manager, { ...search, name: '%' });
+  assert.deepEqual(absentSearch, { contacts: [], nextCursor: null, total: '0' });
+  const scopedSearch = await listContacts(db, remote, { ...search, name: 'contato de teste' });
+  assert.equal(scopedSearch.total, '1');
+  assert.ok(scopedSearch.contacts.every(contact => contact.id !== created.id));
+  const searchExport = await exportContactRegistry(db, manager, search);
+  assert.deepEqual(searchExport, {
+    schemaVersion: 1, filters: { partnerId: customer, cursor: null, status: 'ACTIVE', nameSearchApplied: true, limit: 50 },
+    contacts: firstSearch.contacts.map(metadata), nextCursor: firstSearch.nextCursor, total: '51',
+  });
   const firstExport = await exportContactRegistry(db, manager, { partnerId: customer, status: 'ACTIVE' });
   assert.deepEqual(firstExport.contacts, activePage.contacts.map(metadata));
   assert.equal(firstExport.nextCursor, activePage.nextCursor);

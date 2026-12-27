@@ -6,6 +6,8 @@ O perfil solicitante abre a revisão. Os perfis revisores podem recomendar mante
 
 `GET /api/access-review/reviews` aceita filtros combináveis por situação (`status=PENDING|REVIEWED`), parecer (`decision=retain|remove|investigate`), UUID completo da revisão (`id`) e intervalo inclusivo de abertura em UTC (`openedFrom` e `openedTo`, em `AAAA-MM-DD`). A consulta aplica os filtros antes do limite de 100 registros e preserva as permissões e o escopo da filial. O painel oferece os mesmos filtros e inicia com todas as situações.
 
+`decidedFrom` e `decidedTo` limitam a consulta à data do parecer em UTC, com extremos inclusivos e opcionais. Revisões pendentes ficam fora desse recorte. O painel e o JSON aplicam a janela às linhas e à contagem antes da paginação.
+
 `GET /api/access-review/reviews/export` baixa um resumo JSON versionado da última consulta do painel. O arquivo inclui o filtro, o indicador de truncamento e apenas identificador da revisão, situação, decisão e datas de abertura e decisão. O resumo omite identificação de pessoas, dados da concessão e campos de texto livre.
 
 Lista e exportação aceitam `limit` (1–100) e `cursor` (UUID de revisão da filial). Ao paginar, o painel usa a data de abertura e o UUID para manter a posição mesmo quando uma revisão recebe parecer. O total textual abrange o recorte inteiro, e `nextCursor` aponta a próxima página. As chamadas sem parâmetros de paginação mantêm a ordenação inicial que prioriza pendências.

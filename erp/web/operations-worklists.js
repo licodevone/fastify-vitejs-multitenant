@@ -238,7 +238,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     field("replacement", "Reapresentação", { optional: true, choices: [["", "Todas"], ["CURRENT", "Sem substituta"],
       ["REPLACED", "Substituídas"]] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 100 }),
-    field("sku", "SKU sugerido", { optional: true, maxLength: 120 }), submit);
+    field("sku", "SKU sugerido", { optional: true, maxLength: 120 }),
+    field("reviewedFrom", "Data inicial do parecer (UTC)", { optional: true, type: "date" }),
+    field("reviewedTo", "Data final do parecer (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");

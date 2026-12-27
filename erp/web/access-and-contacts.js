@@ -102,7 +102,9 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     field("decision", "Parecer", { optional: true, choices: [["", "Todos"], ...Object.entries(decisionLabels)] }),
     field("id", "UUID da revisão", { optional: true, maxLength: 36 }),
     field("openedFrom", "Abertas a partir de (UTC)", { optional: true, type: "date" }),
-    field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }), submit);
+    field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }),
+    field("decidedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
+    field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
@@ -211,7 +213,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
   return section;
 }
 
-export function renderCommercialContacts(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderCommercialContacts(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
   const base = "/api/crm/contacts";
@@ -261,7 +263,7 @@ export function renderCommercialContacts(registry, { actor, api, element, button
     })) : element("p", "Nenhum contato encontrado nesta consulta.");
   }
   let cursor = registry.nextCursor;
-  let appliedStatus = "ALL";
+  let applied = new URLSearchParams();
   const form = element("form", undefined, "filter");
   const label = element("label", "Situação do contato", "field");
   const select = element("select");
@@ -273,7 +275,9 @@ export function renderCommercialContacts(registry, { actor, api, element, button
   label.append(select);
   const submit = element("button", "Consultar contatos", "secondary");
   submit.type = "submit";
-  form.append(label, submit);
+  select.name = "status";
+  form.append(label, field("name", "Trecho do nome profissional", { optional: true, maxLength: 120 }),
+    field("partnerId", "UUID do cliente", { optional: true, maxLength: 36 }), submit);
   const more = button("Carregar mais contatos", () => load(true));
   function renderPage(contacts, params) {
     const page = element("div");
@@ -283,8 +287,8 @@ export function renderCommercialContacts(registry, { actor, api, element, button
     return page;
   }
   async function load(append) {
-    const requestedStatus = append ? appliedStatus : select.value;
-    const params = new URLSearchParams({ status: requestedStatus });
+    const params = append ? new URLSearchParams(applied) : new URLSearchParams([["limit", "50"],
+      ...[...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)]);
     if (append) params.set("cursor", cursor);
     more.disabled = select.disabled = submit.disabled = true;
     status.textContent = "Consultando contatos…";
@@ -292,10 +296,12 @@ export function renderCommercialContacts(registry, { actor, api, element, button
       const page = await api(`${base}?${params}`);
       if (append && page.contacts.length) result.append(renderPage(page.contacts, params));
       if (!append) result.replaceChildren(renderPage(page.contacts, params));
-      appliedStatus = requestedStatus;
+      applied = new URLSearchParams(params);
+      applied.delete("cursor");
       cursor = page.nextCursor;
       more.hidden = !cursor;
-      status.textContent = `${page.contacts.length} contato(s) nesta página.`;
+      status.textContent = page.total === undefined ? `${page.contacts.length} contato(s) nesta página.`
+        : `${page.total} contatos no recorte. ${page.contacts.length} nesta página.`;
     } catch (error) {
       status.textContent = error.message;
     } finally {

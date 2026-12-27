@@ -294,6 +294,28 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.deepEqual(await exportReplenishmentProposals(pool, planner, documentSelection), {
       schemaVersion: 1, filters: { status: null, reference: original.reference.toLowerCase(), sku: 'CAIXA' }, ...matching,
     });
+    const { reviewedAt } = matching.proposals[0];
+    const reviewedDay = reviewedAt.toISOString().slice(0, 10);
+    const previousDay = new Date(reviewedAt.getTime() - 86_400_000).toISOString().slice(0, 10);
+    const followingDay = new Date(reviewedAt.getTime() + 86_400_000).toISOString().slice(0, 10);
+    const reviewSelection = { ...documentSelection, reviewedFrom: reviewedDay, reviewedTo: reviewedDay, limit: '1' };
+    const reviewPage = await listReplenishmentProposals(pool, planner, reviewSelection);
+    assert.equal(reviewPage.total, '1');
+    assert.deepEqual(reviewPage.proposals, matching.proposals);
+    const reviewTail = { ...reviewSelection, cursor: original.id.toUpperCase() };
+    assert.deepEqual(await exportReplenishmentProposals(pool, planner, reviewTail), {
+      schemaVersion: 1, filters: { status: null, reference: original.reference.toLowerCase(), sku: 'CAIXA',
+        reviewedFrom: reviewedDay, reviewedTo: reviewedDay, limit: 1, cursor: original.id },
+      proposals: [], total: '1', truncated: false, nextCursor: null,
+    });
+    assert.equal((await listReplenishmentProposals(pool, manager, { reviewedTo: reviewedDay, status: 'PENDING' })).total, '0');
+    assert.equal((await listReplenishmentProposals(pool, manager, { ...documentSelection, reviewedFrom: reviewedDay })).total, '1');
+    assert.equal((await listReplenishmentProposals(pool, manager, { ...documentSelection, reviewedFrom: followingDay })).total, '0');
+    assert.equal((await listReplenishmentProposals(pool, manager, { ...documentSelection, reviewedTo: previousDay })).total, '0');
+    assert.equal((await listReplenishmentProposals(pool, remote, reviewSelection)).total, '0');
+    await assert.rejects(listReplenishmentProposals(null, manager, { reviewedFrom: '2027-02-29' }), { code: 'INVALID_REPLENISHMENT_REVIEW_RANGE' });
+    await assert.rejects(listReplenishmentProposals(null, manager, { reviewedFrom: '2027-04-02', reviewedTo: '2027-04-01' }),
+      { code: 'INVALID_REPLENISHMENT_REVIEW_RANGE' });
     for (const filters of [{ ...documentSelection, sku: 'caixa' }, { reference: '%' }, { ...documentSelection, status: 'PENDING' }]) {
       assert.deepEqual(await listReplenishmentProposals(pool, manager, filters), { proposals: [], truncated: false, total: '0' });
     }

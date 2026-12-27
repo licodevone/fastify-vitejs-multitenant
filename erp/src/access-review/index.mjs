@@ -163,7 +163,9 @@ export async function readAccessReviewFollowUp(db, actor, {
     ...(paged ? { nextCursor } : {}) };
 }
 
-async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo, limit, cursor } = {}, projection, serialize) {
+async function readAccessReviewRegistry(db, actor, {
+  status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, limit, cursor,
+} = {}, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
@@ -177,6 +179,10 @@ async function readAccessReviewRegistry(db, actor, { status, decision, id, opene
   if ((openedFrom !== undefined && !isBusinessDate(openedFrom)) || (openedTo !== undefined && !isBusinessDate(openedTo))
       || (openedFrom !== undefined && openedTo !== undefined && openedFrom > openedTo)) {
     fail(400, 'Informe um intervalo válido de datas de abertura em UTC.', 'INVALID_ACCESS_REVIEW_OPENED_WINDOW');
+  }
+  if ((decidedFrom !== undefined && !isBusinessDate(decidedFrom)) || (decidedTo !== undefined && !isBusinessDate(decidedTo))
+      || (decidedFrom && decidedTo && decidedFrom > decidedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de parecer em UTC.', 'INVALID_ACCESS_REVIEW_DECIDED_WINDOW');
   }
   const pending = status === undefined ? null : status === 'PENDING';
   const normalizedId = id?.toLowerCase();
@@ -196,6 +202,8 @@ async function readAccessReviewRegistry(db, actor, { status, decision, id, opene
        AND ($5::text IS NULL OR decision = $5) AND ($6::uuid IS NULL OR id = $6)
        AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
        AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND ($11::date IS NULL OR decided_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($12::date IS NULL OR decided_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), anchor AS (
       SELECT created_at, id FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
     ), page AS (
@@ -207,10 +215,11 @@ async function readAccessReviewRegistry(db, actor, { status, decision, id, opene
       CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
     FROM (SELECT 1) scope LEFT JOIN page ON true
     ORDER BY pending_priority DESC, "createdAt" DESC, id DESC`,
-    [...scope(actor), pending, size + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null, anchor ?? null, paged]);
+    [...scope(actor), pending, size + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null, anchor ?? null, paged,
+      decidedFrom ?? null, decidedTo ?? null]);
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ACCESS_REVIEW_PAGE_CURSOR');
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo,
-    limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
+    decidedFrom, decidedTo, limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
   const reviews = rows[0].id ? rows.slice(0, size).map(({ pending_priority, cursor_found, total, ...row }) => serialize(row)) : [];
   const truncated = rows.length > size;
   return { filters, reviews, truncated,

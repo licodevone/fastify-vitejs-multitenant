@@ -2704,7 +2704,7 @@ function renderCrm(container) {
     }), renderServiceLevelPolicies(state.serviceLevels, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderCommercialContacts(state.commercialContacts, {
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
   if (state.portalGrant) container.append(renderCustomerPortalGrant(state.portalGrant.grant, { element, button, openOperationalForm, activityDate }));
 }

@@ -122,6 +122,15 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(await exportAccessReviewRegistry(db, reviewer, exact), {
     schemaVersion: 1, filters: { ...exact, id: next.id }, reviews: [minimized(reviewedPage.reviews[0])], truncated: false,
   });
+  const decided = reviewedPage.reviews[0].decidedAt.toISOString().slice(0, 10);
+  const decisionDates = { decidedFrom: decided, decidedTo: decided, limit: '1' };
+  const datePage = await listAccessReviews(db, reviewer, { ...exact, ...decisionDates });
+  assert.deepEqual(datePage, { reviews: [reviewedPage.reviews[0]], truncated: false, total: '1', nextCursor: null });
+  assert.deepEqual(await exportAccessReviewRegistry(db, reviewer, { ...exact, ...decisionDates }), {
+    schemaVersion: 1, filters: { ...exact, ...decisionDates, id: next.id, limit: 1 },
+    ...datePage, reviews: datePage.reviews.map(minimized),
+  });
+  assert.deepEqual((await listAccessReviews(db, reviewer, { status: 'PENDING', ...decisionDates })).reviews, []);
   assert.deepEqual(await listAccessReviews(db, reviewer, { decision: 'investigate' }),
     { reviews: reviewedPage.reviews.slice(0, 1), truncated: false });
   assert.deepEqual(await listAccessReviews(db, reviewer, { ...exact, openedFrom: undefined, openedTo: previousDay }), { reviews: [], truncated: false });
@@ -133,6 +142,7 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     [{ id: `${next.id}\n` }, 'INVALID_ACCESS_REVIEW_ID_FILTER'],
     [{ openedFrom: opened, openedTo: previousDay }, 'INVALID_ACCESS_REVIEW_OPENED_WINDOW'],
     [{ openedFrom: '2025-02-29' }, 'INVALID_ACCESS_REVIEW_OPENED_WINDOW'],
+    [{ decidedFrom: '2027-01-01', decidedTo: '2026-12-31' }, 'INVALID_ACCESS_REVIEW_DECIDED_WINDOW'],
   ]) {
     await assert.rejects(listAccessReviews(null, reviewer, filters), { code });
   }
