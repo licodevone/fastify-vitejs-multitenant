@@ -8,6 +8,8 @@ Após um [estorno integral aprovado](../accounting/README.md), o controle pode e
 
 `GET /api/accounting/opening-balances` aceita `status` (`DRAFT`, `APPLIED` ou `REJECTED`), `q` (trecho literal de até 120 caracteres da referência, sem distinção de maiúsculas e minúsculas), `periodFrom`, `periodTo` e `currency`. Os limites de competência são inclusivos no formato `AAAA-MM`; a moeda usa três letras maiúsculas. Os filtros são aplicados no escopo da filial antes da paginação.
 
+`account` seleciona lotes que contenham o código completo de uma conta. `origin=INITIAL` seleciona aberturas iniciais e `origin=CORRECTED` seleciona reaplicações vinculadas a estornos. A consulta e o JSON preservam todas as partidas de cada lote encontrado.
+
 `GET /api/accounting/opening-balances/export` baixa o mesmo recorte em JSON versionado. As duas rotas aceitam `limit` entre 1 e 100 e `cursor` com o UUID de um lote desta filial. Quando a paginação é solicitada, a resposta informa `total` textual para todo o recorte e `nextCursor` para continuar na ordem decrescente de registro. O painel exibe 50 lotes por página. O arquivo mantém as partidas em unidades monetárias menores inteiras, a moeda, as referências do legado e de estorno, a situação e a autoria do registro e da decisão.
 
 `GET /api/accounting/opening-balances/:id/export` baixa o dossiê individual a partir do painel. O arquivo inclui o lote, os totais exatos de débito e crédito em texto, o instante de efeito contábil e a identificação do lançamento original no razão quando o lote foi aplicado. Lotes pendentes ou rejeitados têm `ledgerEntry: null`. O download usa os mesmos perfis e escopo da consulta de saldos de abertura.

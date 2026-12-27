@@ -2961,7 +2961,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, nextCursor, summary, statusCounts }, params = new URLSearchParams()) {
+  function display({ alerts, nextCursor, summary, statusCounts, resolution }, params = new URLSearchParams()) {
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
@@ -2989,6 +2989,9 @@ function renderOperationalAlerts(container) {
     result.prepend(pending);
     if (statusCounts) result.prepend(makeTable(["Situação no recorte", "Alertas"],
       Object.entries(statuses).map(([status, label]) => [label, statusCounts[status]])));
+    if (resolution) result.prepend(makeTable(["Alertas encerrados no recorte", "Resolução mínima (min)", "Resolução média (min)",
+      "Resolução máxima (min)"], [[resolution.count, resolution.minimumMinutes ?? "—",
+      resolution.averageMinutes ?? "—", resolution.maximumMinutes ?? "—"]]));
     const navigation = element("div", undefined, "filter");
     if (params.has("cursor")) {
       const firstPage = new URLSearchParams(params);
@@ -3014,6 +3017,8 @@ function renderOperationalAlerts(container) {
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("createdFrom", "Registro inicial (UTC)", { type: "date", optional: true }),
     field("createdTo", "Registro final (UTC)", { type: "date", optional: true }),
+    field("closedFrom", "Encerramento inicial (UTC)", { type: "date", optional: true }),
+    field("closedTo", "Encerramento final (UTC)", { type: "date", optional: true }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
     field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {
@@ -4230,6 +4235,8 @@ function renderOpeningBalances(initial) {
   submit.type = "submit";
   filters.append(field("status", "Situação do lote contábil", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("q", "Referência do lote", { optional: true, maxLength: 120 }),
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("origin", "Origem do lote", { optional: true, choices: [["", "Todas"], ["INITIAL", "Abertura inicial"], ["CORRECTED", "Reaplicação após estorno"]] }),
     field("periodFrom", "Competência inicial", { optional: true, type: "month" }),
     field("periodTo", "Competência final", { optional: true, type: "month" }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
@@ -4933,15 +4940,19 @@ function renderInvoiceLedgerReview(path) {
   const submit = element("button", "Consultar lançamentos", "secondary");
   submit.type = "submit";
   const labels = { MATCHED: "Correspondente", MISSING: "Ausente no razão", EXTRA: "Sem correspondência no diário", MISMATCH: "Divergente" };
+  const mismatchLabels = { period: "Competência", occurredAt: "Data e hora", currency: "Moeda",
+    sourceType: "Tipo de origem", sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas" };
   form.append(field("entryStatus", "Situação no razão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ["INVOICE", "Fatura"],
-      ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }), submit);
+      ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }),
+    field("mismatchField", "Campo divergente", { optional: true, choices: [["", "Todos"], ...Object.entries(mismatchLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Conferir partidas no razão"), form, output);
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     query.set("limit", "50");
+    query.set("detail", "1");
     return query;
   }
   async function load(query = selection()) {
@@ -4956,7 +4967,7 @@ function renderInvoiceLedgerReview(path) {
         makeTable(["Correspondentes", "Ausentes", "Excedentes", "Divergentes"], [[summary.matched, summary.missing, summary.extra, summary.mismatched]]));
       output.append(element("p", `${filteredCount} lançamento(s) no recorte.`));
       if (entries.length) {
-        output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Partidas"], entries.map(entry => {
+        output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Campos divergentes", "Partidas"], entries.map(entry => {
           const lines = element("details");
           lines.append(element("summary", "Ver partidas"));
           for (const [label, source] of [["Diário", entry.expected], ["Razão", entry.ledger]]) {
@@ -4968,7 +4979,7 @@ function renderInvoiceLedgerReview(path) {
                 accountingMoney(line.creditMinor, source.currency)])));
           }
           return [entry.reference, entry.sourceEntryId, entry.ledgerEntryId ?? "—", entry.ledger?.period ?? entry.expected?.period ?? "—",
-            labels[entry.status], lines];
+            labels[entry.status], entry.mismatchFields.map(key => mismatchLabels[key] ?? key).join(" · ") || "—", lines];
         })));
       }
       if (unmappedOrigins.length) {

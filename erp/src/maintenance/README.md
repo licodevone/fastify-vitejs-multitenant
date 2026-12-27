@@ -98,6 +98,8 @@ O painel usa `scope=with-reservations` na trilha e na exportação para incluir 
 
 Use `nextCursor` como `cursor` para consultar a próxima página. A rota correspondente em `/movements/export` baixa a página em JSON com versão de esquema, SKU e cursor consultados, IDs de movimentos e quantidades exatas em texto. Os dados vêm da mesma consulta e seguem as permissões da conferência e o escopo da empresa e da filial.
 
+`status` seleciona operações conferidas (`MATCHED`), sem movimento (`MISSING`), com múltiplos movimentos (`MULTIPLE`) ou divergentes (`MISMATCH`) antes da paginação. Quando o filtro é usado, `summary` mantém as contagens de todas as situações no escopo do SKU e `filteredCount` informa a contagem da situação consultada, antes do cursor. O painel mantém o filtro na próxima página e no download.
+
 ## Base interna de custo de peças
 
 Após concluir a ordem, o planejador pode propor uma base de custo unitário documentada para um SKU com consumo líquido positivo e conciliado. A proposta congela a quantidade e calcula o valor exato em unidades monetárias mínimas. A controladoria revisa a proposta de forma independente; a aprovação revalida o consumo antes de registrar a decisão.

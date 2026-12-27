@@ -124,6 +124,15 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.deepEqual(await listOpeningBalancePage(pool, manager, { ...pageFilters, periodFrom: '2100-01', periodTo: '2100-02' }),
     { batches: [], total: '0', nextCursor: null });
   assert.deepEqual(await listOpeningBalancePage(pool, manager, { ...pageFilters, currency: 'XTS' }), { batches: [], total: '0', nextCursor: null });
+  const accountFilter = draft.lines[0].account;
+  const initialAccountFilters = { ...pageFilters, account: accountFilter.toLowerCase(), origin: 'INITIAL' };
+  assert.deepEqual(await listOpeningBalancePage(pool, manager, initialAccountFilters), firstPage);
+  assert.deepEqual(await exportOpeningBalances(pool, manager, initialAccountFilters), {
+    schemaVersion: 1, filters: { ...initialAccountFilters, account: accountFilter, limit: 2 }, ...firstPage,
+  });
+  assert.deepEqual(await listOpeningBalancePage(pool, manager, { ...initialAccountFilters, origin: 'CORRECTED' }),
+    { batches: [], total: '0', nextCursor: null });
+  await assert.rejects(listOpeningBalancePage(null, manager, { origin: 'OTHER' }), { code: 'INVALID_ACCOUNTING_OPENING_ORIGIN' });
   await assert.rejects(listOpeningBalancePage(pool, { ...manager, branchId: 'horizonte-mg' }, { ...pageFilters, cursor: firstPage.nextCursor }),
     { code: 'INVALID_ACCOUNTING_OPENING_CURSOR' });
   await assert.rejects(listOpeningBalancePage(null, manager, { periodFrom: '2026-02', periodTo: '2026-01' }),

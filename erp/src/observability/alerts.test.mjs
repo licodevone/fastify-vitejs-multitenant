@@ -205,6 +205,30 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   for (const invalid of [{ createdFrom: '2022-02-29' }, { createdFrom: '2022-04-03', createdTo: '2022-04-02' }]) {
     await assert.rejects(listOperationalAlerts(null, controller, invalid), { code: 'INVALID_OPERATIONAL_ALERT_CREATION_RANGE' });
   }
+  await db.query(`INSERT INTO erp_operational_alert_event
+    (alert_id, alert_created_by, action, actor_id, reason, evidence_reference, occurred_at)
+    SELECT a.id, a.created_by, action.name, 'reviewer', 'Teste de encerramento no recorte', 'EVID', CASE action.name
+      WHEN 'acknowledge' THEN a.created_at ELSE examples.closed_at::timestamptz END
+    FROM erp_operational_alert a JOIN (VALUES ('DATA-ANTES', '2022-04-02T00:00:00Z'), ('DATA-INICIO', '2022-04-02T01:59:30Z'),
+      ('DATA-FIM', '2022-04-03T00:00:00Z'), ('DATA-OUTRA-FILIAL', '2022-04-02T03:00:00Z')) AS examples(reference, closed_at)
+      USING (reference) CROSS JOIN (VALUES ('acknowledge'), ('close')) AS action(name)`);
+  const closure = { closedFrom: '2022-04-02', closedTo: '2022-04-02', limit: '1', reference: 'DATA-' };
+  const closedPage = await listOperationalAlerts(db, controller, closure);
+  assert.deepEqual(closedPage.alerts.map(row => row.reference), ['DATA-INICIO']);
+  assert.equal(closedPage.summary.pendingCount, '0');
+  assert.deepEqual(closedPage.statusCounts, { OPEN: '0', ACKNOWLEDGED: '0', CLOSED: '2' });
+  assert.deepEqual(closedPage.resolution, { count: '2', minimumMinutes: '0', maximumMinutes: '119', averageMinutes: '59' });
+  const closedNext = await exportOperationalAlerts(db, operations, { ...closure, cursor: closedPage.nextCursor });
+  assert.deepEqual(closedNext.alerts.map(row => row.reference), ['DATA-ANTES']);
+  assert.deepEqual(closedNext.resolution, closedPage.resolution);
+  assert.deepEqual(closedNext.filters, { status: null, ...closure, limit: 1, cursor: closedPage.nextCursor });
+  const closedEmpty = await listOperationalAlerts(db, controller, { ...closure, status: 'OPEN' });
+  assert.deepEqual(closedEmpty.alerts, []);
+  assert.deepEqual(closedEmpty.resolution, { count: '0', minimumMinutes: null, maximumMinutes: null, averageMinutes: null });
+  assert.equal((await listOperationalAlerts(db, otherController, { closedTo: closure.closedTo })).resolution.count, '1');
+  for (const invalid of [{ closedFrom: '2022-02-29' }, { closedFrom: '2022-04-03', closedTo: '2022-04-02' }]) {
+    await assert.rejects(listOperationalAlerts(null, controller, invalid), { code: 'INVALID_OPERATIONAL_ALERT_CLOSURE_RANGE' });
+  }
 });
 
 test('detector usa somente respostas elegíveis, separa janelas e aguarda após falha de gravação', async () => {

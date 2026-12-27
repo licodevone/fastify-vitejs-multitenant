@@ -466,6 +466,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       [row.sourceType, row.sourceId, row.expectedOnHandDelta, row.expectedReservedDelta, row.status]),
     [['maintenance_part_reserve', cancelled.id, '0', '1', 'MATCHED']]);
     await assert.rejects(trace(db, { scope: 'all' }), { code: 'INVALID_MAINTENANCE_PART_TRACE_SCOPE' });
+    await assert.rejects(trace(db, { status: 'PENDING' }), { code: 'INVALID_MAINTENANCE_PART_TRACE_STATUS' });
     await assert.rejects(getMaintenancePartMovementTrace(db, { ...controller, branchId: 'mg' }, active.id, { sku: item.sku }),
       { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     await assert.rejects(getMaintenancePartMovementTrace(db, { ...controller, role: 'requester' }, active.id, { sku: item.sku }),
@@ -987,6 +988,17 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       const mismatched = allOperations.find(row => row.sourceId === reversal.id);
       assert.equal(mismatched.status, 'MISMATCH');
       assert.equal(mismatched.movements[0].reservedDelta, '1');
+      const matching = await trace(probe, { status: 'MISMATCH' });
+      assert.deepEqual(matching.operations, [mismatched]);
+      assert.equal(matching.filteredCount, '1');
+      assert.deepEqual(matching.summary, { MATCHED: '1', MISSING: '101', MULTIPLE: '1', MISMATCH: '1' });
+      const firstMissing = await trace(probe, { status: 'MISSING' });
+      const secondMissing = await trace(probe, { status: 'MISSING', cursor: firstMissing.nextCursor });
+      assert.deepEqual(secondMissing.summary, firstMissing.summary);
+      assert.equal(secondMissing.filteredCount, '101');
+      assert.equal(secondMissing.nextCursor, null);
+      assert.deepEqual([...firstMissing.operations, ...secondMissing.operations],
+        allOperations.filter(row => row.status === 'MISSING'));
     } finally {
       await probe.query('ROLLBACK');
       probe.release();

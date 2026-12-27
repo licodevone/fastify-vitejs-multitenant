@@ -72,6 +72,21 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   assert.deepEqual(next.unmappedOrigins, report.unmappedOrigins);
   const missing = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { entryStatus: 'MISSING' });
   assert.deepEqual(missing.entries, [report.entries[2]]);
+  assert.ok(report.entries.every(row => !Object.hasOwn(row, 'mismatchFields')));
+  const detailed = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { detail: '1' });
+  assert.deepEqual(detailed.entries.map(row => row.mismatchFields), [[], ['lines'], [], []]);
+  const lineDrift = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'lines', limit: '1', detail: '1' });
+  assert.deepEqual(lineDrift.entries, [detailed.entries[1]]);
+  assert.deepEqual(lineDrift.summary, report.summary);
+  assert.equal(lineDrift.filteredCount, 1);
+  assert.equal(lineDrift.nextCursor, null);
+  assert.deepEqual(lineDrift.filters, { entryStatus: null, kind: null, cursor: null, limit: 1, mismatchField: 'lines', detail: '1' });
+  const currencyDrift = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'currency' });
+  assert.deepEqual(currencyDrift.entries, []);
+  assert.equal(currencyDrift.filteredCount, 0);
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'unknown' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_MISMATCH_FIELD' });
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { detail: '0' }), { code: 'INVALID_SALES_INVOICE_LEDGER_DETAIL' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { cursor: 'J-4' }), { code: 'INVALID_SALES_INVOICE_LEDGER_CURSOR' });
   assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-2')).summary,
     { matched: 1, missing: 0, extra: 0, mismatched: 0 });

@@ -2284,6 +2284,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementTraceFile.headers['content-disposition'], 'attachment; filename="rastreio-movimentos-pecas.json"');
   assert.equal(movementTraceFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(movementTraceFile.json(), { schemaVersion: 1, cursor: null, ...movementTrace });
+  const matchedMovementTrace = await get(`${movementTracePath}?sku=CAIXA&status=MATCHED`, technician);
+  assert.deepEqual(matchedMovementTrace.operations, movementTrace.operations);
+  assert.deepEqual(matchedMovementTrace.summary, { MATCHED: '1', MISSING: '0', MULTIPLE: '0', MISMATCH: '0' });
+  assert.equal(matchedMovementTrace.filteredCount, '1');
+  assert.deepEqual(await get(`${movementTraceExport}&status=MATCHED`, technician), {
+    schemaVersion: 1, cursor: null, ...matchedMovementTrace,
+  });
   const postingPreviewPath = `${workOrder}/part-posting-preview`;
   assert.equal((await get(postingPreviewPath, technician)).accountingPeriod.status, 'ORDER_NOT_COMPLETED');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
@@ -4586,6 +4593,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bankLinePath}&download=1`, treasury), bankLineActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
+  const commercialLedgerPath = commercialInvoicePath.replace(/\/export$/, '/ledger');
+  const commercialLedgerDetail = await get(`${commercialLedgerPath}?detail=1`, controller);
+  assert.ok(commercialLedgerDetail.entries.length > 0);
+  assert.ok(commercialLedgerDetail.entries.every(entry => entry.mismatchFields.length === 0));
+  const commercialLedgerFilter = '?mismatchField=lines&limit=1';
+  const commercialLedgerMismatch = await get(`${commercialLedgerPath}${commercialLedgerFilter}`, controller);
+  assert.deepEqual(commercialLedgerMismatch.summary, commercialLedgerDetail.summary);
+  assert.deepEqual(commercialLedgerMismatch.entries, []);
+  assert.equal(commercialLedgerMismatch.filteredCount, 0);
+  assert.deepEqual(await get(`${commercialLedgerPath}${commercialLedgerFilter}&download=1`, controller), commercialLedgerMismatch);
   const invoiceBankCoveragePath = commercialInvoicePath.replace(/\/export$/, '/bank-coverage');
   await get(invoiceBankCoveragePath, warehouse, 403);
   const invoiceBankCoverage = await get(invoiceBankCoveragePath, treasury);
@@ -6568,6 +6585,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reappliedOpening.statusCode, 200, reappliedOpening.payload);
   assert.equal(reappliedOpening.json().batch.status, 'APPLIED');
+  const correctedOpeningQuery = '?origin=CORRECTED&account=inventory&status=APPLIED&limit=1';
+  const correctedOpeningPage = await get(`${accountingOpeningUrl}${correctedOpeningQuery}`, controller);
+  assert.equal(correctedOpeningPage.total, '1');
+  assert.deepEqual(correctedOpeningPage.batches, [reappliedOpening.json().batch]);
+  assert.deepEqual(await get(`${accountingOpeningUrl}/export${correctedOpeningQuery}`, controller), {
+    schemaVersion: 1, filters: { q: '', origin: 'CORRECTED', account: 'INVENTORY', status: 'APPLIED', limit: 1 },
+    ...correctedOpeningPage,
+  });
   const correctionFilters = { status: 'APPROVED', period: '2027-03', entryId: correctionSource.entryId };
   const correctionQuery = new URLSearchParams(correctionFilters);
   const selectedCorrections = await get(`${correctionPath}?${correctionQuery}`, controller);
@@ -8468,6 +8493,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...datedAlertPage, filters: { status: null, limit: 100, ...Object.fromEntries(datedAlertQuery) },
   });
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
+  const alertClosureDay = closedAlert.json().alert.history.find(event => event.action === 'close').occurredAt.slice(0, 10);
+  const closedAlertQuery = new URLSearchParams({ closedFrom: alertClosureDay, closedTo: alertClosureDay, reference: observedAlert.json().alert.reference });
+  const alertClosurePage = await get(`${operationalAlertsPath}?${closedAlertQuery}`, technicalActor);
+  assert.deepEqual(alertClosurePage.alerts.map(row => row.id), [observedAlert.json().alert.id]);
+  assert.equal(alertClosurePage.resolution.count, '1');
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${closedAlertQuery}`, technicalActor), {
+    schemaVersion: 1, ...alertClosurePage, filters: { status: null, limit: 100, ...Object.fromEntries(closedAlertQuery) },
+  });
   const closedOperationalAlerts = await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor);
   assert.equal(closedOperationalAlerts.alerts[0].history.length, 2);
   const alertDossierPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/export`;

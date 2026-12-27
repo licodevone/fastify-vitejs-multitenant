@@ -4,6 +4,7 @@ const roles = new Set(['maintenance_planner', 'maintenance_technician', 'control
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const cursorFormat = /^(maintenance_part_consume|maintenance_part_reversal|maintenance_part_reserve):([a-f0-9-]+)$/;
+const movementStatuses = new Set(['MATCHED', 'MISSING', 'MULTIPLE', 'MISMATCH']);
 
 function scope(actor, orderId) {
   if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
@@ -126,7 +127,7 @@ export async function getMaintenanceReleaseEvidence(db, actor, orderId) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor, scope: traceScope } = {}) {
+export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor, scope: traceScope, status } = {}) {
   const key = scope(actor, orderId);
   if (typeof sku !== 'string' || !skuFormat.test(sku)) {
     fail(400, 'Informe o código completo do SKU para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_SKU');
@@ -134,22 +135,28 @@ export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku,
   if (traceScope !== undefined && traceScope !== 'with-reservations') {
     fail(400, 'Informe um escopo válido para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_SCOPE');
   }
+  if (status !== undefined && !movementStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_STATUS');
+  }
   const includeReservations = traceScope === 'with-reservations';
   const position = typeof cursor === 'string' ? cursorFormat.exec(cursor) : null;
   if (cursor !== undefined && (!position || !uuid.test(position[2])
       || (!includeReservations && position[1] === 'maintenance_part_reserve'))) {
     fail(400, 'Cursor inválido para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_CURSOR');
   }
-  const { rows: [order] } = await db.query(`${reconciliation('AND sku = $4', includeReservations)}, page AS (
-    SELECT * FROM checked
-    WHERE $5::text IS NULL OR (source_type, id) > ($5, $6::uuid)
+  const { rows: [order] } = await db.query(`${reconciliation('AND sku = $4', includeReservations)}, classified AS (
+    SELECT checked.*, CASE WHEN movement_count = 0 THEN 'MISSING' WHEN movement_count > 1 THEN 'MULTIPLE'
+      WHEN matches THEN 'MATCHED' ELSE 'MISMATCH' END AS status FROM checked
+  ), totals AS (
+    SELECT status, count(*)::text AS count FROM classified WHERE $7::text IS NOT NULL GROUP BY status
+  ), page AS (
+    SELECT * FROM classified WHERE ($7::text IS NULL OR status = $7)
+      AND ($5::text IS NULL OR (source_type, id) > ($5, $6::uuid))
     ORDER BY source_type, id LIMIT 101
   ), details AS (
     SELECT page.source_type AS "sourceType", page.id AS "sourceId", page.part_id AS "partId",
       page.on_hand::text AS "expectedOnHandDelta", page.reserved::text AS "expectedReservedDelta",
-      CASE WHEN page.movement_count = 0 THEN 'MISSING'
-           WHEN page.movement_count > 1 THEN 'MULTIPLE'
-           WHEN page.matches THEN 'MATCHED' ELSE 'MISMATCH' END AS status,
+      page.status,
       page.movement_count::text AS "movementCount", page.movement_count > 20 AS "movementsTruncated",
       coalesce(movements.entries, '[]') AS movements
     FROM page LEFT JOIN LATERAL (
@@ -166,12 +173,15 @@ export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku,
   )
   SELECT work.id AS "orderId", coalesce(
     (SELECT jsonb_agg(to_jsonb(details) ORDER BY "sourceType", "sourceId") FROM details), '[]'
-  ) AS operations
+  ) AS operations, (SELECT jsonb_object_agg(status, count) FROM totals) AS counts
   FROM erp_maintenance_order work WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3`,
-  [...key, sku, position?.[1] ?? null, position?.[2] ?? null]);
+  [...key, sku, position?.[1] ?? null, position?.[2] ?? null, status ?? null]);
   if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   const operations = order.operations.slice(0, 100);
   const last = operations.at(-1);
   const nextCursor = order.operations.length > 100 ? `${last.sourceType}:${last.sourceId}` : null;
-  return { orderId: order.orderId, sku, ...(includeReservations ? { scope: traceScope } : {}), operations, nextCursor };
+  const report = { orderId: order.orderId, sku, ...(includeReservations ? { scope: traceScope } : {}), operations, nextCursor };
+  if (status === undefined) return report;
+  const summary = Object.fromEntries([...movementStatuses].map(item => [item, order.counts?.[item] ?? '0']));
+  return { ...report, status, summary, filteredCount: summary[status] };
 }

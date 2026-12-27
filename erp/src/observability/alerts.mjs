@@ -55,14 +55,19 @@ function validateAlertId(id) {
 }
 
 async function readOperationalAlerts(db, actor, {
-  status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, cursor, limit = pageSize,
+  status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
     || (createdFrom && createdTo && createdFrom > createdTo)) {
     fail(400, 'Informe datas inicial e final de registro válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_CREATION_RANGE');
   }
-  const dated = createdFrom !== undefined || createdTo !== undefined;
+  if ((closedFrom !== undefined && !isBusinessDate(closedFrom)) || (closedTo !== undefined && !isBusinessDate(closedTo))
+    || (closedFrom && closedTo && closedFrom > closedTo)) {
+    fail(400, 'Informe datas inicial e final de encerramento válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_CLOSURE_RANGE');
+  }
+  const closureDated = closedFrom !== undefined || closedTo !== undefined;
+  const dated = closureDated || createdFrom !== undefined || createdTo !== undefined;
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
   }
@@ -89,13 +94,18 @@ async function readOperationalAlerts(db, actor, {
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do alerta', 120);
   const { rows: [report] } = await db.query(`WITH scoped AS (
       SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status, ${stageAgeColumn},
+        greatest(0, extract(epoch FROM closure.occurred_at - alert.created_at) / 60) AS resolution_minutes,
         CASE WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
           WHEN created_at > statement_timestamp() - interval '72 hours' THEN 'FROM_24H_TO_72H'
           ELSE 'AT_LEAST_72H' END AS "ageBand"
-      FROM erp_operational_alert alert WHERE alert.company_id = $1 AND alert.branch_id = $2
+      FROM erp_operational_alert alert
+      LEFT JOIN erp_operational_alert_event closure ON $15::boolean AND closure.alert_id = alert.id AND closure.action = 'close'
+      WHERE alert.company_id = $1 AND alert.branch_id = $2
         AND ($7::text IS NULL OR strpos(lower(alert.reference), lower($7)) > 0)
         AND ($11::date IS NULL OR alert.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
         AND ($12::date IS NULL OR alert.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($13::date IS NULL OR closure.occurred_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($14::date IS NULL OR closure.occurred_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), filtered AS (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR category = $4)
@@ -106,7 +116,7 @@ async function readOperationalAlerts(db, actor, {
       SELECT category, severity, "ageBand", count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
     ), status_counts AS (
-      SELECT status, count(*)::text AS count FROM filtered WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL GROUP BY status
+      SELECT status, count(*)::text AS count FROM filtered WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL OR $15::boolean GROUP BY status
     ), anchor AS (
       SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
     ), page AS (
@@ -120,19 +130,24 @@ async function readOperationalAlerts(db, actor, {
     SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
       coalesce((SELECT jsonb_object_agg(status, count) FROM status_counts), '{}'::jsonb) AS "statusCounts",
+      CASE WHEN $15::boolean THEN (SELECT jsonb_build_object('count', count(*)::text,
+        'minimumMinutes', floor(min(resolution_minutes))::text, 'maximumMinutes', floor(max(resolution_minutes))::text,
+        'averageMinutes', floor(avg(resolution_minutes))::text) FROM filtered) END AS "resolution",
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
   [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
-    createdFrom ?? null, createdTo ?? null]);
+    createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated]);
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
-    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo, cursor: cursor?.toLowerCase() })
+    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
+      closedFrom, closedTo, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
   const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
   return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
+    ...(closureDated ? { resolution: report.resolution } : {}),
     ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
 }
 

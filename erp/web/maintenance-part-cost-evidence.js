@@ -14,16 +14,30 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
   const section = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
-  let query = new URLSearchParams({ sku, scope: 'with-reservations' });
+  const filters = { sku, scope: 'with-reservations' };
+  let query = new URLSearchParams(filters);
+  const form = element('form', undefined, 'filter');
+  const label = element('label', 'Situação da conferência', 'field');
+  const statusField = element('select');
+  for (const [value, name] of [['', 'Todas'], ...Object.entries(movementStates)]) {
+    const option = element('option', name);
+    option.value = value;
+    statusField.append(option);
+  }
+  const submit = element('button', 'Consultar movimentos', 'secondary');
+  submit.type = 'submit';
+  label.append(statusField);
+  form.append(label, submit);
   let loaded = false;
   let loading = false;
 
   async function load(selection) {
     if (loading) return;
     loading = true;
+    submit.disabled = true;
     result.textContent = 'Consultando movimentos…';
     try {
-      const { operations, nextCursor } = await api(`${path}?${selection}`);
+      const { operations, nextCursor, summary, filteredCount } = await api(`${path}?${selection}`);
       query = selection;
       result.replaceChildren(operations.length ? makeTable(
         ['Operação', 'Vínculo de origem', 'Saldo esperado', 'Reserva esperada', 'Conferência', 'Movimentos registrados'],
@@ -40,6 +54,10 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
             operation.sourceId, operation.expectedOnHandDelta, operation.expectedReservedDelta, movementStates[operation.status], movements];
         }),
       ) : element('p', 'Nenhuma operação neste recorte.'));
+      if (summary) result.prepend(
+        element('p', `${filteredCount} operação(ões) na seleção.`),
+        makeTable(['Situação no escopo do SKU', 'Operações'], Object.entries(movementStates).map(([status, label]) => [label, summary[status]])),
+      );
       const download = element('a', 'Baixar página de movimentos em JSON', 'secondary');
       download.href = `${path}/export?${selection}`;
       download.download = 'rastreio-movimentos-pecas.json';
@@ -47,7 +65,8 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
       if (nextCursor) {
         const next = element('button', 'Próximas operações', 'secondary');
         next.type = 'button';
-        const nextQuery = new URLSearchParams({ sku, scope: 'with-reservations', cursor: nextCursor });
+        const nextQuery = new URLSearchParams(selection);
+        nextQuery.set('cursor', nextCursor);
         next.addEventListener('click', () => void load(nextQuery));
         result.append(next);
       }
@@ -55,11 +74,17 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
     } catch (error) {
       result.textContent = error.message;
       loaded = false;
-    } finally { loading = false; }
+    } finally { loading = false; submit.disabled = false; }
   }
 
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const selection = new URLSearchParams(filters);
+    if (statusField.value) selection.set('status', statusField.value);
+    void load(selection);
+  });
   section.addEventListener('toggle', () => { if (section.open && !loaded) void load(query); });
-  section.append(element('summary', `Movimentos de ${sku}`), result);
+  section.append(element('summary', `Movimentos de ${sku}`), form, result);
   return section;
 }
 

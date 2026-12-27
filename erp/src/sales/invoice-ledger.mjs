@@ -3,6 +3,7 @@ import { exportSalesInvoiceDossier } from './index.mjs';
 
 const entryStatuses = new Set(['MATCHED', 'MISSING', 'EXTRA', 'MISMATCH']);
 const entryKinds = new Set(['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
+const supportedMismatchFields = ['period', 'occurredAt', 'currency', 'sourceType', 'sourceReference', 'reversalOf', 'lines'];
 const pageSize = 100;
 
 export function requireInvoiceLedgerReader(actor) {
@@ -47,11 +48,17 @@ const reconciliationQuery = `WITH policy AS (
     expected.entry AS expected, posted.entry AS ledger
   FROM expected FULL JOIN posted USING (source_entry_id)
 ), numbered AS (
-  SELECT compared.*, row_number() OVER (ORDER BY ordinal, "sourceEntryId" COLLATE "C") AS position FROM compared
+  SELECT compared.*, row_number() OVER (ORDER BY ordinal, "sourceEntryId" COLLATE "C") AS position,
+    CASE WHEN status = 'MISMATCH' THEN ARRAY(
+      SELECT field FROM unnest($11::text[]) WITH ORDINALITY AS supported(field, field_order)
+      WHERE expected->field IS DISTINCT FROM ledger->field ORDER BY field_order
+    ) ELSE ARRAY[]::text[] END AS "mismatchFields"
+  FROM compared
 ), anchor AS (
   SELECT position FROM numbered WHERE "sourceEntryId" = $8::text
 ), filtered AS (
   SELECT * FROM numbered WHERE ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR kind = $7)
+    AND ($10::text IS NULL OR $10 = ANY("mismatchFields"))
 ), page AS (
   SELECT * FROM filtered WHERE ($8::text IS NULL OR position > (SELECT position FROM anchor)) ORDER BY position LIMIT $9
 )
@@ -64,10 +71,16 @@ SELECT EXISTS (SELECT 1 FROM policy) AS configured,
 FROM compared
 `;
 
-export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { entryStatus, kind, cursor, limit } = {}) {
+export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { entryStatus, kind, mismatchField, detail, cursor, limit } = {}) {
   requireInvoiceLedgerReader(actor);
   if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
     fail(400, 'Informe a situação e o tipo de registro da fatura.', 'INVALID_SALES_INVOICE_LEDGER_FILTER');
+  }
+  if (mismatchField !== undefined && !supportedMismatchFields.includes(mismatchField)) {
+    fail(400, 'Informe um campo válido para filtrar as divergências.', 'INVALID_SALES_INVOICE_LEDGER_MISMATCH_FIELD');
+  }
+  if (detail !== undefined && detail !== '1') {
+    fail(400, 'Use detail=1 para incluir os campos divergentes.', 'INVALID_SALES_INVOICE_LEDGER_DETAIL');
   }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -76,7 +89,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
   if (cursor !== undefined && (typeof cursor !== 'string' || !cursor.trim() || cursor.length > 200 || cursor.includes('\0'))) {
     fail(400, 'Informe um cursor válido para a conferência da fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   }
-  const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined || mismatchField !== undefined;
   const { invoice, receipts, returns, refunds, journal } = exportSalesInvoiceDossier(order, invoiceId);
   const origins = [
     { kind: 'INVOICE', reference: invoice.id },
@@ -86,15 +99,17 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
   ];
   const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount }] } = await db.query(reconciliationQuery,
     [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins), entryStatus ?? null, kind ?? null,
-      cursor ?? null, paged ? size + 1 : null]);
+      cursor ?? null, paged ? size + 1 : null, mismatchField ?? null, supportedMismatchFields]);
   if (!configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   if (!cursorFound) fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   const originKeys = new Set(journal.map(row => JSON.stringify([row.kind, row.reference])));
   const unmappedOrigins = origins.filter(row => !originKeys.has(JSON.stringify([row.kind, row.reference])));
   const consistent = summary.missing === 0 && summary.extra === 0 && summary.mismatched === 0 && unmappedOrigins.length === 0;
   const entries = paged ? candidates.slice(0, size) : candidates;
+  const detailed = detail === '1' || mismatchField !== undefined;
   return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, status: consistent ? 'MATCHED' : 'DIVERGENT',
-    summary, unmappedOrigins, entries, ...(paged ? { filteredCount,
+    summary, unmappedOrigins, entries: detailed ? entries : entries.map(({ mismatchFields, ...entry }) => entry), ...(paged ? { filteredCount,
       nextCursor: candidates.length > size ? entries.at(-1).sourceEntryId : null,
-      filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size } } : {}) };
+      filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size,
+        ...(mismatchField === undefined ? {} : { mismatchField }), ...(detail === undefined ? {} : { detail }) } } : {}) };
 }

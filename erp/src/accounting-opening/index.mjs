@@ -47,7 +47,7 @@ function parseBatch({ reference, period, currency, lines }) {
   return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
 }
 
-async function readOpeningBalances(db, actor, { status, q = '', periodFrom, periodTo, currency, limit, cursor } = {}) {
+async function readOpeningBalances(db, actor, { status, q = '', periodFrom, periodTo, currency, account, origin, limit, cursor } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os saldos de abertura.', 'INVALID_ACCOUNTING_OPENING_STATUS');
@@ -63,6 +63,13 @@ async function readOpeningBalances(db, actor, { status, q = '', periodFrom, peri
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_OPENING_CURRENCY');
   }
+  const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
+  if (account !== undefined && !accountCode.test(selectedAccount)) {
+    fail(400, 'Informe o código completo da conta do lote.', 'INVALID_ACCOUNTING_OPENING_ACCOUNT');
+  }
+  if (origin !== undefined && !['INITIAL', 'CORRECTED'].includes(origin)) {
+    fail(400, 'Selecione abertura inicial ou reaplicação após estorno.', 'INVALID_ACCOUNTING_OPENING_ORIGIN');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 lotes.', 'INVALID_ACCOUNTING_OPENING_LIMIT');
@@ -77,6 +84,8 @@ async function readOpeningBalances(db, actor, { status, q = '', periodFrom, peri
         AND ($3::text IS NULL OR status = $3) AND ($4 = '' OR strpos(lower(reference), lower($4)) > 0)
         AND ($5::date IS NULL OR period >= $5) AND ($6::date IS NULL OR period <= $6)
         AND ($7::text IS NULL OR currency = $7)
+        AND ($11::text IS NULL OR lines @> jsonb_build_array(jsonb_build_object('account', $11)))
+        AND ($12::boolean IS NULL OR (correction_id IS NOT NULL) = $12)
     ), anchor AS (
       SELECT created_at, id FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2 AND id = $8::uuid
     ), page AS (
@@ -86,13 +95,14 @@ async function readOpeningBalances(db, actor, { status, q = '', periodFrom, peri
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
     LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
     [actor.companyId, actor.branchId, status ?? null, term, periodFrom ? `${periodFrom}-01` : null,
-      periodTo ? `${periodTo}-01` : null, currency ?? null, cursor ?? null, paged ? size + 1 : size, paged],
+      periodTo ? `${periodTo}-01` : null, currency ?? null, cursor ?? null, paged ? size + 1 : size, paged, selectedAccount || null,
+      origin === undefined ? null : origin === 'CORRECTED'],
   );
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de lote desta filial.', 'INVALID_ACCOUNTING_OPENING_CURSOR');
   const batches = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...batch }) => batch) : [];
   const nextCursor = rows.length > size ? batches.at(-1).id : null;
   const filters = { q: term, status: status ?? null,
-    ...Object.fromEntries(Object.entries({ periodFrom, periodTo, currency, limit: limit === undefined ? undefined : size,
+    ...Object.fromEntries(Object.entries({ periodFrom, periodTo, currency, account: selectedAccount || undefined, origin, limit: limit === undefined ? undefined : size,
       cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined)) };
   return { report: { batches, ...(paged ? { total: rows[0].total, nextCursor } : {}) }, filters };
 }
