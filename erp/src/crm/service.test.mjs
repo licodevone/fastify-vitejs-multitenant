@@ -26,6 +26,7 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(listServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
+  await assert.rejects(listServiceSlaQueue(noDatabase, manager, { partnerId: 'invalid' }), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
@@ -328,12 +329,17 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       (id, company_id, branch_id, ticket_id, cycle_version, ticket_version, due_at, reason, evidence_reference, created_by)
     SELECT gen_random_uuid(), 'co', 'main', ticket_id, 1, 1, statement_timestamp() - interval '30 minutes', 'Atraso', 'EVID', $2 FROM events`,
     [partnerId, 'another-agent']);
-    const cappedSlaExport = await exportServiceSlaQueue(db, agent, { bucket: 'NO_SLA' });
+    const emptyCustomerQueue = await listServiceSlaQueue(db, agent, { partnerId: otherPartner });
+    assert.equal(emptyCustomerQueue.partnerId, otherPartner);
+    assert.deepEqual(emptyCustomerQueue.tickets, []);
+    assert.ok(Object.values(emptyCustomerQueue.counts).every(count => count === 0));
+    const cappedSlaExport = await exportServiceSlaQueue(db, agent, { bucket: 'NO_SLA', partnerId: partnerId.toUpperCase() });
+    assert.equal(cappedSlaExport.partnerId, partnerId);
     assert.equal(cappedSlaExport.counts.NO_SLA, 103);
     assert.equal(cappedSlaExport.tickets.length, 100);
     assert.equal(cappedSlaExport.truncated, true);
-    assert.ok(cappedSlaExport.tickets.every(row => row.slaBucket === 'NO_SLA'));
-    const continuation = { bucket: 'NO_SLA', cursor: cappedSlaExport.nextCursor };
+    assert.ok(cappedSlaExport.tickets.every(row => row.slaBucket === 'NO_SLA' && row.partnerId === partnerId));
+    const continuation = { bucket: 'NO_SLA', partnerId, cursor: cappedSlaExport.nextCursor };
     assert.ok(continuation.cursor);
     await db.query(`INSERT INTO erp_crm_service_ticket
       (id, company_id, branch_id, partner_id, partner_name, subject, description, created_by)
@@ -352,6 +358,10 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     await assert.rejects(listServiceSlaQueue(db, { ...agent, branchId: 'other' }, continuation),
       { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
     await assert.rejects(listServiceSlaQueue(db, agent, { ...continuation, bucket: 'OVERDUE' }),
+      { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
+    await assert.rejects(listServiceSlaQueue(db, agent, { ...continuation, partnerId: otherPartner }),
+      { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
+    await assert.rejects(listServiceSlaQueue(db, agent, { ...continuation, partnerId: undefined }),
       { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
     const openSelection = { status: 'OPEN', partnerId };
     const cappedRegistry = await exportServiceTicketRegistry(db, manager, openSelection);

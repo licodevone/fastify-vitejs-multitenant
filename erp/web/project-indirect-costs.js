@@ -59,15 +59,20 @@ export function renderProjectIndirectCosts(project, {
     return panel;
   }
 
-  async function load() {
+  function selectedCosts() {
+    const params = new URLSearchParams(new FormData(form));
+    for (const name of ['period', 'toPeriod', 'status']) if (!params.get(name)) params.delete(name);
+    params.set('limit', '50');
+    return params;
+  }
+
+  async function load(params = selectedCosts()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando custos indiretos…';
     try {
-      const params = new URLSearchParams(new FormData(form));
-      for (const name of ['period', 'toPeriod', 'status']) if (!params.get(name)) params.delete(name);
-      const query = params.size ? `?${params}` : '';
-      const { costs, approvedTotals, truncated } = await api(`${path}${query}`);
+      const query = `?${params}`;
+      const { costs, approvedTotals, total, nextCursor } = await api(`${path}${query}`);
       const rows = costs.map(cost => {
         const actions = element('div', undefined, 'filter');
         if (actor.role === 'controller' && cost.status === 'PENDING' && cost.createdBy !== actor.id) {
@@ -90,7 +95,15 @@ export function renderProjectIndirectCosts(project, {
         : element('p', 'Nenhum custo indireto registrado no recorte.'));
       if (approvedTotals.length) output.append(element('h4', 'Totais aprovados no período consultado'), makeTable(['Moeda', 'Total em unidades mínimas'],
         approvedTotals.map(total => [total.currency, quantity(total.amountMinor)])));
-      if (truncated) output.append(element('p', 'A tabela exibe até 100 registros recentes para os filtros selecionados.'));
+      output.append(element('p', `${total} custos indiretos no recorte.`));
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void load(page);
+      };
+      if (params.has('cursor')) output.append(button('Primeira página', () => visit()));
+      if (nextCursor) output.append(button('Próxima página', () => visit(nextCursor)));
       const download = element('a', 'Baixar custos indiretos em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'custos-indiretos-projeto.json';

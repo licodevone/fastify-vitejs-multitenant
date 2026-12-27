@@ -291,7 +291,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const metricHistoryPath = '/api/ops/metrics/history';
-  const metricHistory = request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours });
+  const metricHistory = request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours, hourly: request.query.hourly });
   app.get(metricHistoryPath, async (request, reply) => {
     const history = await metricHistory(request);
     return reply.header('Cache-Control', 'private, no-store').send(history);
@@ -593,8 +593,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(`${indirectCostPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { period, toPeriod, status } = request.query;
-    const report = await transaction(pool, client => exportProjectIndirectCosts(client, actor, request.params.id, { period, toPeriod, status }),
+    const report = await transaction(pool, client => exportProjectIndirectCosts(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="custos-indiretos-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);

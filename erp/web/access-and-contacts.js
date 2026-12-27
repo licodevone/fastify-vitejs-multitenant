@@ -651,9 +651,14 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
     result.setAttribute("aria-live", "polite");
     const buckets = { OVERDUE: "Em atraso", DUE_SOON: "Próximos do vencimento", ON_TRACK: "No prazo", NO_SLA: "Sem meta", RESOLVED_LATE: "Resolvidos após o prazo" };
     filters.append(field("bucket", "Faixa de prazo", { choices: [["ALL", "Todas"], ...Object.entries(buckets)] }),
-      field("soonMinutes", "Antecedência em minutos", { type: "number", min: 1, max: 10080, value: 1440 }), submit);
+      field("soonMinutes", "Antecedência em minutos", { type: "number", min: 1, max: 10080, value: 1440 }),
+      field("partnerId", "UUID do cliente", { maxLength: 36, optional: true }), submit);
     queue.append(element("summary", "Fila por prazo de atendimento"), filters, result);
-    async function load(query = new URLSearchParams(new FormData(filters))) {
+    function selectedFilters() {
+      const entries = [...new FormData(filters)].map(([key, input]) => [key, input.trim()]).filter(([, input]) => input);
+      return new URLSearchParams(entries);
+    }
+    async function load(query = selectedFilters()) {
       if (submit.disabled) return;
       submit.disabled = true;
       result.textContent = "Consultando prazos de atendimento…";

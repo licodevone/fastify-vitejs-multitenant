@@ -137,6 +137,17 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
           UNION ALL SELECT generate_series(10,52,2)) fixture`, [start, randomUUID()]);
       const at = offset => new Date(start.getTime() - offset * 300000).toISOString();
       const report = await listOperationalMetricsHistory(client, outside, { hours: 5 });
+      const hourlyReport = await listOperationalMetricsHistory(client, outside, { hours: 5, hourly: '1' });
+      assert.equal(hourlyReport.hourly[0].startAt, at(60));
+      assert.equal(hourlyReport.hourly.at(-1).endBefore, at(0));
+      assert.ok(hourlyReport.hourly.every((row, index, all) => index === 0 || row.startAt === all[index - 1].endBefore));
+      for (const key of ['observedIntervals', 'requestedIntervals', 'missingIntervals']) {
+        assert.equal(hourlyReport.hourly.reduce((sum, row) => sum + row[key], 0), report.coverage[key]);
+      }
+      for (const key of ['requestCount', 'clientErrorCount', 'serverErrorCount']) {
+        assert.equal(String(hourlyReport.hourly.reduce((sum, row) => sum + BigInt(row[key]), 0n)), report.completeTotals[key]);
+      }
+      await assert.rejects(listOperationalMetricsHistory(null, outside, { hourly: '0' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_HOURLY' });
       const { count, recent, truncated } = report.failureStreaks;
       assert.equal(count, 25);
       assert.equal(recent.length, 20);

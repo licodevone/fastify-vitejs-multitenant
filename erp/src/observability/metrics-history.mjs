@@ -158,13 +158,41 @@ function summarizeTrafficPeaks(buckets, partialStart) {
   return { busiest, highestServerErrorRate };
 }
 
-export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}, maxHours = defaultRetentionDays * 24) {
+function summarizeHours(buckets, partialStart, requestedIntervals) {
+  const hourMs = 3_600_000;
+  const end = partialStart.getTime();
+  const start = end - requestedIntervals * bucketMs;
+  const groups = new Map();
+  for (let hour = Math.floor(start / hourMs) * hourMs; hour < end; hour += hourMs) {
+    const startAt = Math.max(hour, start);
+    const endBefore = Math.min(hour + hourMs, end);
+    groups.set(hour, { startAt: new Date(startAt).toISOString(), endBefore: new Date(endBefore).toISOString(),
+      requestedIntervals: (endBefore - startAt) / bucketMs, observedIntervals: 0,
+      requestCount: 0n, clientErrorCount: 0n, serverErrorCount: 0n });
+  }
+  for (const bucket of buckets) {
+    const time = Date.parse(bucket.windowStart);
+    if (time >= end) break;
+    const group = groups.get(Math.floor(time / hourMs) * hourMs);
+    group.observedIntervals += 1;
+    group.requestCount += BigInt(bucket.requestCount);
+    group.clientErrorCount += BigInt(bucket.clientErrorCount);
+    group.serverErrorCount += BigInt(bucket.serverErrorCount);
+  }
+  return [...groups.values()].map(row => ({ ...row, missingIntervals: row.requestedIntervals - row.observedIntervals,
+    requestCount: String(row.requestCount), clientErrorCount: String(row.clientErrorCount), serverErrorCount: String(row.serverErrorCount) }));
+}
+
+export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
   }
   if (typeof hours === 'string' && /^[1-9]\d{0,2}$/.test(hours)) hours = Number(hours);
   if (!Number.isInteger(hours) || hours < 1 || hours > maxHours) {
     fail(400, `Informe entre 1 e ${maxHours} horas para consultar o histórico.`, 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
+  }
+  if (hourly !== undefined && hourly !== '1') {
+    fail(400, 'Use hourly=1 para consultar o resumo por hora.', 'INVALID_OPERATIONAL_METRICS_HISTORY_HOURLY');
   }
   const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
   const { rows: [report] } = await db.query(`WITH samples AS (
@@ -212,6 +240,7 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   const { asOf, buckets, completeTotals, httpAlertCoverage, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
   return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
+    ...(hourly === '1' ? { hourly: summarizeHours(buckets, partialStart, requestedIntervals) } : {}),
     trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),
     coverageGaps: summarizeCoverageGaps(buckets, partialStart, requestedIntervals), coverage: {
     intervalMinutes: bucketMinutes,

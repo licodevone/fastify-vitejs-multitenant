@@ -179,6 +179,10 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     ['2026-04-04', 'MISSING', undefined, undefined],
   ]);
   assert.equal(coverage.days[0].approvedQuote.rate, '0.000000000001');
+  const gaps = await readFxCoverage(db, checker, { ...selection, gapsOnly: '1' });
+  assert.deepEqual(gaps, { ...coverage, filters: { ...coverage.filters, gapsOnly: '1' }, days: coverage.days.slice(1) });
+  assert.deepEqual((await readFxCoverage(db, checker, { ...selection, rateTo: selection.rateFrom, gapsOnly: '1' })).days, []);
+  await assert.rejects(readFxCoverage(null, checker, { ...selection, gapsOnly: '0' }), { code: 'INVALID_FX_COVERAGE_GAPS' });
   const compareSource = 'Fonte alternativa do piloto';
   const alternative = await create(maker, { ...quoteInput, source: compareSource, rate: '999999999999.999999999999' });
   await review(checker, alternative.id, 'approve');
@@ -190,6 +194,10 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal(sourceComparison.days[0].primary.latestVersion.id, replacement.id);
   assert.equal(sourceComparison.days[0].primary.approvedQuote.id, third.id);
   assert.equal(sourceComparison.days[1].difference, null);
+  const comparedGaps = await compareFxCoverage(db, checker, { ...selection, compareSource, gapsOnly: '1' });
+  assert.deepEqual(comparedGaps, { ...sourceComparison, filters: { ...sourceComparison.filters, gapsOnly: '1' }, days: sourceComparison.days.slice(1) });
+  assert.equal(comparedGaps.days[0].secondary.approvedQuote.id, alternativeFollowing.id);
+  await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource, gapsOnly: 'true' }), { code: 'INVALID_FX_COVERAGE_GAPS' });
   const inverse = await compareFxCoverage(db, checker, { ...selection, source: compareSource, compareSource: selection.source });
   assert.equal(inverse.days[0].difference, '-999999999999.999999999998');
   await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource: quoteInput.source }), { code: 'INVALID_FX_COMPARISON_SOURCE' });

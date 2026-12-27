@@ -46,6 +46,8 @@ Cada instância consolida as contagens em memória e grava os valores cumulativo
 
 `GET /api/ops/metrics/history` inclui em `completeTotals` as contagens exatas de respostas e erros gravados em intervalos completos, além do número de intervalos completos com erro 5xx. Os contadores de respostas e erros são textos decimais. A janela em curso aparece separadamente na cobertura e na lista de amostras.
 
+Com `hourly=1`, o painel e a exportação exibem `hourly`, um resumo em horas UTC dos intervalos completos. Os limites seguem a janela consultada. Cada linha inclui respostas, erros e contagem de intervalos com ou sem amostra. Uma hora sem amostras aparece com contadores zero e cobertura ausente.
+
 O campo `failureStreaks` reúne intervalos completos consecutivos com pelo menos uma resposta 5xx. Uma janela sem amostra ou com zero erros 5xx interrompe a sequência. A janela parcial fica fora da apuração. O painel e o JSON mostram o total do recorte e até 20 sequências recentes, com início inclusivo, término exclusivo, quantidade de intervalos e contagens exatas de respostas e erros.
 
 O campo `coverageGaps` reúne períodos de intervalos completos consecutivos sem amostras persistidas. Inclui `count`, até os 20 períodos mais recentes em `recent`, `truncated` e o maior período em `longest` (nulo se a cobertura for completa), com preferência pelo mais recente em caso de empate. Cada período tem início inclusivo, término exclusivo e quantidade de intervalos. A janela parcial tem cobertura própria. A presença de amostra depende do tráfego observado e da persistência das contagens da filial.

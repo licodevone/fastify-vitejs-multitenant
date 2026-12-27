@@ -219,8 +219,16 @@ export async function compareFxQuoteVersion(db, actor, id) {
     difference: previousApproval ? rateDifference(previousApproval.rate, quote.rate) : null };
 }
 
+function onlyCoverageGaps(value) {
+  if (value !== undefined && value !== '1') {
+    fail(400, 'Use gapsOnly=1 para consultar somente datas sem aprovação utilizável.', 'INVALID_FX_COVERAGE_GAPS');
+  }
+  return value === '1';
+}
+
 export async function readFxCoverage(db, actor, input = {}) {
   readPermission(actor);
+  const gapsOnly = onlyCoverageGaps(input.gapsOnly);
   const [baseCurrency, quoteCurrency] = pair(input);
   const source = label(input.source, 'a fonte', 120);
   const rateFrom = validateDate(input.rateFrom);
@@ -256,8 +264,9 @@ export async function readFxCoverage(db, actor, input = {}) {
     counts[status] += 1;
     if (status === 'AVAILABLE' && latestVersion.status === 'PENDING') pendingReplacements += 1;
   }
-  return { schemaVersion: 1, filters: { baseCurrency, quoteCurrency, source, rateFrom, rateTo },
-    summary: { days: days.length, counts, pendingReplacements }, days };
+  const selected = gapsOnly ? days.filter(day => !day.approvedQuote) : days;
+  return { schemaVersion: 1, filters: { baseCurrency, quoteCurrency, source, rateFrom, rateTo,
+    ...(gapsOnly ? { gapsOnly: '1' } : {}) }, summary: { days: days.length, counts, pendingReplacements }, days: selected };
 }
 
 function rateDifference(before, after) {
@@ -272,8 +281,9 @@ function rateDifference(before, after) {
   return `${difference < 0n ? '-' : ''}${absolute / factor}${decimals ? `.${decimals}` : ''}`;
 }
 
-export async function compareFxCoverage(db, actor, input = {}) {
+export async function compareFxCoverage(db, actor, { gapsOnly: selection, ...input } = {}) {
   readPermission(actor);
+  const gapsOnly = onlyCoverageGaps(selection);
   const source = label(input.source, 'a fonte de referência', 120);
   const compareSource = label(input.compareSource, 'a fonte comparada', 120);
   if (source === compareSource) fail(400, 'Selecione fontes de cotação distintas.', 'INVALID_FX_COMPARISON_SOURCE');
@@ -294,7 +304,8 @@ export async function compareFxCoverage(db, actor, input = {}) {
     else summary.neither += 1;
     return { rateDate, primary: primaryDay, secondary: { approvedQuote, latestVersion, status }, difference };
   });
-  return { schemaVersion: 1, filters: { ...primary.filters, compareSource }, summary, days };
+  const selected = gapsOnly ? days.filter(day => !day.primary.approvedQuote || !day.secondary.approvedQuote) : days;
+  return { schemaVersion: 1, filters: { ...primary.filters, compareSource, ...(gapsOnly ? { gapsOnly: '1' } : {}) }, summary, days: selected };
 }
 
 export async function convertFx(db, actor, input) {

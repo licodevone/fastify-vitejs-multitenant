@@ -2633,6 +2633,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const indirectCostRange = await get(`${indirectCostPath}?${indirectRangeQuery}`, controller);
   assert.deepEqual(indirectCostRange.costs.map(row => row.id), [indirectCost.json().cost.id]);
   assert.deepEqual(indirectCostRange.approvedTotals, pendingIndirectCosts.approvedTotals);
+  const indirectCostPageQuery = `${indirectRangeQuery}&limit=1`;
+  const indirectCostPage = await get(`${indirectCostPath}?${indirectCostPageQuery}`, controller);
+  assert.deepEqual(indirectCostPage, { ...indirectCostRange, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${indirectCostPath}/export?${indirectCostPageQuery}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, ...indirectCostPage,
+    filters: { period: '2026-11', toPeriod: '2027-01', status: 'APPROVED', limit: 1 },
+  });
   assert.deepEqual(await get(`${indirectCostPath}/export?${indirectRangeQuery}`, controller),
     { schemaVersion: 1, projectId: projectRes.json().project.id, ...indirectCostRange,
       filters: { period: '2026-11', toPeriod: '2027-01', status: 'APPROVED', limit: 100 } });
@@ -4709,6 +4716,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const fxSourceComparisonFile = await app.inject({ url: `${sourceComparisonPath}&download=1`, headers: { cookie: fxChecker } });
   assert.equal(fxSourceComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-fontes-cambiais.json"');
   assert.deepEqual(fxSourceComparisonFile.json(), fxSourceComparison);
+  const fxGapCoverage = await get(`${fxCoveragePath}&gapsOnly=1`, fxChecker);
+  assert.deepEqual(fxGapCoverage.days, []);
+  assert.deepEqual(fxGapCoverage.summary, fxCoverage.summary);
+  assert.deepEqual(await get(`${fxCoveragePath}&gapsOnly=1&download=1`, fxChecker), fxGapCoverage);
+  const fxComparisonGaps = await get(`${sourceComparisonPath}&gapsOnly=1`, fxChecker);
+  assert.deepEqual(fxComparisonGaps, { ...fxSourceComparison, filters: { ...fxSourceComparison.filters, gapsOnly: '1' } });
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
@@ -7222,6 +7235,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(exportedSla.soonMinutes, 1440);
   assert.equal(Date.parse(exportedSla.dueSoonThrough) - Date.parse(exportedSla.asOf), 1440 * 60_000);
   assert.deepEqual(exportedSla.tickets.find(row => row.id === ticket.id), queuedTicket);
+  const slaCustomerQuery = `&${new URLSearchParams({ partnerId: queuedTicket.partnerId.toUpperCase() })}`;
+  const customerSla = await get(`${slaQueuePath}${slaCustomerQuery}`, crmAgent);
+  assert.equal(customerSla.partnerId, queuedTicket.partnerId);
+  assert.ok(customerSla.tickets.some(row => row.id === ticket.id));
+  assert.ok(customerSla.tickets.every(row => row.partnerId === queuedTicket.partnerId));
+  const customerSlaFile = await get(`${slaExportPath}${slaCustomerQuery}`, crmAgent);
+  assert.deepEqual(customerSlaFile.tickets, customerSla.tickets);
+  assert.deepEqual(customerSlaFile.counts, customerSla.counts);
   const ticketPath = ticketsUrl + '/' + ticket.id;
   const escalationPath = `${ticketPath}/escalations`;
   const escalationRegistry = await get(escalationPath, crmAgent);
@@ -8059,6 +8080,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exportedHistory = historyDownload.json();
   assert.equal(exportedHistory.schemaVersion, 1);
   assert.equal(exportedHistory.hours, 1);
+  const hourlyMetricHistory = await get(`${metricsHistoryExportPath}&hourly=1`, technicalActor);
+  assert.equal(hourlyMetricHistory.hourly.at(-1).endBefore, hourlyMetricHistory.coverage.partialInterval.windowStart);
+  assert.equal(hourlyMetricHistory.hourly.reduce((sum, row) => sum + row.requestedIntervals, 0), 12);
+  assert.equal(String(hourlyMetricHistory.hourly.reduce((sum, row) => sum + BigInt(row.requestCount), 0n)), hourlyMetricHistory.completeTotals.requestCount);
   const httpAlertCoverage = exportedHistory.httpAlertCoverage;
   assert.equal(httpAlertCoverage.eligibleCount, httpAlertCoverage.recordedCount + httpAlertCoverage.missingCount);
   assert.equal(httpAlertCoverage.recent.length, Math.min(httpAlertCoverage.eligibleCount, 20));

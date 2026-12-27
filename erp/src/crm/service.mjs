@@ -123,6 +123,7 @@ function readSlaCursor(cursor, selection) {
   }
   if (!position || position.companyId !== selection.companyId || position.branchId !== selection.branchId
     || position.bucket !== selection.bucket || position.soonMinutes !== selection.soonMinutes
+    || position.partnerId !== selection.partnerId
     || !validSlaTimestamp(position.observed) || !validSlaTimestamp(position.createdAt)
     || !Number.isInteger(position.priority) || position.priority < 1 || position.priority > slaBuckets.length
     || typeof position.sortTime !== 'string' || !/^-?[0-9]{1,16}(?:\.[0-9]{1,6})?$/.test(position.sortTime)
@@ -132,7 +133,7 @@ function readSlaCursor(cursor, selection) {
   return position;
 }
 
-export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes = 1440, cursor } = {}) {
+export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes = 1440, partnerId, cursor } = {}) {
   authorize(actor);
   if (bucket !== 'ALL' && !slaBuckets.includes(bucket)) {
     fail(400, 'Informe uma faixa de prazo válida para a fila.', 'CRM_SERVICE_INVALID_SLA_BUCKET');
@@ -141,7 +142,9 @@ export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinut
   if (!Number.isInteger(soonMinutes) || soonMinutes < 1 || soonMinutes > 10080) {
     fail(400, 'Informe um horizonte de 1 a 10.080 minutos.', 'CRM_SERVICE_INVALID_SLA_HORIZON');
   }
-  const selection = { companyId: actor.companyId, branchId: actor.branchId, bucket, soonMinutes };
+  const partner = partnerId === undefined ? undefined : identifier(partnerId).toLowerCase();
+  const selection = { companyId: actor.companyId, branchId: actor.branchId, bucket, soonMinutes,
+    ...(partner === undefined ? {} : { partnerId: partner }) };
   const position = readSlaCursor(cursor, selection);
   const { rows: [queue] } = await db.query(`WITH reference AS (
       SELECT coalesce($6::timestamptz, statement_timestamp()) AS observed
@@ -157,6 +160,7 @@ export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinut
       END AS bucket
       FROM erp_crm_service_ticket ticket CROSS JOIN checkpoint
       WHERE company_id = $1 AND branch_id = $2 AND created_at <= observed
+        AND ($11::uuid IS NULL OR partner_id = $11)
     ), counted AS (
       SELECT bucket, count(*) AS total FROM classified WHERE bucket IS NOT NULL GROUP BY bucket
     ), ordered AS (
@@ -177,7 +181,7 @@ export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinut
       (SELECT COALESCE(jsonb_agg((to_jsonb(page) - ARRAY['sort_time', 'created_at']) ||
         jsonb_build_object('sortTime', sort_time::text) ORDER BY priority, sort_time, created_at, id), '[]'::jsonb) FROM page) AS tickets
     FROM checkpoint`, [...scope(actor), soonMinutes, bucket, pageSize + 1,
-    position.observed ?? null, position.priority ?? null, position.sortTime ?? null, position.createdAt ?? null, position.id ?? null]);
+    position.observed ?? null, position.priority ?? null, position.sortTime ?? null, position.createdAt ?? null, position.id ?? null, partner ?? null]);
   const rows = queue.tickets.slice(0, pageSize);
   const truncated = queue.tickets.length > pageSize;
   let nextCursor = null;
@@ -187,13 +191,15 @@ export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinut
       .toString('base64url');
   }
   return { asOf: queue.asOf, dueSoonThrough: queue.dueSoonThrough, soonMinutes,
+    ...(partner === undefined ? {} : { partnerId: partner }),
     counts: Object.fromEntries(slaBuckets.map(key => [key, queue.counts[key] ?? 0])),
     tickets: rows.map(({ priority, sortTime, cursor_created_at, ...ticket }) => ticket), truncated,
     ...(truncated || cursor !== undefined ? { nextCursor } : {}) };
 }
 
-export async function exportServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes, cursor } = {}) {
-  return { schemaVersion: 1, bucket, ...(cursor === undefined ? {} : { cursor }), ...await listServiceSlaQueue(db, actor, { bucket, soonMinutes, cursor }) };
+export async function exportServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes, partnerId, cursor } = {}) {
+  return { schemaVersion: 1, bucket, ...(cursor === undefined ? {} : { cursor }),
+    ...await listServiceSlaQueue(db, actor, { bucket, soonMinutes, partnerId, cursor }) };
 }
 
 export async function readServiceSlaCycles(db, actor, id) {

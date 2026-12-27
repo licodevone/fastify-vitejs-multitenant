@@ -3115,7 +3115,8 @@ function renderOperationalMetricsHistory() {
     output.textContent = "Consultando métricas…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage } =
+      query.set("hourly", "1");
+      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
         await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
@@ -3129,6 +3130,11 @@ function renderOperationalMetricsHistory() {
         makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
           [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
         ]));
+      const hours = element("details");
+      hours.append(element("summary", "Resumo por hora em UTC"),
+        makeTable(["Início (UTC)", "Término exclusivo (UTC)", "Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com amostra", "Intervalos sem amostra"],
+          hourly.map(row => [row.startAt, row.endBefore, row.requestCount, row.clientErrorCount, row.serverErrorCount, row.observedIntervals, row.missingIntervals])));
+      output.append(hours);
       const { eligibleCount, recordedCount, missingCount, recent, truncated } = httpAlertCoverage;
       const alertCoverage = element("details");
       alertCoverage.append(element("summary", `Cobertura dos alertas automáticos 5xx (${recordedCount} de ${eligibleCount})`),

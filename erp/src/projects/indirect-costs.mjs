@@ -45,7 +45,7 @@ async function requireProject(db, keys) {
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
 }
 
-export async function listProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status } = {}) {
+async function readProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status, limit, cursor } = {}) {
   const keys = scope(actor, projectId);
   const fromDate = period === undefined ? null : periodStart(period);
   const toDate = toPeriod === undefined ? fromDate : periodStart(toPeriod);
@@ -55,27 +55,50 @@ export async function listProjectIndirectCosts(db, actor, projectId, { period, t
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os custos indiretos.', 'PROJECT_INDIRECT_COST_INVALID_STATUS');
   }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 custos indiretos.', 'PROJECT_INDIRECT_COST_INVALID_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de custo indireto deste projeto.', 'PROJECT_INDIRECT_COST_INVALID_CURSOR');
+  }
   await requireProject(db, keys);
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows: [result] } = await db.query(`WITH scoped AS NOT MATERIALIZED (
       SELECT * FROM erp_project_indirect_cost WHERE ${projectScope}
         AND ($4::date IS NULL OR period >= $4)
         AND ($5::date IS NULL OR period <= $5)
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE ($6::text IS NULL OR status = $6)
+    ), anchor AS (
+      SELECT period, created_at, id FROM erp_project_indirect_cost WHERE ${projectScope} AND id = $8::uuid
     ), page AS (
-      SELECT ${columns} FROM scoped WHERE ($6::text IS NULL OR status = $6)
-      ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $7
+      SELECT ${columns} FROM filtered WHERE $8::uuid IS NULL OR (filtered.period, created_at, id) < (SELECT period, created_at, id FROM anchor)
+      ORDER BY filtered.period DESC, created_at DESC, id DESC LIMIT $7
     ), totals AS (
       SELECT currency, sum(amount_minor)::text AS "amountMinor" FROM scoped WHERE status = 'APPROVED' GROUP BY currency
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY period DESC, "createdAt" DESC, id DESC) FROM page), '[]') AS costs,
-      coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM totals), '[]') AS "approvedTotals"`,
-  [...keys, fromDate, toDate, status ?? null, pageSize + 1]);
-  return { costs: result.costs.slice(0, pageSize), approvedTotals: result.approvedTotals, truncated: result.costs.length > pageSize };
+      coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM totals), '[]') AS "approvedTotals",
+      ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total`,
+  [...keys, fromDate, toDate, status ?? null, size + 1, cursor ?? null, paged]);
+  if (!result.cursorFound) fail(400, 'Informe um cursor de custo indireto deste projeto.', 'PROJECT_INDIRECT_COST_INVALID_CURSOR');
+  const costs = result.costs.slice(0, size);
+  const truncated = result.costs.length > size;
+  return { size, report: { costs, approvedTotals: result.approvedTotals, truncated,
+    ...(paged ? { total: result.total, nextCursor: truncated ? costs.at(-1).id : null } : {}) } };
 }
 
-export async function exportProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status } = {}) {
-  const report = await listProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status });
-  const filters = { period: period ?? null, status: status ?? null, limit: pageSize };
+export async function listProjectIndirectCosts(db, actor, projectId, selection) {
+  return (await readProjectIndirectCosts(db, actor, projectId, selection)).report;
+}
+
+export async function exportProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status, limit, cursor } = {}) {
+  const { size, report } = await readProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status, limit, cursor });
+  const filters = { period: period ?? null, status: status ?? null, limit: size };
   if (toPeriod !== undefined) filters.toPeriod = toPeriod;
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report,
     filters };
 }

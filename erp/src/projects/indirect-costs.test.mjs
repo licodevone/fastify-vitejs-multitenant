@@ -121,6 +121,17 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   assert.deepEqual(await exportProjectIndirectCosts(db, reviewer, project.id, range), {
     schemaVersion: 1, projectId: project.id, ...rangePage, filters: { ...range, limit: 100 },
   });
+  const firstRangePage = await listProjectIndirectCosts(db, reviewer, project.id, { ...range, limit: '2' });
+  assert.deepEqual(firstRangePage, { ...rangePage, costs: rangePage.costs.slice(0, 2), truncated: true,
+    total: '4', nextCursor: rangePage.costs[1].id });
+  const cursor = firstRangePage.nextCursor;
+  const secondRangePage = await listProjectIndirectCosts(db, reviewer, project.id, { ...range, limit: 2, cursor });
+  assert.deepEqual(secondRangePage, { ...rangePage, costs: rangePage.costs.slice(2), total: '4', nextCursor: null });
+  assert.deepEqual(await exportProjectIndirectCosts(db, reviewer, project.id, { ...range, limit: 2, cursor }), {
+    schemaVersion: 1, projectId: project.id, ...secondRangePage, filters: { ...range, limit: 2, cursor },
+  });
+  await assert.rejects(listProjectIndirectCosts(db, reviewer, project.id, { cursor: '00000000-0000-0000-0000-000000000000' }),
+    { code: 'PROJECT_INDIRECT_COST_INVALID_CURSOR' });
   assert.deepEqual(await listProjectIndirectCosts(db, reviewer, project.id, { toPeriod: period, status: 'APPROVED' }), approvedPage);
   for (const toPeriod of ['2027-03', '2027-13']) {
     await assert.rejects(listProjectIndirectCosts(db, reviewer, project.id, { period, toPeriod }),

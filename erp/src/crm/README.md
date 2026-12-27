@@ -76,6 +76,8 @@ A consulta prioriza os chamados vencidos pelo prazo mais antigo, seguidos pelos 
 
 `GET /api/crm/service-tickets/sla-queue/export` baixa o JSON versionado da página com os mesmos filtros e cursor, quando presente. Totais das faixas e linhas da página são calculados juntos no momento do download.
 
+Use `partnerId` para consultar um cliente pelo UUID completo. O painel e a exportação aplicam o filtro antes dos totais por faixa e da paginação. A resposta inclui o UUID normalizado quando informado. Envie o mesmo UUID ao continuar com `nextCursor`.
+
 ### Ciclos de resolução
 
 `GET /api/crm/service-tickets/:id/sla-cycles` consulta a abertura inicial e os ciclos iniciados por reaberturas. O painel mostra o prazo original e a resolução e encerramento disponíveis por ciclo. A reabertura mantém a política e o prazo originais. O horário da resolução atual vem do estado do chamado quando está disponível. Os ciclos anteriores usam o horário do evento registrado. O resultado distingue ausência de meta, prazo em andamento, atraso, resolução no prazo ou fora dele e horário indisponível. O JSON versionado preserva a fonte do horário e limita o detalhe aos 100 ciclos mais recentes, com total e indicação de truncamento. Use `?download=1` para baixar o JSON. Agentes e gerentes consultam apenas seus chamados da filial.
