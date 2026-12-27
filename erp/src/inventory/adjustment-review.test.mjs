@@ -115,6 +115,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   const filters = { from: '2026-12-20', to: '2026-12-20' };
   const report = await listInventoryAdjustmentReview(db, { ...actor, role: 'accounting_manager' }, filters);
   assert.equal(report.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(report.valuationImpact, [{ period: '2026-12', currency: null, adjustmentCount: '1',
+    documentedCount: '0', reconciledCount: '0', shortageMinor: '0', surplusMinor: '0', netMinor: '0' }]);
   assert.deepEqual(report.adjustments.map(row => [row.countId, row.status, row.valuationStatus, row.expectedDelta]), [
     [diverging, 'DIVERGENT', 'PENDING_COST_BASIS', '1'], [missing, 'MISSING_MOVEMENT', 'PENDING_COST_BASIS', '2'],
     [noDifference, 'ZERO_DIFFERENCE', 'NOT_REQUIRED', '0'], [trace, 'TRACE_CONFIRMED', 'PENDING_COST_BASIS', '-2'],
@@ -682,8 +684,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       status: 'WITHIN_LIMIT', amountMinor: '9007199254740991', maxLineAmountMinor: '9007199254740991',
     });
     assert.equal(atLimitPosting.adjustment.reviewStep, 'RECONCILE_VALUATION');
+    const impactFilters = { period: '2026-12', reviewStep: 'RECONCILE_VALUATION', limit: 1 };
+    const impactPage = await listInventoryAdjustmentReview(db, reviewer, impactFilters);
+    assert.deepEqual(impactPage.valuationImpact, [{ period: '2026-12', currency: 'BRL', adjustmentCount: '2',
+      documentedCount: '2', reconciledCount: '0', shortageMinor: '9007199254740991', surplusMinor: '0',
+      netMinor: '-9007199254740991' }]);
+    assert.equal(impactPage.adjustments.length, 1);
+    assert.ok(impactPage.nextCursor);
+    const nextImpact = await exportInventoryAdjustmentReview(db, reviewer, { ...impactFilters, cursor: impactPage.nextCursor });
+    assert.equal(nextImpact.adjustments.length, 1);
+    assert.deepEqual(nextImpact.valuationImpact, impactPage.valuationImpact);
     const overflowFilters = { period: '2026-12', reviewStep: 'REVIEW_POSTING_AMOUNT', limit: 1 };
     const overflows = await listInventoryAdjustmentReview(db, reviewer, overflowFilters);
+    assert.deepEqual(overflows.valuationImpact, [{ period: '2026-12', currency: 'BRL', adjustmentCount: '1',
+      documentedCount: '1', reconciledCount: '1', shortageMinor: '18014398509481986', surplusMinor: '0',
+      netMinor: '-18014398509481986' }]);
     assert.deepEqual(overflows.adjustments.map(entry => entry.countId), [trace]);
     assert.deepEqual(overflows.workflow.filter(step => step.reviewStep === overflowFilters.reviewStep),
       [{ reviewStep: 'REVIEW_POSTING_AMOUNT', count: '1' }]);
@@ -694,6 +709,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       VALUES ('test','main','ABC-01',$1,'inventory_count','2026-12-20T12:00:00Z',-2,0)`, [trace]);
     row = await diagnostic();
     assert.equal(row.status, 'DIVERGENT');
+    assert.deepEqual((await listInventoryAdjustmentReview(db, reviewer, { countId: trace })).valuationImpact, []);
     const historicalBasis = await exportInventoryAdjustmentValuationBasis(db, reviewer, trace, proposed.id);
     assert.deepEqual(historicalBasis.currentTrace, { status: 'DIVERGENT', movementId: null, movementConfirmed: false });
     assert.equal(historicalBasis.basis.status, 'APPROVED');

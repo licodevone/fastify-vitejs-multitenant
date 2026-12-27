@@ -137,6 +137,8 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 
 `GET /api/accounting/cash-movements` usa os parâmetros da consulta de contas do ativo. Selecione as contas usadas como caixa na filial. O painel e o JSON de `download=1` mostram saldo anterior, ajuste de abertura, saldo inicial, entradas, saídas e saldo final por moeda. A consulta calcula primeiro o efeito líquido de cada partida sobre as contas escolhidas. Partidas sem efeito líquido, como transferências internas entre duas contas selecionadas, entram apenas na contagem por origem. Cada origem corresponde ao módulo do razão. As categorias normativas de fluxo de caixa e seu aceite contábil permanecem pendentes.
 
+O painel permite informar uma competência base para comparar dois meses com as mesmas contas e o mesmo recorte de moeda. `GET /api/accounting/cash-movements/comparison` aceita `from`, `to`, `accounts`, `currency` e `download=1`. Os totais por moeda e os fluxos por origem incluem os valores de cada competência e a variação entre eles. Origens ausentes em uma competência contribuem com zero para o cálculo.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
 
 ## Regras de receita de vendas

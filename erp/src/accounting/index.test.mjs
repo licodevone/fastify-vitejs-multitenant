@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
@@ -637,5 +637,25 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     await assert.rejects(readCashMovements(pool, actor, { ...filters, accounts: 'RECEIPT_CLEARING' }),
       { code: 'INVALID_ASSET_MOVEMENT_ACCOUNTS' });
     await assert.rejects(readCashMovements(null, { ...actor, role: 'warehouse' }, filters), { code: 'ACCOUNTING_ACCESS_DENIED' });
+    const selection = { from: '2026-09', to: '2026-10', accounts: filters.accounts, currency: filters.currency };
+    const comparison = await compareCashMovements(pool, actor, selection);
+    assert.deepEqual(comparison.accounts, ['BANK', 'BANK_OLD']);
+    const [cash] = comparison.currencies;
+    assert.equal(cash.totals.from.closingMinor, cash.totals.to.previousMinor);
+    assert.equal(cash.totals.variation.closingMinor, '13');
+    assert.equal(cash.totals.variation.inflowMinor, '-9007199254740982');
+    assert.deepEqual(cash.origins[0], { module: 'purchase',
+      from: { inflowMinor: '9007199254740993', outflowMinor: '0', netMinor: '9007199254740993', zeroNetEntryCount: '0' },
+      to: { inflowMinor: '11', outflowMinor: '5', netMinor: '6', zeroNetEntryCount: '1' },
+      variation: { inflowMinor: '-9007199254740982', outflowMinor: '5', netMinor: '-9007199254740987', zeroNetEntryCount: '1' },
+    });
+    const gap = await compareCashMovements(pool, actor, { ...selection, from: '2026-08' });
+    assert.equal(gap.currencies[0].totals.from.closingMinor, '0');
+    assert.equal(gap.currencies[0].origins[0].from.inflowMinor, '0');
+    const same = await compareCashMovements(pool, actor, { ...selection, from: selection.to });
+    assert.ok(Object.values(same.currencies[0].totals.variation).every(value => value === '0'));
+    assert.deepEqual((await compareCashMovements(pool, { ...actor, branchId: 'mg' }, selection)).currencies, []);
+    await assert.rejects(compareCashMovements(null, actor, { ...selection, from: '2026-11' }),
+      { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
   });
 });

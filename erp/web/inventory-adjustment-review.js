@@ -110,7 +110,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     next.hidden = true;
     output.textContent = 'Consultando ajustes…';
     try {
-      const { from, to, timeZone, summary, workflow, adjustments, nextCursor, countId, period: accountingPeriod } = await api(`${path}?${params}`);
+      const { from, to, timeZone, summary, workflow, valuationImpact, adjustments, nextCursor, countId,
+        period: accountingPeriod } = await api(`${path}?${params}`);
       const dateRange = from && to ? `${from} a ${to}` : from ? `Desde ${from}` : to ? `Até ${to}` : '';
       const period = element('p', [countId && `Contagem ${countId}`, dateRange, timeZone,
         accountingPeriod && `Competência ${accountingPeriod}`].filter(Boolean).join(' · '));
@@ -142,6 +143,14 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       const overview = makeTable(['Contagens no recorte', 'Movimento conferido', 'Sem diferença', 'Movimento ausente', 'Movimento divergente'],
         [[summary.total, summary.traceConfirmed, summary.zeroDifference, summary.missingMovement, summary.divergent]]);
       output.replaceChildren(period, overview);
+      if (valuationImpact.length) {
+        output.append(element('h3', 'Impacto documental dos movimentos conferidos'),
+          makeTable(['Competência', 'Moeda', 'Ajustes', 'Bases aprovadas', 'Declarações conciliadas',
+            'Faltas em unidades mínimas', 'Sobras em unidades mínimas', 'Impacto líquido em unidades mínimas'],
+          valuationImpact.map(row => [row.period ?? 'Sem competência', row.currency ?? 'Sem base aprovada', row.adjustmentCount,
+            row.documentedCount, row.reconciledCount, row.currency ? row.shortageMinor : '—',
+            row.currency ? row.surplusMinor : '—', row.currency ? row.netMinor : '—'])));
+      }
       if (workflow.length) {
         const counts = new Map(workflow.map(row => [row.reviewStep, row.count]));
         output.append(makeTable(['Próxima etapa', 'Contagens antes do filtro de etapa', 'Ação'], Object.entries(steps)

@@ -68,3 +68,7 @@ Na fila de lotes, `originIssueSummary=1` mostra as mesmas causas por lote em `or
 ## Comparação de qualidade entre lotes
 
 `GET /api/catalog/imports/batches/:id/quality-comparison` consulta dois lotes da mesma filial em uma data comum de corte UTC. Informe `otherBatchId` e `cutoffDate`. O resultado informa quantidades de cadastros, situação de revisão no corte, cobertura de auditoria e ocorrências por tipo. As diferenças usam o lote comparado menos o de referência. Taxas são arredondadas ao ponto-base mais próximo e usam como denominador os cadastros de cada lote. O resultado contém metadados agregados, sem linhas cadastrais. O painel suporta seleção dos lotes e `download=1` retorna a mesma comparação em JSON.
+
+## Contagens declaradas do legado
+
+`GET /api/catalog/imports/batches/:id/source-count` compara a quantidade do lote com as contagens declaradas na extração do legado. Informe `expectedPartners` e `expectedProducts`, inclusive zero para coleções vazias, e `cutoffDate` no formato AAAA-MM-DD. A data inclui o dia completo em UTC. A diferença de cada coleção usa a quantidade importada menos a declarada, e uma divergência em uma coleção não compensa a da outra. O diagnóstico mantém separados o resultado das contagens, a cobertura da trilha de origem, as ocorrências no corte e o parecer independente. A consulta do painel e o JSON em `download=1` incluem somente contagens e metadados. Use os totais da extração que corresponde ao lote consultado. A consulta compara declarações numéricas e preserva a decisão registrada do lote.

@@ -745,6 +745,36 @@ export async function readCashMovements(db, actor, { period, accounts, currency 
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, currencies };
 }
 
+function compareCashAmounts(earlier, later, fields) {
+  const amounts = row => Object.fromEntries(fields.map(key => [key, row?.[key] ?? '0']));
+  const from = amounts(earlier);
+  const to = amounts(later);
+  const variation = Object.fromEntries(fields.map(key => [key, String(BigInt(to[key]) - BigInt(from[key]))]));
+  return { from, to, variation };
+}
+
+export async function compareCashMovements(db, actor, { from, to, accounts, currency } = {}) {
+  requireRead(actor);
+  if (periodDate(from) > periodDate(to)) {
+    fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  }
+  const baseline = await readCashMovements(db, actor, { period: from, accounts, currency });
+  const current = from === to ? baseline : await readCashMovements(db, actor, { period: to, accounts, currency });
+  const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
+  const flow = ['inflowMinor', 'outflowMinor', 'netMinor', 'zeroNetEntryCount'];
+  const totals = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', ...flow, 'closingMinor'];
+  const currencies = [...new Set(indexes.flatMap(index => [...index.keys()]))].sort().map(code => {
+    const [earlier, later] = indexes.map(index => index.get(code));
+    const sources = [earlier, later].map(group => new Map((group?.origins ?? []).map(row => [row.module, row])));
+    const modules = [...new Set(sources.flatMap(index => [...index.keys()]))].sort();
+    return { currency: code,
+      totals: compareCashAmounts(earlier?.totals, later?.totals, totals),
+      origins: modules.map(module => ({ module, ...compareCashAmounts(sources[0].get(module), sources[1].get(module), flow) })),
+    };
+  });
+  return { schemaVersion: 1, from, to, accounts: baseline.accounts, currency: baseline.currency, currencies };
+}
+
 function closingAmounts(netDebit) {
   return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
 }

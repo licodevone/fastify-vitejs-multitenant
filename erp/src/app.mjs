@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
@@ -85,7 +85,8 @@ import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } 
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry,
-  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, reviewMasterImportBatch } from './migration/reconciliation.mjs';
+  getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, readMasterImportSourceCount,
+  reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -855,6 +856,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="qualidade-lotes-cadastrais.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get(`${masterImportBatchPath}/:id/source-count`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readMasterImportSourceCount(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contagens-origem-cadastral.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -1269,6 +1277,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => readCashMovements(client, actor, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="movimentos-caixa.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/cash-movements/comparison', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareCashMovements(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-movimentos-caixa.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {

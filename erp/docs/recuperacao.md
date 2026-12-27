@@ -54,6 +54,8 @@ Uma segunda ordem sintética conclui a produção de duas unidades, consome trê
 
 O backup e o WAL ficam no mesmo contêiner e são descartados ao término. O cenário insere os dados por SQL e confere compras, estoque, contabilidade e a trilha da fabricação. A validação para produção exige armazenamento independente do WAL e do backup, retenção definida e testes com volume representativo, fluxos da aplicação e integrações.
 
+A CI do ERP repete o ensaio de recuperação em um trabalho próprio para mudanças que acionam o workflow. A execução registra a quantidade de migrações, o ponto de restauração, o segmento WAL e os estados conferidos no log. Qualquer divergência reprova o trabalho de recuperação.
+
 Para guardar a evidência do ensaio em JSON, informe um arquivo novo em um diretório já existente.
 
 ```powershell

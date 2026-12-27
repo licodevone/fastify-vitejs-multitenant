@@ -3826,6 +3826,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
   const submit = element("button", "Consultar movimentos", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: month }),
+    ...(cash ? [field("from", "Competência base para comparação", { type: "month", optional: true })] : []),
     field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
       { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
@@ -3845,11 +3846,33 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const params = new URLSearchParams({ period: data.get("period"), accounts: data.get("accounts").trim() });
     const currency = data.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    const baseline = data.get("from");
+    const endpoint = baseline ? `${path}/comparison` : path;
+    if (baseline) {
+      params.set("from", baseline);
+      params.set("to", params.get("period"));
+      params.delete("period");
+    }
     submit.disabled = true;
     output.textContent = "Consultando saldos e movimentos…";
     try {
-      const { currencies } = await api(`${path}?${params}`);
+      const { currencies, from, to } = await api(`${endpoint}?${params}`);
       const values = (row, code) => fields.map(key => accountingMoney(row[key], code));
+      const download = element("a", "Baixar movimentos em JSON", "secondary");
+      download.href = `${endpoint}?${params}&download=1`;
+      if (baseline && currencies.length) {
+        const scopes = [["from", from], ["to", to], ["variation", "Variação"]];
+        const totals = currencies.flatMap(({ currency, totals }) => scopes.map(([key, label]) =>
+          [currency, label, ...values(totals[key], currency)]));
+        output.replaceChildren(makeTable(["Moeda", "Competência", ...headers], totals));
+        const rows = currencies.flatMap(({ currency, origins: groups }) => groups.flatMap(row => scopes.map(([key, label]) =>
+          [origins[row.module] ?? row.module, currency, label,
+            ...[...flowFields, "netMinor"].map(field => accountingMoney(row[key][field], currency)), row[key].zeroNetEntryCount])));
+        if (rows.length) output.append(makeTable(["Origem no razão", "Moeda", "Competência", ...flowHeaders,
+          "Movimento líquido", "Partidas sem efeito líquido"], rows));
+        output.append(download);
+        return;
+      }
       output.replaceChildren(currencies.length ? makeTable(["Moeda", ...headers],
         currencies.map(group => [group.currency, ...values(group.totals, group.currency)]))
         : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
@@ -3862,8 +3885,6 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         ...(cash ? [row.zeroNetEntryCount] : [])]));
       if (modules.length) output.append(makeTable(["Origem no razão", "Moeda", ...flowHeaders, "Movimento líquido",
         ...(cash ? ["Partidas sem efeito líquido"] : [])], modules));
-      const download = element("a", "Baixar movimentos em JSON", "secondary");
-      download.href = `${path}?${params}&download=1`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -5502,6 +5523,40 @@ function renderMasterImportQuality(path, statuses) {
   } };
 }
 
+function renderMasterImportSourceCount(path, statuses) {
+  const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir contagens", "secondary");
+  submit.type = "submit";
+  form.append(field("cutoffDate", "Data de corte (UTC)", { type: "date", value: new Date().toISOString().slice(0, 10) }),
+    field("expectedPartners", "Parceiros declarados no legado", { maxLength: 16 }),
+    field("expectedProducts", "Produtos declarados no legado", { maxLength: 16 }), submit);
+  const comparison = { MATCHES: "Confere", SHORTFALL: "Faltam registros", EXCESS: "Excedente" };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+    submit.disabled = true;
+    output.textContent = "Conferindo contagens do legado…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const download = element("a", "Baixar conferência de contagens em JSON", "secondary");
+      params.set("download", "1");
+      download.href = `${path}?${params}`;
+      output.replaceChildren(element("p", `Revisão no corte de ${report.cutoffDate} UTC · ${statuses[report.batchStatus]}`),
+        makeTable(["Cadastro", "Declarados", "Importados", "Diferença", "Resultado", "Com ocorrências", "Sem trilha de origem"],
+          report.collections.map(row => [catalogTypes[row.collection].label, row.expected, row.imported, row.delta,
+            comparison[row.countStatus], row.affected, row.byIssue.AUDIT_MISSING])),
+        download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Conferir contagens declaradas do legado"), form, output);
+  return panel;
+}
+
 function renderMasterImportBatches() {
   const path = "/api/catalog/imports/batches";
   const details = element("details", undefined, "accounting-section");
@@ -5576,6 +5631,7 @@ function renderMasterImportBatches() {
         });
         const evidence = element("div");
         evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`),
+          renderMasterImportSourceCount(`${batchPath}/source-count`, labels),
           button("Usar na comparação de lotes", () => quality.useBatch(batch.id)));
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {

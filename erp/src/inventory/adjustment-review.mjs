@@ -152,6 +152,8 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              candidate."expectedQuantity", candidate."countedQuantity", candidate.delta::text AS "expectedDelta",
              candidate."accountingPeriod", candidate."accountingPeriodStatus",
              trace.quantity::text AS "movementCount", trace.status, rule.id AS "ruleId", basis.id AS "basisId",
+             basis.currency AS "basisCurrency", basis.value_delta_minor AS "basisValueMinor",
+             approved_reconciliation.id AS "approvedReconciliationId",
              CASE WHEN candidate.delta = 0 AND NOT trace.has_quantity THEN 'NOT_REQUIRED'
                   ELSE 'PENDING_COST_BASIS' END AS "valuationStatus",
              CASE WHEN trace.status = 'ZERO_DIFFERENCE' THEN 'NO_ADJUSTMENT'
@@ -160,9 +162,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
                   WHEN rule.id IS NULL THEN 'REVIEW_POSTING_RULE'
                   WHEN basis.id IS NULL THEN 'REVIEW_VALUATION_BASIS'
                   WHEN abs(basis.value_delta_minor) > $14::numeric THEN 'REVIEW_POSTING_AMOUNT'
-                  WHEN NOT EXISTS (SELECT 1 FROM erp_inventory_adjustment_valuation_reconciliation record
-                    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = candidate."countId"
-                      AND record.basis_id = basis.id AND record.status = 'APPROVED') THEN 'RECONCILE_VALUATION'
+                  WHEN approved_reconciliation.id IS NULL THEN 'RECONCILE_VALUATION'
                   ELSE 'AWAIT_OFFICIAL_VALUATION' END AS "reviewStep"
       FROM candidates candidate
       ${inventoryAdjustmentTraceJoin}
@@ -170,6 +170,10 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.company_id = $1 AND basis.branch_id = $2
         AND basis.count_id = candidate."countId" AND trace.status = 'TRACE_CONFIRMED' AND basis.status = 'APPROVED'
         AND basis.movement_id = trace.movement_id AND basis.quantity_delta = candidate.delta
+      LEFT JOIN erp_inventory_adjustment_valuation_reconciliation approved_reconciliation
+        ON approved_reconciliation.company_id = $1 AND approved_reconciliation.branch_id = $2
+        AND approved_reconciliation.count_id = candidate."countId"
+        AND approved_reconciliation.basis_id = basis.id AND approved_reconciliation.status = 'APPROVED'
     ), selected AS (
       SELECT * FROM classified WHERE ($7::text IS NULL OR status = $7)
         AND ($11::text IS NULL OR "accountingPeriodStatus" = $11)
@@ -177,6 +181,16 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       SELECT * FROM selected WHERE ($13::text IS NULL OR "reviewStep" = $13)
     ), workflow AS (
       SELECT "reviewStep", count(*)::text AS count FROM selected GROUP BY "reviewStep"
+    ), valuation_impact AS (
+      SELECT "accountingPeriod" AS period, "basisCurrency" AS currency,
+             count(*)::text AS "adjustmentCount",
+             count("basisId")::text AS "documentedCount",
+             count("approvedReconciliationId")::text AS "reconciledCount",
+             coalesce(sum(-"basisValueMinor") FILTER (WHERE "basisValueMinor" < 0), 0)::text AS "shortageMinor",
+             coalesce(sum("basisValueMinor") FILTER (WHERE "basisValueMinor" > 0), 0)::text AS "surplusMinor",
+             coalesce(sum("basisValueMinor"), 0)::text AS "netMinor"
+      FROM filtered WHERE status = 'TRACE_CONFIRMED'
+      GROUP BY "accountingPeriod", "basisCurrency"
     ), page AS (
       SELECT *, to_char("approvedAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
       FROM filtered WHERE $9::timestamptz IS NULL OR ("approvedAt", "countId") < ($9::timestamptz, $10::uuid)
@@ -199,7 +213,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
               ORDER BY mov.id LIMIT 10) movement
       ) evidence
       LEFT JOIN LATERAL (
-        SELECT basis.id, jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
+        SELECT jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
           'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
           'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
           'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
@@ -214,8 +228,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
           'createdBy', record.created_by, 'createdAt', record.created_at,
           'reviewedBy', record.reviewed_by, 'reviewedAt', record.reviewed_at, 'reviewReason', record.review_reason) AS evidence
         FROM erp_inventory_adjustment_valuation_reconciliation record
-        WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = page."countId"
-          AND record.basis_id = valuation.id AND record.status = 'APPROVED'
+        WHERE record.id = page."approvedReconciliationId"
       ) reconciliation ON true
     )
     SELECT zone AS "timeZone", to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to",
@@ -225,7 +238,9 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              'traceConfirmed', count(*) FILTER (WHERE status = 'TRACE_CONFIRMED')::text,
              'divergent', count(*) FILTER (WHERE status = 'DIVERGENT')::text) FROM filtered) AS summary,
            coalesce((SELECT jsonb_agg(to_jsonb(workflow) ORDER BY "reviewStep") FROM workflow), '[]') AS workflow,
-           coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
+           coalesce((SELECT jsonb_agg(to_jsonb(valuation_impact) ORDER BY period, currency) FROM valuation_impact), '[]') AS "valuationImpact",
+           coalesce((SELECT jsonb_agg(to_jsonb(details) - ARRAY['basisCurrency', 'basisValueMinor', 'approvedReconciliationId']
+             ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
     status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`,
     reviewStep ?? null, maxLedgerAmount.toString()]);

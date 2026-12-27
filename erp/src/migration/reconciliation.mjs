@@ -317,9 +317,13 @@ function summarizeChangedFields(lines) {
   return { changed: lines.length - unavailable - unchanged, unchanged, unavailable, byField };
 }
 
-export async function readMasterImportCutover(db, actor, id, {
+export function readMasterImportCutover(db, actor, id, selection = {}) {
+  return readCutoverReport(db, actor, id, selection);
+}
+
+async function readCutoverReport(db, actor, id, {
   issue, collection, entityId, cutoffDate, detail, changedField, fieldSummary, limit, cursor,
-} = {}) {
+}, expectedCounts) {
   const keys = scope(actor);
   if (issue !== undefined && !cutoverIssues.includes(issue)) {
     fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
@@ -361,6 +365,8 @@ export async function readMasterImportCutover(db, actor, id, {
   const evidenceLines = cutoffDate ? await readBatchLinesAtCutoff(db, keys[0], batch, cutoffDate)
     : (await compareBatchLines(db, keys[0], batch)).lines;
   const byIssue = Object.fromEntries(cutoverIssues.map(code => [code, 0]));
+  const collectionCounts = expectedCounts && Object.fromEntries(Object.entries(expectedCounts).map(([name, expected]) =>
+    [name, { collection: name, expected, imported: 0, affected: 0, byIssue: { ...byIssue } }]));
   const affected = [];
   for (const [index, line] of evidenceLines.entries()) {
     const { auditEventId } = audit.lines[index];
@@ -370,10 +376,31 @@ export async function readMasterImportCutover(db, actor, id, {
     if (version === null) issues.push('RECORD_MISSING');
     if (line.active === false) issues.push('RECORD_INACTIVE');
     if (version !== null && version !== line.recordVersion) issues.push('RECORD_REVISED');
+    if (collectionCounts) {
+      const counts = collectionCounts[line.collection];
+      counts.imported++;
+      if (issues.length) counts.affected++;
+      for (const code of issues) counts.byIssue[code]++;
+    }
     if (!issues.length) continue;
     for (const code of issues) byIssue[code]++;
     affected.push({ position: index + 1, collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
       ...(cutoffDate ? { cutoffVersion: version, cutoffEventId: line.cutoffEventId } : { currentVersion: version }), auditEventId, issues });
+  }
+  const batchStatus = cutoffDate && batch.reviewedAt?.toISOString().slice(0, 10) > cutoffDate ? 'PENDING' : batch.status;
+  if (collectionCounts) {
+    const collections = Object.values(collectionCounts).map(counts => {
+      const delta = counts.imported - counts.expected;
+      return { ...counts, delta, countStatus: delta === 0 ? 'MATCHES' : delta < 0 ? 'SHORTFALL' : 'EXCESS' };
+    });
+    return { schemaVersion: 1, batchId: batch.id, cutoffDate, batchStatus, collections,
+      checks: {
+        countsMatch: collections.every(counts => counts.delta === 0),
+        originEvidenceComplete: audit.matched === batch.total,
+        recordsWithoutOccurrences: affected.length === 0,
+        independentReviewApproved: batchStatus === 'APPROVED',
+      },
+    };
   }
   const selected = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
     && (!identifier || line.entityId === (line.collection === 'partners' ? identifier.toLowerCase() : identifier.toUpperCase())));
@@ -383,7 +410,6 @@ export async function readMasterImportCutover(db, actor, id, {
   const remaining = anchor === undefined ? matching : matching.filter(line => line.position > anchor);
   const page = paged ? remaining.slice(0, size) : remaining;
   const lines = page.map(({ position, ...line }) => line);
-  const batchStatus = cutoffDate && batch.reviewedAt?.toISOString().slice(0, 10) > cutoffDate ? 'PENDING' : batch.status;
   return { schemaVersion: 1, batchId: batch.id, batchStatus,
     filters: { issue: issue ?? null, collection: collection ?? null, ...(identifier ? { entityId: identifier } : {}),
       ...(cutoffDate ? { cutoffDate } : {}), ...(detail ? { detail } : {}),
@@ -393,6 +419,17 @@ export async function readMasterImportCutover(db, actor, id, {
     ...(summarize ? { fieldSummary: summarizeChangedFields(detailed) } : {}),
     lines: detail && !summarize && lines.length ? await readCutoverChangedFields(db, keys[0], lines, cutoffDate) : lines,
     ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
+}
+
+export async function readMasterImportSourceCount(db, actor, id, { cutoffDate, expectedPartners, expectedProducts } = {}) {
+  scope(actor);
+  const parseCount = value => typeof value === 'string' && /^(0|[1-9]\d{0,15})$/.test(value) ? Number(value) : value;
+  const counts = { partners: parseCount(expectedPartners), products: parseCount(expectedProducts) };
+  if (!isBusinessDate(cutoffDate) || Object.values(counts).some(count => !Number.isSafeInteger(count) || count < 0)) {
+    fail(400, 'Informe a data de corte em UTC e as duas quantidades inteiras de origem, incluindo zero quando aplicável.',
+      'INVALID_MASTER_IMPORT_SOURCE_COUNTS');
+  }
+  return readCutoverReport(db, actor, id, { cutoffDate }, counts);
 }
 
 export async function compareMasterImportCutovers(db, actor, id, {

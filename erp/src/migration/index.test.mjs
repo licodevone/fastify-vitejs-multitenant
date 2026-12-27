@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
-  reviewMasterImportBatch } from './reconciliation.mjs';
+  readMasterImportSourceCount, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -323,6 +323,25 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
   assert.equal(later.lines[0].cutoffVersion, 3);
   assert.equal(later.lines[0].cutoffEventId, eventId(3));
   assert.deepEqual(later.lines[0].issues, ['RECORD_REVISED']);
+  const sourceSelection = { cutoffDate: '2026-04-10', expectedPartners: '1', expectedProducts: '0' };
+  const sourceCount = await readMasterImportSourceCount(db, reviewer, batchId, sourceSelection);
+  assert.deepEqual(sourceCount.checks, { countsMatch: false, originEvidenceComplete: true,
+    recordsWithoutOccurrences: false, independentReviewApproved: false });
+  assert.deepEqual(sourceCount.collections.map(({ collection, expected, imported, delta, countStatus, affected }) =>
+    [collection, expected, imported, delta, countStatus, affected]), [
+    ['partners', 1, 0, -1, 'SHORTFALL', 0],
+    ['products', 0, 1, 1, 'EXCESS', 1],
+  ]);
+  assert.deepEqual(sourceCount.collections[1].byIssue, { AUDIT_MISSING: 0, RECORD_MISSING: 0, RECORD_INACTIVE: 1, RECORD_REVISED: 1 });
+  assert.doesNotMatch(JSON.stringify(sourceCount), /MOTOR-CORTE|entityId/);
+  const matchedSource = await readMasterImportSourceCount(db, actor, batchId,
+    { cutoffDate: '2026-04-11', expectedPartners: 0, expectedProducts: 1 });
+  assert.deepEqual(matchedSource.checks, { countsMatch: true, originEvidenceComplete: true,
+    recordsWithoutOccurrences: false, independentReviewApproved: true });
+  await assert.rejects(readMasterImportSourceCount(db, { ...reviewer, branchId: 'mg' }, batchId, sourceSelection),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(readMasterImportSourceCount(db, reviewer, batchId, { ...sourceSelection, expectedPartners: '9007199254740992' }),
+    { code: 'INVALID_MASTER_IMPORT_SOURCE_COUNTS' });
   const laterDetail = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', detail: '1' });
   assert.deepEqual(laterDetail.lines, [{ ...later.lines[0], changedFields: [] }]);
   const laterField = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11', changedField: 'active' });

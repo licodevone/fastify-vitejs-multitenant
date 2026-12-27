@@ -857,6 +857,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(importQuality.compared, { batchId: comparisonBatchId, status: 'PENDING', records: 1 });
   assert.equal(importQuality.metrics.find(row => row.code === 'RECORD_REVISED').countDelta, -1);
   assert.deepEqual(await get(`${qualityPath}&download=1`, masterData), importQuality);
+  const sourceCountPath = `/api/catalog/imports/batches/${comparisonBatchId}/source-count?cutoffDate=${qualityDate}&expectedPartners=0&expectedProducts=1`;
+  const sourceCounts = await get(sourceCountPath, controller);
+  assert.deepEqual(sourceCounts.checks, { countsMatch: true, originEvidenceComplete: true,
+    recordsWithoutOccurrences: true, independentReviewApproved: false });
+  const sourceCountsDownload = await app.inject({ url: `${sourceCountPath}&download=1`, headers: { cookie: masterData } });
+  assert.equal(sourceCountsDownload.headers['content-disposition'], 'attachment; filename="contagens-origem-cadastral.json"');
+  assert.deepEqual(sourceCountsDownload.json(), sourceCounts);
+  await get(sourceCountPath, requester, 403);
+  await get(sourceCountPath, remoteController, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -6832,6 +6841,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashMovementsDownload.statusCode, 200, cashMovementsDownload.payload);
   assert.equal(cashMovementsDownload.headers['content-disposition'], 'attachment; filename="movimentos-caixa.json"');
   assert.deepEqual(cashMovementsDownload.json(), cashMovements);
+  const cashComparisonPath = '/api/accounting/cash-movements/comparison?from=2026-12&to=2027-01&accounts=BANK&currency=BRL';
+  await get(cashComparisonPath, warehouse, 403);
+  const cashComparison = await get(cashComparisonPath, controller);
+  assert.deepEqual(cashComparison.currencies[0].totals.to, cashMovements.currencies[0].totals);
+  const cashComparisonDownload = await app.inject({ url: `${cashComparisonPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(cashComparisonDownload.statusCode, 200, cashComparisonDownload.payload);
+  assert.equal(cashComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-movimentos-caixa.json"');
+  assert.deepEqual(cashComparisonDownload.json(), cashComparison);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
