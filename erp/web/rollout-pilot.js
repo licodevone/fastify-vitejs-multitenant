@@ -663,7 +663,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
-    function show({ issues, nextCursor, counts, triageSummary, targetSummary }, params = new URLSearchParams()) {
+    function show({ issues, nextCursor, counts, triageSummary, targetSummary, targetBreakdown }, params = new URLSearchParams()) {
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`));
       if (triageSummary.length) output.append(element('h5', 'Triagem das ocorrências pendentes'),
         makeTable(['Gravidade', 'Situação', 'Próxima ação de', 'Pendências no recorte', 'Maior tempo sem atividade (h)',
@@ -677,6 +677,12 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
         columns.push('Meta de encerramento', 'Prazo');
         output.append(makeTable(['Prazo excedido', 'Dentro do prazo'], [[targetSummary.overdue, targetSummary.withinTarget]]));
       }
+      if (targetBreakdown?.length) output.append(element('h5', 'Cumprimento da meta por gravidade e etapa'),
+        makeTable(['Gravidade', 'Situação', 'Próxima ação de', 'Prazo excedido', 'Dentro do prazo', 'Pendência mais atrasada', 'Prazo'],
+          targetBreakdown.map(row => [
+            severities[row.severity], statuses[row.status], pendingRoles[row.pendingRole], row.overdue, row.withinTarget,
+            row.oldestOverdue?.reference ?? '—', row.oldestOverdue ? activityDate(row.oldestOverdue.dueAt) : '—',
+          ])));
       output.append(
         issues.length ? makeTable(columns, issues.map(issue => {
           const row = renderIssue(issue);
@@ -718,6 +724,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       params.set('idleHours', '1');
       params.set('stageTiming', '1');
       params.set('triageSummary', '1');
+      if (params.has('targetHours')) params.set('targetBreakdown', '1');
       void load(params);
     });
     show(initial, initialFilters);

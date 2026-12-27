@@ -22,21 +22,26 @@ export async function simulatePurchasePayment(db, actor, orderId, { invoiceId, a
   if (creditAccount !== undefined && (!accountCode.test(proposed) || proposed === 'ACCOUNTS_PAYABLE')) {
     fail(400, 'Informe uma conta de crédito válida, distinta de contas a pagar.', 'INVALID_PURCHASE_PAYMENT_SIMULATION_ACCOUNT');
   }
-  const codes = [...new Set(['ACCOUNTS_PAYABLE', 'BANK', ...(proposed ? [proposed] : [])])];
   const { rows: [report] } = await db.query(`
     SELECT purchase.id AS "orderId", purchase.snapshot->>'currency' AS currency,
       invoice.data AS invoice, policy.company_id IS NOT NULL AS "hasPolicy",
       coalesce(period.status, 'OPEN') AS "periodStatus",
+      coalesce(rule.credit_account, 'BANK') AS "currentCreditAccount", rule.id AS "paymentRuleId",
       ARRAY(SELECT jsonb_build_object('code', code, 'type', type, 'active', active, 'postable', postable)
-        FROM erp_chart_account WHERE company_id = $1 AND code = ANY($6::text[])) AS accounts
+        FROM erp_chart_account WHERE company_id = $1 AND code IN ('ACCOUNTS_PAYABLE', coalesce(rule.credit_account, 'BANK'), $6::text)) AS accounts
     FROM erp_purchase purchase
     LEFT JOIN LATERAL (
       SELECT data FROM jsonb_array_elements(purchase.snapshot->'invoices') data WHERE data->>'id' = $4 LIMIT 1
     ) invoice ON true
+    LEFT JOIN LATERAL (
+      SELECT id, credit_account FROM erp_purchase_payment_rule
+      WHERE company_id = $1 AND branch_id = $2 AND currency = purchase.snapshot->>'currency' AND status = 'APPROVED'
+      ORDER BY sequence DESC LIMIT 1
+    ) rule ON true
     LEFT JOIN erp_accounting_policy policy ON policy.company_id = purchase.company_id
     LEFT JOIN erp_accounting_period period ON period.company_id = purchase.company_id AND period.period = $5::date
     WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND purchase.id = $3`,
-  [actor.companyId, actor.branchId, orderId, invoiceId, `${period}-01`, codes]);
+  [actor.companyId, actor.branchId, orderId, invoiceId, `${period}-01`, proposed || null]);
   if (!report) fail(404, 'Pedido de compra não encontrado nesta filial.', 'PURCHASE_PAYMENT_SIMULATION_ORDER_NOT_FOUND');
   if (!report.invoice) fail(404, 'Nota não encontrada no pedido.', 'PURCHASE_PAYMENT_SIMULATION_INVOICE_NOT_FOUND');
 
@@ -72,5 +77,6 @@ export async function simulatePurchasePayment(db, actor, orderId, { invoiceId, a
 
   return { schemaVersion: 1, orderId: report.orderId, invoiceId, currency: report.currency, amountMinor, period,
     periodStatus: report.hasPolicy ? report.periodStatus : null, invoiceStatus, outstandingMinor: String(remaining), blockers,
-    current: scenario('BANK', false), alternative: proposed ? scenario(proposed, true) : null };
+    paymentRuleId: report.paymentRuleId, current: scenario(report.currentCreditAccount, Boolean(report.paymentRuleId)),
+    alternative: proposed ? scenario(proposed, true) : null };
 }

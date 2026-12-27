@@ -18,11 +18,17 @@ const batchSource = 'FROM erp_master_import_batch batch LEFT JOIN erp_master_imp
 const batchScope = 'WHERE batch.company_id = $1 AND batch.branch_id = $2';
 const scopeQuery = `${batchSource} ${batchScope}`;
 const evidenceStatuses = ['COMPLETE', 'PARTIAL', 'MISSING'];
+const originIssues = ['NON_INITIAL_VERSION', 'INSERTION_NOT_FOUND', 'INITIAL_EVENT_NOT_INSERTION', 'AUTHOR_MISMATCH'];
+
+function originIdentity(source, company) {
+  return `${source}.company_id = ${company} AND ${source}.entity_id = line.data->>'entityId'
+    AND ${source}.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
+    AND line.data->>'recordVersion' = '1' AND ${source}.version = 1`;
+}
 
 function originAuditJoin(company, author) {
-  return `LEFT JOIN erp_master_change source ON source.company_id = ${company} AND source.entity_id = line.data->>'entityId'
-    AND source.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
-    AND line.data->>'recordVersion' = '1' AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = ${author}`;
+  return `LEFT JOIN erp_master_change source ON ${originIdentity('source', company)}
+    AND source.before_snapshot IS NULL AND source.actor_id = ${author}`;
 }
 
 const coverageJoin = `CROSS JOIN LATERAL (
@@ -147,21 +153,38 @@ export async function exportMasterImportRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readMasterImportRegistry(db, actor, selection, registryColumns) };
 }
 
-async function auditBatchLines(db, companyId, batch, cutoffDate = null) {
+async function auditBatchLines(db, companyId, batch, cutoffDate = null, includeDiagnostics = false) {
   const { rows } = await db.query(`SELECT line.data AS row, source.id::text AS "auditEventId", source.occurred_at AS "occurredAt"
+    ${includeDiagnostics ? `, CASE
+      WHEN source.id IS NOT NULL THEN NULL
+      WHEN line.data->>'recordVersion' IS DISTINCT FROM '1' THEN 'NON_INITIAL_VERSION'
+      WHEN candidate.id IS NULL THEN 'INSERTION_NOT_FOUND'
+      WHEN candidate.before_snapshot IS NOT NULL THEN 'INITIAL_EVENT_NOT_INSERTION'
+      ELSE 'AUTHOR_MISMATCH' END AS "originIssue"` : ''}
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
     ${originAuditJoin('$1', '$3')}
       AND ($4::date IS NULL OR source.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ${includeDiagnostics ? `LEFT JOIN erp_master_change candidate ON source.id IS NULL AND ${originIdentity('candidate', '$1')}
+      AND ($4::date IS NULL OR candidate.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
     ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), batch.createdBy, cutoffDate]);
   const matches = new Set(rows.filter(row => row.auditEventId !== null).map(row => row.auditEventId));
+  const originIssueCounts = includeDiagnostics ? Object.fromEntries(originIssues.map(issue => [issue, 0])) : null;
+  if (originIssueCounts) {
+    for (const { originIssue } of rows) if (originIssue) originIssueCounts[originIssue]++;
+  }
   return { matched: matches.size, total: batch.total, complete: matches.size === batch.total,
-    lines: rows.map(({ row, ...evidence }) => ({ ...row, ...evidence })) };
+    lines: rows.map(({ row, ...evidence }) => ({ ...row, ...evidence })),
+    ...(includeDiagnostics ? { originIssueCounts } : {}) };
 }
 
-export async function getMasterImportBatch(db, actor, id, { includeAudit = false } = {}) {
+export async function getMasterImportBatch(db, actor, id, { includeAudit = false, originDiagnostics } = {}) {
   const keys = scope(actor);
+  if (originDiagnostics !== undefined && originDiagnostics !== '1') {
+    fail(400, 'Use originDiagnostics=1 para conferir as causas da ausência de trilha.', 'INVALID_MASTER_IMPORT_ORIGIN_DIAGNOSTICS');
+  }
   const batch = await readBatch(db, keys, id);
-  return includeAudit ? { ...batch, audit: await auditBatchLines(db, keys[0], batch) } : batch;
+  return includeAudit || originDiagnostics === '1'
+    ? { ...batch, audit: await auditBatchLines(db, keys[0], batch, null, originDiagnostics === '1') } : batch;
 }
 
 export async function exportMasterImportBatch(db, actor, id, options) {

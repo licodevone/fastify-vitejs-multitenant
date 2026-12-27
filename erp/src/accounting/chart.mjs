@@ -190,6 +190,15 @@ export async function reviseAccount(client, actor, code, input) {
     if (usage.rowCount) {
       fail(409, 'Substitua as regras de venda vigentes que usam a conta antes de bloquear lançamentos.', 'ACCOUNT_IN_ACTIVE_SALES_RULE');
     }
+    if (account.type === 'ASSET') {
+      const payments = await client.query(`SELECT 1 FROM (
+        SELECT DISTINCT ON (branch_id, currency) credit_account FROM erp_purchase_payment_rule
+        WHERE company_id = $1 AND status = 'APPROVED' ORDER BY branch_id, currency, sequence DESC
+      ) current WHERE credit_account = $2 LIMIT 1`, [actor.companyId, code]);
+      if (payments.rowCount) {
+        fail(409, 'Substitua as regras de pagamento vigentes que usam a conta antes de bloquear lançamentos.', 'ACCOUNT_IN_ACTIVE_PURCHASE_PAYMENT_RULE');
+      }
+    }
   }
   await checkParent(client, actor.companyId, account);
   const children = await client.query(

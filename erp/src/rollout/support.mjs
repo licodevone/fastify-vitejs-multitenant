@@ -193,7 +193,8 @@ function accumulatedStageMinutes(issue, measuredAt) {
 
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
-    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus } = {}) {
+    activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus,
+    targetBreakdown } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -240,6 +241,9 @@ async function readRolloutSupport(db, actor, waveId,
       || (targetStatus !== undefined && (target === undefined || !['OVERDUE', 'WITHIN_TARGET'].includes(targetStatus)))) {
     fail(400, 'Informe uma meta de 1 a 87600 horas e uma situação válida da meta.', 'INVALID_ROLLOUT_SUPPORT_TARGET');
   }
+  if (targetBreakdown !== undefined && (targetBreakdown !== '1' || target === undefined)) {
+    fail(400, 'Use targetBreakdown=1 com uma meta em horas.', 'INVALID_ROLLOUT_SUPPORT_TARGET_BREAKDOWN');
+  }
   const includeIdle = idleHours === '1' || minimumIdle !== undefined;
   const includeTriage = triageSummary === '1';
   const { rows } = await db.query(`WITH scoped_wave AS (
@@ -283,6 +287,13 @@ async function readRolloutSupport(db, actor, waveId,
         AND ($17::text IS NULL OR pending_role = $17)
     ), filtered AS (
       SELECT * FROM selected WHERE ($20::text IS NULL OR target_status = $20)
+    ), target_groups AS (
+      SELECT DISTINCT ON (severity, status) severity, status, pending_role, id, reference, target_due_at, target_status,
+        count(*) FILTER (WHERE target_status = 'OVERDUE') OVER group_scope AS overdue,
+        count(*) FILTER (WHERE target_status = 'WITHIN_TARGET') OVER group_scope AS within_target
+      FROM selected WHERE $21::boolean AND target_status IS NOT NULL
+      WINDOW group_scope AS (PARTITION BY severity, status)
+      ORDER BY severity, status, target_due_at, id
     ), triage AS (
       SELECT DISTINCT ON (severity, status) severity, status, pending_role,
         count(*) OVER (PARTITION BY severity, status) AS issue_count,
@@ -309,6 +320,15 @@ async function readRolloutSupport(db, actor, waveId,
       CASE WHEN $19::integer IS NOT NULL THEN (SELECT jsonb_build_object(
         'overdue', count(*) FILTER (WHERE target_status = 'OVERDUE')::text,
         'withinTarget', count(*) FILTER (WHERE target_status = 'WITHIN_TARGET')::text) FROM selected) END AS "targetSummary",
+      CASE WHEN $21::boolean THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('severity', severity, 'status', status, 'pendingRole', pending_role,
+          'overdue', overdue::text, 'withinTarget', within_target::text,
+          'oldestOverdue', CASE WHEN target_status = 'OVERDUE' THEN jsonb_build_object(
+            'issueId', id, 'reference', reference, 'dueAt', target_due_at) END)
+          ORDER BY array_position(ARRAY['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'], severity),
+            array_position(ARRAY['OPEN', 'IN_PROGRESS', 'RESOLVED'], status)), '[]'::jsonb)
+        FROM target_groups
+      ) END AS "targetBreakdown",
       CASE WHEN $18::boolean THEN (
         SELECT coalesce(jsonb_agg(jsonb_build_object('severity', severity, 'status', status, 'pendingRole', pending_role,
           'count', issue_count::text, 'leastRecentIssueId', id, 'leastRecentReference', reference,
@@ -322,12 +342,13 @@ async function readRolloutSupport(db, actor, waveId,
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
     openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle || includeTriage,
-    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null]);
+    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null, targetBreakdown === '1']);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
   const issues = rows[0].id ? rows.slice(0, size).map(({ counts, triageSummary, cursorFound, reopenCount, lastActivityAt, idleHours,
-    pendingRole: nextRole, measuredAt, targetDueAt, targetStatus: issueTargetStatus, targetSummary, ...issue }) => ({
+    pendingRole: nextRole, measuredAt, targetDueAt, targetStatus: issueTargetStatus, targetSummary,
+    targetBreakdown: targetGroups, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
     ...(activityFiltered || includeIdle ? { lastActivityAt } : {}),
     ...(includeIdle ? { idleHours } : {}),
@@ -338,11 +359,12 @@ async function readRolloutSupport(db, actor, waveId,
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
     openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary,
-    targetHours: target, targetStatus })
+    targetHours: target, targetStatus, targetBreakdown })
     .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts,
     ...(target === undefined ? {} : { targetSummary: rows[0].targetSummary }),
+    ...(targetBreakdown === '1' ? { targetBreakdown: rows[0].targetBreakdown } : {}),
     ...(includeTriage ? { triageSummary: rows[0].triageSummary } : {}), ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }
 

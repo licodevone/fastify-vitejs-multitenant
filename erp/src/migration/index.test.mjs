@@ -229,6 +229,39 @@ test('resume a evidência de origem dos lotes antes do filtro por cobertura e da
     { code: 'INVALID_MASTER_IMPORT_EVIDENCE_COVERAGE' });
 });
 
+test('dossiê distingue as causas da falta de trilha sem expor valores e identidades da auditoria', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const batchId = randomUUID();
+  const rows = ['FOUND', 'NON-INITIAL', 'ABSENT', 'NOT-INSERTION', 'OTHER-AUTHOR'].map((entityId, index) => ({
+    collection: 'products', row: index + 1, entityId, recordVersion: index === 1 ? 2 : 1,
+  }));
+  await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by)
+    VALUES ($1, $2, $3, 0, $4, $5, $6)`, [batchId, actor.companyId, actor.branchId, rows.length, JSON.stringify(rows), actor.id]);
+  await db.query(`INSERT INTO erp_master_change (company_id, entity, entity_id, version, actor_id, before_snapshot, after_snapshot)
+    VALUES ('a','product','FOUND',1,$1,NULL,'{"name":"Valor confidencial"}'),
+      ('a','product','NON-INITIAL',1,$1,NULL,'{}'),
+      ('b','product','ABSENT',1,$1,NULL,'{}'),
+      ('a','product','NOT-INSERTION',1,$1,'{"name":"Valor anterior confidencial"}','{}'),
+      ('a','product','OTHER-AUTHOR',1,'Autor confidencial',NULL,'{}')`, [actor.id]);
+
+  const report = await getMasterImportBatch(db, reviewer, batchId, { originDiagnostics: '1' });
+  assert.equal(report.audit.matched, 1);
+  assert.deepEqual(report.audit.lines.map(row => row.originIssue), [
+    null, 'NON_INITIAL_VERSION', 'INSERTION_NOT_FOUND', 'INITIAL_EVENT_NOT_INSERTION', 'AUTHOR_MISMATCH',
+  ]);
+  assert.deepEqual(report.audit.originIssueCounts, {
+    NON_INITIAL_VERSION: 1, INSERTION_NOT_FOUND: 1, INITIAL_EVENT_NOT_INSERTION: 1, AUTHOR_MISMATCH: 1,
+  });
+  assert.ok(report.audit.lines.slice(1).every(row => row.auditEventId === null && row.occurredAt === null));
+  assert.doesNotMatch(JSON.stringify(report), /confidencial/);
+  assert.equal((await getMasterImportBatch(db, reviewer, batchId, { includeAudit: true })).audit.originIssueCounts, undefined);
+  await assert.rejects(getMasterImportBatch(db, { ...reviewer, branchId: 'mg' }, batchId, { originDiagnostics: '1' }),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(getMasterImportBatch(null, reviewer, batchId, { originDiagnostics: '0' }),
+    { code: 'INVALID_MASTER_IMPORT_ORIGIN_DIAGNOSTICS' });
+});
+
 test('reconstitui as ocorrências e a situação da revisão no fim da data de corte UTC', { skip: !testUrl }, async t => {
   const db = await fixtures(t);
   const reviewer = { ...actor, id: 'controller-1', role: 'controller' };

@@ -165,3 +165,9 @@ Reembolsos comerciais podem creditar a conta de ativo indicada em `refundAccount
 ### Simulação contábil de pagamento de compra
 
 `GET /api/accounting/purchases/:orderId/payment-simulation` recebe `invoiceId`, `period` (competência no formato AAAA-MM), `amountMinor` e, opcionalmente, `creditAccount`. A controladoria e a gestão contábil podem comparar a partida atual e uma alternativa de crédito de ativo para a nota do pedido na filial. O relatório mostra a competência, o saldo da nota, bloqueios contábeis, o pagamento e o estorno hipotético. A consulta não altera a nota nem registra partidas. Use `download=1` para obter o mesmo resultado em JSON.
+
+## Regras de pagamento de compras
+
+A gestão contábil propõe uma conta de crédito de ativo, ativa e postável, por moeda e filial. A controladoria aprova ou rejeita a proposta com autoria independente. A tela contábil e `GET /api/accounting/purchase-payment-rules` expõem a versão vigente e as decisões anteriores, com filtros por moeda e situação e exportação via `download=1`.
+
+A simulação de compras usa a regra vigente da moeda ou a conta padrão `BANK`. Pagamentos efetivos registram o identificador da regra no próprio documento, disponível no dossiê do pagamento. O estorno inverte as contas registradas no lançamento original, mesmo que a regra vigente tenha mudado. O plano de contas protege contas com regras de pagamento vigentes, e o resumo histórico de caixa inclui créditos do pagamento em contas configuradas.

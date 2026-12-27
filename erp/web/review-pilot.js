@@ -56,10 +56,11 @@ export function renderBank(container, context) {
       historySubmit.disabled = true;
       evidence.textContent = "Consultando histórico…";
       const query = new URLSearchParams({ auditLink: "1", auditDocument: "1", historyLimit: "25" });
+      if (actor.role === "controller" && matched) query.set("auditLedger", "1");
       if (action) query.set("historyAction", action);
       if (cursor) query.set("historyCursor", cursor);
       try {
-        const { reconciliationHistory: events, historyPage, linkAudit, documentAudit } = await api(`${historyPath}?${query}`);
+        const { reconciliationHistory: events, historyPage, linkAudit, documentAudit, ledgerAudit } = await api(`${historyPath}?${query}`);
         const types = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
         const fields = { documentType: "tipo de documento", orderId: "pedido", documentId: "identificador do documento" };
         const status = { CONSISTENT: "O vínculo atual confere com o último evento registrado.", NO_HISTORY: "Conferência indisponível sem eventos na trilha.",
@@ -71,6 +72,18 @@ export function renderBank(container, context) {
         evidence.replaceChildren(element("p", status[linkAudit.status]), element("p", documentStatus[documentAudit.status]));
         if (documentAudit.differences.length) evidence.append(makeTable(["Campo", "Esperado", "Documento"],
           documentAudit.differences.map(row => [auditFields[row.field], row.statement, row.document ?? "—"])));
+        if (ledgerAudit) {
+          const ledgerStatuses = { CONSISTENT: "A partida original confere com o extrato.", DIVERGENT: "A partida original diverge do extrato.",
+            MISSING_ENTRY: "Partida original ausente no razão.", AMBIGUOUS: "Há mais de uma partida original no razão.",
+            UNMATCHED: "Lançamento sem documento conciliado." };
+          evidence.append(element("p", ledgerStatuses[ledgerAudit.status]));
+          if (ledgerAudit.entry) {
+            const posting = ledgerAudit.entry;
+            evidence.append(makeTable(["Partida", "Competência", "Contas", "Valor no razão", "Estornada"],
+              [[posting.id, posting.period, posting.accounts.join(", ") || "—", accountingMoney(posting.amountMinor, posting.currency),
+                posting.reversed ? "Sim" : "Não"]]));
+          }
+        }
         evidence.append(events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
           event.action === "MATCHED" ? "Conciliado" : "Desconciliado", `${types[event.documentType]} · ${event.documentId}`,
           event.orderId, event.actorId, context.activityDate(event.occurredAt),

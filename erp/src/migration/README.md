@@ -60,3 +60,5 @@ O filtro `changedField` seleciona ocorrências pelo campo alterado (atividade, t
 ## Cobertura da trilha de origem
 
 No registro de importações, use `evidenceCoverage=1` para contar os registros distintos com evidência de inserção e os registros sem vínculo de origem por lote. `evidenceStatus=COMPLETE|PARTIAL|MISSING` ativa a conferência e filtra os lotes pela cobertura. O painel e a exportação mostram a distribuição em `evidenceSummary` antes desse filtro e da paginação, considerando os demais filtros da filial. A consulta traz contagens e metadados dos lotes.
+
+O dossiê do lote aceita `originDiagnostics=1` na consulta e na exportação. A tabela e o JSON distinguem uma versão importada não inicial, uma inserção não localizada, um evento inicial que contém versão anterior e uma inserção de autoria divergente. O resumo conta linhas por causa. A consulta mostra os metadados das linhas e não inclui os valores nem os autores dos eventos que não correspondem à importação.

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { applyPurchaseAction } from '../procurement/index.mjs';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
+import { applyPurchasePaymentRule } from '../accounting/purchase-payment-rules.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { findActiveSupplier } from '../master-data/index.mjs';
 import { applyPurchaseBudget } from '../budget/index.mjs';
@@ -112,6 +113,7 @@ export async function migrate(pool) {
     '../accounting/196-sales-return-accounts.sql',
     '../accounting/197-sales-collection-accounts.sql',
     '../accounting/198-sales-refund-accounts.sql',
+    '../accounting/199-purchase-payment-rules.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -233,6 +235,7 @@ async function mutateWithClient(client, { actor, id, action, payload, key }) {
     input.bankStatement = { id: entry.id, accountCode: entry.accountCode, reference: entry.reference };
   }
   const purchase = await applyPurchaseAction(previous, action, input, actor);
+  if (action === 'pay') await applyPurchasePaymentRule(client, actor, purchase);
   if (action === 'unreconcile') {
     await unmatchPurchaseBankStatementEntry(client, actor, {
       statementEntryId: input.statementEntryId, purchaseId: purchase.id, paymentId: input.paymentId,

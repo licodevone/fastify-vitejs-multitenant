@@ -142,7 +142,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
       ] }],
     }));
   }
-  await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 25, occurredAt: beforeLocalMidnight });
+  await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 25, occurredAt: beforeLocalMidnight,
+    bankAccount: 'BANK-LOCAL' });
   await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER, bankAccount: 'BANK-LOCAL' });
   await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER });
   await postCash({ module: 'sales', type: 'REFUND', currency: 'USD', amount: 17, bankAccount: 'BANK-LOCAL' });

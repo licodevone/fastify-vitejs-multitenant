@@ -43,6 +43,7 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
     await client.query(await readFile(new URL('./196-sales-return-accounts.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('./197-sales-collection-accounts.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('./198-sales-refund-accounts.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('./199-purchase-payment-rules.sql', import.meta.url), 'utf8'));
   });
 
   const create = input => transaction(pool, client => createAccount(client, manager, { ...draft, ...input }));

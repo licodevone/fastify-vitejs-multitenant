@@ -948,6 +948,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         const within = await listRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'WITHIN_TARGET' });
         assert.deepEqual(within.issues.map(row => row.id), [older.id]);
         assert.deepEqual(within.targetSummary, overdue.targetSummary);
+        const breakdownSelection = { ...targetSelection, targetBreakdown: '1', targetStatus: 'WITHIN_TARGET' };
+        const breakdown = await listRolloutSupport(client, planner, id, breakdownSelection);
+        assert.deepEqual(breakdown.targetBreakdown.map(group => ({
+          ...group, oldestOverdue: group.oldestOverdue && {
+            ...group.oldestOverdue, dueAt: new Date(group.oldestOverdue.dueAt).toISOString(),
+          },
+        })), [
+          { severity: 'HIGH', status: 'OPEN', pendingRole: 'rollout_planner', overdue: '0', withinTarget: '1', oldestOverdue: null },
+          { severity: 'HIGH', status: 'IN_PROGRESS', pendingRole: 'rollout_planner', overdue: '1', withinTarget: '0',
+            oldestOverdue: { issueId: started.id, reference: 'RECENTE', dueAt: overdue.issues[0].targetDueAt.toISOString() } },
+        ]);
+        assert.deepEqual(await exportRolloutSupport(client, planner, id, breakdownSelection), {
+          schemaVersion: 1, waveId: id, filters: { targetHours: 27, targetStatus: 'WITHIN_TARGET', category: 'OPERATIONAL',
+            limit: 1, targetBreakdown: '1' }, ...breakdown,
+        });
         assert.deepEqual(await exportRolloutSupport(client, planner, id, { ...targetSelection, targetStatus: 'OVERDUE' }), {
           schemaVersion: 1, waveId: id, filters: { targetHours: 27, targetStatus: 'OVERDUE', category: 'OPERATIONAL', limit: 1 }, ...overdue,
         });

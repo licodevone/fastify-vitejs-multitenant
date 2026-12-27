@@ -4433,6 +4433,62 @@ function renderHistoricalSalesReturns(rulesPath) {
   return panel;
 }
 
+function renderPurchasePaymentRules() {
+  const path = "/api/accounting/purchase-payment-rules";
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const labels = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  const submit = element("button", "Consultar regras", "secondary");
+  submit.type = "submit";
+  form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  const actor = state.actor;
+  if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
+    openOperationalForm("Propor conta de pagamento de compra", path, [
+      { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
+      { name: "creditAccount", label: "Conta de crédito", options: { maxLength: 40, placeholder: "BANK" } }, reason,
+    ])));
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando regras…";
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
+      [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    try {
+      const { rules, truncated } = await api(`${path}?${query}`);
+      const rows = rules.map(rule => {
+        const actions = element("div", undefined, "filter");
+        if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+            actions.append(button(label, () => openOperationalForm(`${label} regra de pagamento`,
+              `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
+          }
+        }
+        return [rule.currency, rule.creditAccount, rule.current ? "Vigente" : labels[rule.status],
+          `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
+          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
+      });
+      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de crédito", "Situação", "Proposta", "Revisão", "Ações"], rows)
+        : element("p", "Nenhuma regra de pagamento neste recorte."));
+      if (truncated) output.append(element("p", "Há mais regras neste recorte. Refine os filtros."));
+      query.set("download", "1");
+      const download = element("a", "Baixar regras em JSON", "secondary");
+      download.href = `${path}?${query}`;
+      output.append(download);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  panel.append(element("summary", "Regras de pagamento de compras"), form, output);
+  panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  return panel;
+}
+
 function renderPurchasePaymentSimulation(month) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -4460,6 +4516,7 @@ function renderPurchasePaymentSimulation(month) {
     try {
       const report = await api(`${path}?${filters}`);
       output.replaceChildren(element("p", `Saldo da nota ${accountingMoney(report.outstandingMinor, report.currency)}.`));
+      if (report.paymentRuleId) output.append(element("p", `Regra de pagamento vigente ${report.paymentRuleId}.`));
       if (report.blockers.length) output.append(element("p", report.blockers.map(reason => blockerLabels[reason]).join(" · ")));
       for (const [label, scenario] of [["Contas do fluxo atual", report.current], ["Conta de crédito alternativa", report.alternative]]) {
         if (!scenario) continue;
@@ -4549,7 +4606,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
-    renderSalesRevenueRules(), renderPurchasePaymentSimulation(month),
+    renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentSimulation(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
@@ -5342,14 +5399,20 @@ function renderMasterImportBatches() {
           audit.dataset.loading = "true";
           lines.textContent = "Consultando registros da importação…";
           try {
-            const { batch: { audit: evidence } } = await api(`${batchPath}?audit=true`);
+            const { batch: { audit: evidence } } = await api(`${batchPath}?originDiagnostics=1`);
+            const originIssues = { NON_INITIAL_VERSION: "Versão importada não inicial", INSERTION_NOT_FOUND: "Inserção não localizada",
+              INITIAL_EVENT_NOT_INSERTION: "Evento inicial sem inserção", AUTHOR_MISMATCH: "Autoria divergente" };
             lines.replaceChildren(element("p", `${evidence.matched} de ${evidence.total} registros localizados na trilha cadastral.`),
-              makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada", "Evento de origem", "Data do evento"], evidence.lines.map(row => [
+              makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada", "Evento de origem", "Data do evento", "Diagnóstico"], evidence.lines.map(row => [
                 catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
-                row.auditEventId ?? "Não localizado", row.occurredAt ? activityDate(row.occurredAt) : "—",
+                row.auditEventId ?? "—", row.occurredAt ? activityDate(row.occurredAt) : "—",
+                originIssues[row.originIssue] ?? "Conferido",
               ])));
+            const counts = Object.entries(evidence.originIssueCounts).filter(([, count]) => count > 0);
+            if (counts.length) lines.append(makeTable(["Causa", "Linhas do lote"],
+              counts.map(([issue, count]) => [originIssues[issue], count])));
             const download = element("a", "Baixar dossiê da importação em JSON", "secondary");
-            download.href = `${batchPath}/export?audit=true`;
+            download.href = `${batchPath}/export?originDiagnostics=1`;
             lines.append(download);
             audit.dataset.loaded = "true";
           } catch (error) { lines.textContent = error.message; }

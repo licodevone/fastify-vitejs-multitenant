@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
+import { postJournalDelta } from '../accounting/index.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
@@ -275,6 +276,30 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     document: { documentType: 'PURCHASE_PAYMENT', orderId: purchase.id, documentId: 'PAY-1' },
     differences: [{ field: 'statementEntryId', statement: statementEntryId, document: null },
       { field: 'paymentStatus', statement: 'RECONCILED', document: 'RECORDED' }] });
+  const missingLedger = await getBankStatementEntryDossier(db, controller, statementEntryId, { auditLedger: '1' });
+  assert.deepEqual(missingLedger.ledgerAudit, { status: 'MISSING_ENTRY', entry: null, differences: [] });
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT bank_ledger_audit');
+    const paymentEntry = { id: 'J-BANK-AUDIT', currency: 'BRL', occurredAt: '2026-12-19T12:00:00Z',
+      sourceType: 'payment', sourceId: 'PAY-1', lines: [
+        { account: 'ACCOUNTS_PAYABLE', debitMinor: base.amountMinor, creditMinor: 0 },
+        { account: 'BANK', debitMinor: 0, creditMinor: base.amountMinor },
+      ] };
+    const source = { module: 'purchase', documentId: purchase.id };
+    await postJournalDelta(client, controller, { ...source, entries: [paymentEntry] });
+    const matching = await getBankStatementEntryDossier(client, controller, statementEntryId, { auditLedger: '1' });
+    assert.equal(matching.ledgerAudit.status, 'CONSISTENT');
+    assert.equal(matching.ledgerAudit.entry.amountMinor, String(base.amountMinor));
+    const reversal = { ...paymentEntry, id: 'J-BANK-REVERSAL', reversalOf: paymentEntry.id,
+      lines: paymentEntry.lines.map(({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor })) };
+    await postJournalDelta(client, controller, { ...source, previousEntries: [paymentEntry], entries: [paymentEntry, reversal] });
+    const reversed = await getBankStatementEntryDossier(client, controller, statementEntryId, { auditLedger: '1' });
+    assert.deepEqual(reversed.ledgerAudit.differences, [{ field: 'reversed', expected: false, recorded: true }]);
+    assert.equal(reversed.ledgerAudit.status, 'DIVERGENT');
+    await client.query('ROLLBACK TO SAVEPOINT bank_ledger_audit');
+  });
+  await assert.rejects(getBankStatementEntryDossier(null, treasury, statementEntryId, { auditLedger: '1' }),
+    { code: 'BANK_STATEMENT_ACCESS_DENIED' });
   await transaction(db, async client => {
     await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-OTHER' WHERE id = $1", [statementEntryId]);
     assert.equal((await getBankStatementEntryDossier(client, controller, statementEntryId, { auditDocument: '1' }))

@@ -182,3 +182,5 @@ Com `evidenceReview=1`, o quadro e o JSON incluem `evidence.evidenceReview`. Par
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.
 
 Na fila pós-corte, `targetHours` define uma meta opcional de 1 a 87600 horas corridas desde a abertura até o encerramento. As pendências têm `targetDueAt` e `targetStatus` e podem ser filtradas por `OVERDUE` ou `WITHIN_TARGET`. A meta é excedida estritamente depois do prazo e reaberturas não reiniciam o relógio. O resumo da API, do painel e do JSON conta as pendências dentro e fora do prazo antes do filtro de situação da meta e da paginação. Ocorrências encerradas não entram nessa medição.
+
+Com `targetBreakdown=1` e uma meta em `targetHours`, o painel e o JSON detalham os totais dentro e fora do prazo por gravidade e etapa. Cada grupo mostra o perfil responsável e, quando houver atraso, a referência e o prazo da ocorrência pendente mais atrasada. Os totais consideram os demais filtros antes de `targetStatus` e da paginação.

@@ -420,7 +420,41 @@ const matchedDocumentEvidence = `SELECT purchase.snapshot->>'currency' AS curren
   WHERE sale.id = target.matched_sale_id AND sale.company_id = target.company_id
     AND sale.branch_id = target.branch_id AND record->>'id' = coalesce(target.matched_receipt_id, target.matched_refund_id)`;
 
-export async function getBankStatementEntryDossier(db, actor, id, { auditLink, auditDocument, historyAction, historyLimit, historyCursor } = {}) {
+const matchedLedgerEvidence = `SELECT journal.id::text AS id, to_char(journal.period, 'YYYY-MM') AS period, journal.currency,
+    EXISTS (SELECT 1 FROM erp_ledger_entry reversal
+      WHERE (reversal.company_id, reversal.branch_id, reversal.module, reversal.document_id, reversal.reversal_of)
+        = (journal.company_id, journal.branch_id, journal.module, journal.document_id, journal.source_entry_id)) AS reversed,
+    coalesce(amounts.total, 0)::text AS "amountMinor", amounts.accounts
+  FROM erp_ledger_entry journal CROSS JOIN LATERAL (
+    SELECT sum(side.amount) AS total, coalesce(array_agg(DISTINCT line.account ORDER BY line.account), '{}') AS accounts
+    FROM erp_ledger_line line
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN target.matched_receipt_id IS NOT NULL THEN line.debit_minor ELSE line.credit_minor END AS amount
+    ) side
+    WHERE line.entry_id = journal.id AND side.amount > 0
+  ) amounts
+  WHERE journal.company_id = target.company_id AND journal.branch_id = target.branch_id AND journal.reversal_of IS NULL
+    AND journal.document_id = coalesce(target.matched_purchase_id, target.matched_sale_id)
+    AND journal.source_reference = coalesce(target.matched_payment_id, target.matched_receipt_id, target.matched_refund_id)
+    AND journal.module = CASE WHEN target.matched_purchase_id IS NOT NULL THEN 'purchase' ELSE 'sales' END
+    AND journal.source_type = CASE WHEN target.matched_payment_id IS NOT NULL THEN 'payment'
+      WHEN target.matched_receipt_id IS NOT NULL THEN 'COLLECTION' ELSE 'REFUND' END
+  ORDER BY journal.id LIMIT 2`;
+
+function auditStatementLedger(entry, candidates) {
+  if (!linkedStatementDocument(entry).documentType) return { status: 'UNMATCHED', entry: null, differences: [] };
+  if (!candidates.length) return { status: 'MISSING_ENTRY', entry: null, differences: [] };
+  if (candidates.length > 1) return { status: 'AMBIGUOUS', entry: null, differences: [] };
+  const [ledger] = candidates;
+  const expected = { currency: entry.currency, amountMinor: String(entry.amountMinor), reversed: false };
+  const differences = Object.entries(expected).filter(([field, value]) => value !== ledger[field])
+    .map(([field, value]) => ({ field, expected: value, recorded: ledger[field] }));
+  return { status: differences.length ? 'DIVERGENT' : 'CONSISTENT', entry: ledger, differences };
+}
+
+export async function getBankStatementEntryDossier(db, actor, id, {
+  auditLink, auditDocument, auditLedger, historyAction, historyLimit, historyCursor,
+} = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
@@ -431,6 +465,10 @@ export async function getBankStatementEntryDossier(db, actor, id, { auditLink, a
   if (auditDocument !== undefined && auditDocument !== '1') {
     fail(400, 'Use auditDocument=1 para conferir o documento conciliado.', 'INVALID_BANK_STATEMENT_DOCUMENT_AUDIT');
   }
+  if (auditLedger !== undefined && auditLedger !== '1') {
+    fail(400, 'Use auditLedger=1 para conferir a partida contábil.', 'INVALID_BANK_STATEMENT_LEDGER_AUDIT');
+  }
+  if (auditLedger === '1') authorize(actor, ['controller']);
   const receiptLimit = 100;
   const size = typeof historyLimit === 'string' && /^[1-9]\d{0,2}$/.test(historyLimit) ? Number(historyLimit)
     : historyLimit === undefined ? receiptLimit : historyLimit;
@@ -473,6 +511,7 @@ export async function getBankStatementEntryDossier(db, actor, id, { auditLink, a
     CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND ($5::text IS NULL OR event.action = $5)) END AS "historyTotal",
     CASE WHEN $10::boolean THEN (SELECT to_jsonb(document) FROM (${matchedDocumentEvidence}) document LIMIT 1) END AS "linkedDocument",
+    ${auditLedger === '1' ? `ARRAY(SELECT to_jsonb(journal) FROM (${matchedLedgerEvidence}) journal) AS "ledgerCandidates",` : ''}
     ($6::bigint IS NULL OR EXISTS (SELECT 1 FROM erp_bank_statement_reconciliation_event event
       WHERE event.statement_entry_id = target.id AND event.id = $6 AND ($5::text IS NULL OR event.action = $5))) AS "cursorFound"
     FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1, historyAction ?? null, historyCursor ?? null,
@@ -490,7 +529,8 @@ export async function getBankStatementEntryDossier(db, actor, id, { auditLink, a
     ...(paged ? { historyPage: { action: historyAction ?? null, limit: size, cursor: historyCursor ?? null,
       total: row.historyTotal, nextCursor: truncated ? reconciliationHistory.at(-1).id : null } } : {}),
     ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.latestEvent) } : {}),
-    ...(auditDocument === '1' ? { documentAudit: auditStatementDocument(entry, row.linkedDocument) } : {}) };
+    ...(auditDocument === '1' ? { documentAudit: auditStatementDocument(entry, row.linkedDocument) } : {}),
+    ...(auditLedger === '1' ? { ledgerAudit: auditStatementLedger(entry, row.ledgerCandidates) } : {}) };
 }
 
 function readBankStatementImport(payload) {

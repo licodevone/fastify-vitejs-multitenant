@@ -8,6 +8,7 @@ import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRe
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
+import { createPurchasePaymentRule, listPurchasePaymentRules, reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
@@ -814,10 +815,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${masterImportBatchPath}/:id`, async request => ({
-    batch: await getMasterImportBatch(pool, requireActor(request), request.params.id, { includeAudit: request.query.audit === 'true' }),
+    batch: await getMasterImportBatch(pool, requireActor(request), request.params.id, {
+      includeAudit: request.query.audit === 'true', originDiagnostics: request.query.originDiagnostics,
+    }),
   }));
   app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
-    const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id, { includeAudit: request.query.audit === 'true' });
+    const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id, {
+      includeAudit: request.query.audit === 'true', originDiagnostics: request.query.originDiagnostics,
+    });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-importacao-cadastral.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1270,6 +1275,27 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
+  const purchasePaymentRulesPath = '/api/accounting/purchase-payment-rules';
+  app.get(purchasePaymentRulesPath, async (request, reply) => {
+    const report = await listPurchasePaymentRules(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="regras-pagamento-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(purchasePaymentRulesPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const rule = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'purchase-payment-rules', action: 'create', payload }, client => createPurchasePaymentRule(client, actor, payload));
+    return reply.code(201).send({ rule });
+  });
+  app.post(`${purchasePaymentRulesPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const { id } = request.params;
+    const rule = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'purchase-payment-rules', action: 'review', id, payload }, client => reviewPurchasePaymentRule(client, actor, id, payload));
+    return { rule };
+  });
   app.get('/api/accounting/purchases/:orderId/payment-simulation', async (request, reply) => {
     const report = await simulatePurchasePayment(pool, requireActor(request), request.params.orderId, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="simulacao-pagamento-compra.json"');

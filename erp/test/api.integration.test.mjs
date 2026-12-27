@@ -284,6 +284,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(paymentSimulation.current.ready, true);
   assert.equal(paymentSimulation.outstandingMinor, '120000');
   assert.deepEqual(await get(`${paymentSimulationPath}&download=1`, controller), paymentSimulation);
+  const purchaseRulePath = '/api/accounting/purchase-payment-rules';
+  await get(`${purchaseRulePath}?currency=USD`, warehouse, 403);
+  const purchaseRuleMaker = await login('horizonte-sp-accounting_manager');
+  const purchaseRuleProposal = await post(purchaseRuleMaker, purchaseRulePath, {
+    currency: 'USD', creditAccount: 'BANK', reason: 'Validar configuração de pagamento por moeda',
+  });
+  assert.equal(purchaseRuleProposal.statusCode, 201, purchaseRuleProposal.payload);
+  const purchaseRuleId = purchaseRuleProposal.json().rule.id;
+  const reviewedPurchaseRule = await post(controller, `${purchaseRulePath}/${purchaseRuleId}/review`, {
+    decision: 'approve', reason: 'Conta de pagamento conferida',
+  });
+  assert.equal(reviewedPurchaseRule.statusCode, 200, reviewedPurchaseRule.payload);
+  const currentPurchaseRules = await get(`${purchaseRulePath}?currency=USD&status=APPROVED`, controller);
+  assert.deepEqual(currentPurchaseRules.rules.map(row => [row.id, row.creditAccount, row.current]), [[purchaseRuleId, 'BANK', true]]);
+  assert.deepEqual(await get(`${purchaseRulePath}?currency=USD&status=APPROVED&download=1`, controller), currentPurchaseRules);
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
   assert.equal(paid.invoices[0].status, 'PAID');
   assert.deepEqual(paymentSimulation.current.paymentLines, paid.journal.at(-1).lines.map(line => ({
@@ -737,6 +752,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importAudit.batch.audit.matched, importAudit.batch.total);
   assert.ok(importAudit.batch.audit.lines.every(row => row.auditEventId && row.occurredAt));
   assert.deepEqual(await get(`${importExportPath}?audit=true`, masterData), { schemaVersion: 1, ...importAudit });
+  const importOriginDiagnostics = await get(`${importBatchPath}?originDiagnostics=1`, controller);
+  assert.deepEqual(importOriginDiagnostics.batch.audit.originIssueCounts, {
+    NON_INITIAL_VERSION: 0, INSERTION_NOT_FOUND: 0, INITIAL_EVENT_NOT_INSERTION: 0, AUTHOR_MISMATCH: 0,
+  });
+  assert.ok(importOriginDiagnostics.batch.audit.lines.every(row => row.originIssue === null));
+  assert.deepEqual(await get(`${importExportPath}?originDiagnostics=1`, masterData), { schemaVersion: 1, ...importOriginDiagnostics });
   const importComparisonPath = `${importBatchPath}/comparison`;
   const importComparison = await get(importComparisonPath, controller);
   assert.equal(importComparison.batchId, importedBatch.id);
@@ -4540,6 +4561,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(checkedBankDocument.documentAudit, { status: 'CONSISTENT', differences: [],
     document: { documentType: 'PURCHASE_PAYMENT', orderId: linkedPurchase.id, documentId: 'P-EXTRATO' } });
   assert.deepEqual(await get(`${bankLinkAuditUrl}/export?auditDocument=1`, controller), checkedBankDocument);
+  await get(`${bankLinkAuditUrl}?auditLedger=1`, treasury, 403);
+  const checkedBankLedger = await get(`${bankLinkAuditUrl}?auditLedger=1`, controller);
+  assert.equal(checkedBankLedger.ledgerAudit.status, 'CONSISTENT');
+  assert.deepEqual(checkedBankLedger.ledgerAudit.entry.accounts, ['BANK']);
+  assert.equal(checkedBankLedger.ledgerAudit.entry.amountMinor, '2000');
+  assert.deepEqual(await get(`${bankLinkAuditUrl}/export?auditLedger=1`, controller), checkedBankLedger);
   const bankHistoryActionQuery = '?auditLink=1&historyAction=UNMATCHED&historyLimit=1';
   const checkedHistory = await get(`${bankLinkAuditUrl}${bankHistoryActionQuery}`, controller);
   assert.deepEqual(checkedHistory.linkAudit, checkedBankLink.linkAudit);
@@ -4693,6 +4720,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.deepEqual(reconciliationHistory.map(event => event.action), expectedActions);
     assert.ok(reconciliationHistory.every(event => event.documentType === type && event.documentId === documentId
       && event.orderId === orderId && event.actorId === 'horizonte-sp-controller'));
+    if (type === 'SALE_RECEIPT') {
+      const receiptLedger = await get(`${bankUrl}/${entry.id}?auditLedger=1`, controller);
+      assert.equal(receiptLedger.ledgerAudit.status, 'CONSISTENT');
+      assert.equal(receiptLedger.ledgerAudit.entry.amountMinor, String(entry.amountMinor));
+    }
   }
   const bankActivityPath = '/api/bank/reconciliation-events?accountCode=TES-01&action=UNMATCHED&currency=BRL&limit=1';
   await get(bankActivityPath, requester, 403);
@@ -5850,6 +5882,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(supportTarget.issues.map(row => [row.id, row.targetStatus]), [[reportedIssue.json().issue.id, 'WITHIN_TARGET']]);
   assert.deepEqual(await get(`${supportPath}/export?${supportTargetQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: { targetHours: 24, targetStatus: 'WITHIN_TARGET' }, ...supportTarget,
+  });
+  const supportBreakdownQuery = `${supportTargetQuery}&targetBreakdown=1`;
+  const supportBreakdown = await get(`${supportPath}?${supportBreakdownQuery}`, rolloutPlanner);
+  assert.deepEqual(supportBreakdown.targetBreakdown, [
+    { severity: 'HIGH', status: 'OPEN', pendingRole: 'rollout_planner', overdue: '0', withinTarget: '1', oldestOverdue: null },
+  ]);
+  assert.deepEqual(await get(`${supportPath}/export?${supportBreakdownQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { targetHours: 24, targetStatus: 'WITHIN_TARGET', targetBreakdown: '1' },
+    ...supportBreakdown,
   });
   const idleSupport = await get(`${supportPath}?${idleSupportQuery}`, rolloutPlanner);
   assert.deepEqual(idleSupport.issues.map(row => [row.id, row.idleHours, row.lastActivityAt]),
