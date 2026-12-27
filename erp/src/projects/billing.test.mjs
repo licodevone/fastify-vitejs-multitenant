@@ -156,7 +156,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'REJECTED' })).drafts.map(row => row.id), [pending.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-10' })).drafts.map(row => row.id), [replacement.id, pending.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { period: '2027-11' })).drafts, []);
-  const pageSelection = { period: '2027-10', limit: '1' };
+  const pageSelection = { period: '2027-10', measurementId: measurement.id.toUpperCase(), reference: ' fat- ', limit: '1' };
   const firstPage = await listProjectBilling(db, reviewer, project.id, pageSelection);
   assert.deepEqual(firstPage.drafts.map(row => row.id), [replacement.id]);
   assert.equal(firstPage.draftCount, '2');
@@ -169,8 +169,16 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(secondPage.nextCursor, null);
   assert.deepEqual(secondPage.eligibleMeasurements, firstPage.eligibleMeasurements);
   assert.deepEqual(await exportProjectBilling(db, reviewer, project.id, nextSelection), {
-    schemaVersion: 1, projectId: project.id, filters: { status: null, period: '2027-10', limit: 1, cursor: replacement.id }, ...secondPage,
+    schemaVersion: 1, projectId: project.id, filters: { status: null, period: '2027-10', measurementId: measurement.id,
+      reference: 'fat-', limit: 1, cursor: replacement.id }, ...secondPage,
   });
+  const exactReference = await listProjectBilling(db, reviewer, project.id, { ...pageSelection, reference: 'fat-03' });
+  assert.deepEqual(exactReference.drafts.map(row => row.id), [replacement.id]);
+  assert.equal(exactReference.draftCount, '1');
+  assert.equal(exactReference.nextCursor, null);
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { ...pageSelection, reference: '%' })).drafts, []);
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { ...pageSelection, measurementId: randomUUID() })).drafts, []);
+  await assert.rejects(listProjectBilling(null, reviewer, project.id, { measurementId: 'invalid' }), { code: 'PROJECT_BILLING_INVALID_MEASUREMENT' });
   assert.equal((await listProjectBilling(db, reviewer, project.id, { ...nextSelection, status: 'REJECTED' })).draftCount, '1');
   await assert.rejects(listProjectBilling(db, reviewer, project.id, { cursor: randomUUID() }), { code: 'PROJECT_BILLING_INVALID_CURSOR' });
   await assert.rejects(listProjectBilling(null, reviewer, project.id, { limit: '101' }), { code: 'PROJECT_BILLING_INVALID_LIMIT' });

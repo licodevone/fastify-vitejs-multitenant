@@ -75,6 +75,15 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
     { id: 'FAT-1', occurredAt: null, items: [{ sku: 'CAIXA', quantity: '2' }] },
     { id: 'FAT-2', occurredAt: null, items: [{ sku: 'CAIXA', quantity: '1' }] },
   ], returns: [{ id: 'DEV-1', occurredAt: null, invoiceId: 'FAT-1', items: [{ sku: 'CAIXA', quantity: '1' }] }] });
+  const filteredBilling = await readShipmentBillingCoverage(db, seller, saleId, shipmentId,
+    { sku: ' CAIXA ', billingStatus: 'PARTIALLY_BILLED' });
+  assert.deepEqual(filteredBilling, { ...billing, filters: { sku: 'CAIXA', billingStatus: 'PARTIALLY_BILLED' }, filteredCount: '1' });
+  for (const filter of [{ sku: 'OUTRO' }, { billingStatus: 'BILLED' }]) {
+    const empty = await readShipmentBillingCoverage(db, seller, saleId, shipmentId, filter);
+    assert.deepEqual(empty, { ...billing, items: [], invoices: [], returns: [], filters: filter, filteredCount: '0' });
+  }
+  await assert.rejects(readShipmentBillingCoverage(null, seller, saleId, shipmentId, { billingStatus: 'UNKNOWN' }),
+    { code: 'INVALID_SHIPMENT_BILLING_STATUS' });
   assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-2')).items[0].status, 'BILLED');
   assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-3')).items[0].status, 'UNBILLED');
   await assert.rejects(readShipmentBillingCoverage(db, { ...seller, companyId: 'external' }, saleId, shipmentId),

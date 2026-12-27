@@ -2,10 +2,11 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['warehouse', 'controller']);
 const identifier = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const lotLimit = 25;
 const eventLimit = 50;
 
-export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
+export async function getTransferredLotTrace(db, actor, { sku, lotCode, originBranchId, reportId } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à rastreabilidade da custódia.', 'CUSTODY_TRACE_ACCESS_DENIED');
   }
@@ -14,6 +15,14 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
   if (!identifier.test(product) || !identifier.test(code)) {
     fail(400, 'Informe SKU e código de lote válidos.', 'INVALID_CUSTODY_TRACE_FILTER');
   }
+  const origin = typeof originBranchId === 'string' ? originBranchId.trim() : originBranchId;
+  if (origin !== undefined && (typeof origin !== 'string' || !origin || origin.length > 120 || /[\u0000-\u001f\u007f]/.test(origin))) {
+    fail(400, 'Informe um identificador válido de filial de origem.', 'INVALID_CUSTODY_TRACE_ORIGIN');
+  }
+  if (reportId !== undefined && (typeof reportId !== 'string' || reportId.length !== 36 || !uuid.test(reportId))) {
+    fail(400, 'Informe o UUID completo do apontamento de produção.', 'INVALID_CUSTODY_TRACE_REPORT');
+  }
+  const report = reportId?.toLowerCase();
   const { rows } = await db.query(`WITH dispatched AS (
       SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", transfer.reference,
         dispatch.report_id, dispatch.quantity, event.occurred_at AS "dispatchedAt", event.actor_id AS "dispatchedBy"
@@ -21,6 +30,7 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
       JOIN erp_transferred_lot_dispatch dispatch ON dispatch.transfer_id = transfer.id
       JOIN erp_stock_transfer_event event ON event.transfer_id = transfer.id AND event.action = 'dispatch'
       WHERE transfer.company_id = $1 AND transfer.destination_branch_id = $2 AND dispatch.sku = $3 AND dispatch.lot_code = $4
+        AND ($7::text IS NULL OR transfer.origin_branch_id = $7) AND ($8::uuid IS NULL OR dispatch.report_id = $8)
     ), sources AS (
       SELECT report_id, "originBranchId", sum(quantity) AS quantity
       FROM dispatched GROUP BY report_id, "originBranchId" ORDER BY "originBranchId", report_id LIMIT $5
@@ -94,13 +104,16 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
             WHERE reversal.company_id = $1 AND reversal.branch_id = $2 AND issue.report_id = source.report_id
             ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $6) entry
     ) reversal_history
-    ORDER BY source."originBranchId", source.report_id`, [actor.companyId, actor.branchId, product, code, lotLimit + 1, eventLimit + 1]);
+    ORDER BY source."originBranchId", source.report_id`, [actor.companyId, actor.branchId, product, code, lotLimit + 1, eventLimit + 1,
+    origin ?? null, report ?? null]);
   const lots = rows.slice(0, lotLimit).map(({ dispatches, receipts, releases, issues, reversals, ...lot }) => ({ ...lot,
     dispatches: dispatches.slice(0, eventLimit), receipts: receipts.slice(0, eventLimit), releases: releases.slice(0, eventLimit),
     issues: issues.slice(0, eventLimit), reversals: reversals.slice(0, eventLimit),
     historyTruncated: [dispatches, receipts, releases, issues, reversals].some(events => events.length > eventLimit),
   }));
-  return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit };
+  const filters = { ...(origin === undefined ? {} : { originBranchId: origin }), ...(report === undefined ? {} : { reportId: report }) };
+  return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit,
+    ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
 export async function exportTransferredLotTrace(db, actor, filters) {

@@ -126,6 +126,17 @@ test('registro exige etapas independentes e conserva somente referências opacas
   const closureFile = await exportPrivacyRequestRegistry(db, closer, closureSelection);
   assert.deepEqual(closureFile.filters, { status: null, requestType: null, ...closureSelection, limit: 1 });
   assert.deepEqual(closureFile.summary, closurePage.summary);
+  const receiptSelection = { receivedFrom: finished.receivedDate, receivedTo: finished.receivedDate, summary: '1', limit: '1', requestId: finished.id };
+  const receiptPage = await listPrivacyRequestPage(db, closer, receiptSelection);
+  assert.deepEqual(receiptPage.requests.map(row => row.id), [finished.id]);
+  assert.equal(receiptPage.total, '1');
+  const receiptFile = await exportPrivacyRequestRegistry(db, closer, receiptSelection);
+  assert.deepEqual(receiptFile.summary, receiptPage.summary);
+  assert.deepEqual(receiptFile.filters, { status: null, requestType: null, ...receiptSelection, limit: 1 });
+  assert.doesNotMatch(JSON.stringify(receiptFile), /externalReference|createdBy/);
+  assert.deepEqual((await listPrivacyRequestPage(db, other, receiptSelection)).requests, []);
+  await assert.rejects(listPrivacyRequestPage(null, closer, { receivedFrom: '2027-03-01', receivedTo: '2027-02-28' }),
+    { code: 'INVALID_PRIVACY_RECEIPT_WINDOW' });
   assert.deepEqual((await listPrivacyRequestPage(db, other, closureSelection)).requests, []);
   assert.deepEqual((await listPrivacyRequestPage(db, closer, { ...closureSelection, status: 'RECEIVED' })).requests, []);
   await assert.rejects(listPrivacyRequests(null, closer, { closedFrom: '2027-02-17', closedTo: '2027-02-16' }),

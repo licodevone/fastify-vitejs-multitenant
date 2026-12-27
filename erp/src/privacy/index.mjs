@@ -65,14 +65,20 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-async function readPrivacyRequests(db, actor,
-  { status, requestType, requestId, targetFrom, targetTo, targetStatus, closedFrom, closedTo, limit, cursor, stageAge, minStageDays, summary }, projection) {
+async function readPrivacyRequests(db, actor, {
+  status, requestType, requestId, receivedFrom, receivedTo, targetFrom, targetTo, targetStatus, closedFrom, closedTo,
+  limit, cursor, stageAge, minStageDays, summary,
+}, projection) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
   }
   if (requestType !== undefined && !requestTypes.has(requestType)) {
     fail(400, 'Informe um tipo de pedido de privacidade válido.', 'INVALID_PRIVACY_TYPE');
+  }
+  if ((receivedFrom !== undefined && !isBusinessDate(receivedFrom)) || (receivedTo !== undefined && !isBusinessDate(receivedTo))
+      || (receivedFrom && receivedTo && receivedFrom > receivedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de recebimento.', 'INVALID_PRIVACY_RECEIPT_WINDOW');
   }
   if ((targetFrom !== undefined && !isBusinessDate(targetFrom)) || (targetTo !== undefined && !isBusinessDate(targetTo))
       || (targetFrom && targetTo && targetFrom > targetTo)) {
@@ -137,6 +143,7 @@ async function readPrivacyRequests(db, actor,
      AND ($9::text IS NULL OR deadline.target_status = $9)
      AND ($12::integer IS NULL OR age.stage_age_days >= $12)
      AND ($15::date IS NULL OR r.closure_date >= $15) AND ($16::date IS NULL OR r.closure_date <= $16)
+     AND ($17::date IS NULL OR r.received_date >= $17) AND ($18::date IS NULL OR r.received_date <= $18)
      ), page AS (
        SELECT ${projection}, r.target_status, r.stage_age_days, $13::boolean AS include_stage_age,
          CASE WHEN $11::boolean THEN r.created_at ELSE r.updated_at END AS paging_at
@@ -150,11 +157,12 @@ async function readPrivacyRequests(db, actor,
      ORDER BY page.paging_at DESC, page.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, requestType ?? null, size + 1, id ?? null, targetFrom ?? null, targetTo ?? null,
       targetStatus ?? null, anchor ?? null, paged, minimum ?? null, includeStageAge, summary === '1', closedFrom ?? null, closedTo ?? null,
+      receivedFrom ?? null, receivedTo ?? null,
     ],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRIVACY_PAGE_CURSOR');
   const filters = { status: status ?? null, requestType: requestType ?? null,
-    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus, closedFrom, closedTo, cursor: anchor,
+    ...Object.fromEntries(Object.entries({ requestId: id, receivedFrom, receivedTo, targetFrom, targetTo, targetStatus, closedFrom, closedTo, cursor: anchor,
       stageAge, minStageDays: minimum, summary }).filter(([, value]) => value !== undefined)),
     ...(limit === undefined ? {} : { limit: size }) };
   const truncated = rows.length > size;

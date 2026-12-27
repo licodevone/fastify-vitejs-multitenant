@@ -2167,12 +2167,14 @@ function renderProjectBilling(project) {
   const submit = element("button", "Consultar preparações", "secondary");
   submit.type = "submit";
   filters.append(field("period", "Competência da medição", { type: "month", optional: true }),
+    field("measurementId", "UUID da medição", { maxLength: 36, optional: true }),
+    field("reference", "Trecho da referência comercial", { maxLength: 120, optional: true }),
     field("status", "Situação da preparação", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
   details.append(element("summary", "Preparação de cobrança"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const actor = state.actor;
   let loaded = false;
-  const readFilters = () => new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+  const readFilters = () => new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
   async function load(params = readFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -5032,7 +5034,7 @@ function renderSale(focus = false) {
   timeline.append(download);
   body.append(records, timeline);
   if (order.shipments.length && ["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher", "billing"].includes(state.actor.role)) {
-    body.append(renderShipmentBillingCoverage(order, { api, element, makeTable }));
+    body.append(renderShipmentBillingCoverage(order, { api, element, field, makeTable }));
   }
   if (["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
     const options = { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate };

@@ -72,6 +72,8 @@ A expedição com o mesmo identificador exige correspondência exata dos itens c
 
 `GET /api/sales/:saleId/shipments/:shipmentId/billing-coverage` compara as quantidades expedidas, faturadas e devolvidas por SKU e destaca o saldo a faturar. As devoluções aparecem em separado e seguem vinculadas às faturas originais. Como o faturamento usa SKU e expedição, a conferência agrega os lotes do mesmo SKU da expedição. O painel mostra os documentos vinculados e permite baixar o JSON com `download=1`. A consulta usa o escopo da venda e exige um perfil autorizado para consultar expedições ou faturamento.
 
+Os filtros `sku` (código exato) e `billingStatus` (`BILLED`, `PARTIALLY_BILLED`, `UNBILLED` ou `DIVERGENT`) podem ser combinados. A resposta filtrada inclui `filteredCount` e mantém somente as linhas de faturas e devoluções relacionadas aos SKUs selecionados. A situação de cada SKU é calculada sobre toda a expedição antes do filtro.
+
 A consulta e o download aceitam filtros por situação (`status=VERIFIED|CANCELLED|SHIPPED`), identificador exato da expedição (`shipmentId`) e trecho literal da referência (`reference`), sem distinção de maiúsculas na referência. Os filtros são aplicados juntos antes do limite e ficam registrados no JSON exportado.
 
 Informe `limit` de 1 a 100 para receber `filteredCount` e `nextCursor`. O total cobre o recorte inteiro e cada página segue data de registro e UUID, do mais recente ao mais antigo. Envie o cursor como `cursor` para avançar com os mesmos filtros. A contagem e as situações refletem a venda no momento de cada consulta ou download.

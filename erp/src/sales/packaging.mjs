@@ -4,6 +4,7 @@ import { readSalesLotCode } from './index.mjs';
 
 const readers = ['warehouse', 'sales', 'sales_manager', 'controller', 'transport_dispatcher'];
 const kinds = ['BOX', 'PALLET', 'BAG', 'OTHER'];
+const billingStatuses = ['BILLED', 'PARTIALLY_BILLED', 'UNBILLED', 'DIVERGENT'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pageSize = 100;
 const projection = `id, sale_id AS "saleId", shipment_id AS "shipmentId", reference,
@@ -61,8 +62,12 @@ function requireShipment(shipments, shipmentId) {
   return shipment;
 }
 
-export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId) {
+export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId, { sku, billingStatus } = {}) {
   const params = scope(actor, saleId, shipmentId, [...readers, 'billing']);
+  const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU', 120);
+  if (billingStatus !== undefined && !billingStatuses.includes(billingStatus)) {
+    fail(400, 'Informe uma situação válida para o faturamento da expedição.', 'INVALID_SHIPMENT_BILLING_STATUS');
+  }
   const { rows: [sale] } = await db.query(`SELECT snapshot->'shipments' AS shipments, snapshot->'invoices' AS invoices,
     snapshot->'returns' AS returns FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`, params.slice(0, 3));
   const shipment = requireShipment(sale?.shipments, params[3]);
@@ -93,7 +98,18 @@ export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId)
       unbilledQuantity: String(shipped > billed ? shipped - billed : 0n),
       status: divergent ? 'DIVERGENT' : billed === shipped ? 'BILLED' : billed > 0n ? 'PARTIALLY_BILLED' : 'UNBILLED' };
   }).sort((left, right) => left.sku.localeCompare(right.sku));
-  return { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipment.id, items, invoices, returns };
+  const report = { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipment.id, items, invoices, returns };
+  if (selectedSku === undefined && billingStatus === undefined) return report;
+  const selected = items.filter(item => (selectedSku === undefined || item.sku === selectedSku)
+    && (billingStatus === undefined || item.status === billingStatus));
+  const selectedSkus = new Set(selected.map(item => item.sku));
+  const selectDocuments = documents => documents.flatMap(document => {
+    const lines = document.items.filter(item => selectedSkus.has(item.sku));
+    return lines.length ? [{ ...document, items: lines }] : [];
+  });
+  return { ...report, items: selected, invoices: selectDocuments(invoices), returns: selectDocuments(returns),
+    filters: { ...(selectedSku === undefined ? {} : { sku: selectedSku }), ...(billingStatus === undefined ? {} : { billingStatus }) },
+    filteredCount: String(selected.length) };
 }
 
 async function registry(db, params, size = pageSize, cursor = null) {

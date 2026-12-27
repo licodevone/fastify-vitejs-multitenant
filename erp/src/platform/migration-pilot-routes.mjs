@@ -220,7 +220,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${shipmentPath}/billing-coverage`, async (request, reply) => {
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;
-    const report = await readShipmentBillingCoverage(pool, actor, saleId, shipmentId);
+    const report = await readShipmentBillingCoverage(pool, actor, saleId, shipmentId, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-faturamento-expedicao.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

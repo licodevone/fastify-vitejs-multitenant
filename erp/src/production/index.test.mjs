@@ -1272,6 +1272,15 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual(trace.releases.map(row => [row.id, row.status, row.reviewedBy]), [[record.id, 'APPROVED', reviewer.id]]);
     const traceExport = await exportTransferredLotTrace(db, receiver, { sku: ' aa ', lotCode: lot.lotCode.toLowerCase() });
     assert.deepEqual(JSON.parse(JSON.stringify(traceExport)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...lookup })));
+    const traceSelection = { sku: lookup.sku, lotCode: lookup.lotCode, originBranchId: ` ${origin.branchId} `, reportId: trace.reportId.toUpperCase() };
+    const scopedTrace = await getTransferredLotTrace(db, receiver, traceSelection);
+    assert.deepEqual(scopedTrace, { ...lookup, filters: { originBranchId: origin.branchId, reportId: trace.reportId } });
+    assert.deepEqual(await exportTransferredLotTrace(db, receiver, traceSelection), { schemaVersion: 1, ...scopedTrace });
+    assert.deepEqual((await getTransferredLotTrace(db, receiver, { ...traceSelection, originBranchId: receiver.branchId })).lots, []);
+    assert.deepEqual((await getTransferredLotTrace(db, receiver, { ...traceSelection, reportId: randomUUID() })).lots, []);
+    assert.deepEqual((await getTransferredLotTrace(db, origin, traceSelection)).lots, []);
+    await assert.rejects(getTransferredLotTrace(db, receiver, { ...traceSelection, reportId: `${trace.reportId}\n` }), { code: 'INVALID_CUSTODY_TRACE_REPORT' });
+    await assert.rejects(getTransferredLotTrace(db, receiver, { ...traceSelection, originBranchId: 'inválida\0' }), { code: 'INVALID_CUSTODY_TRACE_ORIGIN' });
     assert.deepEqual(await exportTransferredLotTrace(db, origin, lot), { schemaVersion: 1, sku: lot.sku,
       lotCode: lot.lotCode, lots: [], truncated: false });
     assert.deepEqual((await exportTransferredLotTrace(db, { ...receiver, companyId: 'external' }, lot)).lots, []);

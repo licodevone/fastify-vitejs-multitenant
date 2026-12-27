@@ -4,7 +4,9 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar origem do lote', 'secondary');
   submit.type = 'submit';
-  form.append(field('sku', 'SKU', { maxLength: 80 }), field('lotCode', 'Código do lote', { maxLength: 80 }), submit);
+  form.append(field('sku', 'SKU', { maxLength: 80 }), field('lotCode', 'Código do lote', { maxLength: 80 }),
+    field('originBranchId', 'Identificador da filial de origem', { maxLength: 120, optional: true }),
+    field('reportId', 'UUID do apontamento de produção', { maxLength: 36, optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { APPROVED: 'Aprovada', REJECTED: 'Rejeitada', PENDING: 'Pendente' };
@@ -15,9 +17,10 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
     submit.disabled = true;
     output.textContent = 'Consultando a custódia do lote…';
     try {
-      const { sku, lotCode, lots, truncated } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const { sku, lotCode, lots, truncated, filters } = await api(`${path}?${params}`);
       output.replaceChildren();
-      if (!lots.length) output.append(element('p', 'Nenhum lote com esse SKU e código foi expedido para esta filial.'));
+      if (!lots.length) output.append(element('p', 'Nenhum lote expedido para esta filial corresponde aos filtros.'));
       for (const lot of lots) {
         const history = element('details');
         history.append(element('summary', `${lot.originBranchName} · apontamento ${lot.reportId} · ${lot.protectedQuantity} em custódia`),
@@ -40,7 +43,7 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
       }
       if (truncated) output.append(element('p', 'Exibindo as primeiras 25 origens encontradas.'));
       const download = element('a', 'Baixar rastreabilidade em JSON', 'secondary');
-      download.href = `${path}/export?${new URLSearchParams({ sku, lotCode })}`;
+      download.href = `${path}/export?${new URLSearchParams({ sku, lotCode, ...filters })}`;
       download.download = 'rastreabilidade-lote-transferido.json';
       output.append(download);
     } catch (error) { output.textContent = error.message; }

@@ -2918,6 +2918,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectBillingPage.draftCount, '1');
   assert.equal(projectBillingPage.nextCursor, null);
   assert.deepEqual(projectBillingPage.drafts, approvedBilling.drafts);
+  const projectBillingFilters = { status: 'APPROVED', measurementId: billingMeasurementId, reference: 'cobranca-piloto' };
+  const projectBillingFilterQuery = new URLSearchParams({ ...projectBillingFilters, limit: '1' });
+  const scopedProjectBilling = await get(`${projectBillingPath}?${projectBillingFilterQuery}`, controller);
+  assert.equal(scopedProjectBilling.draftCount, '1');
+  assert.deepEqual(scopedProjectBilling.drafts, approvedBilling.drafts);
+  assert.deepEqual(scopedProjectBilling.eligibleMeasurements, approvedBilling.eligibleMeasurements);
+  assert.deepEqual(await get(`${projectBillingPath}/export?${projectBillingFilterQuery}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { ...projectBillingFilters, limit: 1 }, ...scopedProjectBilling,
+  });
   assert.deepEqual(await get(`${billingExportPath}&period=2026-12&limit=1`, controller), {
     schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', period: '2026-12', limit: 1 }, ...projectBillingPage,
   });
@@ -5102,6 +5111,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closureWindowReport = await get(`${privacyUrl}${closureWindow}`, privacyCloser);
   assert.deepEqual(closureWindowReport.requests.map(row => row.id), [recordedRequest.json().request.id]);
   assert.deepEqual((await get(`${privacyUrl}/export${closureWindow}`, privacyCloser)).summary, closureWindowReport.summary);
+  const receivedPrivacyQuery = new URLSearchParams({ receivedFrom: requestBody.receivedDate, receivedTo: requestBody.receivedDate,
+    requestId: recordedRequest.json().request.id, summary: '1', limit: '1' });
+  const receivedPrivacyPage = await get(`${privacyUrl}?${receivedPrivacyQuery}`, privacyCloser);
+  assert.equal(receivedPrivacyPage.total, '1');
+  const receivedPrivacyFile = await get(`${privacyUrl}/export?${receivedPrivacyQuery}`, privacyCloser);
+  assert.deepEqual(receivedPrivacyFile.summary, receivedPrivacyPage.summary);
+  assert.equal(receivedPrivacyFile.filters.receivedFrom, requestBody.receivedDate);
+  assert.doesNotMatch(JSON.stringify(receivedPrivacyFile), /externalReference|evidenceReference|createdBy/);
   assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
   assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);
@@ -7674,6 +7691,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const billingCoverageFile = await app.inject({ url: `${billingCoveragePath}?download=1`, headers: { cookie: warehouse } });
   assert.equal(billingCoverageFile.headers['content-disposition'], 'attachment; filename="cobertura-faturamento-expedicao.json"');
   assert.deepEqual(billingCoverageFile.json(), billingCoverage);
+  const billedShipmentQuery = '?sku=KIT&billingStatus=BILLED';
+  const billedShipmentCoverage = await get(`${billingCoveragePath}${billedShipmentQuery}`, billing);
+  assert.deepEqual(billedShipmentCoverage, { ...billingCoverage, filteredCount: '1', filters: { sku: 'KIT', billingStatus: 'BILLED' } });
+  assert.deepEqual(await get(`${billingCoveragePath}${billedShipmentQuery}&download=1`, warehouse), billedShipmentCoverage);
   const returnPayload = { returnId: 'KIT-DEV-1', invoiceId: 'KIT-FAT-1', reason: 'Devolução de unidade conferida',
     items: [{ ...allocationLine, shipmentId: 'KIT-EXP-1', lotCode: lotSelection.lotCode }] };
   assert.equal((await post(warehouse, `${lotSalePath}/return`, returnPayload)).statusCode, 400);
@@ -7764,6 +7785,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(custodyTraceDownload.headers['content-disposition'], 'attachment; filename="rastreabilidade-lote-transferido.json"');
   assert.equal(custodyTraceDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(custodyTraceDownload.json(), { schemaVersion: 1, ...custodyTrace });
+  const custodyOriginFilters = { originBranchId: retainedCustodyTrace.originBranchId, reportId: retainedCustodyTrace.reportId };
+  const custodyOriginQuery = new URLSearchParams(custodyOriginFilters);
+  const custodyOriginPage = await get(`${custodyTracePath}&${custodyOriginQuery}`, receivingWarehouse);
+  assert.deepEqual(custodyOriginPage.filters, custodyOriginFilters);
+  assert.deepEqual(custodyOriginPage.lots, [retainedCustodyTrace]);
+  assert.deepEqual(await get(`${custodyTraceExportPath}&${custodyOriginQuery}`, receivingWarehouse), { schemaVersion: 1, ...custodyOriginPage });
   const releasedCustodyPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT');
   assert.equal(releasedCustodyPosition.onHand, 1);
   assert.equal(releasedCustodyPosition.lotTracked ?? 0, 0);

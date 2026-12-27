@@ -60,7 +60,7 @@ function requireApprovedDraft(draft) {
   }
 }
 
-export async function listProjectBilling(db, actor, projectId, { status, period, limit, cursor } = {}) {
+export async function listProjectBilling(db, actor, projectId, { status, period, measurementId, reference, limit, cursor } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !billingStatuses.includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação comercial.', 'PROJECT_BILLING_INVALID_STATUS');
@@ -68,6 +68,10 @@ export async function listProjectBilling(db, actor, projectId, { status, period,
   if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
   }
+  if (measurementId !== undefined && (typeof measurementId !== 'string' || measurementId.length !== 36 || !uuid.test(measurementId))) {
+    fail(400, 'Informe o UUID completo da medição.', 'PROJECT_BILLING_INVALID_MEASUREMENT');
+  }
+  const term = reference === undefined ? null : requiredText(reference, 'um trecho da referência comercial', 120);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 preparações.', 'PROJECT_BILLING_INVALID_LIMIT');
@@ -85,13 +89,15 @@ export async function listProjectBilling(db, actor, projectId, { status, period,
     ), filtered AS NOT MATERIALIZED (
       ${draftsQuery} AND ($4::text IS NULL OR draft.status = $4)
       AND ($5::date IS NULL OR (measurement.measured_on >= $5::date AND measurement.measured_on < $5::date + interval '1 month'))
+      AND ($9::uuid IS NULL OR draft.measurement_id = $9)
+      AND ($10::text IS NULL OR strpos(lower(draft.reference), lower($10)) > 0)
     ), page AS (
       SELECT * FROM filtered WHERE $7::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $6
     ) SELECT page.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta."draftCount"
       FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "draftCount") meta
       LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
-    [...keys, status ?? null, periodStart, size + 1, cursor ?? null, paged]),
+    [...keys, status ?? null, periodStart, size + 1, cursor ?? null, paged, measurementId ?? null, term]),
     db.query(`SELECT measurement.id, measurement.reference, measurement.amount_minor::text AS "amountMinor", contract.currency
       FROM erp_project_measurement measurement JOIN erp_project_contract contract ON contract.id = measurement.contract_id
       WHERE measurement.company_id = $1 AND measurement.branch_id = $2 AND measurement.project_id = $3 AND measurement.status = 'APPROVED'
@@ -107,10 +113,12 @@ export async function listProjectBilling(db, actor, projectId, { status, period,
     ...(paged ? { draftCount, nextCursor: moreDrafts ? draftPage.at(-1).id : null, measurementsTruncated } : {}) };
 }
 
-export async function exportProjectBilling(db, actor, projectId, { status, period, limit, cursor } = {}) {
-  const report = await listProjectBilling(db, actor, projectId, { status, period, limit, cursor });
+export async function exportProjectBilling(db, actor, projectId, { status, period, measurementId, reference, limit, cursor } = {}) {
+  const report = await listProjectBilling(db, actor, projectId, { status, period, measurementId, reference, limit, cursor });
   return { schemaVersion: 1, projectId: projectId.toLowerCase(),
     filters: { status: status ?? null, ...(period === undefined ? {} : { period }),
+      ...(measurementId === undefined ? {} : { measurementId: measurementId.toLowerCase() }),
+      ...(reference === undefined ? {} : { reference: reference.trim() }),
       ...(limit === undefined ? {} : { limit: Number(limit) }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) }, ...report };
 }
 

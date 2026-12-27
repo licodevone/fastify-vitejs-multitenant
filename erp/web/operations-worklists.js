@@ -2267,7 +2267,7 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
   return details;
 }
 
-export function renderShipmentBillingCoverage(order, { api, element, makeTable }) {
+export function renderShipmentBillingCoverage(order, { api, element, field, makeTable }) {
   const section = element("section");
   section.append(element("h3", "Faturamento por expedição"));
   const statuses = { BILLED: "Faturado", PARTIALLY_BILLED: "Faturado em parte", UNBILLED: "A faturar", DIVERGENT: "Divergente" };
@@ -2276,21 +2276,35 @@ export function renderShipmentBillingCoverage(order, { api, element, makeTable }
     const details = element("details", undefined, "accounting-section");
     const output = element("div");
     output.setAttribute("aria-live", "polite");
-    details.append(element("summary", `Expedição ${shipment.id}`), output);
-    details.addEventListener("toggle", async () => {
-      if (!details.open || details.dataset.loading) return;
-      details.dataset.loading = "true";
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar faturamento", "secondary");
+    submit.type = "submit";
+    form.append(field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+      field("billingStatus", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+    details.append(element("summary", `Expedição ${shipment.id}`), form, output);
+    async function load(params = new URLSearchParams()) {
+      if (submit.disabled) return;
+      submit.disabled = true;
       output.textContent = "Consultando faturamento…";
       try {
-        const { items, invoices, returns } = await api(path);
+        const { items, invoices, returns, filteredCount } = await api(`${path}?${params}`);
         const download = element("a", "Baixar cobertura em JSON", "secondary");
-        download.href = `${path}?download=1`;
+        download.href = `${path}?${new URLSearchParams([...params, ["download", "1"]])}`;
         const references = records => records.map(record => record.id).join(", ") || "—";
-        output.replaceChildren(makeTable(["SKU", "Expedido", "Faturado", "Devolvido", "A faturar", "Situação"], items.map(row =>
-          [row.sku, row.shippedQuantity, row.billedQuantity, row.returnedQuantity, row.unbilledQuantity, statuses[row.status]])),
+        output.replaceChildren(items.length ? makeTable(["SKU", "Expedido", "Faturado", "Devolvido", "A faturar", "Situação"], items.map(row =>
+          [row.sku, row.shippedQuantity, row.billedQuantity, row.returnedQuantity, row.unbilledQuantity, statuses[row.status]]))
+          : element("p", "Nenhum SKU neste recorte."),
         makeTable(["Faturas", "Devoluções"], [[references(invoices), references(returns)]]), download);
+        if (filteredCount !== undefined) output.prepend(element("p", `${filteredCount} SKUs no recorte.`));
+        details.dataset.loaded = "true";
       } catch (error) { output.textContent = error.message; }
-      finally { delete details.dataset.loading; }
+      finally { submit.disabled = false; }
+    }
+    details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      void load(params);
     });
     section.append(details);
   }

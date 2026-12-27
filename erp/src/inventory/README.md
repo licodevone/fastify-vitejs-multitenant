@@ -54,6 +54,8 @@ Cada recebimento confirma a combinação de SKU e lote. O saldo recebido entra e
 
 `GET /api/stock/transferred-lots/trace/export` baixa a rastreabilidade por `sku` e `lotCode` em JSON com `schemaVersion: 1`. O arquivo usa os filtros da última consulta do painel e os dados vigentes na filial de destino. Preserva as quantidades em texto, até 25 origens e até 50 eventos de cada tipo por origem, com os indicadores de truncamento e os totais do histórico.
 
+A consulta e o JSON também aceitam `originBranchId` (identificador exato da filial de origem) e `reportId` (UUID do apontamento de produção). Os filtros são opcionais e combináveis e selecionam as origens antes do limite. O dossiê preserva todo o histórico de cada origem selecionada dentro do escopo da filial de destino.
+
 ### Liberação revisada de custódia
 
 O armazém da filial de destino solicita a liberação para estoque genérico usando a referência de uma conferência física e a quantidade. A controladoria da mesma filial registra uma decisão independente. O saldo físico total permanece igual. As quantidades aprovadas deixam de compor a proteção de custódia e cada parcela da liberação é vinculada a um comprovante de recebimento, em ordem de entrada.
