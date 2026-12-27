@@ -81,7 +81,7 @@ function reviewedQuery(invoiceId, {
       AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone))
       OR (EXISTS (SELECT 1 FROM invoice_dossier) AND document->>'invoiceId' = ${invoiceId}))
 ), reviewed AS MATERIALIZED (
-  SELECT selected.*, totals.rows, totals.pending, totals.reconciled
+  SELECT selected.*, totals.rows, totals.pending, totals.reconciled, totals.unconfirmed
   FROM selected CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(jsonb_build_object('refundId', refund->>'id', 'amountMinor', refund->>'amountMinor',
         'occurredAt', refund->>'occurredAt', 'statementEntryId', bank.id,
@@ -93,6 +93,8 @@ function reviewedQuery(invoiceId, {
                   'reconciliationHistory', coalesce(nullif(refund->'reconciliationHistory', 'null'::jsonb), '[]'::jsonb)) END
         ORDER BY (refund->>'occurredAt')::timestamptz, refund->>'id'), '[]') AS rows,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (WHERE bank.id IS NULL), 0) AS pending,
+      coalesce(sum((refund->>'amountMinor')::numeric) FILTER (
+        WHERE bank.id IS NULL AND refund->'reconciliation'->>'statementEntryId' IS NOT NULL), 0) AS unconfirmed,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (WHERE bank.id IS NOT NULL), 0) AS reconciled
     FROM jsonb_array_elements(selected.refunds) refund
     LEFT JOIN erp_bank_statement_entry bank ON bank.company_id = $1 AND bank.branch_id = $2
@@ -239,7 +241,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   SELECT order_id, document->>'invoiceId' AS invoice_id, currency, zone, max(occurred_at) AS last_returned_at,
     count(*) AS return_count, sum((document->>'amountMinor')::numeric) AS credit,
     sum(residual) AS residual, least(sum(residual), max(refundable)) AS eligible,
-    sum(pending) AS pending, sum(reconciled) AS reconciled, max(refundable) AS refundable,
+    sum(pending) AS pending, sum(unconfirmed) AS unconfirmed, sum(reconciled) AS reconciled, max(refundable) AS refundable,
     count(refundable) > 0 AS ceiling_known, bool_or(invoice_found) AS invoice_found
   FROM classified
   WHERE document->>'invoiceId' IS NOT NULL
@@ -250,6 +252,8 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
     last_returned_at AS last_returned_at, return_count::text AS "returnCount", credit::text AS "creditMinor",
     residual::text AS "residualCreditMinor", CASE WHEN ceiling_known THEN eligible::text END AS "eligibleRefundMinor",
     pending::text AS "pendingRefundMinor", reconciled::text AS "reconciledRefundMinor",
+    CASE WHEN $14::boolean THEN (pending - unconfirmed)::text END AS "unlinkedRefundMinor",
+    CASE WHEN $14::boolean THEN unconfirmed::text END AS "unconfirmedRefundMinor",
     CASE WHEN ceiling_known THEN least(residual, greatest(0, refundable - prior.residual_credit))::text END AS "allocatedEligibleRefundMinor"
   FROM invoice_groups
   CROSS JOIN bounds
@@ -274,12 +278,16 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
 ), selected_cases AS (
   SELECT *, ("eligibleRefundMinor"::numeric - "allocatedEligibleRefundMinor"::numeric)::text AS "deferredEligibleRefundMinor"
   FROM cases
-  WHERE $12::text IS NULL
+  WHERE ($12::text IS NULL
     OR ($12 = 'AVAILABLE' AND "allocatedEligibleRefundMinor"::numeric > 0)
     OR ($12 = 'PARTIAL' AND "allocatedEligibleRefundMinor"::numeric > 0
       AND "allocatedEligibleRefundMinor"::numeric < "eligibleRefundMinor"::numeric)
     OR ($12 = 'DEFERRED' AND "eligibleRefundMinor"::numeric > 0 AND "allocatedEligibleRefundMinor"::numeric = 0)
-    OR ($12 = 'UNKNOWN' AND "allocatedEligibleRefundMinor" IS NULL)
+    OR ($12 = 'UNKNOWN' AND "allocatedEligibleRefundMinor" IS NULL))
+    AND ($13::text IS NULL
+      OR ($13 = 'PENDING' AND "unlinkedRefundMinor"::numeric > 0)
+      OR ($13 = 'LINK_UNCONFIRMED' AND "unconfirmedRefundMinor"::numeric > 0)
+      OR ($13 = 'RECONCILED' AND "reconciledRefundMinor"::numeric > 0))
 ), page AS (
   SELECT *, to_char(last_returned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
   FROM selected_cases
@@ -296,7 +304,9 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
       AND "deferredEligibleRefundMinor"::numeric > 0)::text AS "partialAllocationInvoiceCount",
     count(*) FILTER (WHERE "allocatedEligibleRefundMinor" IS NULL)::text AS "unknownCeilingInvoiceCount",
     sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
-    sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
+    sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor",
+    sum("unlinkedRefundMinor"::numeric)::text AS "unlinkedRefundMinor",
+    sum("unconfirmedRefundMinor"::numeric)::text AS "unconfirmedRefundMinor"
   FROM selected_cases GROUP BY currency
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
@@ -372,7 +382,9 @@ export async function exportSalesReturnsReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, allocation, cursor, limit = 50 } = {}) {
+export async function listSalesInvoiceRefundWorklist(db, actor, {
+  from, to, currency, orderId, exception, allocation, bankStatus, bankBreakdown, cursor, limit = 50,
+} = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
@@ -380,6 +392,8 @@ export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, curr
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
     || (exception !== undefined && !exceptions.has(exception))
     || (allocation !== undefined && !['AVAILABLE', 'PARTIAL', 'DEFERRED', 'UNKNOWN'].includes(allocation))
+    || (bankStatus !== undefined && !['PENDING', 'LINK_UNCONFIRMED', 'RECONCILED'].includes(bankStatus))
+    || (bankBreakdown !== undefined && bankBreakdown !== '1')
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
@@ -387,21 +401,28 @@ export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, curr
   const position = readCursor(cursor, invoiceWorklistCursorScope);
   const { rows: [report] } = await db.query(invoiceWorklistQuery, [
     actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1, exception ?? null, normalizedOrderId ?? null,
-    ...position, allocation ?? null,
+    ...position, allocation ?? null, bankStatus ?? null, bankBreakdown === '1' || bankStatus !== undefined,
   ]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const page = report.invoices.slice(0, size);
   const truncated = report.invoices.length > size;
   const last = page.at(-1);
+  const includeBankBreakdown = bankBreakdown === '1' || bankStatus !== undefined;
+  const withBankAmounts = ({ unlinkedRefundMinor, unconfirmedRefundMinor, ...row }) => ({
+    ...row, ...(includeBankBreakdown ? { unlinkedRefundMinor, unconfirmedRefundMinor } : {}),
+  });
   return {
     ...report,
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(currency === undefined ? {} : { currency }),
     ...(exception === undefined ? {} : { exception }),
     ...(allocation === undefined ? {} : { allocation }),
+    ...(bankStatus === undefined ? {} : { bankStatus }),
+    ...(bankBreakdown === undefined ? {} : { bankBreakdown }),
     ...(cursor === undefined ? {} : { cursor }),
-    invoices: page.map(({ cursorAt, ...row }) => row),
+    summary: report.summary.map(withBankAmounts),
+    invoices: page.map(({ cursorAt, ...row }) => withBankAmounts(row)),
     truncated,
     nextCursor: truncated
       ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.invoiceId, invoiceWorklistCursorScope])).toString('base64url')

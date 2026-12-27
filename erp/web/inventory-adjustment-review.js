@@ -106,6 +106,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     const search = element('button', 'Consultar minutas', 'secondary');
     search.type = 'submit';
     form.append(field('sku', 'SKU', { maxLength: 120, optional: true }),
+      field('period', 'Competência da minuta', { type: 'month', optional: true }),
+      field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
         ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }), search);
     async function load(params, cursor) {

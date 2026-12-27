@@ -378,6 +378,28 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { cursor: worklist.nextCursor }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const pendingWork = await listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, exception: 'RECONCILIATION_PENDING' });
+  const bankWindow = { ...filters, orderId: originalOrder };
+  const bankBreakdown = await listSalesInvoiceRefundWorklist(db, actor, { ...bankWindow, bankBreakdown: '1' });
+  assert.equal(bankBreakdown.invoices[0].unlinkedRefundMinor, '95');
+  assert.equal(bankBreakdown.invoices[0].unconfirmedRefundMinor, '50');
+  assert.equal(bankBreakdown.invoices[0].pendingRefundMinor, '145');
+  assert.equal(bankBreakdown.summary[0].unlinkedRefundMinor, '95');
+  assert.equal(bankBreakdown.summary[0].unconfirmedRefundMinor, '50');
+  for (const bankStatus of ['PENDING', 'LINK_UNCONFIRMED', 'RECONCILED']) {
+    const bankSelection = { ...bankWindow, bankStatus };
+    const filtered = await listSalesInvoiceRefundWorklist(db, actor, bankSelection);
+    assert.equal(filtered.bankStatus, bankStatus);
+    assert.deepEqual(filtered.invoices, bankBreakdown.invoices);
+    assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, bankSelection), { schemaVersion: 1, ...filtered });
+  }
+  const filteredLinks = await listSalesInvoiceRefundWorklist(db, actor, {
+    ...filters, bankStatus: 'LINK_UNCONFIRMED',
+  });
+  assert.deepEqual(filteredLinks.invoices.map(row => row.orderId), [originalOrder]);
+  assert.equal(filteredLinks.summary[0].invoiceCount, '1');
+  assert.deepEqual((await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, bankWindow)).invoices, []);
+  await assert.rejects(listSalesInvoiceRefundWorklist(null, actor, { bankStatus: 'UNKNOWN' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   assert.equal(pendingWork.truncated, false);
   assert.deepEqual(pendingWork.invoices.map(row => [row.invoiceId, row.returnCount]), [[invoiceA.id, '2']]);
   const narrowedWork = await listSalesInvoiceRefundWorklist(db, actor,

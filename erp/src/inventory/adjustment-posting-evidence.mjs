@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { projectInventoryAdjustmentPosting, readInventoryAdjustment, requireAdjustmentAccess, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
 import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
@@ -111,7 +112,7 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   return review ? { ...evidence, review } : evidence;
 }
 
-export async function listInventoryPostingDrafts(db, actor, { decision, sku, cursor, validity, limit } = {}) {
+export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, cursor, validity, limit } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
     fail(400, 'Informe uma situação válida do parecer.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
@@ -119,6 +120,12 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, cur
   const code = typeof sku === 'string' ? sku.trim() : '';
   if (sku !== undefined && (!code || code.length > 120 || code.includes('\0'))) {
     fail(400, 'Informe um SKU válido.', 'INVALID_INVENTORY_POSTING_DRAFT_SKU');
+  }
+  if (period !== undefined && (typeof period !== 'string' || !isBusinessDate(`${period}-01`))) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_INVENTORY_POSTING_DRAFT_PERIOD');
+  }
+  if (latest !== undefined && latest !== '1') {
+    fail(400, 'Use latest=1 para consultar somente a última minuta por contagem.', 'INVALID_INVENTORY_POSTING_DRAFT_LATEST');
   }
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
@@ -132,7 +139,7 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, cur
     fail(400, `Informe um limite de 1 a ${maximum} registros.`, 'INVALID_INVENTORY_POSTING_DRAFT_LIMIT');
   }
   const { rows } = await db.query(`WITH scoped AS (
-      SELECT evidence.id, evidence.count_id, evidence.recorded_at,
+      SELECT ${latest ? 'DISTINCT ON (evidence.count_id)' : ''} evidence.id, evidence.count_id, evidence.recorded_at,
         count.sku, coalesce(review.decision, 'PENDING') AS decision
       FROM erp_inventory_count count
       JOIN erp_inventory_posting_evidence_record evidence ON evidence.count_id = count.id
@@ -140,6 +147,8 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, cur
       WHERE count.company_id = $1 AND count.branch_id = $2 AND count.status = 'APPROVED'
         AND ($3::text IS NULL OR count.sku = $3)
         AND jsonb_typeof(evidence.report->'postingDraft') = 'object'
+        AND ($8::text IS NULL OR evidence.report->'postingDraft'->>'period' = $8)
+      ${latest ? 'ORDER BY evidence.count_id, evidence.recorded_at DESC, evidence.id DESC' : ''}
     ), eligible AS (
       SELECT * FROM scoped WHERE $4::text IS NULL OR decision = $4
     ), anchor AS (
@@ -159,7 +168,7 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, cur
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
-  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity)]);
+  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const records = [];
   const snapshots = new Map();
@@ -175,7 +184,8 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, cur
     records.push(record);
   }
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId,
-    filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size },
+    filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
+      ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }) },
     summary: rows[0].summary, records, nextCursor: rows.length > size ? records.at(-1).id : null };
 }
 

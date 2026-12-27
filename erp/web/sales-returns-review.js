@@ -151,6 +151,9 @@ function renderSalesInvoiceRefundWorklist(context) {
       ['', 'Todas'], ['AVAILABLE', 'Com valor disponível'], ['PARTIAL', 'Com valor disponível reduzido'],
       ['DEFERRED', 'Teto destinado a devoluções anteriores'],
       ['UNKNOWN', 'Sem evidência do teto'],
+    ] }),
+    field('bankStatus', 'Situação bancária do reembolso', { optional: true, choices: [
+      ['', 'Todas'], ['PENDING', 'Sem vínculo bancário'], ['LINK_UNCONFIRMED', 'Vínculo não confirmado'], ['RECONCILED', 'Conciliado'],
     ] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -167,6 +170,7 @@ function renderSalesInvoiceRefundWorklist(context) {
   function loadFirstPage() {
     const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
+    params.set('bankBreakdown', '1');
     return load(params);
   }
   async function load(params) {
@@ -179,14 +183,15 @@ function renderSalesInvoiceRefundWorklist(context) {
       const values = row => [accountingMoney(row.residualCreditMinor, row.currency),
         eligibleMoney(row.eligibleRefundMinor, row.currency), eligibleMoney(row.allocatedEligibleRefundMinor, row.currency),
         eligibleMoney(row.deferredEligibleRefundMinor, row.currency),
-        accountingMoney(row.pendingRefundMinor, row.currency), accountingMoney(row.reconciledRefundMinor, row.currency)];
+        accountingMoney(row.unlinkedRefundMinor, row.currency), accountingMoney(row.unconfirmedRefundMinor, row.currency),
+        accountingMoney(row.reconciledRefundMinor, row.currency)];
       output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
       if (report.summary.length) output.append(element('p', 'A parcela após priorização desconta do teto o crédito das devoluções anteriores ao período.'),
         makeTable(['Moeda', 'Faturas', 'Com parcela positiva reduzida', 'Sem evidência do teto', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização',
-          'Redução por prioridade', 'A conciliar', 'Conciliado'],
+          'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado'],
         report.summary.map(row => [row.currency, row.invoiceCount, row.partialAllocationInvoiceCount, row.unknownCeilingInvoiceCount, ...values(row)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
-        'Parcela após priorização', 'Redução por prioridade', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
+        'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
         renderSalesInvoiceReturnsDossier(row, context, { from: report.from, to: report.to }),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));

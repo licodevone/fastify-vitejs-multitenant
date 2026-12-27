@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readFinancialPositionSeries, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -519,6 +519,17 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(await readPeriodFinancialPosition(pool, actor, { period, currency: 'USD' }),
       { schemaVersion: 1, period, currency: 'USD', currencies: [dollarPosition] });
     assert.deepEqual((await readPeriodFinancialPosition(pool, { ...actor, branchId: 'mg' }, { period, currency: 'BRL' })).currencies, []);
+    const series = await readFinancialPositionSeries(pool, actor, { from: '2026-03', to: '2026-07' });
+    assert.deepEqual(series.months.map(row => row.period), ['2026-03', '2026-04', '2026-05', '2026-06', '2026-07']);
+    assert.deepEqual(series.months[0].currencies, []);
+    assert.deepEqual(series.months[3].currencies, position.currencies.map(({ accounts, ...totals }) => totals));
+    assert.deepEqual(series.months[4].currencies, series.months[3].currencies);
+    const balancesFromEarlierMonths = await readFinancialPositionSeries(pool, actor, { from: '2026-07', to: '2026-07', currency: 'BRL' });
+    assert.deepEqual(balancesFromEarlierMonths.months[0].currencies, [series.months[3].currencies[0]]);
+    const otherBranchSeries = await readFinancialPositionSeries(pool, { ...actor, branchId: 'mg' }, { from: '2026-06', to: '2026-07', currency: 'BRL' });
+    assert.ok(otherBranchSeries.months.every(row => row.currencies.length === 0));
+    await assert.rejects(readFinancialPositionSeries(null, actor, { from: '2016-06', to: '2026-06' }),
+      { code: 'INVALID_FINANCIAL_POSITION_SERIES_RANGE' });
     const closeEntry = { ...post('CLOSE-TEST', 'BRL', 21, '2026-06-30T12:00:00Z'), sourceType: 'result_closing',
       lines: [{ account: 'TEST_REVENUE', debitMinor: 21, creditMinor: 0 },
         { account: 'TEST_EQUITY', debitMinor: 0, creditMinor: 21 }] };

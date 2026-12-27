@@ -8,9 +8,10 @@ const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
-  'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST'];
+  'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST',
+  'INVENTORY_POSTING_EVIDENCE'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW|BANK-BALANCE-EVIDENCE|NFE-INTERNAL-TEST):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW|BANK-BALANCE-EVIDENCE|NFE-INTERNAL-TEST|INVENTORY-POSTING-EVIDENCE):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -99,6 +100,17 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     CROSS JOIN bounds
     WHERE ${when('test.recorded_at')}
       AND test.outcome = 'FAILED' ${scope('document')}
+    UNION ALL
+    SELECT 'INVENTORY_POSTING_EVIDENCE', stock_count.company_id, stock_count.branch_id,
+      'AUTO-INTEGRATION:INVENTORY-POSTING-EVIDENCE:' || inventory_evidence.id,
+      'INVENTORY-POSTING-EVIDENCE:' || inventory_evidence.id, review.reviewed_at,
+      'Uma minuta de ajuste de inventário foi rejeitada na conferência independente.'
+    FROM erp_inventory_posting_evidence_review review
+    JOIN erp_inventory_posting_evidence_record inventory_evidence ON inventory_evidence.id = review.evidence_id
+    JOIN erp_inventory_count stock_count ON stock_count.id = inventory_evidence.count_id
+    CROSS JOIN bounds
+    WHERE ${when('review.reviewed_at')}
+      AND review.decision = 'REJECTED' ${scope('stock_count')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

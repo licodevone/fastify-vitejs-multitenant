@@ -537,17 +537,16 @@ export async function compareMonthlyIncomeStatements(db, actor, { from, to, curr
   return { schemaVersion: 1, from, to, currency: currency ?? null, ...(baseline.account ? { account: baseline.account } : {}), currencies };
 }
 
-export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {
-  requireRead(actor);
+function validateFinancialPositionCurrency(currency) {
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_FINANCIAL_POSITION_CURRENCY');
   }
-  const { balances } = await listPeriodBalances(db, actor, { period });
-  const selected = currency === undefined ? balances : balances.filter(row => row.currency === currency);
-  const chart = await chartForBalances(db, actor, selected);
+}
+
+function summarizeFinancialPosition(balances, chart) {
   const debitNature = new Set(['ASSET', 'EXPENSE']);
   const groups = new Map();
-  for (const row of selected) {
+  for (const row of balances) {
     const { account, currency: code, closingMinor } = row;
     if (closingMinor === '0') continue;
     if (!groups.has(code)) groups.set(code, { currency: code, accounts: [], unclassifiedAccounts: [],
@@ -563,7 +562,7 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
     group.totals[type] += balance;
     group.accounts.push({ account, type, active, balanceMinor: String(balance) });
   }
-  const currencies = [...groups.values()].map(({ totals, ...group }) => {
+  return [...groups.values()].map(({ totals, ...group }) => {
     const unclosedResult = totals.REVENUE - totals.EXPENSE;
     const equityWithResult = totals.EQUITY + unclosedResult;
     const difference = totals.ASSET - totals.LIABILITY - equityWithResult;
@@ -571,7 +570,56 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
       assetsMinor: String(totals.ASSET), liabilitiesMinor: String(totals.LIABILITY), equityMinor: String(totals.EQUITY),
       unclosedResultMinor: String(unclosedResult), equityWithResultMinor: String(equityWithResult), differenceMinor: String(difference) };
   });
-  return { schemaVersion: 1, period, currency: currency ?? null, currencies };
+}
+
+export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {
+  requireRead(actor);
+  validateFinancialPositionCurrency(currency);
+  const { balances } = await listPeriodBalances(db, actor, { period });
+  const selected = currency === undefined ? balances : balances.filter(row => row.currency === currency);
+  const chart = await chartForBalances(db, actor, selected);
+  return { schemaVersion: 1, period, currency: currency ?? null, currencies: summarizeFinancialPosition(selected, chart) };
+}
+
+export async function readFinancialPositionSeries(db, actor, { from, to, currency } = {}) {
+  requireRead(actor);
+  validateFinancialPositionCurrency(currency);
+  const start = periodDate(from);
+  const end = periodDate(to);
+  const firstMonth = monthNumber(from);
+  const lastMonth = monthNumber(to);
+  if (start > end) fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  if (lastMonth - firstMonth >= 120) {
+    fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_FINANCIAL_POSITION_SERIES_RANGE');
+  }
+  const { rows } = await db.query(`SELECT to_char(greatest(entry.period, $3::date), 'YYYY-MM') AS period,
+    entry.currency, line.account, sum(line.debit_minor - line.credit_minor)::text AS "movementMinor"
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $4::date
+      AND ($5::text IS NULL OR entry.currency = $5)
+    GROUP BY 1, entry.currency, line.account
+    ORDER BY period, entry.currency, line.account`, [actor.companyId, actor.branchId, start, end, currency ?? null]);
+  const chart = await chartForBalances(db, actor, rows);
+  const balances = new Map();
+  const months = [];
+  let index = 0;
+  for (let month = firstMonth; month <= lastMonth; month += 1) {
+    const year = String(Math.floor(month / 12)).padStart(4, '0');
+    const period = `${year}-${String(month % 12 + 1).padStart(2, '0')}`;
+    while (rows[index]?.period === period) {
+      const { currency, account, movementMinor } = rows[index++];
+      const key = JSON.stringify([currency, account]);
+      const previous = balances.get(key)?.closingMinor ?? '0';
+      const closingMinor = String(BigInt(previous) + BigInt(movementMinor));
+      if (closingMinor === '0') balances.delete(key);
+      else balances.set(key, { currency, account, closingMinor });
+    }
+    const accumulated = [...balances.values()].sort((left, right) =>
+      left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account));
+    const currencies = summarizeFinancialPosition(accumulated, chart).map(({ accounts, ...totals }) => totals);
+    months.push({ period, currencies });
+  }
+  return { schemaVersion: 1, from, to, currency: currency ?? null, months };
 }
 
 function comparePositionAccounts(before, after) {

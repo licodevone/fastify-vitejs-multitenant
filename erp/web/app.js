@@ -3057,7 +3057,7 @@ function renderIntegrationAlertCoverage() {
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
     PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto",
     TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário",
-    NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado" };
+    NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado", INVENTORY_POSTING_EVIDENCE: "Minuta de ajuste de inventário rejeitada" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -3800,7 +3800,50 @@ function renderFinancialPosition(month) {
   });
   section.append(element("summary", "Posição patrimonial interna"),
     element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output,
-    renderEquityMovements(month), renderFinancialPositionComparison(path, month, statuses));
+    renderEquityMovements(month), renderFinancialPositionComparison(path, month, statuses),
+    renderFinancialPositionSeries(path, month, statuses));
+  return section;
+}
+
+function renderFinancialPositionSeries(path, month, statuses) {
+  const endpoint = `${path}/series`;
+  const section = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar série", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Competência inicial", { type: "month", value: `${month.slice(0, 4)}-01` }),
+    field("to", "Competência final", { type: "month", value: month }),
+    field("currency", "Moeda", { maxLength: 3, optional: true }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ from: data.get("from"), to: data.get("to") });
+    const currency = data.get("currency").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    submit.disabled = true;
+    output.textContent = "Consultando a série patrimonial…";
+    try {
+      const { months } = await api(`${endpoint}?${params}`);
+      const columns = ["Competência", "Moeda", "Ativo", "Passivo", "Patrimônio líquido",
+        "Resultado a encerrar", "Diferença", "Conferência"];
+      const rows = months.flatMap(({ period, currencies }) => currencies.length ? currencies.map(row => [period, row.currency,
+        ...[row.assetsMinor, row.liabilitiesMinor, row.equityMinor, row.unclosedResultMinor, row.differenceMinor]
+          .map(value => accountingMoney(value, row.currency)), statuses[row.status]]) : [[period, "—", "—", "—", "—", "—", "—", "Sem saldo"]]);
+      output.replaceChildren(makeTable(columns, rows));
+      const issues = months.flatMap(({ period, currencies }) => currencies.flatMap(row => row.unclassifiedAccounts.map(account =>
+        [period, row.currency, account.account, accountingMoney(account.closingMinor, row.currency)])));
+      if (issues.length) output.append(element("h4", "Contas ausentes do plano atual"),
+        makeTable(["Competência", "Moeda", "Conta", "Saldo devedor líquido"], issues));
+      const download = element("a", "Baixar série patrimonial em JSON", "secondary");
+      download.href = `${endpoint}?${params}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Série mensal da posição patrimonial"), form, output);
   return section;
 }
 

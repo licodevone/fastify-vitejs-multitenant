@@ -49,7 +49,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     './195-tax-publication-alert-index.sql', './208-project-billing-fiscal-reference-alert-index.sql',
     './210-transport-fiscal-preview-alert-index.sql', '../bank/219-bank-balance-evidence.sql',
     './223-bank-balance-evidence-alert-index.sql', '../fiscal/220-incoming-nfe-internal-tests.sql',
-    './226-nfe-internal-test-alert-index.sql']) {
+    './226-nfe-internal-test-alert-index.sql', '../inventory/007-inventory-counts.sql',
+    '../inventory/221-inventory-posting-evidence-records.sql', '../inventory/227-inventory-posting-evidence-review.sql',
+    './228-inventory-posting-evidence-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -118,6 +120,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
+    evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -148,6 +151,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
       evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
       evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
+      evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -196,6 +200,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
+    evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -206,6 +211,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('TRANSPORT_FISCAL_PREVIEW', '0', '0', '0'),
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
+    evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -422,4 +428,51 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === `NFE-INTERNAL-TEST:${otherTest}`));
+
+  const mainCount = randomUUID();
+  const otherCount = randomUUID();
+  await db.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES
+    ('co', 'main', 'SKU-RESERVADO'), ('co', 'other', 'SKU-RESERVADO')`);
+  await db.query(`INSERT INTO erp_inventory_count
+      (id, company_id, branch_id, sku, expected_on_hand, expected_reserved, status, opened_by,
+        counted_quantity, counted_by, counted_at, decided_by, decided_at, reason)
+      VALUES ($1, 'co', 'main', 'SKU-RESERVADO', 3, 0, 'APPROVED', 'operator', 2, 'counter', now(), 'controller', now(), 'OK'),
+        ($2, 'co', 'other', 'SKU-RESERVADO', 3, 0, 'APPROVED', 'operator', 2, 'counter', now(), 'controller', now(), 'OK')`,
+  [mainCount, otherCount]);
+  const addStockReview = async (countId, decision, reviewedAt) => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by, recorded_at)
+      VALUES ($1, $2, jsonb_build_object('countId', $2::uuid, 'status', 'DOCUMENTARY_READY', 'officialValuation', 'PENDING',
+        'postingDraft', jsonb_build_object('amountMinor', '910055')), 'MINUTA-RESERVADA', 'controller', $3::timestamptz - interval '1 minute')`,
+    [id, countId, reviewedAt]);
+    await db.query(`INSERT INTO erp_inventory_posting_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+      VALUES ($1, $2, 'PARECER-ESTOQUE-RESERVADO', 'accounting_manager', $3)`, [id, decision, reviewedAt]);
+    return id;
+  };
+  const stockSource = 'INVENTORY_POSTING_EVIDENCE';
+  const rejectedStock = await addStockReview(mainCount, 'REJECTED', new Date());
+  const acceptedStock = await addStockReview(mainCount, 'APPROVED', new Date());
+  const historicalStock = await addStockReview(mainCount, 'REJECTED', '2020-03-29T03:00:00Z');
+  const otherStock = await addStockReview(otherCount, 'REJECTED', new Date());
+  const stockReference = `INVENTORY-POSTING-EVIDENCE:${rejectedStock}`;
+  const stockSelection = { detailSource: stockSource, detailReference: stockReference.toLowerCase() };
+  const stockHistory = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: stockSource });
+  assert.deepEqual(stockHistory.detail.entries.map(row => row.evidenceReference), [`INVENTORY-POSTING-EVIDENCE:${historicalStock}`]);
+  const pendingStock = await getIntegrationAlertCoverage(db, actor, stockSelection);
+  assert.deepEqual(pendingStock.sources.find(row => row.source === stockSource), evidenceCounts(stockSource, '1', '0', '1'));
+  assert.deepEqual(pendingStock.detail.entries.map(row => row.evidenceReference), [stockReference]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, {
+    detailSource: stockSource, detailReference: `INVENTORY-POSTING-EVIDENCE:${acceptedStock}`,
+  })).detail.entries, []);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, stockSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredStock = await getIntegrationAlertCoverage(db, actor, stockSelection);
+  const stockAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === stockReference);
+  assert.equal(coveredStock.detail.entries[0].alertId, stockAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredStock, stockAlert }), /SKU-RESERVADO|MINUTA-RESERVADA|PARECER-ESTOQUE-RESERVADO|910055/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts
+    .some(row => row.evidenceReference === `INVENTORY-POSTING-EVIDENCE:${otherStock}`));
 });
