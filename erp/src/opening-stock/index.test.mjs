@@ -192,6 +192,18 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.deepEqual(changed.changes.map(({ sku, recorded, current }) =>
       [sku, recorded.actualQuantity, current.actualQuantity, current.movementCount, current.result]),
     [['C', '6', '7', '2', 'MISMATCHED']]);
+    const liveCoverage = await readOpeningStockCoverage(db, warehouse, { liveStatus: 'DIVERGENT' });
+    assert.equal(liveCoverage.matchingCount, '1');
+    assert.equal(liveCoverage.liveSummary.divergent, '1');
+    assert.deepEqual(liveCoverage.batches.map(row => [row.batchId, row.status, row.differenceCount, row.liveStatus, row.liveDifferenceCount]),
+      [[divergent.id, 'PENDING', 0, 'DIVERGENT', '1']]);
+    const liveMatched = await readOpeningStockCoverage(db, checker, { liveStatus: 'MATCHED', status: 'APPROVED' });
+    assert.deepEqual(liveMatched.liveSummary, liveCoverage.liveSummary);
+    assert.deepEqual(liveMatched.batches.map(row => [row.batchId, row.liveStatus, row.liveDifferenceCount]),
+      [[applied.id, 'MATCHED', '0']]);
+    assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, { live: '1' })).liveSummary,
+      { matched: '0', divergent: '0', empty: '0' });
+    await assert.rejects(readOpeningStockCoverage(db, checker, { liveStatus: 'INVALID' }), { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
     await assert.rejects(review(divergent.id, beforeTamper.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_CHANGED' });
     assert.equal((await review(divergent.id, beforeTamper.id, 'reject')).status, 'REJECTED');
     const difference = await request(divergent.id);
@@ -259,6 +271,14 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(secondPage.batches.length, 1);
     assert.equal(secondPage.truncated, false);
     assert.ok(firstPage.batches.every(row => row.batchId !== secondPage.batches[0].batchId));
+    const liveEmptySelection = { ...coverageSelection, liveStatus: 'EMPTY' };
+    const liveEmpty = await readOpeningStockCoverage(db, checker, liveEmptySelection);
+    assert.deepEqual(liveEmpty.liveSummary, { matched: '0', divergent: '0', empty: '51' });
+    assert.equal(liveEmpty.matchingCount, '51');
+    assert.ok(liveEmpty.batches.every(row => row.liveStatus === 'EMPTY' && row.liveDifferenceCount === '0'));
+    const liveEmptyTail = await readOpeningStockCoverage(db, checker, { ...liveEmptySelection, cursor: liveEmpty.nextCursor });
+    assert.deepEqual(liveEmptyTail.liveSummary, liveEmpty.liveSummary);
+    assert.equal(liveEmptyTail.batches.length, 1);
     assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, coverageSelection)).batches, []);
     const uncheckedWithFilter = await readOpeningStockCoverage(db, checker, { ...coverageSelection, differences: 'WITHOUT_DIFFERENCES' });
     assert.equal(uncheckedWithFilter.matchingCount, '0');

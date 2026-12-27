@@ -166,6 +166,52 @@ function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
+export async function auditParallelCutover(db, actor, waveId) {
+  const keys = [...scope(actor), identifier(waveId)];
+  const { rows: [result] } = await db.query(`
+    WITH wave AS (
+      SELECT id FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), cutover AS (
+      SELECT c.* FROM wave JOIN erp_rollout_parallel_cutover c ON c.wave_id = wave.id
+    ), latest AS (
+      SELECT DISTINCT ON (o.business_date) o.id, o.business_date,
+        coalesce(r.status = 'APPROVED', false) AND NOT o.has_difference AS eligible
+      FROM cutover c JOIN erp_rollout_parallel_observation o ON o.wave_id = c.wave_id AND o.created_at <= c.authorized_at
+      LEFT JOIN erp_rollout_parallel_review r ON r.observation_id = o.id AND r.reviewed_at <= c.authorized_at
+      ORDER BY o.business_date, o.revision DESC
+    ), recorded AS (
+      SELECT item.id, count(*) AS occurrences
+      FROM cutover CROSS JOIN LATERAL unnest(observation_ids) item(id)
+      GROUP BY item.id
+    ), discrepancies AS (
+      SELECT 'MISSING' AS kind, l.id, l.business_date, 1::bigint AS occurrences
+      FROM latest l WHERE l.eligible AND NOT EXISTS (SELECT 1 FROM recorded r WHERE r.id = l.id)
+      UNION ALL
+      SELECT 'UNEXPECTED', r.id, l.business_date, r.occurrences
+      FROM recorded r LEFT JOIN latest l ON l.id = r.id WHERE l.eligible IS DISTINCT FROM true
+      UNION ALL
+      SELECT 'DUPLICATE', r.id, l.business_date, r.occurrences - 1
+      FROM recorded r LEFT JOIN latest l ON l.id = r.id WHERE r.occurrences > 1
+    ), sample AS (
+      SELECT * FROM discrepancies ORDER BY kind, business_date NULLS LAST, id NULLS LAST LIMIT $4
+    )
+    SELECT wave.id AS "waveId", c.id AS "cutoverId", c.authorized_at AS "authorizedAt",
+      cardinality(c.observation_ids)::text AS "recordedCount",
+      (SELECT count(*)::text FROM latest WHERE eligible) AS "eligibleDays",
+      (SELECT count(*)::text FROM latest WHERE NOT eligible) AS "blockedDays",
+      (SELECT count(*)::text FROM discrepancies) AS "issueCount",
+      ARRAY(SELECT jsonb_build_object('kind', kind, 'observationId', id,
+        'businessDate', to_char(business_date, 'YYYY-MM-DD'), 'occurrences', occurrences::text)
+        FROM sample ORDER BY kind, business_date NULLS LAST, id NULLS LAST) AS issues
+    FROM wave LEFT JOIN cutover c ON c.wave_id = wave.id`, [...keys, blockingDaySampleSize + 1]);
+  if (!result) waveNotFound();
+  const { cutoverId, eligibleDays, blockedDays, issueCount, issues } = result;
+  const status = !cutoverId ? 'NOT_AUTHORIZED'
+    : issueCount === '0' && blockedDays === '0' && BigInt(eligibleDays) >= BigInt(requiredDays) ? 'CONSISTENT' : 'DIVERGENT';
+  return { schemaVersion: 1, ...result, status, requiredDays, issues: issues.slice(0, blockingDaySampleSize),
+    truncated: issues.length > blockingDaySampleSize };
+}
+
 async function snapshot(db, params, { from, to, status, revision, reconciliation, metric, metricResult, cursor, limit = maximumPageSize } = {}) {
   const { rows: [result] } = await db.query(runSnapshot, [
     ...params, from ?? null, to ?? null, status ?? null, revision ?? null,

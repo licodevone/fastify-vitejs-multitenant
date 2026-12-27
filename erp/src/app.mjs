@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
-import { createSalesRevenueRule, listSalesRevenueRules, reviewSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
+import { createSalesRevenueRule, diagnoseSalesRevenueRules, listSalesRevenueRules, reviewSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
@@ -1261,6 +1261,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
+  app.get(`${salesRevenueRulesPath}/diagnosis`, async (request, reply) => {
+    const report = await diagnoseSalesRevenueRules(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="diagnostico-regras-vendas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(salesRevenueRulesPath, async (request, reply) => {
     const report = await listSalesRevenueRules(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="regras-receita-vendas.json"');

@@ -47,11 +47,12 @@ async function getBatch(db, params, lock = false) {
   return batch;
 }
 
-const evidenceQuery = `WITH expected AS (
-      SELECT line, sku, quantity FROM erp_opening_stock_line WHERE company_id = $1 AND branch_id = $2 AND batch_id = $3
+function openingEvidenceQuery(batchId) {
+  return `WITH expected AS (
+      SELECT line, sku, quantity FROM erp_opening_stock_line WHERE company_id = $1 AND branch_id = $2 AND batch_id = ${batchId}
     ), movements AS (
       SELECT sku, count(*)::text AS count, min(id)::text AS id, sum(on_hand_delta) AS quantity, sum(reserved_delta) AS reserved
-      FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND source_type = 'opening_stock' AND source_id = $3
+      FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND source_type = 'opening_stock' AND source_id = ${batchId}
       GROUP BY sku
     ), compared AS (
       SELECT COALESCE(expected.sku, movements.sku) AS sku, line AS "lineNumber", expected.quantity::text AS "expectedQuantity",
@@ -62,6 +63,9 @@ const evidenceQuery = `WITH expected AS (
           ELSE 'MISMATCHED' END AS result
       FROM expected FULL JOIN movements USING (sku)
     )`;
+}
+
+const evidenceQuery = openingEvidenceQuery('$3');
 
 async function snapshot(db, params) {
   const { rows: [report] } = await db.query(`${evidenceQuery}, summary AS (
@@ -248,14 +252,18 @@ export async function exportOpeningStockReconciliationQueue(db, actor, selection
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function readOpeningStockCoverage(db, actor, { from, to, status, differences, reviewedFrom, reviewedTo, cursor } = {}) {
+export async function readOpeningStockCoverage(db, actor, {
+  from, to, status, differences, reviewedFrom, reviewedTo, live, liveStatus, cursor,
+} = {}) {
   const params = scope(actor);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
       || (reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)
       || (status !== undefined && status !== 'UNCHECKED' && !statuses.has(status))
-      || (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences))) {
-    fail(400, 'Informe datas de corte e revisão, situação e divergências válidas para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
+      || (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences))
+      || (live !== undefined && live !== '1')
+      || (liveStatus !== undefined && !['MATCHED', 'DIVERGENT', 'EMPTY'].includes(liveStatus))) {
+    fail(400, 'Informe filtros válidos de datas, conferência e movimentos atuais da abertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(position[0]) || position[1].length !== 36 || !uuid.test(position[1]))) {
@@ -263,11 +271,15 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
   }
   const pageSize = 50;
   const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
+  const includeLive = live === '1' || liveStatus !== undefined;
   const { rows } = await db.query(`WITH classified AS (
     SELECT batch.id AS "batchId", batch.reference, batch.cutoff_date,
       latest.id AS "reconciliationId", latest.difference_count AS "differenceCount",
       latest.created_at AS "checkedAt", latest.reviewed_at AS "reviewedAt",
       CASE WHEN latest.id IS NULL THEN 'UNCHECKED' ELSE coalesce(latest.status, 'PENDING') END AS status
+      ${includeLive ? `, current.diff_count AS "liveDifferenceCount",
+        CASE WHEN current.row_count = 0 THEN 'EMPTY'
+          WHEN current.diff_count <> '0' THEN 'DIVERGENT' ELSE 'MATCHED' END AS "liveStatus"` : ''}
     FROM erp_opening_stock_batch batch LEFT JOIN LATERAL (
       SELECT record.id, record.difference_count, record.created_at, review.status, review.reviewed_at
       FROM erp_opening_stock_reconciliation record
@@ -275,6 +287,10 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
       WHERE (record.company_id, record.branch_id, record.batch_id) = (batch.company_id, batch.branch_id, batch.id)
       ORDER BY record.created_at DESC, record.id DESC LIMIT 1
     ) latest ON true
+    ${includeLive ? `CROSS JOIN LATERAL (
+      ${openingEvidenceQuery('batch.id')}
+      SELECT count(*) AS row_count, count(*) FILTER (WHERE result <> 'MATCHED')::text AS diff_count FROM compared
+    ) current` : ''}
     WHERE batch.company_id = $1 AND batch.branch_id = $2 AND batch.status = 'APPLIED'
       AND ($3::date IS NULL OR batch.cutoff_date >= $3) AND ($4::date IS NULL OR batch.cutoff_date <= $4)
   ), filtered AS (
@@ -282,6 +298,7 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
       AND ($9::boolean IS NULL OR ("differenceCount" > 0) = $9)
       AND ($10::date IS NULL OR "reviewedAt" >= ($10::date::timestamp AT TIME ZONE 'UTC'))
       AND ($11::date IS NULL OR "reviewedAt" < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      ${includeLive ? 'AND ($12::text IS NULL OR "liveStatus" = $12)' : ''}
   ), page AS (
     SELECT * FROM filtered WHERE ($6::date IS NULL OR (cutoff_date, "batchId") < ($6, $7::uuid))
     ORDER BY cutoff_date DESC, "batchId" DESC LIMIT $8
@@ -292,20 +309,27 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, di
       'approved', count(*) FILTER (WHERE status = 'APPROVED')::text,
       'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text) AS summary,
       (SELECT count(*)::text FROM filtered) AS "matchingCount"
+      ${includeLive ? `, jsonb_build_object(
+        'matched', count(*) FILTER (WHERE "liveStatus" = 'MATCHED')::text,
+        'divergent', count(*) FILTER (WHERE "liveStatus" = 'DIVERGENT')::text,
+        'empty', count(*) FILTER (WHERE "liveStatus" = 'EMPTY')::text) AS "liveSummary"` : ''}
     FROM classified
   )
   SELECT page."batchId", page.reference, to_char(page.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate",
     page."reconciliationId", page."differenceCount", page."checkedAt", page."reviewedAt", page.status, totals.summary, totals."matchingCount"
+    ${includeLive ? ', page."liveStatus", page."liveDifferenceCount", totals."liveSummary"' : ''}
   FROM totals LEFT JOIN page ON true ORDER BY page.cutoff_date DESC, page."batchId" DESC`,
   [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1, hasDifferences,
-    reviewedFrom ?? null, reviewedTo ?? null]);
-  const batches = rows[0].batchId ? rows.slice(0, pageSize).map(({ summary, matchingCount, ...batch }) => batch) : [];
+    reviewedFrom ?? null, reviewedTo ?? null, ...(includeLive ? [liveStatus ?? null] : [])]);
+  const batches = rows[0].batchId ? rows.slice(0, pageSize).map(({ summary, liveSummary, matchingCount, ...batch }) => batch) : [];
   const truncated = rows.length > pageSize;
   const last = batches.at(-1);
   return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, status: status ?? null, cursor: cursor?.toLowerCase() ?? null,
     ...(differences === undefined ? {} : { differences }),
-    ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) },
-    summary: rows[0].summary, matchingCount: rows[0].matchingCount, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
+    ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
+    ...(live === undefined ? {} : { live }), ...(liveStatus === undefined ? {} : { liveStatus }) },
+    summary: rows[0].summary, ...(includeLive ? { liveSummary: rows[0].liveSummary } : {}),
+    matchingCount: rows[0].matchingCount, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
 }
 
 export async function exportOpeningStockReconciliations(db, actor, batchId = '') {

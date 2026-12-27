@@ -36,6 +36,8 @@ O campo `netByCurrency` mostra a movimentação líquida por moeda no mesmo reco
 
 Com `accountTotals=1`, o relatório e a exportação incluem `movementsByAccount`, com entradas, saídas, variação líquida e contagens por conta e moeda. As contagens de lançamentos e de linhas a conciliar usam o recorte completo antes da paginação. O painel de extratos consulta e exporta esse resumo por padrão.
 
+O filtro `linkStatus` compara o vínculo atual de cada linha do extrato com seu último evento de conciliação. Use `ALL` para consultar todos os estados ou selecione `CONSISTENT`, `DIVERGENT` ou `NO_HISTORY`. Uma linha sem eventos pode ainda estar aguardando sua primeira conciliação. Cada linha consultada inclui a situação e o ID do último evento em `linkAudit`. O painel e a exportação mostram em `linkAuditSummary` as contagens de todos os estados, considerando os outros filtros e antes da paginação.
+
 Para consultar conciliações vigentes, use o UUID completo da compra ou venda em `matchedOrderId` e o tipo em `matchedDocumentType` (`PURCHASE_PAYMENT`, `SALE_RECEIPT` ou `SALE_REFUND`). Os filtros combinam com os demais e afetam as linhas e os totais antes da paginação. Conciliações desfeitas continuam disponíveis no histórico individual do lançamento.
 
 Tesouraria e controle podem consultar o dossiê de um lançamento da filial em `GET /api/bank/statements/:id`. O JSON contém o lançamento, a conciliação vigente e até 100 recibos recentes com evidência registrada do lançamento. Cada recibo identifica todas as posições correspondentes no arquivo, inclusive repetições. `importReceiptsTruncated` sinaliza quando há mais recibos documentados. O painel baixa o mesmo dossiê em `GET /api/bank/statements/:id/export`.

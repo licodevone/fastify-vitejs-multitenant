@@ -98,6 +98,7 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
   const submit = element('button', 'Conferir cobertura', 'secondary');
   submit.type = 'submit';
   const statuses = { UNCHECKED: 'Sem conferência', PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const liveStatuses = { MATCHED: 'Conferem', DIVERGENT: 'Divergentes', EMPTY: 'Sem linhas nem movimentos' };
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   form.append(field('from', 'Corte inicial', { type: 'date', optional: true }), field('to', 'Corte final', { type: 'date', optional: true }),
@@ -106,18 +107,27 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
     field('status', 'Situação da última conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
     field('differences', 'Divergências da última conferência', { optional: true, choices: [
       ['', 'Todas'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
+    ] }),
+    field('liveStatus', 'Diagnóstico dos movimentos atuais', { optional: true, choices: [
+      ['', 'Não calcular'], ['ALL', 'Todos os resultados'], ...Object.entries(liveStatuses),
     ] }), submit);
   async function load(params = new URLSearchParams()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando cobertura…';
     try {
-      const { summary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
+      const { summary, liveSummary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
       output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
         [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
       output.append(element('p', `Lotes no recorte: ${matchingCount}`));
-      output.append(batches.length ? makeTable(['Lote', 'Data de corte', 'Última conferência', 'Data da revisão (UTC)', 'Divergências registradas', 'Histórico'],
+      if (liveSummary) output.append(makeTable(['Lotes com movimentos conferidos', 'Lotes com diferenças atuais', 'Lotes sem linhas nem movimentos'],
+        [[liveSummary.matched, liveSummary.divergent, liveSummary.empty]]));
+      const columns = ['Lote', 'Data de corte', 'Última conferência', 'Data da revisão (UTC)', 'Divergências registradas'];
+      if (liveSummary) columns.push('Movimentos atuais', 'Diferenças atuais por SKU');
+      columns.push('Histórico');
+      output.append(batches.length ? makeTable(columns,
         batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.reviewedAt?.slice(0, 10) ?? '—', row.differenceCount ?? '—',
+          ...(liveSummary ? [liveStatuses[row.liveStatus], row.liveStatus === 'EMPTY' ? '—' : row.liveDifferenceCount] : []),
           renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
         : element('p', 'Nenhum lote aplicado neste recorte.'));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');
@@ -142,6 +152,10 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
   form.addEventListener('submit', event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    if (params.get('liveStatus') === 'ALL') {
+      params.delete('liveStatus');
+      params.set('live', '1');
+    }
     void load(params);
   });
   details.addEventListener('toggle', () => { if (details.open && !details.dataset.loaded) void load(); });

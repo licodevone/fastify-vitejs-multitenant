@@ -11,7 +11,7 @@ import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryC
   listRegulatoryChangeRegistry, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
   listRolloutWaves } from '../rollout/index.mjs';
-import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
+import { auditParallelCutover, authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
@@ -43,7 +43,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   const bankStatementFilters = ({ query }) => ({ accountCode: query.accountCode, reference: query.reference,
     status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
     currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
-    matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals });
+    matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals,
+    linkStatus: query.linkStatus });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
@@ -460,6 +461,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const { id, observationId } = request.params;
     const report = await compareParallelObservation(pool, requireActor(request), id, observationId);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-revisoes-operacao-paralela.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/rollout/waves/:id/parallel-run/authorization-audit', async (request, reply) => {
+    const report = await auditParallelCutover(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-autorizacao-corte.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {

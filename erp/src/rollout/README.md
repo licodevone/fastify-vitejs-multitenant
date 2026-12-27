@@ -27,6 +27,8 @@ Uma observação pendente deve ser revisada antes de registrar outra revisão pa
 
 A autorização exige onda em andamento, checklist completo e pelo menos duas datas distintas cujas últimas revisões estejam aprovadas e reconciliadas. Todas as últimas revisões do ensaio devem atender às mesmas condições. O registro preserva a justificativa e os identificadores das observações consideradas e encerra a coleta de evidência paralela dessa onda. A autorização documenta a decisão no piloto. O estado da onda segue o fluxo existente de implantação e a administração da virada permanece externa à aplicação.
 
+`GET /api/rollout/waves/:id/parallel-run/authorization-audit` confronta as observações registradas na autorização com a última revisão de cada data disponível no instante da decisão. As revisões aprovadas até esse instante e sem divergência compõem as evidências elegíveis. O relatório distingue vínculo ausente, sem evidência elegível ou duplicado, inclui contagens integrais e exibe até 25 ocorrências. O painel da operação paralela permite consultar o relatório e baixar o mesmo conteúdo com `download=1`.
+
 ## Ensaios de implantação e retorno
 
 Em ondas em andamento ou pausadas que já tenham a autorização interna registrada, o planejamento anexa a referência do ensaio, do backup e da restauração. A equipe informa a contagem de uma mesma população antes e depois da restauração, o prazo de recuperação e a duração medida em minutos inteiros. O sistema preserva a precisão das contagens, as referências e a justificativa.

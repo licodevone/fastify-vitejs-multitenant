@@ -4197,6 +4197,10 @@ function renderAccountingPeriods(periods) {
 function renderSalesRevenueRules() {
   const path = "/api/accounting/sales-revenue-rules";
   const labels = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const postingIssues = { MISSING: "ausente", INACTIVE: "inativa", NOT_POSTABLE: "não postável",
+    WRONG_TYPE: "tipo incompatível", WRONG_TYPE_ON_INVOICE: "tipo incompatível no faturamento" };
+  const accountCell = account => account.issues.length
+    ? `${account.code} (${account.issues.map(issue => postingIssues[issue]).join(", ")})` : account.code;
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const actor = state.actor;
   const panel = element("details", undefined, "accounting-section");
@@ -4220,8 +4224,11 @@ function renderSalesRevenueRules() {
     output.textContent = "Consultando regras…";
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
       [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    const diagnosisQuery = new URLSearchParams(query.has("currency") ? { currency: query.get("currency") } : {});
     try {
-      const { rules, truncated } = await api(`${path}?${query}`);
+      const [{ rules, truncated }, { operations }] = await Promise.all([
+        api(`${path}?${query}`), api(`${path}/diagnosis?${diagnosisQuery}`),
+      ]);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
         if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
@@ -4241,6 +4248,14 @@ function renderSalesRevenueRules() {
       const download = element("a", "Baixar regras em JSON", "secondary");
       download.href = `${path}?${query}`;
       output.append(download);
+      diagnosisQuery.set("download", "1");
+      const diagnosisDownload = element("a", "Baixar diagnóstico em JSON", "secondary");
+      diagnosisDownload.href = `${path}/diagnosis?${diagnosisQuery}`;
+      output.append(element("h4", "Contas para novas faturas e suas devoluções"),
+        makeTable(["Moeda", "Receita", "Devolução", "Contas a receber", "Faturamento", "Devoluções"],
+          operations.map(row => [row.currency ?? "Demais moedas", accountCell(row.revenue), accountCell(row.returns),
+            accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
+            row.returnReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

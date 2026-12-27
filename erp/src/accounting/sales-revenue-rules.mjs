@@ -51,6 +51,52 @@ export async function listSalesRevenueRules(db, actor, { currency, status } = {}
   return { rules: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+function checkPostingAccount(code, account, requiresRevenue) {
+  const issues = [];
+  if (!account) issues.push('MISSING');
+  else {
+    if (!account.active) issues.push('INACTIVE');
+    if (!account.postable) issues.push('NOT_POSTABLE');
+    if (requiresRevenue && account.type !== 'REVENUE') issues.push('WRONG_TYPE');
+  }
+  return { code, issues };
+}
+
+export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (currency !== undefined && !validCurrency(currency)) {
+    fail(400, 'Informe uma moeda válida.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
+  }
+  const { rows } = await db.query(`WITH current_rules AS (
+    SELECT DISTINCT ON (currency) currency, id, revenue_account, return_account FROM erp_sales_revenue_rule
+    WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+      AND ($3::text IS NULL OR currency = $3) ORDER BY currency, sequence DESC
+  ), effective_rules AS (
+    SELECT * FROM current_rules
+    UNION ALL
+    SELECT $3::text, NULL::uuid, 'SALES', NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
+  ) SELECT rule.currency, rule.id AS "ruleId", rule.revenue_account AS "revenueAccount",
+    rule.return_account AS "configuredReturnAccount",
+    to_jsonb(revenue) AS revenue, to_jsonb(returns) AS returns, to_jsonb(receivable) AS receivable
+  FROM effective_rules rule
+  LEFT JOIN erp_chart_account revenue ON revenue.company_id = $1 AND revenue.code = rule.revenue_account
+  LEFT JOIN erp_chart_account returns ON returns.company_id = $1 AND returns.code = coalesce(rule.return_account, 'SALES_RETURNS')
+  LEFT JOIN erp_chart_account receivable ON receivable.company_id = $1 AND receivable.code = 'ACCOUNTS_RECEIVABLE'
+  ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null]);
+  const operations = rows.map(row => {
+    const revenue = checkPostingAccount(row.revenueAccount, row.revenue, Boolean(row.ruleId));
+    const returns = checkPostingAccount(row.configuredReturnAccount ?? 'SALES_RETURNS', row.returns, false);
+    const receivable = checkPostingAccount('ACCOUNTS_RECEIVABLE', row.receivable, false);
+    const returnReady = !returns.issues.length && !receivable.issues.length;
+    const returnTypeBlocksInvoice = row.configuredReturnAccount && row.returns?.type !== 'REVENUE';
+    const invoiceReady = !revenue.issues.length && !receivable.issues.length
+      && (!row.configuredReturnAccount || (!returns.issues.length && !returnTypeBlocksInvoice));
+    if (returnTypeBlocksInvoice && row.returns) returns.issues.push('WRONG_TYPE_ON_INVOICE');
+    return { currency: row.currency, ruleId: row.ruleId, revenue, returns, receivable, invoiceReady, returnReady };
+  });
+  return { schemaVersion: 1, currency: currency ?? null, operations };
+}
+
 export async function createSalesRevenueRule(client, actor, input) {
   const keys = scope(actor, ['accounting_manager']);
   const { currency } = input;

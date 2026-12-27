@@ -433,6 +433,42 @@ function renderParallelRevisionComparison(path, { api, element, makeTable }) {
   return panel;
 }
 
+function renderCutoverAuthorizationAudit(path, { api, element, makeTable }) {
+  const details = element('details', undefined, 'accounting-section');
+  const output = element('div');
+  output.setAttribute('role', 'status');
+  details.append(element('summary', 'Conferir evidências da autorização'), output);
+  details.addEventListener('toggle', async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = 'true';
+    output.textContent = 'Conferindo evidências da autorização…';
+    try {
+      const report = await api(path);
+      const states = { CONSISTENT: 'As comparações registradas conferem com as evidências elegíveis no momento da autorização.',
+        DIVERGENT: 'As evidências da operação paralela apresentam inconsistências na autorização.',
+        NOT_AUTHORIZED: 'A onda ainda não tem autorização registrada.' };
+      const kinds = { MISSING: 'Ausente na autorização', UNEXPECTED: 'Sem evidência elegível', DUPLICATE: 'Vínculo duplicado' };
+      output.replaceChildren(element('p', states[report.status]));
+      if (report.cutoverId) {
+        output.append(makeTable(['Vínculos registrados', 'Dias elegíveis', 'Dias bloqueados', 'Mínimo exigido'],
+          [[report.recordedCount, report.eligibleDays, report.blockedDays, report.requiredDays]]));
+      }
+      if (report.issues.length) output.append(makeTable(['Ocorrência', 'Comparação', 'Data de negócio', 'Quantidade'],
+        report.issues.map(issue => [kinds[issue.kind], issue.observationId ?? '—', issue.businessDate ?? '—', issue.occurrences])));
+      if (report.truncated) output.append(element('p', `${report.issues.length} de ${report.issueCount} ocorrências exibidas.`));
+      const download = element('a', 'Baixar conferência da autorização em JSON', 'secondary');
+      download.href = `${path}?download=1`;
+      output.append(download);
+      details.dataset.loaded = 'true';
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      delete details.dataset.loading;
+    }
+  });
+  return details;
+}
+
 function renderParallelRun(wave, wavePath, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/parallel-run`;
   const details = element('details');
@@ -544,6 +580,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       }));
       if (cutover) {
         const options = { actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
+        output.append(renderCutoverAuthorizationAudit(`${path}/authorization-audit`, options));
         output.append(...await Promise.all([
           renderCutoverWindows(wave, wavePath, options), renderRehearsals(wave, wavePath, options), renderRolloutSupport(wavePath, options),
         ]));

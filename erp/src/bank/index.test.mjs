@@ -257,6 +257,10 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-OTHER' WHERE id = $1", [statementEntryId]);
     const audit = await getBankStatementEntryDossier(client, controller, statementEntryId, { auditLink: '1' });
     assert.deepEqual(audit.linkAudit, { status: 'DIVERGENT', latestEventId: latestMatchId, differences: ['documentId'] });
+    const divergent = await readBankStatementRegistry(client, controller, { status: 'MATCHED', linkStatus: 'DIVERGENT', limit: '1' });
+    assert.deepEqual(divergent.entries.map(row => [row.id, row.linkAudit.status, row.linkAudit.latestEventId]),
+      [[statementEntryId, 'DIVERGENT', latestMatchId]]);
+    assert.deepEqual(divergent.linkAuditSummary, { consistent: '0', divergent: '1', noHistory: '0' });
     await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-1' WHERE id = $1", [statementEntryId]);
   });
   assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'MATCHED' }), {
@@ -534,6 +538,15 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   ]);
   const accountPage = await readBankStatementRegistry(db, controller, { ...accountFilters, cursor: accountRegistry.nextCursor });
   assert.deepEqual(accountPage.movementsByAccount, accountRegistry.movementsByAccount);
+  const auditedRegistry = await readBankStatementRegistry(db, controller, { accountCode: 'B01', linkStatus: 'NO_HISTORY', limit: '1' });
+  assert.deepEqual(auditedRegistry.linkAuditSummary, { consistent: '1', divergent: '0', noHistory: '101' });
+  assert.ok(auditedRegistry.entries.every(row => row.linkAudit.status === 'NO_HISTORY' && row.linkAudit.latestEventId === null));
+  const auditedPage = await readBankStatementRegistry(db, controller, {
+    accountCode: 'B01', linkStatus: 'NO_HISTORY', limit: '1', cursor: auditedRegistry.nextCursor,
+  });
+  assert.deepEqual(auditedPage.linkAuditSummary, auditedRegistry.linkAuditSummary);
+  assert.notEqual(auditedPage.entries[0].id, auditedRegistry.entries[0].id);
+  await assert.rejects(readBankStatementRegistry(null, controller, { linkStatus: 'INVALID' }), { code: 'INVALID_BANK_STATEMENT_LINK_STATUS' });
   await assert.rejects(readBankStatementRegistry(null, controller, { accountTotals: '0' }),
     { code: 'INVALID_BANK_STATEMENT_ACCOUNT_TOTALS' });
   const exact = { accountCode: 'B01', currency: 'EUR', direction: 'CREDIT', amountMinor: '30', status: 'UNMATCHED', limit: 1 };

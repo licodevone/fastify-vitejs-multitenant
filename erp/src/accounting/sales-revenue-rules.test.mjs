@@ -5,7 +5,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
-import { createSalesRevenueRule, listSalesRevenueRules, reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
+import { createSalesRevenueRule, diagnoseSalesRevenueRules, listSalesRevenueRules, reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -44,6 +44,10 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   await assert.rejects(propose('SALES', ['RETURNS-LOCAL']), { code: 'SALES_REVENUE_RULE_INVALID_RETURN_ACCOUNT' });
   const first = await propose('sales-local', 'returns-local');
   assert.equal(first.returnAccount, 'RETURNS-LOCAL');
+  const pendingDiagnosis = await diagnoseSalesRevenueRules(db, manager, { currency: 'BRL' });
+  assert.deepEqual(pendingDiagnosis.operations, [{ currency: 'BRL', ruleId: null, invoiceReady: true, returnReady: true,
+    revenue: { code: 'SALES', issues: [] }, returns: { code: 'SALES_RETURNS', issues: [] },
+    receivable: { code: 'ACCOUNTS_RECEIVABLE', issues: [] } }]);
   await assert.rejects(propose('SALES-WHOLESALE'), { code: 'SALES_REVENUE_RULE_PENDING' });
   await assert.rejects(review(first.id, 'approve', { ...controller, id: manager.id }), { code: 'SALES_REVENUE_RULE_SEGREGATION' });
   await assert.rejects(review(first.id, 'approve', { ...controller, branchId: 'mg' }), { code: 'SALES_REVENUE_RULE_NOT_FOUND' });
@@ -94,6 +98,13 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   assert.equal(replaced.journal.at(-1).revenueRuleId, replacement.id);
   const list = await listSalesRevenueRules(db, controller, { currency: 'BRL' });
   assert.deepEqual(list.rules.map(row => [row.id, row.current]), [[replacement.id, true], [rejected.id, false], [first.id, false]]);
+  const diagnosis = await diagnoseSalesRevenueRules(db, controller);
+  assert.deepEqual(diagnosis.operations.map(row => [row.currency, row.ruleId]), [['BRL', replacement.id], [null, null]]);
+  assert.deepEqual(diagnosis.operations[0].returns, { code: 'RETURNS-WHOLESALE', issues: [] });
+  assert.deepEqual(await diagnoseSalesRevenueRules(db, { ...controller, branchId: 'mg' }, { currency: 'BRL' }), pendingDiagnosis);
+  assert.deepEqual(await diagnoseSalesRevenueRules(db, { ...controller, companyId: 'b' }, { currency: 'BRL' }), pendingDiagnosis);
+  await assert.rejects(diagnoseSalesRevenueRules(null, { ...manager, role: 'billing' }), { code: 'SALES_REVENUE_RULE_DENIED' });
+  await assert.rejects(diagnoseSalesRevenueRules(null, manager, { currency: 'usd' }), { code: 'SALES_REVENUE_RULE_INVALID_FILTERS' });
   const { rows: [posted] } = await db.query(`SELECT line.account, line.credit_minor FROM erp_ledger_line line
     JOIN erp_ledger_entry entry ON entry.id = line.entry_id
     WHERE entry.document_id = $1 AND entry.source_reference = 'FAT-2' AND line.credit_minor > 0`, [order.id]);
@@ -119,6 +130,14 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     assert.equal(fallback.journal[0].lines[1].account, 'SALES');
   }
   await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'SALES-WHOLESALE'");
+  const blocked = (await diagnoseSalesRevenueRules(db, controller, { currency: 'BRL' })).operations[0];
+  assert.deepEqual(blocked.revenue.issues, ['INACTIVE']);
+  assert.equal(blocked.invoiceReady, false);
+  assert.equal(blocked.returnReady, true);
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'RETURNS-WHOLESALE'");
+  const returnBlocked = (await diagnoseSalesRevenueRules(db, controller, { currency: 'BRL' })).operations[0];
+  assert.deepEqual(returnBlocked.returns.issues, ['INACTIVE']);
+  assert.equal(returnBlocked.returnReady, false);
   await assert.rejects(invoice(order, 'FAT-5'), { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
   assert.equal((await sales.get(manager, order.id)).invoices.length, 4);
   await assert.rejects(db.query('DELETE FROM erp_sales_revenue_rule WHERE id = $1', [first.id]), { code: '55000' });

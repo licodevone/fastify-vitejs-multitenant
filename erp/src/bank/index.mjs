@@ -62,11 +62,15 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
+  linkStatus,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   if (accountTotals !== undefined && accountTotals !== '1') {
     fail(400, 'Use accountTotals=1 para consultar a movimentação por conta.', 'INVALID_BANK_STATEMENT_ACCOUNT_TOTALS');
+  }
+  if (linkStatus !== undefined && !['ALL', 'CONSISTENT', 'DIVERGENT', 'NO_HISTORY'].includes(linkStatus)) {
+    fail(400, 'Informe uma situação válida da trilha de conciliação.', 'INVALID_BANK_STATEMENT_LINK_STATUS');
   }
   const term = statementReferenceTerm(reference);
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
@@ -96,7 +100,7 @@ async function statementRegistry(db, actor, {
   }
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
-  const { rows: [{ entries, summary, netByCurrency, movementsByAccount }] } = await db.query(
+  const { rows: [{ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
@@ -111,8 +115,32 @@ async function statementRegistry(db, actor, {
        SELECT selected.*, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
          THEN 'MATCHED' ELSE 'UNMATCHED' END AS status
        FROM selected
-     ), filtered AS (
+     ), reconciliation_scope AS (
        SELECT * FROM classified WHERE $5::text IS NULL OR status = $5
+     ), audited AS (
+       SELECT current.*, latest.id::text AS latest_event_id,
+         CASE WHEN $17::text IS NULL THEN NULL
+           WHEN latest.id IS NULL THEN 'NO_HISTORY'
+           WHEN ROW(
+             CASE WHEN current.matched_purchase_id IS NOT NULL THEN 'PURCHASE_PAYMENT'
+               WHEN current.matched_sale_id IS NOT NULL AND current.matched_refund_id IS NOT NULL THEN 'SALE_REFUND'
+               WHEN current.matched_sale_id IS NOT NULL THEN 'SALE_RECEIPT' END,
+             coalesce(current.matched_purchase_id, current.matched_sale_id),
+             coalesce(current.matched_payment_id, current.matched_receipt_id, current.matched_refund_id)
+           ) IS NOT DISTINCT FROM ROW(
+             CASE WHEN latest.action = 'MATCHED' THEN latest.document_type END,
+             CASE WHEN latest.action = 'MATCHED' THEN latest.order_id END,
+             CASE WHEN latest.action = 'MATCHED' THEN latest.document_id END
+           ) THEN 'CONSISTENT' ELSE 'DIVERGENT' END AS link_status
+       FROM reconciliation_scope current
+       LEFT JOIN LATERAL (
+         SELECT event.id, event.action, event.document_type, event.order_id, event.document_id
+         FROM erp_bank_statement_reconciliation_event event
+         WHERE $17::text IS NOT NULL AND event.statement_entry_id = current.id
+         ORDER BY event.id DESC LIMIT 1
+       ) latest ON true
+     ), filtered AS (
+       SELECT * FROM audited WHERE $17::text IS NULL OR $17 = 'ALL' OR link_status = $17
      ), totals AS (
        SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
@@ -135,10 +163,15 @@ async function statementRegistry(db, actor, {
          'count', count::text, 'amountMinor', amount_minor::text) ORDER BY currency, direction, status) FROM totals), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency",
        coalesce((SELECT jsonb_agg(to_jsonb(account_movements) ORDER BY "accountCode", currency)
-         FROM account_movements), '[]') AS "movementsByAccount"`,
+         FROM account_movements), '[]') AS "movementsByAccount",
+       CASE WHEN $17::text IS NOT NULL THEN (SELECT jsonb_build_object(
+         'consistent', count(*) FILTER (WHERE link_status = 'CONSISTENT')::text,
+         'divergent', count(*) FILTER (WHERE link_status = 'DIVERGENT')::text,
+         'noHistory', count(*) FILTER (WHERE link_status = 'NO_HISTORY')::text
+       ) FROM audited) END AS "linkAuditSummary"`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
-      matchedDocumentType ?? null, accountTotals === '1'],
+      matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -151,15 +184,18 @@ async function statementRegistry(db, actor, {
       ...(matchedOrderId === undefined ? {} : { matchedOrderId: matchedOrderId.toLowerCase() }),
       ...(matchedDocumentType === undefined ? {} : { matchedDocumentType }),
       ...(accountTotals === undefined ? {} : { accountTotals }),
+      ...(linkStatus === undefined ? {} : { linkStatus }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
       entries: page.map(entry => {
         const row = expose(entry);
-        return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt) };
+        return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt),
+          ...(linkStatus === undefined ? {} : { linkAudit: { status: entry.link_status, latestEventId: entry.latest_event_id } }) };
       }),
       summary,
       netByCurrency,
       ...(accountTotals === '1' ? { movementsByAccount } : {}),
+      ...(linkStatus === undefined ? {} : { linkAuditSummary }),
       truncated,
       nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },

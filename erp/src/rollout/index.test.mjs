@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
-import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
+import { auditParallelCutover, authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
@@ -478,9 +478,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const ready = (await getParallelRun(db, approver, id)).readiness;
     assert.equal(ready.ready, true);
     assert.deepEqual(ready.blockingDays, []);
+    assert.equal((await auditParallelCutover(db, planner, id)).status, 'NOT_AUTHORIZED');
     const authorizations = await Promise.allSettled([authorizeCutover(), authorizeCutover()]);
     const cutover = authorizations.find(result => result.status === 'fulfilled').value;
     assert.deepEqual(cutover.observationIds, [corrected.id, second.id]);
+    const authorization = await auditParallelCutover(db, planner, id);
+    assert.deepEqual(authorization, { schemaVersion: 1, waveId: id, cutoverId: cutover.id, authorizedAt: cutover.authorizedAt,
+      recordedCount: '2', eligibleDays: '2', blockedDays: '0', issueCount: '0', issues: [],
+      status: 'CONSISTENT', requiredDays: 2, truncated: false });
+    await assert.rejects(auditParallelCutover(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     assert.equal(authorizations.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_CUTOVER_NOT_READY');
     assert.equal((await getRolloutWave(db, planner, id)).status, 'IN_PROGRESS');
     assert.equal((await getParallelRun(db, planner, id)).observations.length, 3);
@@ -1123,5 +1129,25 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       VALUES ($1, $2, $3, $4, $5, 'Dossiê antes do diagnóstico de datas', $6)`,
     [attestationId, planner.companyId, planner.branchId, id, bundle, planner.id]);
     assert.equal((await compare(id, attestationId)).status, 'CURRENT');
+    await transaction(db, client => reviewParallelObservation(client, approver, id, observations[0].id, {
+      decision: 'approve', reason: 'Comparação sem diferenças',
+    }));
+    // Simula uma autorização histórica que referenciou um registro bloqueado duas vezes.
+    await db.query(`INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by)
+      VALUES ($1, $2, $3, 'Registro histórico incompleto', $4)`,
+    [randomUUID(), id, [observations[25].id, observations[25].id], approver.id]);
+    await db.query(`INSERT INTO erp_rollout_parallel_review (observation_id, status, reason, reviewed_by, reviewed_at)
+      SELECT $1, 'APPROVED', 'Revisão posterior à autorização', $2, authorized_at + interval '1 second'
+      FROM erp_rollout_parallel_cutover WHERE wave_id = $3`, [observations[1].id, approver.id, id]);
+    const audit = await auditParallelCutover(db, approver, id);
+    assert.equal(audit.status, 'DIVERGENT');
+    assert.equal(audit.eligibleDays, '1');
+    assert.equal(audit.blockedDays, '25');
+    assert.equal(audit.issueCount, '3');
+    assert.deepEqual(audit.issues, [
+      { kind: 'DUPLICATE', observationId: observations[25].id, businessDate: '2025-11-26', occurrences: '1' },
+      { kind: 'MISSING', observationId: observations[0].id, businessDate: '2025-11-01', occurrences: '1' },
+      { kind: 'UNEXPECTED', observationId: observations[25].id, businessDate: '2025-11-26', occurrences: '2' },
+    ]);
   });
 });

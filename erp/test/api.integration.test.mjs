@@ -4463,6 +4463,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankLinkAuditUrl = `${bankUrl}/${correctEntry.id}`;
   const checkedBankLink = await get(`${bankLinkAuditUrl}?auditLink=1`, controller);
   assert.equal(checkedBankLink.linkAudit.status, 'CONSISTENT');
+  const linkRegistryQuery = 'accountCode=TES-01&reference=p-extrato&linkStatus=CONSISTENT';
+  const linkRegistry = await get(`${bankUrl}?${linkRegistryQuery}`, controller);
+  assert.deepEqual(linkRegistry.entries.map(row => [row.id, row.linkAudit]), [[correctEntry.id,
+    { status: 'CONSISTENT', latestEventId: checkedBankLink.linkAudit.latestEventId }]]);
+  assert.deepEqual(linkRegistry.linkAuditSummary, { consistent: '1', divergent: '0', noHistory: '0' });
+  assert.deepEqual(await get(`${bankUrl}/export?${linkRegistryQuery}`, controller), { schemaVersion: 1,
+    filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, linkStatus: 'CONSISTENT' }, ...linkRegistry });
   const checkedBankLinkExport = await get(`${bankLinkAuditUrl}/export?auditLink=1`, controller);
   assert.deepEqual(checkedBankLinkExport.linkAudit, checkedBankLink.linkAudit);
   const bankHistoryActionQuery = '?auditLink=1&historyAction=UNMATCHED&historyLimit=1';
@@ -5638,13 +5645,26 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     filters: { from: null, to: null, status: null, limit: 1, cursor: firstParallelPage.nextCursor }, ...secondParallelPage,
   });
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
+  assert.equal(cutover.statusCode, 200, cutover.payload);
+  assert.equal(cutover.json().cutover.observationIds.length, 2);
+  const authorizationAuditPath = `${parallelRunPath}/authorization-audit`;
+  await get(authorizationAuditPath, requester, 403);
+  const authorizationAudit = await get(authorizationAuditPath, rolloutPlanner);
+  assert.equal(authorizationAudit.status, 'CONSISTENT');
+  assert.equal(authorizationAudit.cutoverId, cutover.json().cutover.id);
+  assert.equal(authorizationAudit.eligibleDays, '2');
+  const authorizationAuditFile = await app.inject({
+    url: `${authorizationAuditPath}?download=1`, headers: { cookie: rolloutPlanner },
+  });
+  assert.equal(authorizationAuditFile.statusCode, 200, authorizationAuditFile.payload);
+  assert.equal(authorizationAuditFile.headers['content-disposition'], 'attachment; filename="conferencia-autorizacao-corte.json"');
+  assert.equal(authorizationAuditFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(authorizationAuditFile.json(), authorizationAudit);
   const prematureRolloutClosure = await post(rolloutApprover, `${wavePath}/actions/conclude`, {
     reason: 'Ensaio e janela ainda aguardam confirmação',
   });
   assert.equal(prematureRolloutClosure.statusCode, 409, prematureRolloutClosure.payload);
   assert.equal(prematureRolloutClosure.json().code, 'ROLLOUT_CUTOVER_CLOSE_BLOCKED');
-  assert.equal(cutover.statusCode, 200, cutover.payload);
-  assert.equal(cutover.json().cutover.observationIds.length, 2);
   const rehearsalPath = `${wavePath}/rehearsals`;
   const rehearsal = await post(rolloutPlanner, rehearsalPath, {
     reference: 'PILOTO-RETORNO-01', backupReference: 'BACKUP-01', restorationReference: 'RESTAURO-01',
@@ -6086,6 +6106,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-abertura-estoque.json"');
   assert.equal(openingCoverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(openingCoverageDownload.json(), openingCoverage);
+  const openingLivePath = `${openingCoveragePath}&liveStatus=MATCHED`;
+  const openingLive = await get(openingLivePath, localAccountingManager);
+  assert.ok(BigInt(openingLive.liveSummary.matched) >= 1n);
+  assert.ok(openingLive.batches.some(row => row.batchId === openingBatch.json().batch.id
+    && row.liveStatus === 'MATCHED' && row.liveDifferenceCount === '0'));
+  assert.equal(openingLive.filters.liveStatus, 'MATCHED');
+  assert.deepEqual(await get(`${openingLivePath}&download=1`, warehouse), openingLive);
   const noOpeningDifferencePath = `${openingCoveragePath}&differences=WITHOUT_DIFFERENCES`;
   const noOpeningDifference = await get(noOpeningDifferencePath, warehouse);
   assert.ok(noOpeningDifference.batches.some(row => row.batchId === openingBatch.json().batch.id));
@@ -6402,6 +6429,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedIncomeComparison = await get(`${incomeComparisonPath}&account=nao-existe&download=1`, controller);
   assert.deepEqual(scopedIncomeComparison, { ...incomeComparison, account: 'NAO-EXISTE', currencies: [] });
   const accumulatedIncomePath = '/api/accounting/accumulated-income-statement?from=2026-12&to=2027-01&currency=BRL';
+  const salesPostingDiagnosisPath = '/api/accounting/sales-revenue-rules/diagnosis?currency=BRL';
+  await get(salesPostingDiagnosisPath, warehouse, 403);
+  const salesPostingDiagnosis = await get(salesPostingDiagnosisPath, controller);
+  assert.deepEqual(salesPostingDiagnosis.operations.map(row => [row.currency, row.ruleId, row.invoiceReady, row.returnReady]),
+    [['BRL', null, true, true]]);
+  assert.deepEqual(await get(`${salesPostingDiagnosisPath}&download=1`, controller), salesPostingDiagnosis);
   await get(accumulatedIncomePath, warehouse, 403);
   const accumulatedIncome = await get(accumulatedIncomePath, controller);
   assert.deepEqual(accumulatedIncome.months.map(row => row.period), ['2026-12', '2027-01']);

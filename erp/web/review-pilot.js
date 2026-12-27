@@ -101,6 +101,8 @@ export function renderBank(container, context) {
     field("matchedOrderId", "UUID do pedido conciliado", { optional: true, maxLength: 36 }),
     field("matchedDocumentType", "Documento conciliado", { optional: true,
       choices: [["", "Todos"], ["PURCHASE_PAYMENT", "Pagamento de compra"], ["SALE_RECEIPT", "Recebimento de venda"], ["SALE_REFUND", "Reembolso de venda"]] }),
+    field("linkStatus", "Confronto com a trilha", { optional: true,
+      choices: [["", "—"], ["ALL", "Conferir todos"], ["CONSISTENT", "Consistente"], ["DIVERGENT", "Divergente"], ["NO_HISTORY", "Sem histórico"]] }),
     field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
   const output = element("div");
   const notice = element("p");
@@ -114,7 +116,7 @@ export function renderBank(container, context) {
     params.set("cursor", cursor);
     void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, netByCurrency, movementsByAccount, truncated, nextCursor },
+  function show({ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, truncated, nextCursor },
     params = new URLSearchParams({ accountTotals: "1" }), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
@@ -127,8 +129,20 @@ export function renderBank(container, context) {
         movementsByAccount.map(row => [row.accountCode, row.currency, row.entryCount, row.unmatchedCount,
           accountingMoney(row.creditMinor, row.currency), accountingMoney(row.debitMinor, row.currency),
           accountingMoney(row.netMinor, row.currency)])));
+    const columns = ["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"];
+    const linkLabels = { CONSISTENT: "Consistente", DIVERGENT: "Divergente", NO_HISTORY: "Sem histórico" };
+    if (linkAuditSummary) {
+      columns.push("Trilha");
+      output.append(element("h3", "Conferência do vínculo com a trilha"),
+        makeTable(["Consistentes", "Divergentes", "Sem histórico"],
+          [[linkAuditSummary.consistent, linkAuditSummary.divergent, linkAuditSummary.noHistory]]));
+    }
     output.append(entries.length
-      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"], entries.map(entry => entryRow(entry, targetDocument)))
+      ? makeTable(columns, entries.map(entry => {
+        const row = entryRow(entry, targetDocument);
+        if (linkAuditSummary) row.push(linkLabels[entry.linkAudit.status]);
+        return row;
+      }))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
     if (truncated) output.append(element("p", "O resumo inclui as linhas além do limite exibido."));
     const download = element("a", "Baixar extratos em JSON", "secondary");
