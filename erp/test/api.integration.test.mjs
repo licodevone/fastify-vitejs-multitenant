@@ -750,6 +750,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const terminalNfeQueue = `${nfeRegistryQuery}&limit=1&cursor=${incoming.id}`;
   const terminalNfePage = await get(`${fiscalUrl}?${terminalNfeQueue}`, accounts);
   assert.deepEqual(terminalNfePage, { documents: [], filteredCount: '1', nextCursor: null, truncated: false });
+  const registryIssueQuery = `${nfeRegistryQuery}&issue=ZERO_QUANTITY&limit=1`;
+  const registryIssue = await get(`${fiscalUrl}?${registryIssueQuery}`, accounts);
+  assert.deepEqual(registryIssue.documents, []);
+  assert.equal(registryIssue.filteredCount, '0');
+  assert.equal((await get(`${fiscalUrl}/export?${registryIssueQuery}`, accounts)).filters.issue, 'ZERO_QUANTITY');
   assert.deepEqual(await get(`${fiscalUrl}?${nfeRegistryQuery}`, accounts), { documents: [incoming] });
   assert.deepEqual(await get(`${fiscalUrl}/export?${nfeRegistryQuery}`, accounts), {
     schemaVersion: 1, filters: nfeRegistryFilters, truncated: false, documents: [{
@@ -4763,6 +4768,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(outboundComparisonFile.headers['content-disposition'], 'attachment; filename="conferencia-preparacao-fiscal-saida.json"');
   assert.equal(outboundComparisonFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(outboundComparisonFile.json(), outboundComparison);
+  const outboundByShipmentPath = `${outboundComparisonPath}?shipmentTotals=1`;
+  const outboundByShipment = await get(outboundByShipmentPath, fiscalReviewer);
+  assert.ok(outboundByShipment.shipmentComparison.rows.length > 0);
+  assert.ok(outboundByShipment.shipmentComparison.rows.every(row => row.changeMinor === '0'));
+  assert.deepEqual(await get(`${outboundByShipmentPath}&download=1`, fiscalReviewer), outboundByShipment);
   await get(outboundDossierPath, requester, 403);
   await get(`${fiscalListPath}/${randomUUID()}/export`, fiscalReviewer, 404);
 
@@ -4935,6 +4945,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const readyMunicipalDrafts = await get(`${serviceUrl}?status=READY`, billing);
   assert.ok(readyMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
   assert.ok(readyMunicipalDrafts.drafts.every(row => row.status === 'READY'));
+  const currentProfileQuery = '?status=READY&profileState=CURRENT';
+  const currentProfileRegistry = await get(`${serviceUrl}${currentProfileQuery}`, billing);
+  assert.equal(currentProfileRegistry.drafts.find(row => row.id === serviceDraft.id).profileState, 'CURRENT');
+  const currentProfileFile = await get(`${serviceUrl}/drafts/export${currentProfileQuery}`, billing);
+  assert.equal(currentProfileFile.filters.profileState, 'CURRENT');
+  assert.equal(currentProfileFile.drafts.find(row => row.id === serviceDraft.id).profileState, 'CURRENT');
   const pendingMunicipalDrafts = await get(`${serviceUrl}?status=DRAFT`, billing);
   assert.ok(!pendingMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
   assert.deepEqual(pendingMunicipalDrafts.profiles, readyMunicipalDrafts.profiles);
@@ -7043,6 +7059,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedExchange = await get(`${evidenceBase}?${exchangeQuery}`, controller);
   assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
   assert.deepEqual(scopedExchange.summary, [{ status: 'APPROVED', ready: true, count: '1' }]);
+  const exchangeReviewDay = scopedExchange.records[0].reviewedAt.slice(0, 10);
+  const datedReviewQuery = `${exchangeQuery}&reviewedFrom=${exchangeReviewDay}&reviewedTo=${exchangeReviewDay}`;
+  assert.deepEqual(await get(`${evidenceBase}?${datedReviewQuery}`, controller), scopedExchange);
+  const datedReviewFile = await get(`${evidenceBase}/export?${datedReviewQuery}`, controller);
+  assert.equal(datedReviewFile.filters.reviewedFrom, exchangeReviewDay);
+  assert.deepEqual(datedReviewFile.summary, scopedExchange.summary);
   assert.deepEqual(await get(`${evidenceBase}/export?${exchangeQuery}`, controller), {
     schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
     summary: scopedExchange.summary,

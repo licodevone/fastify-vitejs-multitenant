@@ -6,6 +6,8 @@ Use `parseNfePreview(xml)` em `nfe.mjs` para ler XML UTF-8 textual ou bytes, lim
 
 O dossiê `GET /api/fiscal/nfe/incoming/:id/export` contém a prévia, a comparação com a compra e a procedência registradas na importação. O JSON versionado usa as mesmas permissões e o mesmo escopo por empresa e filial da consulta individual. O download acompanha a pré-entrada no painel de compras e preserva o estado `unverified`.
 
+O registro `/api/fiscal/nfe/incoming` e seu `/export` aceitam `issue` para localizar divergências registradas. Os códigos são `ZERO_QUANTITY`, `UNMAPPED_PRODUCT_CODE`, `CURRENCY_REVIEW_REQUIRED`, `UNIT_PRICE_MISMATCH`, `PRODUCT_TOTAL_MISMATCH` e `EXCEEDS_ORDER`. O filtro antecede o total e a paginação. O JSON do registro preserva o código filtrado e os metadados internos.
+
 A conferência em `GET /api/fiscal/nfe/incoming/:id/comparison` compara a prévia preservada com a compra vigente na filial. O painel e o JSON mostram a revisão, o resultado da identidade do emitente, quantidades agregadas por SKU, valores exatos e pendências antigas e atuais por item. O relatório contém somente os metadados desses testes, sem chave de acesso, nomes das partes, identificadores fiscais, protocolo ou XML. A consulta preserva o retrato original e mantém a verificação `unverified`. Use `download=1` para baixar o JSON.
 
 O registro `GET /api/fiscal/nfe/incoming` e o JSON em `/export` aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. A fila avança pela data da importação e pelo UUID, conserva os filtros de compra, situação e datas, e inclui `filteredCount` de todo o recorte. O download da fila contém os metadados da página, no escopo da filial e da compra consultadas.

@@ -248,7 +248,7 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
     status.setAttribute("role", "status");
     const lines = element("div");
     const download = element("a", "Baixar pré-conferência em JSON", "secondary");
-    download.href = `${path}/comparison?download=1`;
+    download.href = `${path}/comparison?shipmentTotals=1&download=1`;
     download.hidden = true;
     details.append(element("summary", "Comparar com a origem atual"), status, lines, download);
     details.addEventListener("toggle", async () => {
@@ -258,12 +258,18 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
       status.textContent = "Comparando a origem…";
       lines.replaceChildren();
       try {
-        const report = await api(`${path}/comparison`);
+        const report = await api(`${path}/comparison?shipmentTotals=1`);
         status.textContent = {
           MATCHED: "A origem corresponde ao registro da preparação.",
           CHANGED: `Dados alterados na origem. ${report.changedSections.map(section => sections[section]).join(", ")}.`,
           UNAVAILABLE: originIssues[report.originIssue],
         }[report.comparisonStatus];
+        if (report.shipmentComparison) {
+          const { currency, rows } = report.shipmentComparison;
+          lines.append(makeTable(["Expedição", "Linhas da preparação", "Linhas na origem", "Total preparado", "Total na origem", "Variação"],
+            rows.map(row => [row.shipmentId, row.recordedLineCount, row.currentLineCount,
+              ...[row.recordedMinor, row.currentMinor, row.changeMinor].map(value => accountingMoney(value, currency))])));
+        }
         if (report.lineComparison) {
           const { rows, summary } = report.lineComparison;
           const side = line => line ? `Linha ${line.line} · ${line.quantity} un. × ${accountingMoney(line.unitPriceMinor, "BRL")} · ${accountingMoney(line.totalMinor, "BRL")}` : "—";

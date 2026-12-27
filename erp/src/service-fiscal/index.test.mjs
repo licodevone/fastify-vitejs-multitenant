@@ -132,6 +132,27 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   const cancelled = await listServiceFiscalRegistry(db, reviewer, { status: 'CANCELLED' });
   assert.deepEqual(cancelled.drafts.map(row => row.id).sort(), [draft.id, staleProfile.id].sort());
   assert.deepEqual(cancelled.profiles, unfiltered.profiles);
+  const supersededSelection = { status: 'CANCELLED', profileState: 'SUPERSEDED', limit: '1' };
+  const superseded = await listServiceFiscalRegistry(db, reviewer, supersededSelection);
+  assert.equal(superseded.filteredCount, '2');
+  assert.equal(superseded.drafts[0].profileState, 'SUPERSEDED');
+  const supersededNextSelection = { ...supersededSelection, cursor: superseded.nextCursor };
+  const supersededNext = await listServiceFiscalRegistry(db, reviewer, supersededNextSelection);
+  assert.equal(supersededNext.filteredCount, '2');
+  assert.equal(supersededNext.nextCursor, null);
+  assert.deepEqual([superseded.drafts[0].id, supersededNext.drafts[0].id].sort(), [draft.id, staleProfile.id].sort());
+  const supersededExport = await exportServiceFiscalDrafts(db, reviewer, supersededNextSelection);
+  assert.equal(supersededExport.filters.profileState, 'SUPERSEDED');
+  assert.equal(supersededExport.drafts[0].id, supersededNext.drafts[0].id);
+  assert.equal(supersededExport.drafts[0].profileState, 'SUPERSEDED');
+  assert.equal(supersededExport.drafts[0].customer, undefined);
+  const current = await listServiceFiscalRegistry(db, reviewer, { profileState: 'CURRENT', limit: '1' });
+  assert.equal(current.filteredCount, '101');
+  assert.equal(current.drafts[0].profileState, 'CURRENT');
+  assert.equal(current.drafts[0].profile.id, third.id);
+  assert.equal((await listServiceFiscalRegistry(db, remote, supersededSelection)).filteredCount, '0');
+  await assert.rejects(listServiceFiscalRegistry(null, reviewer, { profileState: 'UNKNOWN' }),
+    { code: 'INVALID_SERVICE_FISCAL_DRAFT_PROFILE_STATE' });
   const exported = await exportServiceFiscalProfiles(db, biller);
   assert.deepEqual(exported, { schemaVersion: 1, profiles: unfiltered.profiles.map(({ createdBy, createdAt, ...profile }) => profile) });
   assert.deepEqual(exported.profiles.map(({ version, current }) => [version, current]), [[3, true], [2, false], [1, false]]);

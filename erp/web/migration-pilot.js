@@ -802,7 +802,9 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
     field('issueCode', 'Pendência registrada na captura', { optional: true, choices: [['', 'Todas'], ...Object.entries(crossBorderIssues)] }),
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
-    field('businessTo', 'Data de referência final', { optional: true, type: 'date' }), submit);
+    field('businessTo', 'Data de referência final', { optional: true, type: 'date' }),
+    field('reviewedFrom', 'Data inicial do parecer (UTC)', { optional: true, type: 'date' }),
+    field('reviewedTo', 'Data final do parecer (UTC)', { optional: true, type: 'date' }), submit);
   const output = element('div');
   output.tabIndex = -1;
   const evidenceRow = record => {

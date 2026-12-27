@@ -258,6 +258,40 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [], changedSections: [], canApprove: false,
     });
     assert.equal((await compareCrossBorderEvidence(db, reviewer, unavailableOrigin.id, { details: true })).detail, null);
+    await evidenceTest.test('recorta a data UTC do parecer antes do cursor e dos totais', async () => {
+      const { rows: fixtures } = await db.query(`WITH records AS (
+        INSERT INTO erp_cross_border_evidence (id, company_id, branch_id, snapshot, created_by, created_at, reason)
+        SELECT gen_random_uuid(), $1, $2, $3, $4, '2000-01-01 UTC'::timestamptz + ordinal * interval '1 second', 'Evidência sintética'
+        FROM generate_series(1, 3) ordinal RETURNING id, created_at
+      ) INSERT INTO erp_cross_border_evidence_review (evidence_id, status, reviewed_by, reviewed_at, reason)
+        SELECT id, 'APPROVED', $5, '2000-01-02 UTC'::timestamptz + times.offset_age, 'Parecer sintético' FROM records
+        JOIN (VALUES (1, interval '0 seconds'), (2, interval '23:59:59.999999'), (3, interval '1 day')) AS times(ordinal, offset_age)
+          ON records.created_at = '2000-01-01 UTC'::timestamptz + times.ordinal * interval '1 second'
+        RETURNING evidence_id::text AS id`, [creator.companyId, creator.branchId, record.snapshot, creator.id, reviewer.id]);
+      const selection = { reviewedFrom: '2000-01-02', reviewedTo: '2000-01-02', limit: '1' };
+      const { first, second, download } = await transaction(db, async client => {
+        await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+        const first = await listCrossBorderEvidence(client, reviewer, selection);
+        const page = { ...selection, cursor: first.nextCursor };
+        const second = await listCrossBorderEvidence(client, reviewer, page);
+        const download = await exportCrossBorderEvidenceRegistry(client, reviewer, page);
+        return { first, second, download };
+      });
+      assert.equal(first.truncated, true);
+      assert.equal(second.nextCursor, null);
+      assert.equal(new Set([...first.records, ...second.records].map(row => row.id)).size, 2);
+      assert.ok([...first.records, ...second.records].every(row => fixtures.some(({ id }) => id === row.id) && row.status === 'APPROVED'));
+      assert.deepEqual(first.summary, [{ status: 'APPROVED', ready: true, count: '2' }]);
+      assert.deepEqual(second.summary, first.summary);
+      assert.deepEqual(download, { schemaVersion: 1, filters: { status: null, ...selection, limit: 1, cursor: first.nextCursor },
+        ...second, records: second.records.map(metadata) });
+      assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...selection, status: 'DRAFT' })).records, []);
+      assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, selection)).records, []);
+      await assert.rejects(listCrossBorderEvidence(null, reviewer, { reviewedFrom: '2000-01-03', reviewedTo: '2000-01-02' }),
+        { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE' });
+      await assert.rejects(listCrossBorderEvidence(null, reviewer, { reviewedTo: '2000-02-30' }),
+        { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE' });
+    });
   });
 
   const saved = await db.query('SELECT snapshot, updated_at FROM erp_sales_order WHERE id = $1', [payload.sourceId]);

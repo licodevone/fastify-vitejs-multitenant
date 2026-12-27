@@ -156,6 +156,7 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     { name: 'amountMinor', label: 'Valor do serviço (R$)', minor: true, options: { inputMode: 'decimal' } },
   ])));
   const states = { DRAFT: 'Em preparação', READY: 'Revisado para simulação', CANCELLED: 'Cancelado internamente' };
+  const profileStates = { CURRENT: 'Vigente', SUPERSEDED: 'Substituído' };
   const sourceStates = { CURRENT: 'Correspondente', STALE: 'Versão municipal substituída',
     CHANGED: 'Cadastro alterado', UNAVAILABLE: 'Cadastro indisponível para revisão' };
   const lifecycleActions = { PREPARED: 'Preparação registrada', REVIEWED: 'Revisada para simulação', CANCELLED: 'Cancelada internamente' };
@@ -219,7 +220,9 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
         ])));
       }
     }
-    return [draft.reference, draft.customer.name, draft.performedOn, draft.profile.municipalityName, accountingMoney(draft.amountMinor, draft.currency),
+    const profile = `v${draft.profile.version}${draft.profileState ? ` · ${profileStates[draft.profileState]}` : ''}`;
+    return [draft.reference, draft.customer.name, draft.performedOn, draft.profile.municipalityName, profile,
+      accountingMoney(draft.amountMinor, draft.currency),
       states[draft.status] ?? draft.status, tools];
   };
   const results = element('div');
@@ -232,12 +235,13 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }),
     field('municipalityCode', 'Código do município', { optional: true, maxLength: 7, inputMode: 'numeric' }),
     field('integrationModel', 'Modelo de teste', { optional: true, choices: [['', 'Todos'], ...Object.entries(models)] }),
+    field('profileState', 'Versão do perfil municipal', { optional: true, choices: [['', 'Todas'], ...Object.entries(profileStates)] }),
     field('performedFrom', 'Prestação inicial', { type: 'date', optional: true }),
     field('performedTo', 'Prestação final', { type: 'date', optional: true }), submit);
 
   function showDrafts({ drafts, filteredCount, nextCursor }, params) {
     results.replaceChildren(drafts.length
-      ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
+      ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Versão do perfil', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
       : element('p', 'Nenhuma preparação neste recorte da filial.'));
     notice.textContent = `${filteredCount} preparação(ões) no recorte.`;
     downloadDrafts.href = `${base}/drafts/export?${params}`;

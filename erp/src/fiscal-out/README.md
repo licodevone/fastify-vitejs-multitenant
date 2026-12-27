@@ -14,4 +14,6 @@ Cada linha do painel permite baixar o dossiê individual em `GET /api/fiscal/out
 
 **Comparar com a origem atual** consulta `GET /api/fiscal/outbound/drafts/:id/comparison`. O relatório mostra correspondência, mudanças por seção ou o motivo da indisponibilidade da origem. Quando a fatura está disponível, a comparação associa cada item à sua expedição e SKU, separando linhas correspondentes, alteradas, incluídas ou removidas. O painel e o JSON registram posição, quantidade, preço unitário e total em cada lado disponível, sem repetir os dados do cliente. Use `download=1` para baixar o mesmo relatório em JSON. A consulta usa um retrato consistente do banco. A decisão de revisão revalida a origem antes de gravar.
 
+`shipmentTotals=1` acrescenta a conferência por expedição, com contagem de linhas, valores da preparação e da origem atual e a diferença em unidades monetárias mínimas. Os valores são textos exatos. Expedições presentes em apenas uma base têm valor zero na outra. Origem indisponível retorna `shipmentComparison: null`. O painel e o download usam essa opção.
+
 Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.

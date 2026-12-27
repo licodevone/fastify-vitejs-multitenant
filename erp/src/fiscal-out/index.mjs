@@ -186,19 +186,49 @@ function compareLines(recorded, current) {
   return { summary, rows };
 }
 
-export async function inspectOutboundFiscalDraft(db, actor, id) {
+function sumByShipment(lines) {
+  const shipments = new Map();
+  for (const { shipmentId, totalMinor } of lines) {
+    if (!shipments.has(shipmentId)) shipments.set(shipmentId, { count: 0, amount: 0n });
+    const group = shipments.get(shipmentId);
+    group.count++;
+    group.amount += BigInt(totalMinor);
+  }
+  return shipments;
+}
+
+function compareShipmentTotals(recorded, current, currency) {
+  const before = sumByShipment(recorded);
+  const after = sumByShipment(current);
+  const rows = [...new Set([...before.keys(), ...after.keys()])].sort().map(shipmentId => {
+    const saved = before.get(shipmentId);
+    const origin = after.get(shipmentId);
+    const recordedMinor = saved?.amount ?? 0n;
+    const currentMinor = origin?.amount ?? 0n;
+    return { shipmentId, recordedLineCount: saved?.count ?? 0, currentLineCount: origin?.count ?? 0,
+      recordedMinor: String(recordedMinor), currentMinor: String(currentMinor), changeMinor: String(currentMinor - recordedMinor) };
+  });
+  return { currency, rows };
+}
+
+export async function inspectOutboundFiscalDraft(db, actor, id, { shipmentTotals } = {}) {
   const draft = await readDraft(db, actor, id);
+  if (shipmentTotals !== undefined && shipmentTotals !== '1') {
+    fail(400, 'Use shipmentTotals=1 para consultar os valores por expedição.', 'INVALID_FISCAL_OUT_SHIPMENT_TOTALS');
+  }
   const report = { schemaVersion: 1, draftId: draft.id, status: draft.status, environment: draft.environment, verification: draft.verification };
   let origin;
   try {
     origin = await readOrigin(db, actor, draft.sale_id, draft.invoice_id, { lock: false });
   } catch (error) {
     if (!originIssues.has(error.code)) throw error;
-    return { ...report, comparisonStatus: 'UNAVAILABLE', originIssue: error.code, changedSections: [], lineComparison: null, canReview: false };
+    return { ...report, comparisonStatus: 'UNAVAILABLE', originIssue: error.code, changedSections: [], lineComparison: null,
+      ...(shipmentTotals === '1' ? { shipmentComparison: null } : {}), canReview: false };
   }
   const changes = changedSections(draft, origin);
   return { ...report, comparisonStatus: changes.length ? 'CHANGED' : 'MATCHED', originIssue: null, changedSections: changes,
     lineComparison: compareLines(draft.line_snapshot, origin.lines),
+    ...(shipmentTotals === '1' ? { shipmentComparison: compareShipmentTotals(draft.line_snapshot, origin.lines, origin.currency) } : {}),
     canReview: !changes.length && draft.status === 'DRAFT' && actor.role === 'fiscal_reviewer' && actor.id !== draft.created_by };
 }
 

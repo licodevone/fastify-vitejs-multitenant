@@ -180,15 +180,20 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
 }
 
 const comparisonStatuses = new Set(['REVIEW_REQUIRED', 'PARTIAL_ORDER_QUANTITY', 'MATCHES_ORDER_FIELDS']);
+const comparisonIssues = new Set(['ZERO_QUANTITY', 'UNMAPPED_PRODUCT_CODE', 'CURRENCY_REVIEW_REQUIRED',
+  'UNIT_PRICE_MISMATCH', 'PRODUCT_TOTAL_MISMATCH', 'EXCEEDS_ORDER']);
 const registryLimit = 100;
 const registryColumns = `id, purchase_id AS "purchaseId", comparison->>'status' AS "comparisonStatus",
   comparison->'purchaseRevision' AS "purchaseRevision", imported_at AS "importedAt"`;
 
-async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to, cursor, limit }, projection) {
+async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to, cursor, limit, issue }, projection) {
   requireRole(actor);
   if (purchaseId !== undefined) checkId(purchaseId);
   if (comparisonStatus !== undefined && !comparisonStatuses.has(comparisonStatus)) {
     fail(400, 'Informe uma situação válida para a conferência da pré-entrada.', 'INVALID_NFE_COMPARISON_STATUS');
+  }
+  if (issue !== undefined && !comparisonIssues.has(issue)) {
+    fail(400, 'Informe uma divergência válida para a pré-entrada.', 'INVALID_NFE_COMPARISON_ISSUE');
   }
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
     fail(400, 'Informe um intervalo válido para as datas UTC de importação.', 'INVALID_NFE_IMPORT_WINDOW');
@@ -211,20 +216,24 @@ async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from
      AND ($4::text IS NULL OR comparison->>'status' = $4)
      AND ($5::date IS NULL OR imported_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
      AND ($6::date IS NULL OR imported_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     AND ($10::text IS NULL OR CASE WHEN $10 = 'EXCEEDS_ORDER'
+       THEN comparison->'quantities' @> '[{"status":"EXCEEDS_ORDER"}]'::jsonb
+       ELSE comparison->'lines' @> jsonb_build_array(jsonb_build_object('issues', jsonb_build_array($10))) END)
      ), page AS (
        SELECT * FROM filtered WHERE ($8::uuid IS NULL OR (sort_date, id) < (SELECT imported_at, id FROM anchor))
        ORDER BY sort_date DESC, id DESC LIMIT $7
      ) SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta."filteredCount"
      FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
      LEFT JOIN page ON true ORDER BY sort_date DESC, id DESC`,
-    [actor.companyId, actor.branchId, purchaseId ?? null, comparisonStatus ?? null, from ?? null, to ?? null, size + 1, cursor ?? null, paged],
+    [actor.companyId, actor.branchId, purchaseId ?? null, comparisonStatus ?? null, from ?? null, to ?? null, size + 1, cursor ?? null, paged,
+      issue ?? null],
   );
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de pré-entrada da filial e da compra consultadas.', 'INVALID_NFE_REGISTRY_CURSOR');
   const documents = rows[0].id ? rows.slice(0, size).map(({ sort_date, cursorFound, filteredCount, ...row }) => row) : [];
   const truncated = rows.length > size;
   const pagination = paged ? { filteredCount, nextCursor: truncated ? documents.at(-1).id : null, truncated } : {};
-  const filters = Object.fromEntries(Object.entries({ purchaseId: purchaseId?.toLowerCase(), comparisonStatus, from, to,
+  const filters = Object.fromEntries(Object.entries({ purchaseId: purchaseId?.toLowerCase(), comparisonStatus, issue, from, to,
     ...(limit === undefined ? {} : { limit: size }), cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
   return { documents, truncated, pagination, filters };
 }

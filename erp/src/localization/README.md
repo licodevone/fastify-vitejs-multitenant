@@ -20,6 +20,8 @@ O painel consulta as evidências da filial por situação da revisão (`status=D
 
 Os filtros `evidenceId` (UUID da evidência) e `readiness` (`READY` ou `INCOMPLETE`) também agem antes do limite. O resultado da conferência corresponde à captura registrada. O campo `summary` conta o recorte inteiro por situação e resultado da captura e representa as contagens em textos decimais.
 
+Use `reviewedFrom` ou `reviewedTo` para limitar a consulta à data do parecer em UTC, no formato `AAAA-MM-DD`. Os dias informados são inclusivos. Ao aplicar qualquer um desses filtros, o recorte inclui apenas evidências com parecer registrado dentro do intervalo. O painel e o JSON preservam o filtro e calculam o resumo antes da paginação.
+
 `issueCode` filtra pelo código exato de uma pendência registrada na captura. Com esse filtro ou com `summarizeIssues=1`, o painel e o JSON incluem `issueSummary`, com a quantidade de evidências que registraram cada código em todo o recorte, antes da paginação. Uma evidência com códigos diferentes conta uma vez em cada código. O resumo usa as capturas preservadas e não inclui identificadores fiscais.
 
 O painel baixa a página consultada em JSON versionado por `GET /api/localization/cross-border/evidence/export`, com os mesmos filtros, limite e cursor. O arquivo contém identificador interno, situação e datas de registro e revisão para cada evidência da página, além do resumo agregado e da indicação de truncamento. A exportação usa as mesmas permissões da consulta.

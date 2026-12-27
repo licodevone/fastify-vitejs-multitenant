@@ -10,6 +10,8 @@ O download `GET /api/fiscal/services/drafts/export` usa os filtros da última co
 
 A lista e a exportação aceitam `limit` de 1 a 100 e `cursor` com o UUID de uma preparação da empresa e filial consultadas. A navegação segue a data de criação e o UUID, e `filteredCount` contém o total textual do recorte antes do cursor. Use `nextCursor` para avançar. A página final tem `nextCursor: null`. O painel mantém os filtros e exporta os metadados da página selecionada.
 
+`profileState=CURRENT|SUPERSEDED` seleciona preparações vinculadas a um perfil municipal de teste vigente ou substituído na mesma filial. O filtro vale para o recorte completo e para o JSON, em que cada item também registra o estado consultado. Essa classificação descreve apenas o perfil interno vinculado. A pré-conferência individual também consulta o cadastro atual do cliente.
+
 O download `GET /api/fiscal/services/profiles/export` retorna `schemaVersion: 1` e até 100 perfis municipais de teste da empresa e filial, com código, município, referência declarada, modelo, identificador, versão e indicação da versão vigente. O arquivo inclui somente os campos de configuração dos perfis e exige perfil de faturamento ou revisão fiscal.
 
 A opção **Pré-conferir cadastro e perfil** consulta `GET /api/fiscal/services/drafts/:id/preflight` para comparar o retrato da preparação com as origens atuais. A comparação identifica perfil substituído e cliente alterado ou indisponível, preservando a situação do documento. O painel oferece o relatório em JSON com `download=1`. O relatório de versão 1 inclui apenas metadados da preparação e resultados da comparação. A revisão continua exigindo decisão independente e reconfirma as origens ao gravar.

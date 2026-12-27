@@ -263,7 +263,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.get('/api/fiscal/outbound/drafts/:id/comparison', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => inspectOutboundFiscalDraft(client, actor, request.params.id), { consistentSnapshot: true });
+    const report = await transaction(pool, client => inspectOutboundFiscalDraft(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
     reply.header('Cache-Control', 'private, no-store');
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-preparacao-fiscal-saida.json"');
     return reply.send(report);
