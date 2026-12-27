@@ -1977,6 +1977,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const specificationUsageFile = await app.inject({ url: `${specificationUsagePath}&download=1`, headers: { cookie: inspector } });
   assert.equal(specificationUsageFile.headers['content-disposition'], 'attachment; filename="uso-especificacoes-inspecoes.json"');
   assert.deepEqual(specificationUsageFile.json(), specificationUsage);
+  const failedSpecificationUsagePath = `${specificationUsagePath}&result=FAIL&specification=${specificationId.toUpperCase()}`;
+  const failedSpecificationUsage = await get(failedSpecificationUsagePath, inspector);
+  assert.equal(failedSpecificationUsage.filters.specification, specificationId);
+  assert.deepEqual(failedSpecificationUsage.groups, specificationUsage.groups.filter(row => row.specificationId === specificationId));
+  assert.deepEqual(await get(`${failedSpecificationUsagePath}&download=1`, inspector), failedSpecificationUsage);
   const specComparisonPath = `${qualityUrl}/${inspected.id}/specification-comparison`;
   await get(specComparisonPath, requester, 403);
   const specComparison = await get(specComparisonPath, inspector);
@@ -4299,6 +4304,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(checkedBankLink.linkAudit.status, 'CONSISTENT');
   const checkedBankLinkExport = await get(`${bankLinkAuditUrl}/export?auditLink=1`, controller);
   assert.deepEqual(checkedBankLinkExport.linkAudit, checkedBankLink.linkAudit);
+  const bankHistoryActionQuery = '?auditLink=1&historyAction=UNMATCHED&historyLimit=1';
+  const checkedHistory = await get(`${bankLinkAuditUrl}${bankHistoryActionQuery}`, controller);
+  assert.deepEqual(checkedHistory.linkAudit, checkedBankLink.linkAudit);
+  assert.deepEqual(checkedHistory.historyPage, { action: 'UNMATCHED', limit: 1, cursor: null, total: '0', nextCursor: null });
+  assert.deepEqual(checkedHistory.reconciliationHistory, []);
+  assert.deepEqual(await get(`${bankLinkAuditUrl}/export${bankHistoryActionQuery}`, controller), checkedHistory);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
   const matchedPurchasePayment = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO');
   const purchaseBankQuery = new URLSearchParams({ invoiceId: matchedPurchasePayment.invoiceId });
@@ -4701,6 +4712,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fxPageExport.filters.limit, 1);
   assert.equal(fxPageExport.total, fxPage.total);
   assert.deepEqual(fxPageExport.quotes, fxPage.quotes);
+  const fxReviewedDay = approvedFxQuotes.quotes[0].reviewedAt.slice(0, 10);
+  const fxReviewedFilters = { reviewedFrom: fxReviewedDay, reviewedTo: fxReviewedDay };
+  const fxReviewedQuery = `${fxPageQuery}&${new URLSearchParams(fxReviewedFilters)}`;
+  assert.deepEqual(await get(`/api/fx/quotes?${fxReviewedQuery}`, fxChecker), fxPage);
+  assert.deepEqual(await get(`/api/fx/quotes/export?${fxReviewedQuery}`, fxChecker), {
+    ...fxPageExport, filters: { ...fxPageExport.filters, ...fxReviewedFilters },
+  });
   assert.deepEqual(approvedFxQuotes.quotes.map(row => row.id), [quote.id]);
   assert.deepEqual(await get(`${fxExportPath}&status=APPROVED`, fxChecker),
     { schemaVersion: 1, ...approvedFxQuotes, filters: { ...quoteKey, cursor: null, limit: 100, status: 'APPROVED' } });
@@ -5592,6 +5610,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(interruptionRegistry.effectiveDecision.id, confirmedContinuation.json().exception.id);
   assert.deepEqual(await get(`${rolloutExceptionExportPath}?${interruptionQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: interruptionFilters, ...interruptionRegistry,
+  });
+  const exceptionReviewedDay = interruptionRegistry.exceptions[0].reviewedAt.slice(0, 10);
+  const exceptionReviewFilters = { reviewedFrom: exceptionReviewedDay, reviewedTo: exceptionReviewedDay };
+  const exceptionReviewQuery = `${interruptionQuery}&${new URLSearchParams(exceptionReviewFilters)}`;
+  assert.deepEqual(await get(`${exceptionPath}?${exceptionReviewQuery}`, rolloutPlanner), interruptionRegistry);
+  assert.deepEqual(await get(`${rolloutExceptionExportPath}?${exceptionReviewQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...interruptionFilters, ...exceptionReviewFilters }, ...interruptionRegistry,
   });
   const interruptionDossierPath = `${exceptionPath}/${proposedStop.json().exception.id}/export`;
   const interruptionDossier = await app.inject({ url: interruptionDossierPath, headers: { cookie: rolloutPlanner } });

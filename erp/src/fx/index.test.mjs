@@ -106,7 +106,10 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   await db.query(`INSERT INTO erp_fx_quote (id, company_id, base_currency, quote_currency, rate_date, source,
       rate, version, status, created_by, reviewed_by, reviewed_at, review_reason)
     SELECT ('abcdef12-0000-4000-8000-' || lpad(version::text, 12, '0'))::uuid, 'a', 'USD', 'BRL', '2026-04-01', $1,
-      123456789012.123456789012, version, 'APPROVED', 'make', 'check', clock_timestamp(), 'Ensaio'
+      123456789012.123456789012, version, 'APPROVED', 'make', 'check',
+      CASE version WHEN 1 THEN '2026-04-01T23:59:59.999999Z'::timestamptz
+        WHEN 100 THEN '2026-04-02T23:59:59.999999Z' WHEN 101 THEN '2026-04-03T00:00:00Z'
+        ELSE '2026-04-02T00:00:00Z' END, 'Ensaio'
     FROM generate_series(1, 101) AS version`, [source]);
   const filters = { baseCurrency: 'USD', quoteCurrency: 'BRL', rateDate: '2026-04-01', source: ` ${source} ` };
   const firstPage = await listFxQuotes(db, maker, filters);
@@ -120,6 +123,16 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal(secondPage.quotes.length, 1);
   assert.equal(secondPage.nextCursor, null);
   assert.equal(secondPage.filters.cursor, firstPage.nextCursor);
+  const reviewWindow = { reviewedFrom: '2026-04-02', reviewedTo: '2026-04-02' };
+  const reviewedQuotes = await listFxQuotes(db, maker, { ...filters, ...reviewWindow, limit: '99' });
+  assert.equal(reviewedQuotes.total, '99');
+  assert.equal(reviewedQuotes.quotes[0].version, 2);
+  assert.equal(reviewedQuotes.quotes.at(-1).version, 100);
+  assert.equal(reviewedQuotes.nextCursor, null);
+  const reviewedExport = await exportFxQuotes(db, maker, { ...filters, ...reviewWindow, limit: '99' });
+  assert.deepEqual(reviewedExport, { schemaVersion: 1, ...reviewedQuotes, filters: { ...filters, ...reviewWindow, source, cursor: null, limit: 99 } });
+  assert.deepEqual((await listFxQuotes(db, maker, { ...reviewWindow, status: 'PENDING' })).quotes, []);
+  await assert.rejects(listFxQuotes(null, maker, { reviewedFrom: '2026-04-03', reviewedTo: '2026-04-02' }), { code: 'INVALID_FX_REVIEW_RANGE' });
   const smallPage = await listFxQuotes(db, maker, { ...filters, limit: '2', approvalUse: 'HISTORICAL' });
   assert.equal(smallPage.total, '100');
   assert.deepEqual(smallPage.quotes.map(row => row.version), [1, 2]);

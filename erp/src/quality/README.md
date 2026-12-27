@@ -48,6 +48,8 @@ Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolve
 
 `GET /api/quality/inspections/specification-usage` agrupa as inspeções pelo SKU e pela revisão registrada, incluindo o critério padrão. `inspectedFrom` e `inspectedTo` são obrigatórios, inclusivos, em UTC e limitados a 366 dias. `sku` é opcional e exato. A consulta mostra inspeções, reprovações, unidades inspecionadas, unidades com defeito e tratamentos atualmente pendentes. Os totais de todo o recorte são exatos em texto. A página tem até 100 grupos. Use `nextOffset` como `offset` para avançar e `download=1` para baixar a mesma página.
 
+Os filtros opcionais `result=PASS|FAIL` e `specification` (UUID da revisão registrada ou `DEFAULT` para o critério padrão) podem ser combinados com o SKU e as datas. O recorte é aplicado antes do resumo e da paginação e acompanha a exportação JSON.
+
 ## Bloqueio físico de lote contado
 
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.

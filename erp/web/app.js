@@ -1704,7 +1704,9 @@ function renderQualitySpecificationUsage() {
   submit.type = "submit";
   form.append(field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", value: today.slice(0, 7) + "-01" }),
     field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", value: today }),
-    field("sku", "SKU completo", { optional: true, maxLength: 120 }), submit);
+    field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+    field("result", "Resultado registrado", { optional: true, choices: [["", "Todos"], ["PASS", "Aprovada"], ["FAIL", "Reprovada"]] }),
+    field("specification", "UUID da revisão ou DEFAULT", { optional: true, maxLength: 36 }), submit);
   const labels = ["Inspeções", "Reprovadas", "Unidades inspecionadas", "Unidades com defeito", "Tratamentos pendentes"];
   const values = row => [row.inspectionCount, row.failedInspectionCount, row.inspectedQuantity, row.defectiveQuantity, row.pendingTreatmentCount];
   async function load(params) {

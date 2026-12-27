@@ -124,7 +124,8 @@ export async function reviewFxQuote(client, actor, id, input) {
 }
 
 async function queryFxQuotes(db, actor, {
-  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo, approvalUse, limit,
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
+  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, limit,
 } = {}) {
   readPermission(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
@@ -141,6 +142,11 @@ async function queryFxQuotes(db, actor, {
   const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
   const to = rateTo === undefined ? undefined : validateDate(rateTo);
   if (from && to && from > to) fail(400, 'Informe as datas de cotação em ordem.', 'INVALID_FX_DATE_RANGE');
+  const reviewFrom = reviewedFrom === undefined ? undefined : validateDate(reviewedFrom);
+  const reviewTo = reviewedTo === undefined ? undefined : validateDate(reviewedTo);
+  if (reviewFrom && reviewTo && reviewFrom > reviewTo) {
+    fail(400, 'Informe as datas de revisão em ordem.', 'INVALID_FX_REVIEW_RANGE');
+  }
   const filters = {
     baseCurrency: baseCurrency === null ? null : validateCurrency(baseCurrency),
     quoteCurrency: quoteCurrency === null ? null : validateCurrency(quoteCurrency),
@@ -149,6 +155,7 @@ async function queryFxQuotes(db, actor, {
     cursor: cursor?.toLowerCase() ?? null,
     ...(status === undefined ? {} : { status }),
     ...(from === undefined ? {} : { rateFrom: from }), ...(to === undefined ? {} : { rateTo: to }),
+    ...(reviewFrom === undefined ? {} : { reviewedFrom: reviewFrom }), ...(reviewTo === undefined ? {} : { reviewedTo: reviewTo }),
     ...(approvalUse === undefined ? {} : { approvalUse }),
   };
   const { rows } = await db.query(
@@ -169,13 +176,16 @@ async function queryFxQuotes(db, actor, {
      AND ($7::text IS NULL OR status = $7) AND ($9::date IS NULL OR rate_date >= $9)
      AND ($10::date IS NULL OR rate_date <= $10)
      AND ($11::text IS NULL OR usage.approval_use = $11)
+     AND ($13::date IS NULL OR reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
+     AND ($14::date IS NULL OR reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), page AS (
       SELECT * FROM scoped WHERE ($6::uuid IS NULL OR id > $6) ORDER BY id LIMIT $8
     ) SELECT page.*, summary.total FROM (
       SELECT CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM scoped) END AS total
     ) summary LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
-      filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined],
+      filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined,
+      reviewFrom ?? null, reviewTo ?? null],
   );
   const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, ...quote }) => quote);
   const nextCursor = rows.length > size ? quotes.at(-1).id : null;

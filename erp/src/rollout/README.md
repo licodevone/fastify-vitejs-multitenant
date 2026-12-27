@@ -87,6 +87,8 @@ Cada onda admite uma proposta pendente por vez. Um aprovador independente confir
 
 O painel, a consulta e o JSON aceitam filtros por decisão (`decision=INTERRUPT|CONTINUE`), situação da revisão (`status=PENDING|CONFIRMED|RETURNED`) e UUID da ocorrência (`issueId`). A decisão vigente é calculada sobre toda a onda. O dossiê individual em `GET /api/rollout/waves/:id/exceptions/:exceptionId/export` reúne a proposta, o parecer, a situação atual da ocorrência vinculada e o identificador da decisão vigente.
 
+Os filtros `reviewedFrom` e `reviewedTo` recortam a data de parecer em UTC, com limites inclusivos no formato `AAAA-MM-DD`. Qualquer limite exclui propostas sem parecer. O recorte é aplicado antes da contagem e da paginação e preservado na exportação JSON.
+
 No painel e no JSON, a lista percorre as decisões em ordem decrescente de revisão. Com `limit` de 1 a 100, a consulta retorna `filteredCount` como texto e `nextCursor` quando houver outra página. Envie essa revisão como `cursor` com os mesmos filtros. A decisão vigente e o total filtrado consideram registros fora da página.
 
 ## Dossiê interno de evidências

@@ -176,13 +176,15 @@ export async function compareInspectionSpecification(db, actor, id) {
   };
 }
 
-export async function readInspectionSpecificationUsage(db, actor, { inspectedFrom, inspectedTo, sku, offset = '0' } = {}) {
+export async function readInspectionSpecificationUsage(db, actor, { inspectedFrom, inspectedTo, sku, result, specification, offset = '0' } = {}) {
   authorize(actor);
   if (!isBusinessDate(inspectedFrom) || !isBusinessDate(inspectedTo) || inspectedFrom > inspectedTo
       || Date.parse(inspectedTo) - Date.parse(inspectedFrom) > 365 * 86_400_000) {
     fail(400, 'Informe um intervalo de até 366 dias de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
   }
   const selectedSku = inspectionSku(sku);
+  validateInspectionResult(result);
+  const criterion = inspectionCriterion(specification);
   const position = Number(offset);
   if (String(position) !== offset || !Number.isInteger(position) || position < 0 || position > 2147483647) {
     fail(400, 'Informe um deslocamento de página válido.', 'INVALID_QUALITY_USAGE_OFFSET');
@@ -198,6 +200,9 @@ export async function readInspectionSpecificationUsage(db, actor, { inspectedFro
       WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::text IS NULL OR i.sku = $3)
         AND i.inspected_at >= ($4::date::timestamp AT TIME ZONE 'UTC')
         AND i.inspected_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC')
+        AND ($8::text IS NULL OR i.result = $8)
+        AND (NOT $9::boolean OR i.specification_id IS NULL)
+        AND ($10::uuid IS NULL OR i.specification_id = $10)
     ), grouped AS (
       SELECT sku, specification_id AS "specificationId", specification_revision AS revision,
         coalesce(min_sample_quantity, 1)::text AS "minSampleQuantity",
@@ -211,9 +216,11 @@ export async function readInspectionSpecificationUsage(db, actor, { inspectedFro
     )
     SELECT to_jsonb(summary) AS summary, ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku, revision NULLS FIRST,
       "specificationId", "minSampleQuantity", "maxDefectiveQuantity") AS groups FROM summary`,
-  [actor.companyId, actor.branchId, selectedSku ?? null, inspectedFrom, inspectedTo, position, inspectionLimit]);
+  [actor.companyId, actor.branchId, selectedSku ?? null, inspectedFrom, inspectedTo, position, inspectionLimit,
+    result ?? null, criterion === 'DEFAULT', criterion === 'DEFAULT' ? null : criterion ?? null]);
   const next = position + report.groups.length;
-  return { schemaVersion: 1, filters: { inspectedFrom, inspectedTo, sku: selectedSku ?? null, offset: position },
+  return { schemaVersion: 1, filters: { inspectedFrom, inspectedTo, sku: selectedSku ?? null, offset: position,
+    ...(result === undefined ? {} : { result }), ...(criterion === undefined ? {} : { specification: criterion }) },
     pageSize: inspectionLimit, ...report,
     nextOffset: BigInt(next) < BigInt(report.summary.groupCount) ? next : null };
 }
@@ -225,23 +232,34 @@ function inspectionSku(sku) {
   return sku?.trim();
 }
 
+function validateInspectionResult(result) {
+  if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
+    fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
+  }
+}
+
+function inspectionCriterion(specification) {
+  if (specification === undefined) return undefined;
+  const criterion = typeof specification === 'string' ? specification.trim() : '';
+  if (criterion.toUpperCase() === 'DEFAULT') return 'DEFAULT';
+  if (criterion.length !== 36 || !uuidPattern.test(criterion)) {
+    fail(400, 'Informe o UUID da revisão registrada ou DEFAULT para o critério padrão.', 'INVALID_QUALITY_INSPECTION_SPECIFICATION');
+  }
+  return criterion.toLowerCase();
+}
+
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification,
 } = {}) {
   authorize(actor);
-  if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
-    fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
-  }
+  validateInspectionResult(result);
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
   }
   const selectedSku = inspectionSku(sku);
-  const criterion = typeof specification === 'string' ? specification.trim() : '';
-  const defaultCriteria = criterion.toUpperCase() === 'DEFAULT';
-  if (specification !== undefined && !defaultCriteria && (criterion.length !== 36 || !uuidPattern.test(criterion))) {
-    fail(400, 'Informe o UUID da revisão registrada ou DEFAULT para o critério padrão.', 'INVALID_QUALITY_INSPECTION_SPECIFICATION');
-  }
+  const criterion = inspectionCriterion(specification);
+  const defaultCriteria = criterion === 'DEFAULT';
   if (treatmentOwnerId !== undefined && (typeof treatmentOwnerId !== 'string' || !treatmentOwnerId.trim()
       || treatmentOwnerId.trim().length > 120 || treatmentOwnerId.includes('\0'))) {
     fail(400, 'Informe a identificação completa do responsável pelo tratamento.', 'INVALID_QUALITY_TREATMENT_OWNER_FILTER');
@@ -289,7 +307,7 @@ async function readInspectionList(db, actor, {
     result: result ?? null,
     ...(inspectionId === undefined ? {} : { inspectionId: identifier(inspectionId).toLowerCase() }),
     ...(selectedSku === undefined ? {} : { sku: selectedSku }),
-    ...(specification === undefined ? {} : { specification: defaultCriteria ? 'DEFAULT' : criterion.toLowerCase() }),
+    ...(criterion === undefined ? {} : { specification: criterion }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),

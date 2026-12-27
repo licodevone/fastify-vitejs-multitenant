@@ -301,6 +301,19 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       defectiveQuantity: '2', pendingTreatmentCount: '0', groupCount: '2' });
     assert.deepEqual(usage.groups.map(row => [row.sku, row.specificationId, row.revision, row.minSampleQuantity, row.maxDefectiveQuantity]),
       [['AA', null, null, '1', '0'], ['AA', specification.id, 1, '3', '1']]);
+    const failures = await readInspectionSpecificationUsage(db, manager, { ...usageFilters, result: 'FAIL', specification: ' default ' });
+    assert.deepEqual(failures.filters, { ...usage.filters, result: 'FAIL', specification: 'DEFAULT' });
+    assert.equal(failures.summary.inspectionCount, '1');
+    assert.equal(failures.groups[0].specificationId, null);
+    const selectedRevision = await readInspectionSpecificationUsage(db, manager, {
+      ...usageFilters, result: 'PASS', specification: specification.id.toUpperCase(),
+    });
+    assert.equal(selectedRevision.filters.specification, specification.id);
+    assert.deepEqual(selectedRevision.groups, [usage.groups[1]]);
+    await assert.rejects(readInspectionSpecificationUsage(null, manager, { ...usageFilters, specification: 'latest' }),
+      { code: 'INVALID_QUALITY_INSPECTION_SPECIFICATION' });
+    await assert.rejects(readInspectionSpecificationUsage(null, manager, { ...usageFilters, result: 'OTHER' }),
+      { code: 'INVALID_QUALITY_INSPECTION_RESULT' });
     const beyond = await readInspectionSpecificationUsage(db, manager, { ...usageFilters, offset: '100' });
     assert.deepEqual(beyond.groups, []);
     assert.deepEqual(beyond.summary, usage.summary);

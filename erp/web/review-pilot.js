@@ -43,14 +43,23 @@ export function renderBank(container, context) {
     const history = element("details");
     const evidence = element("div");
     evidence.setAttribute("aria-live", "polite");
-    history.append(element("summary", "Histórico da conciliação"), evidence);
-    history.addEventListener("toggle", async () => {
-      if (!history.open || history.dataset.loading || history.dataset.loaded) return;
+    const historyForm = element("form", undefined, "filter");
+    const historySubmit = element("button", "Consultar eventos", "secondary");
+    historySubmit.type = "submit";
+    historyForm.append(field("historyAction", "Ação no histórico", { optional: true,
+      choices: [["", "Todas"], ["MATCHED", "Conciliação"], ["UNMATCHED", "Desconciliação"]] }), historySubmit);
+    const historyPath = `${base}/${encodeURIComponent(entry.id)}`;
+    history.append(element("summary", "Histórico da conciliação"), historyForm, evidence);
+    async function loadHistory(action, cursor) {
+      if (history.dataset.loading) return;
       history.dataset.loading = "true";
+      historySubmit.disabled = true;
       evidence.textContent = "Consultando histórico…";
+      const query = new URLSearchParams({ auditLink: "1", historyLimit: "25" });
+      if (action) query.set("historyAction", action);
+      if (cursor) query.set("historyCursor", cursor);
       try {
-        const { reconciliationHistory: events, reconciliationHistoryTruncated: truncated, linkAudit } =
-          await api(`${base}/${encodeURIComponent(entry.id)}?auditLink=1`);
+        const { reconciliationHistory: events, historyPage, linkAudit } = await api(`${historyPath}?${query}`);
         const types = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
         const fields = { documentType: "tipo de documento", orderId: "pedido", documentId: "identificador do documento" };
         const status = { CONSISTENT: "O vínculo atual confere com o último evento registrado.", NO_HISTORY: "Conferência indisponível sem eventos na trilha.",
@@ -58,11 +67,22 @@ export function renderBank(container, context) {
         evidence.replaceChildren(element("p", status[linkAudit.status]), events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
           event.action === "MATCHED" ? "Conciliado" : "Desconciliado", `${types[event.documentType]} · ${event.documentId}`,
           event.orderId, event.actorId, context.activityDate(event.occurredAt),
-        ])) : element("p", "Nenhum evento de conciliação registrado na trilha."));
-        if (truncated) evidence.append(element("p", "Exibindo os 100 eventos mais recentes."));
+        ])) : element("p", "Nenhum evento neste recorte."));
+        const download = element("a", "Baixar dossiê com esta página em JSON", "secondary");
+        download.href = `${historyPath}/export?${query}`;
+        evidence.append(element("p", `${historyPage.total} eventos no recorte.`), download);
+        if (cursor) evidence.append(button("Primeira página", () => void loadHistory(action)));
+        if (historyPage.nextCursor) evidence.append(button("Próxima página", () => void loadHistory(action, historyPage.nextCursor)));
         history.dataset.loaded = "true";
       } catch (error) { evidence.textContent = error.message; }
-      finally { delete history.dataset.loading; }
+      finally { delete history.dataset.loading; historySubmit.disabled = false; }
+    }
+    history.addEventListener("toggle", () => {
+      if (history.open && !history.dataset.loaded) void loadHistory();
+    });
+    historyForm.addEventListener("submit", event => {
+      event.preventDefault();
+      void loadHistory(new FormData(historyForm).get("historyAction"));
     });
     dossier.append(history, bankEntryDossierLink(element, entry.id, entry.reference));
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
@@ -665,6 +685,8 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   filters.append(...keyFields.map(({ name, label, options }) => field(name, label, { ...options, optional: true })),
     field("rateFrom", "Data inicial da cotação", { optional: true, type: "date" }),
     field("rateTo", "Data final da cotação", { optional: true, type: "date" }),
+    field("reviewedFrom", "Data inicial da revisão (UTC)", { optional: true, type: "date" }),
+    field("reviewedTo", "Data final da revisão (UTC)", { optional: true, type: "date" }),
     field("status", "Situação da revisão", { optional: true, choices: [
       ["", "Todas"], ...["PENDING", "APPROVED", "REJECTED"].map(status => [status, states[status]]),
     ] }),

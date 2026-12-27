@@ -680,7 +680,9 @@ function renderRolloutExceptions(path, issues, initial, { actor, api, element, f
   submit.type = 'submit';
   form.append(field('decision', 'Tipo da decisão', { optional: true, choices: [['', 'Todos'], ...Object.entries(decisions)] }),
     field('status', 'Situação da decisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
-    field('issueId', 'UUID da ocorrência', { optional: true, maxLength: 36 }), submit);
+    field('issueId', 'UUID da ocorrência', { optional: true, maxLength: 36 }),
+    field('reviewedFrom', 'Parecer a partir de (UTC)', { type: 'date', optional: true }),
+    field('reviewedTo', 'Parecer até (UTC)', { type: 'date', optional: true }), submit);
   const notice = element('p');
   notice.setAttribute('role', 'status');
   const output = element('div');

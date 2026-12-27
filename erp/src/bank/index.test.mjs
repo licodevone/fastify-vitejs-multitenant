@@ -296,6 +296,21 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(releasedDossier.reconciliationHistoryTruncated, false);
   assert.deepEqual((await getBankStatementEntryDossier(db, treasury, statementEntryId, { auditLink: '1' })).linkAudit,
     { status: 'CONSISTENT', latestEventId: releasedDossier.reconciliationHistory[0].id, differences: [] });
+  const firstHistoryPage = await getBankStatementEntryDossier(db, treasury, statementEntryId, { auditLink: '1', historyLimit: '1' });
+  const historyCursor = firstHistoryPage.historyPage.nextCursor;
+  assert.deepEqual(firstHistoryPage.historyPage, { action: null, limit: 1, cursor: null, total: '2', nextCursor: releasedDossier.reconciliationHistory[0].id });
+  const secondHistoryPage = await getBankStatementEntryDossier(db, treasury, statementEntryId, { auditLink: '1', historyLimit: '1', historyCursor });
+  assert.deepEqual(secondHistoryPage.reconciliationHistory.map(auditEvent), [{ ...paymentEvidence, action: 'MATCHED' }]);
+  assert.deepEqual(secondHistoryPage.historyPage, { action: null, limit: 1, cursor: historyCursor, total: '2', nextCursor: null });
+  assert.deepEqual(secondHistoryPage.linkAudit, firstHistoryPage.linkAudit);
+  const matchedHistory = await getBankStatementEntryDossier(db, treasury, statementEntryId, { auditLink: '1', historyAction: 'MATCHED' });
+  assert.equal(matchedHistory.historyPage.total, '1');
+  assert.equal(matchedHistory.reconciliationHistory[0].id, latestMatchId);
+  assert.deepEqual(matchedHistory.linkAudit, firstHistoryPage.linkAudit);
+  await assert.rejects(getBankStatementEntryDossier(db, treasury, statementEntryId, { historyAction: 'MATCHED', historyCursor }),
+    { code: 'INVALID_BANK_STATEMENT_HISTORY_CURSOR' });
+  await assert.rejects(getBankStatementEntryDossier(db, treasury, first.entries[1].id, { historyCursor }),
+    { code: 'INVALID_BANK_STATEMENT_HISTORY_CURSOR' });
   await assert.rejects(db.query('DELETE FROM erp_bank_statement_reconciliation_event WHERE statement_entry_id = $1', [statementEntryId]), /immutable/);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
   assert.deepEqual(await listBankReconciliationWorklist(db, controller, scopedWorklist), scopedReport);

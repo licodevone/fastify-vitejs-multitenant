@@ -845,6 +845,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await exportRolloutExceptions(db, approver, id, filters), {
         schemaVersion: 1, waveId: id, filters: { ...filters, issueId: severe.id }, ...filteredRecords,
       });
+      const reviewedDay = records.exceptions[1].reviewedAt.toISOString().slice(0, 10);
+      const reviewWindow = { reviewedFrom: reviewedDay, reviewedTo: reviewedDay, limit: 1, status: 'RETURNED' };
+      const reviewPage = await listRolloutExceptions(db, approver, id, reviewWindow);
+      assert.deepEqual(reviewPage, { ...filteredRecords, filteredCount: '1', nextCursor: null });
+      assert.deepEqual(await exportRolloutExceptions(db, approver, id, reviewWindow), {
+        schemaVersion: 1, waveId: id, filters: reviewWindow, ...reviewPage,
+      });
+      const earlierReviews = await listRolloutExceptions(db, approver, id, { reviewedTo: '2000-01-01', limit: 1 });
+      assert.equal(earlierReviews.filteredCount, '0');
+      assert.deepEqual(earlierReviews.effectiveDecision, records.effectiveDecision);
+      await assert.rejects(listRolloutExceptions(null, approver, id, { reviewedFrom: '2027-03-01', reviewedTo: '2027-02-28' }),
+        { code: 'INVALID_ROLLOUT_EXCEPTION_REVIEW_WINDOW' });
       const firstPage = await listRolloutExceptions(db, approver, id, { status: 'CONFIRMED', limit: '1' });
       assert.deepEqual(firstPage, { exceptions: [records.exceptions[0]], effectiveDecision: records.effectiveDecision,
         truncated: true, filteredCount: '2', nextCursor: 3 });

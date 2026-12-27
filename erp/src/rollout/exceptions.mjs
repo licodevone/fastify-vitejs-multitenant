@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -76,13 +77,17 @@ async function verifyEligibility(client, cutoverId, issueId, decision) {
   if (rowCount) fail(409, 'Encerre as ocorrências graves desta onda antes de confirmar a retomada.', 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES');
 }
 
-async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId, limit, cursor } = {}) {
+async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId, reviewedFrom, reviewedTo, limit, cursor } = {}) {
   const keys = scope(actor, waveId);
   if ((decision !== undefined && !['INTERRUPT', 'CONTINUE'].includes(decision))
       || (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))) {
     fail(400, 'Informe um tipo de decisão e uma situação de revisão válidos.', 'INVALID_ROLLOUT_EXCEPTION_FILTERS');
   }
   const issue = issueId === undefined ? undefined : identifier(issueId).toLowerCase();
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+      || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de parecer em UTC.', 'INVALID_ROLLOUT_EXCEPTION_REVIEW_WINDOW');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 decisões.', 'INVALID_ROLLOUT_EXCEPTION_LIMIT');
@@ -92,7 +97,7 @@ async function readRolloutExceptions(db, actor, waveId, { decision, status, issu
     fail(400, 'Informe uma revisão válida para avançar.', 'INVALID_ROLLOUT_EXCEPTION_CURSOR');
   }
   const paged = limit !== undefined || before !== undefined;
-  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue, cursor: before,
+  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue, reviewedFrom, reviewedTo, cursor: before,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const cutoverId = await findCutover(db, keys);
   if (!cutoverId) return { filters, report: { exceptions: [], effectiveDecision: null, truncated: false,
@@ -100,12 +105,14 @@ async function readRolloutExceptions(db, actor, waveId, { decision, status, issu
   const { rows } = await db.query(`WITH filtered AS (${records}
     AND ($3::text IS NULL OR proposal.decision = $3) AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
     AND ($5::uuid IS NULL OR proposal.issue_id = $5)
+    AND ($8::date IS NULL OR review.reviewed_at >= ($8::date::timestamp AT TIME ZONE 'UTC'))
+    AND ($9::date IS NULL OR review.reviewed_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), page AS (
     SELECT * FROM filtered WHERE $6::int IS NULL OR revision < $6 ORDER BY revision DESC LIMIT $2
   ) SELECT page.*, meta."filteredCount"
   FROM (SELECT CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
   LEFT JOIN page ON TRUE ORDER BY page.revision DESC`,
-  [cutoverId, size + 1, decision ?? null, status ?? null, issue ?? null, before ?? null, paged]);
+  [cutoverId, size + 1, decision ?? null, status ?? null, issue ?? null, before ?? null, paged, reviewedFrom ?? null, reviewedTo ?? null]);
   const exceptions = rows[0].id === null ? [] : rows.slice(0, size).map(({ filteredCount, ...record }) => record);
   const truncated = rows.length > size;
   return { filters, report: { exceptions, effectiveDecision: await latestConfirmed(db, cutoverId), truncated,
