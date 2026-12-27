@@ -170,13 +170,28 @@ export async function exportDemandForecastBacktest(db, actor, input) {
   return { schemaVersion: 1, backtest };
 }
 
-export async function compareDemandForecastBacktests(db, actor, { sku, throughMonth, evaluationMonths, months, years } = {}) {
+function percentage(quantity, volume) {
+  if (volume === 0n) return null;
+  const magnitude = quantity < 0n ? -quantity : quantity;
+  const rounded = (magnitude * 10000n + volume / 2n) / volume;
+  const sign = quantity < 0n && rounded > 0n ? '-' : '';
+  return `${sign}${rounded / 100n}.${String(rounded % 100n).padStart(2, '0')}`;
+}
+
+export async function compareDemandForecastBacktests(db, actor, { sku, throughMonth, evaluationMonths, months, years, metrics } = {}) {
   const selection = { sku, throughMonth, evaluationMonths };
+  forecastSelection(actor, { sku, throughMonth, months });
+  if (metrics !== undefined && metrics !== '1') {
+    fail(400, 'Use metrics=1 para incluir os erros percentuais.', 'INVALID_DEMAND_COMPARISON_METRICS');
+  }
   const rolling = await backtestDemandForecast(db, actor, { ...selection, months });
   const seasonal = await backtestDemandForecast(db, actor, { ...selection, method: seasonalMethod, years });
   const comparisons = new Map(seasonal.rows.map(row => [row.month, row]));
   let rollingError = 0n;
   let seasonalError = 0n;
+  let rollingBias = 0n;
+  let seasonalBias = 0n;
+  let actualVolume = 0n;
   let comparedMonths = 0;
   const methodResult = ({ forecastQuantity, absoluteErrorQuantity, signedErrorQuantity, status }) =>
     ({ forecastQuantity, absoluteErrorQuantity, signedErrorQuantity, status });
@@ -188,6 +203,9 @@ export async function compareDemandForecastBacktests(db, actor, { sku, throughMo
     if (comparable) {
       rollingError += BigInt(recent.absoluteErrorQuantity);
       seasonalError += BigInt(historical.absoluteErrorQuantity);
+      rollingBias += BigInt(recent.signedErrorQuantity);
+      seasonalBias += BigInt(historical.signedErrorQuantity);
+      actualVolume += BigInt(actualQuantity);
       comparedMonths++;
     }
     return { month, actualQuantity, comparable, rolling: recent, seasonal: historical };
@@ -198,5 +216,10 @@ export async function compareDemandForecastBacktests(db, actor, { sku, throughMo
     evaluationMonths: rolling.evaluationMonths, months: rolling.months, years: seasonal.years,
     rows, summary: { comparedMonths, excludedMonths: rolling.evaluationMonths - comparedMonths, decision, preferredMethod,
       rollingAbsoluteErrorQuantity: comparedMonths ? rollingError.toString() : null,
-      seasonalAbsoluteErrorQuantity: comparedMonths ? seasonalError.toString() : null } };
+      seasonalAbsoluteErrorQuantity: comparedMonths ? seasonalError.toString() : null },
+    ...(metrics === '1' ? { relativeErrors: {
+      actualVolume: String(actualVolume),
+      rolling: { weightedAbsoluteErrorPercent: percentage(rollingError, actualVolume), biasPercent: percentage(rollingBias, actualVolume) },
+      seasonal: { weightedAbsoluteErrorPercent: percentage(seasonalError, actualVolume), biasPercent: percentage(seasonalBias, actualVolume) },
+    } } : {}) };
 }

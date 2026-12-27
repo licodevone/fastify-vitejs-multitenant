@@ -41,4 +41,6 @@ A fila no painel, na API e no JSON aceita `limit` de 1 a 100 e `cursor` com o UU
 
 Com `cutoffDate=AAAA-MM-DD`, a conferência usa o último evento de cada cadastro registrado até o fim da data em UTC. As ocorrências mostram `cutoffVersion` e `cutoffEventId`, e a situação do lote considera só decisões registradas até o corte. Se o lote tiver sido importado depois da data, a consulta retorna `409 MASTER_IMPORT_BATCH_AFTER_CUTOFF`. A conferência histórica usa os eventos disponíveis na trilha de auditoria do ERP.
 
+`limit` aceita de 1 a 100 linhas com ocorrências. A resposta paginada inclui `filteredCount`, com o total do recorte em texto, e `nextCursor`, a posição da última linha no lote quando houver outra página. Use essa posição em `cursor` mantendo `collection`, `issue` e `cutoffDate`. O resumo integral do lote e a posição da página são preservados no download.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.

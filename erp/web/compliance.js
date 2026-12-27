@@ -406,6 +406,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     field("requestId", "UUID interno da solicitação", { optional: true, maxLength: 36 }),
     field("targetFrom", "Prazo atribuído a partir de", { type: "date", optional: true }),
     field("targetTo", "Prazo atribuído até", { type: "date", optional: true }),
+    field("closedFrom", "Encerradas a partir de", { type: "date", optional: true }),
+    field("closedTo", "Encerradas até", { type: "date", optional: true }),
     field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }),
     field("minStageDays", "Mínimo de dias na etapa", { type: "number", min: 0, max: 3652058, optional: true }), submit);
   const feedback = element("p");

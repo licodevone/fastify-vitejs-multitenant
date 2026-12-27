@@ -9,6 +9,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const month = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const account = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const coverageStatuses = new Set(['MISSING', 'PENDING', 'APPROVED']);
+const amountStates = new Set(['ALL', 'MATCHED', 'DIVERGENT', 'WITHOUT_POSTING']);
 const assetTag = /^[A-Z0-9][A-Z0-9._-]{0,49}$/;
 const columns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(period, 'YYYY-MM') AS period,
   currency, amount_minor::text AS "amountMinor", debit_account AS "debitAccount", credit_account AS "creditAccount",
@@ -69,13 +70,16 @@ export async function listAssetDepreciation(db, actor, assetId, selection) {
   return (await readAssetDepreciation(db, actor, assetId, selection)).registry;
 }
 
-export async function readDepreciationCoverage(db, actor, { period, status, cursor } = {}) {
+export async function readDepreciationCoverage(db, actor, { period, status, cursor, amountState } = {}) {
   const params = scope(actor);
   if (typeof period !== 'string' || period.length !== 7 || !month.test(period)) {
     fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
   }
   if (status !== undefined && !coverageStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a cobertura.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_STATUS');
+  }
+  if (amountState !== undefined && !amountStates.has(amountState)) {
+    fail(400, 'Informe uma situação válida para a conferência do valor previsto.', 'INVALID_ASSET_DEPRECIATION_AMOUNT_STATE');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 50 || /\s/.test(cursor) || !assetTag.test(cursor))) {
     fail(400, 'Informe uma identificação patrimonial válida para avançar.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURSOR');
@@ -94,25 +98,34 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
     FROM candidates WHERE elapsed < life
   ), coverage AS (
     SELECT scheduled.*, coalesce(posting.status, 'MISSING') AS status,
-      posting.id AS "postingId", posting.amount_minor::text AS "postingAmountMinor", posting.posted_entry_id::text AS "postedEntryId"
+      posting.id AS "postingId", posting.amount_minor::text AS "postingAmountMinor", posting.posted_entry_id::text AS "postedEntryId",
+      posting.currency AS "postingCurrency",
+      CASE WHEN posting.id IS NULL THEN 'WITHOUT_POSTING'
+        WHEN posting.currency <> scheduled.currency OR posting.amount_minor <> scheduled.amount THEN 'DIVERGENT'
+        ELSE 'MATCHED' END AS "amountState",
+      CASE WHEN posting.currency = scheduled.currency THEN (posting.amount_minor - scheduled.amount)::text END AS "amountDifferenceMinor"
     FROM scheduled LEFT JOIN erp_asset_depreciation posting ON posting.asset_id = scheduled."assetId"
       AND posting.company_id = $1 AND posting.branch_id = $2 AND posting.period = $3 AND posting.status <> 'REJECTED'
     WHERE scheduled.amount > 0
   ), filtered AS MATERIALIZED (
-    SELECT * FROM coverage WHERE $4::text IS NULL OR status = $4
+    SELECT * FROM coverage WHERE ($4::text IS NULL OR status = $4)
+      AND ($6::text IS NULL OR $6 = 'ALL' OR "amountState" = $6)
   ), summary AS (
     SELECT currency, status, count(*)::text AS "assetCount", sum(amount)::text AS "scheduledMinor"
     FROM filtered GROUP BY currency, status
   ), page AS (
     SELECT "assetId", "assetTag", name, currency, status, amount::text AS "scheduledMinor",
-      "postingId", "postingAmountMinor", "postedEntryId"
+      "postingId", "postingAmountMinor", "postedEntryId", "postingCurrency", "amountState", "amountDifferenceMinor"
     FROM filtered WHERE $5::text IS NULL OR "assetTag" > $5
     ORDER BY "assetTag" LIMIT 101
   ) SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
-    ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "assetTag") AS assets`, [...params, `${period}-01`, status ?? null, cursor ?? null]);
+    ARRAY(SELECT CASE WHEN $6::text IS NULL THEN to_jsonb(page) - ARRAY['postingCurrency', 'amountState', 'amountDifferenceMinor']
+      ELSE to_jsonb(page) END FROM page ORDER BY "assetTag") AS assets`,
+  [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null]);
   const assets = result.assets.slice(0, 100);
   const truncated = result.assets.length > 100;
-  return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }) },
+  return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }),
+    ...(amountState === undefined ? {} : { amountState }) },
     summary: result.summary, assets, truncated, ...(truncated ? { nextCursor: assets.at(-1).assetTag } : {}) };
 }
 

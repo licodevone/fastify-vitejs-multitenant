@@ -172,7 +172,7 @@ async function readBatchLinesAtCutoff(db, companyId, batch, cutoffDate) {
   return rows.map(({ row, ...evidence }) => ({ ...row, ...evidence }));
 }
 
-export async function readMasterImportCutover(db, actor, id, { issue, collection, cutoffDate } = {}) {
+export async function readMasterImportCutover(db, actor, id, { issue, collection, cutoffDate, limit, cursor } = {}) {
   const keys = scope(actor);
   if (issue !== undefined && !cutoverIssues.includes(issue)) {
     fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
@@ -183,10 +183,20 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
   if (cutoffDate !== undefined && !isBusinessDate(cutoffDate)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
   }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 ocorrências.', 'INVALID_MASTER_IMPORT_CUTOFF_LIMIT');
+  }
+  const anchor = typeof cursor === 'string' && /^[1-9]\d*$/.test(cursor) ? Number(cursor) : cursor;
+  if (anchor !== undefined && (!Number.isSafeInteger(anchor) || anchor < 1)) {
+    fail(400, 'Informe uma posição válida no lote para avançar.', 'INVALID_MASTER_IMPORT_CUTOFF_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const batch = await readBatch(db, keys, id);
   if (cutoffDate && batch.createdAt.toISOString().slice(0, 10) > cutoffDate) {
     fail(409, 'O lote foi importado depois da data de corte selecionada.', 'MASTER_IMPORT_BATCH_AFTER_CUTOFF');
   }
+  if (anchor > batch.rows.length) fail(400, 'Informe uma posição válida no lote para avançar.', 'INVALID_MASTER_IMPORT_CUTOFF_CURSOR');
   const audit = await auditBatchLines(db, keys[0], batch, cutoffDate);
   const evidenceLines = cutoffDate ? await readBatchLinesAtCutoff(db, keys[0], batch, cutoffDate)
     : (await compareBatchLines(db, keys[0], batch)).lines;
@@ -202,14 +212,19 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
     if (version !== null && version !== line.recordVersion) issues.push('RECORD_REVISED');
     if (!issues.length) continue;
     for (const code of issues) byIssue[code]++;
-    affected.push({ collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
+    affected.push({ position: index + 1, collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
       ...(cutoffDate ? { cutoffVersion: version, cutoffEventId: line.cutoffEventId } : { currentVersion: version }), auditEventId, issues });
   }
-  const lines = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection));
+  const matching = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection));
+  const remaining = anchor === undefined ? matching : matching.filter(line => line.position > anchor);
+  const page = paged ? remaining.slice(0, size) : remaining;
+  const lines = page.map(({ position, ...line }) => line);
   const batchStatus = cutoffDate && batch.reviewedAt?.toISOString().slice(0, 10) > cutoffDate ? 'PENDING' : batch.status;
   return { schemaVersion: 1, batchId: batch.id, batchStatus,
-    filters: { issue: issue ?? null, collection: collection ?? null, ...(cutoffDate ? { cutoffDate } : {}) },
-    summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue }, lines };
+    filters: { issue: issue ?? null, collection: collection ?? null, ...(cutoffDate ? { cutoffDate } : {}),
+      ...(limit === undefined ? {} : { limit: size }), ...(anchor === undefined ? {} : { cursor: anchor }) },
+    summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue }, lines,
+    ...(paged ? { filteredCount: String(matching.length), nextCursor: remaining.length > size ? page.at(-1).position : null } : {}) };
 }
 
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {

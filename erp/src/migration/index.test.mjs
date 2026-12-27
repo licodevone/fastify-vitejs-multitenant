@@ -150,6 +150,16 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   assert.deepEqual(filtered, { ...report, filters, lines: [report.lines[1]] });
   const empty = await readMasterImportCutover(db, reviewer, batchId, { ...filters, collection: 'partners' });
   assert.deepEqual(empty.lines, []);
+  const firstPage = await readMasterImportCutover(db, reviewer, batchId, { collection: 'products', limit: '1' });
+  assert.deepEqual(firstPage, { ...report, filters: { issue: null, collection: 'products', limit: 1 },
+    lines: [report.lines[1]], filteredCount: '2', nextCursor: 2 });
+  const secondPage = await readMasterImportCutover(db, reviewer, batchId, { collection: 'products', limit: '1', cursor: String(firstPage.nextCursor) });
+  assert.deepEqual(secondPage, { ...firstPage, filters: { ...firstPage.filters, cursor: 2 }, lines: [report.lines[2]], nextCursor: null });
+  const afterLast = await readMasterImportCutover(db, reviewer, batchId, { collection: 'products', cursor: '3' });
+  assert.equal(afterLast.filteredCount, '2');
+  assert.deepEqual(afterLast.lines, []);
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { limit: '101' }), { code: 'INVALID_MASTER_IMPORT_CUTOFF_LIMIT' });
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cursor: '4' }), { code: 'INVALID_MASTER_IMPORT_CUTOFF_CURSOR' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { issue: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE' });
   await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { collection: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION' });
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, branchId: 'mg' }, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
@@ -181,6 +191,8 @@ test('reconstitui as ocorrências e a situação da revisão no fim da data de c
   assert.equal(historical.summary.distinctAuditMatches, 1);
   assert.deepEqual(historical.lines, [{ collection: 'products', row: 1, entityId: sku, recordVersion: 1,
     cutoffVersion: 2, cutoffEventId: eventId(2), auditEventId: eventId(1), issues: ['RECORD_INACTIVE', 'RECORD_REVISED'] }]);
+  const historicalPage = await readMasterImportCutover(db, reviewer, batchId, { ...filters, limit: '1' });
+  assert.deepEqual(historicalPage, { ...historical, filters: { ...filters, limit: 1 }, filteredCount: '1', nextCursor: null });
   const earlier = await readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-09' });
   assert.equal(earlier.summary.affected, 0);
   assert.equal(earlier.batchStatus, 'PENDING');

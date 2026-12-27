@@ -822,8 +822,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(`${masterImportBatchPath}/:id/cutover`, async (request, reply) => {
     const actor = requireActor(request);
-    const { issue, collection, cutoffDate, download } = request.query;
-    const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, { issue, collection, cutoffDate }),
+    const { download } = request.query;
+    const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     if (download === '1') reply.header('Content-Disposition', 'attachment; filename="ocorrencias-corte-cadastral.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);

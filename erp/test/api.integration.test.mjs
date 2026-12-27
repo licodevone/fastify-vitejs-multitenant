@@ -690,6 +690,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const historicalCutover = await get(datedCutover, controller);
   assert.equal(historicalCutover.filters.cutoffDate, cutoverDate);
   assert.deepEqual(await get(`${datedCutover}&download=1`, masterData), historicalCutover);
+  const pagedCutover = await get(`${datedCutover}&limit=1`, controller);
+  assert.equal(pagedCutover.filteredCount, '0');
+  assert.equal(pagedCutover.nextCursor, null);
+  assert.deepEqual(pagedCutover.summary, historicalCutover.summary);
+  assert.deepEqual(await get(`${datedCutover}&limit=1&download=1`, masterData), pagedCutover);
   await get(`${importCutoverPath}&cutoffDate=2000-01-01`, controller, 409);
   assert.equal((await get(`${importCutoverPath}&cutoffDate=2026-02-30`, controller, 400)).code, 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
@@ -1776,6 +1781,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${forecastComparisonPath}${forecastComparisonQuery}`, warehouse, 403);
   const { comparison: forecastComparison } = await get(`${forecastComparisonPath}${forecastComparisonQuery}`, planner);
   assert.equal(forecastComparison.summary.decision, 'NO_COMMON_MONTHS');
+  const forecastMetricsQuery = `${forecastComparisonQuery}&metrics=1`;
+  const { comparison: forecastMetrics } = await get(`${forecastComparisonPath}${forecastMetricsQuery}`, planner);
+  assert.deepEqual(forecastMetrics.summary, forecastComparison.summary);
+  assert.equal(forecastMetrics.relativeErrors.actualVolume, '0');
+  assert.equal(forecastMetrics.relativeErrors.rolling.weightedAbsoluteErrorPercent, null);
+  assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastMetricsQuery}`, planner), { schemaVersion: 1, comparison: forecastMetrics });
   assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastComparisonQuery}`, planner), {
     schemaVersion: 1, comparison: forecastComparison,
   });
@@ -3581,6 +3592,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const depreciationCoverage = await get(depreciationCoveragePath, assetManager);
   assert.equal(depreciationCoverage.assets.find(row => row.assetId === fixedAssetId).scheduledMinor, '3001');
   assert.deepEqual(await get(`${depreciationCoveragePath}&download=1`, assetManager), depreciationCoverage);
+  const matchingDepreciationPath = `${depreciationCoveragePath}&amountState=MATCHED`;
+  const matchingDepreciation = await get(matchingDepreciationPath, assetManager);
+  assert.equal(matchingDepreciation.assets.find(row => row.assetId === fixedAssetId).amountDifferenceMinor, '0');
+  assert.deepEqual(await get(`${matchingDepreciationPath}&download=1`, assetManager), matchingDepreciation);
   const depreciationRegistry = await get(depreciationPath, assetManager);
   const depreciationExportPath = `${depreciationPath}/export`;
   await get(depreciationExportPath, budgetManager, 403);
@@ -4818,6 +4833,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(privacySummary.summary.every(row => row.status === 'CLOSED'));
   assert.equal(privacySummary.summary.reduce((sum, row) => sum + BigInt(row.count), 0n), BigInt(privacySummary.total));
   assert.deepEqual((await get(`${privacyUrl}/export${privacySummaryQuery}`, privacyCloser)).summary, privacySummary.summary);
+  const closureDate = closure.json().request.closureDate;
+  const closureWindow = `?closedFrom=${closureDate}&closedTo=${closureDate}&limit=1&summary=1`;
+  const closureWindowReport = await get(`${privacyUrl}${closureWindow}`, privacyCloser);
+  assert.deepEqual(closureWindowReport.requests.map(row => row.id), [recordedRequest.json().request.id]);
+  assert.deepEqual((await get(`${privacyUrl}/export${closureWindow}`, privacyCloser)).summary, closureWindowReport.summary);
   assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
   assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);

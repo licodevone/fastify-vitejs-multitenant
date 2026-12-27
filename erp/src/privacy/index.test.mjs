@@ -118,6 +118,18 @@ test('registro exige etapas independentes e conserva somente referências opacas
   await assert.rejects(listPrivacyRequestPage(null, closer, { limit: '101' }), { code: 'INVALID_PRIVACY_PAGE_LIMIT' });
   const closedRequests = await listPrivacyRequests(db, closer, { status: 'CLOSED' });
   assert.deepEqual(closedRequests.map(row => row.id).sort(), [closed.id, finished.id].sort());
+  const closureSelection = { closedFrom: '2027-02-16', closedTo: '2027-02-16', limit: '1', summary: '1' };
+  const closurePage = await listPrivacyRequestPage(db, closer, closureSelection);
+  assert.deepEqual(closurePage.requests.map(row => row.id), [finished.id]);
+  assert.equal(closurePage.total, '1');
+  assert.deepEqual(closurePage.summary, [{ status: 'CLOSED', targetStatus: 'CLOSED_AFTER_TARGET', count: '1' }]);
+  const closureFile = await exportPrivacyRequestRegistry(db, closer, closureSelection);
+  assert.deepEqual(closureFile.filters, { status: null, requestType: null, ...closureSelection, limit: 1 });
+  assert.deepEqual(closureFile.summary, closurePage.summary);
+  assert.deepEqual((await listPrivacyRequestPage(db, other, closureSelection)).requests, []);
+  assert.deepEqual((await listPrivacyRequestPage(db, closer, { ...closureSelection, status: 'RECEIVED' })).requests, []);
+  await assert.rejects(listPrivacyRequests(null, closer, { closedFrom: '2027-02-17', closedTo: '2027-02-16' }),
+    { code: 'INVALID_PRIVACY_CLOSURE_WINDOW' });
   const { id: branchRequestId } = await create(other, { ...input, externalReference: randomUUID() });
   assert.deepEqual((await listPrivacyRequests(db, other, { requestType: 'ERASURE' })).map(row => row.id), [branchRequestId]);
   assert.deepEqual((await listPrivacyRequests(db, closer, { requestType: 'ERASURE' })).map(row => row.id), [closed.id]);

@@ -637,12 +637,14 @@ export function renderFixedAssets(container, {
 function renderAssetDepreciationCoverage({ api, element, field, button, makeTable, accountingMoney, initialMonth }) {
   const path = "/api/assets/depreciation-coverage";
   const statuses = { MISSING: "Sem solicitação vigente", PENDING: "Em revisão", APPROVED: "Contabilizada" };
+  const amountStates = { MATCHED: "Valor e moeda conferem", DIVERGENT: "Valor ou moeda divergente", WITHOUT_POSTING: "Sem solicitação" };
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar depreciação", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: initialMonth }),
-    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("amountState", "Conferência do valor previsto", { choices: [["ALL", "Todas"], ...Object.entries(amountStates)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   section.append(element("summary", "Cobertura mensal da depreciação"), form, output);
@@ -655,12 +657,14 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
       output.replaceChildren(summary.length ? makeTable(["Moeda", "Situação", "Ativos", "Valor previsto"], summary.map(row =>
         [row.currency, statuses[row.status], row.assetCount, accountingMoney(row.scheduledMinor, row.currency)]))
         : element("p", "Nenhuma depreciação prevista neste recorte."));
-      if (assets.length) output.append(makeTable(["Identificação", "Ativo", "Previsto", "Valor da solicitação", "Situação", "Evidência"], assets.map(row => {
+      if (assets.length) output.append(makeTable(["Identificação", "Ativo", "Previsto", "Valor da solicitação", "Diferença", "Conferência", "Situação", "Evidência"], assets.map(row => {
         const dossier = element("a", row.postingId ? "Baixar dossiê da solicitação" : "Baixar cronograma");
         const asset = `/api/assets/${encodeURIComponent(row.assetId)}`;
         dossier.href = row.postingId ? `${asset}/depreciation/${encodeURIComponent(row.postingId)}/export?check=1` : `${asset}/schedule/export`;
         return [row.assetTag, row.name, accountingMoney(row.scheduledMinor, row.currency),
-          row.postingAmountMinor === null ? "—" : accountingMoney(row.postingAmountMinor, row.currency), statuses[row.status], dossier];
+          row.postingAmountMinor === null ? "—" : accountingMoney(row.postingAmountMinor, row.postingCurrency),
+          row.amountDifferenceMinor === null ? "—" : accountingMoney(row.amountDifferenceMinor, row.currency),
+          amountStates[row.amountState], statuses[row.status], dossier];
       })));
       const download = element("a", "Baixar cobertura em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;

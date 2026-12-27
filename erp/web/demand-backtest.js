@@ -24,7 +24,7 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
     field("evaluationMonths", "Quantidade de meses avaliados", { type: "number", min: 1, max: 12, value: 6 }), method, months, years, submit);
   const statuses = { COMPARED: "Comparado", NO_ACTUAL: "Sem expedição registrada no mês",
     NO_DATA: "Sem expedições no histórico", INSUFFICIENT_HISTORY: "Histórico sazonal insuficiente" };
-  function showComparison({ sku, unit, summary, rows, evaluationMonths }) {
+  function showComparison({ sku, unit, summary, relativeErrors, rows, evaluationMonths }) {
     const decisions = {
       NO_COMMON_MONTHS: "Nenhum mês permite comparar os dois métodos.",
       TIE: "Os dois métodos tiveram a mesma soma de erros absolutos.",
@@ -33,10 +33,16 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
     const result = row => row.forecastQuantity ?? statuses[row.status];
     output.replaceChildren(element("h4", `${sku} · ${unit}`), element("p", decisions[summary.decision]),
       element("p", `${summary.comparedMonths} de ${evaluationMonths} meses usados na comparação dos erros.`));
-    if (summary.comparedMonths) output.append(makeTable(["Método", `Soma dos erros absolutos (${unit})`], [
-      [methodLabels.MEAN_MONTHLY_SHIPMENTS, summary.rollingAbsoluteErrorQuantity],
-      [methodLabels.SEASONAL_MONTHLY_SHIPMENTS, summary.seasonalAbsoluteErrorQuantity],
-    ]));
+    if (summary.comparedMonths) {
+      const percent = value => value === null ? "—" : `${value.replace('.', ',')}%`;
+      output.append(element("p", `Volume expedido nos meses comparáveis: ${relativeErrors.actualVolume} ${unit}.`),
+        makeTable(["Método", `Soma dos erros absolutos (${unit})`, "Erro absoluto ponderado", "Viés"], [
+          [methodLabels.MEAN_MONTHLY_SHIPMENTS, summary.rollingAbsoluteErrorQuantity,
+            percent(relativeErrors.rolling.weightedAbsoluteErrorPercent), percent(relativeErrors.rolling.biasPercent)],
+          [methodLabels.SEASONAL_MONTHLY_SHIPMENTS, summary.seasonalAbsoluteErrorQuantity,
+            percent(relativeErrors.seasonal.weightedAbsoluteErrorPercent), percent(relativeErrors.seasonal.biasPercent)],
+        ]));
+    }
     output.append(makeTable(["Mês", "Expedido", "Previsão recente", "Previsão sazonal", "Usado na comparação"],
       rows.map(row => [row.month, row.actualQuantity ?? "—", result(row.rolling), result(row.seasonal), row.comparable ? "Sim" : "Não"])));
   }
@@ -47,7 +53,10 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
     const params = new URLSearchParams(new FormData(form));
     const compare = params.get("method") === "COMPARE";
     const path = compare ? `${backtestPath}/comparison` : backtestPath;
-    if (compare) params.delete("method");
+    if (compare) {
+      params.delete("method");
+      params.set("metrics", "1");
+    }
     else params.set("includeTraining", "true");
     try {
       const { backtest, comparison } = await api(`${path}?${params}`);

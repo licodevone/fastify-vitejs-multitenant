@@ -120,6 +120,26 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   assert.deepEqual(page.summary, [{ currency: 'USD', status: 'MISSING', assetCount: '101', scheduledMinor: '909727124728840091' }]);
   assert.deepEqual(nextPage.summary, page.summary);
   assert.deepEqual(nextPage.assets.map(row => row.assetTag), ['PAGED-101']);
+  const matched = await coverage({ amountState: 'MATCHED', status: 'APPROVED' });
+  assert.equal(matched.assets[0].assetId, asset.id);
+  assert.equal(matched.assets[0].amountDifferenceMinor, '0');
+  const firstUnposted = await coverage({ amountState: 'WITHOUT_POSTING' });
+  const lastUnposted = await coverage({ amountState: 'WITHOUT_POSTING', cursor: firstUnposted.nextCursor });
+  assert.deepEqual(lastUnposted.summary, firstUnposted.summary);
+  assert.equal(lastUnposted.assets[0].amountDifferenceMinor, null);
+  assert.equal(lastUnposted.filters.amountState, 'WITHOUT_POSTING');
+  await db.query(`INSERT INTO erp_asset_depreciation (id, asset_id, company_id, branch_id, asset_tag, period, currency,
+    amount_minor, debit_account, credit_account, reason, created_by)
+    SELECT gen_random_uuid(), id, company_id, branch_id, asset_tag, DATE '2026-01-01',
+      CASE WHEN asset_tag = 'PAGED-002' THEN 'BRL' ELSE currency END,
+      9007199254740990, 'EXPENSE', 'ASSET', 'Conferência sintética', 'manager'
+    FROM erp_fixed_asset WHERE asset_tag IN ('PAGED-001', 'PAGED-002')`);
+  const divergences = await coverage({ amountState: 'DIVERGENT' });
+  assert.deepEqual(divergences.assets.map(row => [row.assetTag, row.amountState, row.postingCurrency, row.amountDifferenceMinor]), [
+    ['PAGED-001', 'DIVERGENT', 'USD', '-1'], ['PAGED-002', 'DIVERGENT', 'BRL', null],
+  ]);
+  assert.deepEqual(divergences.summary, [{ currency: 'USD', status: 'PENDING', assetCount: '2', scheduledMinor: '18014398509481982' }]);
+  await assert.rejects(coverage({ amountState: 'INVALID' }), { code: 'INVALID_ASSET_DEPRECIATION_AMOUNT_STATE' });
   assert.deepEqual((await coverage({}, { ...reviewer, branchId: 'horizonte-mg' })).assets, []);
   await assert.rejects(coverage({}, forRole('requester')), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
 });

@@ -4416,13 +4416,17 @@ function renderMasterImportCutover(path) {
     field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }),
     field("cutoffDate", "Data de corte em UTC", { type: "date", optional: true }), submit);
   details.append(element("summary", "Ocorrências de corte"), form, output);
-  async function load() {
-    if (submit.disabled) return;
+  function readFilters() {
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    params.set("limit", "50");
+    return params;
+  }
+  async function load(params = readFilters()) {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando ocorrências do lote…";
     try {
-      const { summary, lines, filters, batchStatus } = await api(`${path}?${params}`);
+      const { summary, lines, filters, batchStatus, filteredCount, nextCursor } = await api(`${path}?${params}`);
       const cutoffDate = filters.cutoffDate;
       output.replaceChildren(element("p", `${summary.affected} de ${summary.total} linhas do lote com ocorrências · ${summary.distinctAuditMatches} eventos de origem distintos`),
         makeTable(Object.values(labels), [Object.keys(labels).map(code => summary.byIssue[code])]));
@@ -4437,9 +4441,18 @@ function renderMasterImportCutover(path) {
           line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · ")]))
         : element("p", "Nenhuma ocorrência neste recorte."));
       const download = element("a", "Baixar ocorrências de corte em JSON", "secondary");
-      params.set("download", "1");
-      download.href = `${path}?${params}`;
-      output.append(download);
+      download.href = `${path}?${params}&download=1`;
+      output.append(element("p", `${filteredCount} linhas com ocorrências no recorte.`), download);
+      if (params.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor !== null) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
