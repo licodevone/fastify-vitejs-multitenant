@@ -792,6 +792,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const issue = registrations.find(result => result.status === 'fulfilled').value;
       assert.equal(registrations.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_SUPPORT_DUPLICATE_REFERENCE');
       assert.deepEqual([issue.cutoverId, issue.status, issue.history], [cutover.id, 'OPEN', []]);
+      const registrationDay = new Date(issue.createdAt).toISOString().slice(0, 10);
+      const openActivity = await listRolloutSupport(db, planner, id, { activityFrom: registrationDay, activityTo: registrationDay });
+      assert.deepEqual(openActivity.issues.map(row => [row.id, row.lastActivityAt]), [[issue.id, issue.createdAt]]);
       await assert.rejects(issueAction(issue.id, 'close', {}, approver), { code: 'ROLLOUT_SUPPORT_STATE_CONFLICT' });
       await assert.rejects(issueAction(issue.id, 'start', {}, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       assert.equal((await issueAction(issue.id, 'start')).status, 'IN_PROGRESS');
@@ -841,6 +844,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       });
       const nextDay = new Date(Date.parse(openedDay) + 86_400_000).toISOString().slice(0, 10);
       assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, openedFrom: nextDay }), emptySupport);
+      const lastActivityAt = new Date(listed.history.at(-1).occurredAt);
+      const activityDay = lastActivityAt.toISOString().slice(0, 10);
+      const activitySelection = { ...selection, activityFrom: activityDay, activityTo: activityDay };
+      const activeSupport = { ...closedSupport, issues: [{ ...listed, lastActivityAt }] };
+      assert.deepEqual(await listRolloutSupport(db, planner, id, activitySelection), activeSupport);
+      assert.deepEqual(await exportRolloutSupport(db, approver, id, activitySelection), {
+        schemaVersion: 1, waveId: id, filters: activitySelection, ...activeSupport,
+      });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...activitySelection, cursor: issue.id }), {
+        ...activeSupport, issues: [],
+      });
+      const afterActivity = new Date(Date.parse(activityDay) + 86_400_000).toISOString().slice(0, 10);
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, activityFrom: afterActivity }), emptySupport);
+      await assert.rejects(listRolloutSupport(null, planner, id, { activityFrom: afterActivity, activityTo: activityDay }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_ACTIVITY_WINDOW' });
       await assert.rejects(listRolloutSupport(null, planner, id, { openedFrom: nextDay, openedTo: openedDay }),
         { code: 'INVALID_ROLLOUT_SUPPORT_OPENED_WINDOW' });
       await assert.rejects(listRolloutSupport(null, planner, id, { minimumReopens: '-1' }),

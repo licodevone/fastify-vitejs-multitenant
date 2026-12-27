@@ -32,7 +32,10 @@ test('conferência pré-despacho pagina por data e UUID e exporta o total de tod
   await db.query(`INSERT INTO erp_dispatch_packing
     (id, company_id, branch_id, sale_id, shipment_id, reference, reason, items, created_by, created_at)
     SELECT ('11111111-2222-4333-8444-' || lpad(number::text, 12, '0'))::uuid, 'co', 'main', $1::uuid,
-      'ENV-' || number, 'Conferência ' || number, 'Confirmada', '[{}]'::jsonb, 'warehouse', '2026-03-01T10:45:00.000001Z'
+      'ENV-' || number, 'Conferência ' || number, 'Confirmada',
+      CASE WHEN number % 2 = 0 THEN '[{"sku":"A","lotCode":"L-1"},{"sku":"B","lotCode":"L-2"}]'::jsonb
+        ELSE '[{"sku":"A","lotCode":"L-2"},{"sku":"B","lotCode":"L-1"}]'::jsonb END,
+      'warehouse', '2026-03-01T10:45:00.000001Z'
     FROM generate_series(1, 101) number
     UNION ALL SELECT $2, 'co', 'other', $3::uuid, 'ENV-OUTRO', 'Conferência remota', 'Confirmada', '[{}]', 'warehouse', now()`,
   [saleId, otherCursor, otherSaleId]);
@@ -43,6 +46,20 @@ test('conferência pré-despacho pagina por data e UUID e exporta o total de tod
   assert.equal(first.plans.length, 100);
   assert.equal(first.nextCursor, first.plans.at(-1).id);
   assert.equal(first.plans[0].shipmentId, 'ENV-101');
+  const itemSelection = { sku: ' A ', lotCode: 'l-1', limit: 1 };
+  const firstItemPage = await listDispatchPacking(db, actor, saleId, itemSelection);
+  assert.equal(firstItemPage.filteredCount, '50');
+  assert.equal(firstItemPage.plans[0].shipmentId, 'ENV-100');
+  assert.deepEqual(firstItemPage.plans[0].items, [{ sku: 'A', lotCode: 'L-1' }, { sku: 'B', lotCode: 'L-2' }]);
+  const nextItemFilters = { ...itemSelection, cursor: firstItemPage.nextCursor };
+  const nextItemPage = await listDispatchPacking(db, actor, saleId, nextItemFilters);
+  assert.equal(nextItemPage.filteredCount, '50');
+  assert.equal(nextItemPage.plans[0].shipmentId, 'ENV-98');
+  assert.deepEqual(await exportDispatchPacking(db, actor, saleId, nextItemFilters), {
+    schemaVersion: 1, saleId, filters: { ...nextItemFilters, sku: 'A', lotCode: 'L-1' }, ...nextItemPage,
+  });
+  await assert.rejects(listDispatchPacking(db, actor, saleId, { ...itemSelection, cursor: first.plans[0].id }),
+    { code: 'INVALID_DISPATCH_PACKING_CURSOR' });
   await db.query('UPDATE erp_sales_order SET snapshot = $2 WHERE id = $1', [saleId,
     { shipments: [{ id: first.plans.at(-1).shipmentId, dispatchPackingId: first.nextCursor }] }]);
   const nextFilters = { ...selection, cursor: first.nextCursor.toUpperCase() };

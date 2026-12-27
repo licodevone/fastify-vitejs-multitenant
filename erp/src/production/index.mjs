@@ -153,38 +153,49 @@ export async function exportProductionOrderRegistry(db, actor, selection = {}) {
   return { schemaVersion: 1, filters, orders, truncated, ...pagination };
 }
 
-export async function readProductionOrderYield(db, actor, orderId, { daily, from, to } = {}) {
+export async function readProductionOrderYield(db, actor, orderId, { daily, from, to, dateBasis } = {}) {
   authorize(actor, readers);
   if (typeof orderId !== 'string' || orderId.length !== 36 || !validId.test(orderId)) {
     fail(400, 'Informe o identificador completo da ordem de produção.', 'INVALID_PRODUCTION_ORDER_ID');
   }
   if (daily !== undefined && daily !== '1') fail(400, 'Use daily=1 para consultar o rendimento por dia.', 'INVALID_PRODUCTION_YIELD_DAILY');
+  if (dateBasis !== undefined && (dateBasis !== 'EVENT_DATE' || daily !== '1')) {
+    fail(400, 'Use daily=1 e dateBasis=EVENT_DATE para conferir os estornos na data de registro.', 'INVALID_PRODUCTION_YIELD_DATE_BASIS');
+  }
   const ranged = from !== undefined || to !== undefined;
   if (ranged && (daily !== '1' || (from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
     || (from && to && from > to))) {
     fail(400, 'Use daily=1 e informe datas válidas em ordem para o rendimento diário.', 'INVALID_PRODUCTION_YIELD_RANGE');
   }
-  const sums = `coalesce(sum(quantity) FILTER (WHERE kind = 'OUTPUT'), 0)::text AS "grossOutput",
-    coalesce(sum(quantity) FILTER (WHERE kind = 'LOSS'), 0)::text AS "grossLoss",
+  const sums = `coalesce(sum(quantity) FILTER (WHERE kind = 'OUTPUT' AND original), 0)::text AS "grossOutput",
+    coalesce(sum(quantity) FILTER (WHERE kind = 'LOSS' AND original), 0)::text AS "grossLoss",
     coalesce(sum(quantity) FILTER (WHERE kind = 'OUTPUT' AND output_reversed), 0)::text AS "reversedOutput",
     coalesce(sum(quantity) FILTER (WHERE kind = 'LOSS' AND loss_reversed), 0)::text AS "reversedLoss"`;
   const { rows: [summary] } = await db.query(`WITH orders AS (
     SELECT id, company_id, sku, quantity, produced_quantity, lost_quantity FROM erp_production_order
     WHERE company_id = $1 AND branch_id = $2 AND id = $3
   ), reports AS (
-    SELECT report.quantity, report.kind, report.reported_at,
+    SELECT report.quantity, report.kind, report.reported_at, true AS original,
+      coalesce(output_reversal.reversed_at, loss_reversal.reversed_at) AS reversed_at,
       output_reversal.id IS NOT NULL AS output_reversed, loss_reversal.id IS NOT NULL AS loss_reversed
     FROM orders JOIN erp_production_report report ON (report.company_id, report.order_id) = (orders.company_id, orders.id)
     LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
     LEFT JOIN erp_production_loss_reversal loss_reversal ON loss_reversal.report_id = report.id
   ), totals AS (
     SELECT ${sums} FROM reports
+  ), daily_events AS (
+    SELECT quantity, kind, reported_at AS event_at, original,
+      NOT $7::boolean AND output_reversed AS output_reversed, NOT $7::boolean AND loss_reversed AS loss_reversed
+    FROM reports WHERE $4::boolean
+    UNION ALL
+    SELECT quantity, kind, reversed_at AS event_at, false AS original, output_reversed, loss_reversed
+    FROM reports WHERE $4::boolean AND $7::boolean AND reversed_at IS NOT NULL
   ), daily_reports AS (
-    SELECT * FROM reports WHERE $4::boolean
-      AND ($5::date IS NULL OR reported_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
-      AND ($6::date IS NULL OR reported_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    SELECT * FROM daily_events
+    WHERE ($5::date IS NULL OR event_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($6::date IS NULL OR event_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), days AS (
-    SELECT to_char(reported_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date, ${sums}
+    SELECT to_char(event_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS date, ${sums}
     FROM daily_reports GROUP BY 1
   ), ranged_totals AS (
     SELECT ${sums} FROM daily_reports WHERE $5::date IS NOT NULL OR $6::date IS NOT NULL
@@ -192,7 +203,9 @@ export async function readProductionOrderYield(db, actor, orderId, { daily, from
       orders.produced_quantity::text AS "recordedOutput", orders.lost_quantity::text AS "recordedLoss",
       totals.*, CASE WHEN $4 THEN ARRAY(SELECT to_jsonb(days) FROM days ORDER BY date) END AS days,
       to_jsonb(ranged_totals) AS "rangedTotals"
-    FROM orders CROSS JOIN totals CROSS JOIN ranged_totals`, [actor.companyId, actor.branchId, orderId, daily === '1', from ?? null, to ?? null]);
+    FROM orders CROSS JOIN totals CROSS JOIN ranged_totals`, [
+    actor.companyId, actor.branchId, orderId, daily === '1', from ?? null, to ?? null, dateBasis === 'EVENT_DATE',
+  ]);
   if (!summary) fail(404, 'Ordem de produção não encontrada nesta filial.', 'PRODUCTION_ORDER_NOT_FOUND');
   const { orderId: id, sku, planned, recordedOutput, recordedLoss, grossOutput, grossLoss, reversedOutput, reversedLoss } = summary;
   const output = BigInt(grossOutput) - BigInt(reversedOutput);
@@ -206,6 +219,7 @@ export async function readProductionOrderYield(db, actor, orderId, { daily, from
     status: output === BigInt(recordedOutput) && loss === BigInt(recordedLoss) ? 'MATCHED' : 'DIVERGENT',
     output: reconciled(grossOutput, reversedOutput, output, recordedOutput), loss: reconciled(grossLoss, reversedLoss, loss, recordedLoss),
     outputShareBasisPoints, lossShareBasisPoints: outputShareBasisPoints === null ? null : 10000 - outputShareBasisPoints,
+    ...(dateBasis === undefined ? {} : { dateBasis }),
     ...(daily === '1' ? { daily: summary.days.map(day => ({ date: day.date, ...movements(day) })) } : {}),
     ...(ranged ? { period: { from: from ?? null, to: to ?? null, ...movements(summary.rangedTotals) } } : {}) };
 }

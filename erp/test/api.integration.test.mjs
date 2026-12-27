@@ -5788,6 +5788,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${supportExportPath}?${supportDateQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...supportFilters, ...supportDateFilters }, ...filteredSupport,
   });
+  const lastSupportActivity = new Date(filteredSupport.issues[0].history.at(-1).occurredAt).toISOString();
+  const supportActivityDay = lastSupportActivity.slice(0, 10);
+  const supportActivityFilters = { ...supportFilters, activityFrom: supportActivityDay, activityTo: supportActivityDay };
+  const supportActivityQuery = new URLSearchParams(supportActivityFilters);
+  const supportActivity = await get(`${supportPath}?${supportActivityQuery}`, rolloutPlanner);
+  assert.deepEqual(supportActivity.issues.map(issue => [issue.id, issue.lastActivityAt]), [[issueIdForDecision, lastSupportActivity]]);
+  assert.deepEqual(supportActivity.counts, filteredSupport.counts);
+  assert.deepEqual(await get(`${supportExportPath}?${supportActivityQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: supportActivityFilters, ...supportActivity,
+  });
   const supportCursorQuery = new URLSearchParams({ ...supportFilters, cursor: issueIdForDecision, limit: '1' });
   const emptySupportPage = await get(`${supportPath}?${supportCursorQuery}`, rolloutPlanner);
   assert.deepEqual(emptySupportPage, { issues: [], truncated: false, counts: filteredSupport.counts });
@@ -6495,6 +6505,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(reversedClosingProposals.proposals.map(row => row.id), [closingDraftId]);
   assert.deepEqual(await get(`${proposalExportPath}${reversedClosingQuery}`, controller),
     { schemaVersion: 1, filters: { period: '2027-01', status: 'APPROVED', postingStatus: 'REVERSED' }, ...reversedClosingProposals });
+  const closingReviewDay = reversedClosingProposals.proposals[0].reviewedAt.slice(0, 10);
+  const closingReviewQuery = `${reversedClosingQuery}&reviewedFrom=${closingReviewDay}&reviewedTo=${closingReviewDay}&limit=1`;
+  const datedClosingPage = await get(`${closingProposalsPath}?period=2027-01${closingReviewQuery}`, controller);
+  assert.deepEqual(datedClosingPage, { ...reversedClosingProposals, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${proposalExportPath}${closingReviewQuery}&cursor=${closingDraftId}`, controller), {
+    schemaVersion: 1, filters: { period: '2027-01', status: 'APPROVED', postingStatus: 'REVERSED',
+      reviewedFrom: closingReviewDay, reviewedTo: closingReviewDay, limit: 1, cursor: closingDraftId },
+    proposals: [], truncated: false, total: '1', nextCursor: null,
+  });
   assert.equal((await get(`${proposalExportPath}&postingStatus=INVALID`, controller, 400)).code, 'INVALID_RESULT_CLOSING_POSTING_STATUS');
   assert.equal((await get(`${closingProposalsPath}?status=INVALID`, controller, 400)).code, 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS');
   const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
@@ -7264,6 +7283,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const dailyYield = await get(`${productionYieldPath}?daily=1`, productionManager);
   assert.equal(dailyYield.daily.reduce((sum, day) => sum + BigInt(day.loss.reversed), 0n), BigInt(productionYield.loss.reversed));
   assert.deepEqual(await get(`${productionYieldPath}?daily=1&download=1`, productionManager), dailyYield);
+  const eventDateYieldQuery = '?daily=1&dateBasis=EVENT_DATE';
+  const eventDateYield = await get(`${productionYieldPath}${eventDateYieldQuery}`, productionManager);
+  assert.equal(eventDateYield.dateBasis, 'EVENT_DATE');
+  assert.deepEqual(eventDateYield.loss, productionYield.loss);
+  assert.equal(eventDateYield.daily.reduce((sum, day) => sum + BigInt(day.loss.reversed), 0n), BigInt(productionYield.loss.reversed));
+  assert.deepEqual(await get(`${productionYieldPath}${eventDateYieldQuery}&download=1`, productionManager), eventDateYield);
   const productionDay = dailyYield.daily[0].date;
   const productionDayQuery = `?daily=1&from=${productionDay}&to=${productionDay}`;
   const productionDayYield = await get(`${productionYieldPath}${productionDayQuery}`, productionManager);
@@ -7978,6 +8003,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(matchingPacking.plans.map(row => row.id), [verifiedPacking.json().plan.id]);
   assert.deepEqual(await get(`${packingPlanExportPath}?${packingQuery}`, warehouse), {
     schemaVersion: 1, saleId: lotSale.json().order.id, filters: packingFilters, ...matchingPacking,
+  });
+  const itemPackingFilters = { ...packingFilters, sku: 'KIT', lotCode: lotSelection.lotCode };
+  const itemPackingQuery = new URLSearchParams({ ...itemPackingFilters, limit: '1' });
+  const itemPacking = await get(`${dispatchPackingPath}?${itemPackingQuery}`, warehouse);
+  assert.deepEqual(itemPacking.plans, matchingPacking.plans);
+  assert.equal(itemPacking.filteredCount, '1');
+  assert.deepEqual(await get(`${packingPlanExportPath}?${itemPackingQuery}`, warehouse), {
+    schemaVersion: 1, saleId: lotSale.json().order.id, filters: { ...itemPackingFilters, limit: 1 }, ...itemPacking,
   });
   const afterMatchingPacking = `${packingQuery}&limit=1&cursor=${verifiedPacking.json().plan.id}`;
   const laterPacking = await get(`${dispatchPackingPath}?${afterMatchingPacking}`, warehouse);

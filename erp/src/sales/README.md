@@ -78,7 +78,7 @@ A expedição com o mesmo identificador exige correspondência exata dos itens c
 
 Os filtros `sku` (código exato) e `billingStatus` (`BILLED`, `PARTIALLY_BILLED`, `UNBILLED` ou `DIVERGENT`) podem ser combinados. A resposta filtrada inclui `filteredCount` e mantém somente as linhas de faturas e devoluções relacionadas aos SKUs selecionados. A situação de cada SKU é calculada sobre toda a expedição antes do filtro.
 
-A consulta e o download aceitam filtros por situação (`status=VERIFIED|CANCELLED|SHIPPED`), identificador exato da expedição (`shipmentId`) e trecho literal da referência (`reference`), sem distinção de maiúsculas na referência. Os filtros são aplicados juntos antes do limite e ficam registrados no JSON exportado.
+A consulta e o download de conferências de pré-despacho aceitam filtros por situação (`status=VERIFIED|CANCELLED|SHIPPED`), identificador exato da expedição (`shipmentId`) e trecho literal da referência (`reference`), sem distinção de maiúsculas na referência. `sku` e `lotCode` selecionam pelos códigos completos de um mesmo item, e o retorno conserva todos os itens da conferência selecionada. Os filtros são aplicados juntos antes do limite e ficam registrados no JSON exportado.
 
 Informe `limit` de 1 a 100 para receber `filteredCount` e `nextCursor`. O total cobre o recorte inteiro e cada página segue data de registro e UUID, do mais recente ao mais antigo. Envie o cursor como `cursor` para avançar com os mesmos filtros. A contagem e as situações refletem a venda no momento de cada consulta ou download.
 ## Conferência bancária por fatura

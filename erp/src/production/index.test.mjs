@@ -1647,4 +1647,35 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.ok(returnEvidence.movements.some(row => row.action === 'production_input_return' && row.quantity === '2' && row.count === '1'));
     assert.deepEqual((await exportProductionReportDossier(db, planner, destination.orderId, destination.reportId)).inputLots, destination.inputLots);
   });
+
+  await t.test('rendimento por data de evento separa o apontamento original do estorno posterior', async () => {
+    const order = await open(4);
+    const output = randomUUID();
+    const loss = randomUUID();
+    await db.query(`INSERT INTO erp_production_report
+      (id, company_id, order_id, reference, quantity, reported_by, reported_at, reason, kind)
+      VALUES ($1, $3, $4, 'PRODUCAO-EVENTO', 2, 'operator', '2026-12-31T23:59:59Z', 'Ensaio', 'OUTPUT'),
+             ($2, $3, $4, 'PERDA-EVENTO', 1, 'operator', '2026-12-31T23:59:59Z', 'Ensaio', 'LOSS')`,
+    [output, loss, planner.companyId, order.id]);
+    await db.query(`INSERT INTO erp_production_output_reversal (id, report_id, reversed_by, reversed_at, reason)
+      VALUES ($1, $2, 'manager', '2027-01-01T00:00:00Z', 'Ensaio')`, [randomUUID(), output]);
+    await db.query(`INSERT INTO erp_production_loss_reversal (id, report_id, reversed_by, reversed_at, reason)
+      VALUES ($1, $2, 'manager', '2027-01-01T00:00:00Z', 'Ensaio')`, [randomUUID(), loss]);
+    const selection = { daily: '1', from: '2027-01-01', to: '2027-01-01' };
+    const original = await readProductionOrderYield(db, planner, order.id, selection);
+    assert.deepEqual(original.daily, []);
+    const events = await readProductionOrderYield(db, planner, order.id, { ...selection, dateBasis: 'EVENT_DATE' });
+    assert.equal(events.dateBasis, 'EVENT_DATE');
+    assert.deepEqual(events.daily, [{ date: '2027-01-01',
+      output: { gross: '0', reversed: '2', net: '-2' }, loss: { gross: '0', reversed: '1', net: '-1' } }]);
+    assert.deepEqual(events.period.output, events.daily[0].output);
+    assert.deepEqual(events.period.loss, events.daily[0].loss);
+    assert.deepEqual(events.output, original.output);
+    assert.deepEqual(events.loss, original.loss);
+    const complete = await readProductionOrderYield(db, planner, order.id, { daily: '1', dateBasis: 'EVENT_DATE' });
+    assert.deepEqual(complete.daily[0], { date: '2026-12-31',
+      output: { gross: '2', reversed: '0', net: '2' }, loss: { gross: '1', reversed: '0', net: '1' } });
+    await assert.rejects(readProductionOrderYield(null, planner, order.id, { dateBasis: 'EVENT_DATE' }),
+      { code: 'INVALID_PRODUCTION_YIELD_DATE_BASIS' });
+  });
 });

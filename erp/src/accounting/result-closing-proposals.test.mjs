@@ -179,6 +179,23 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
     { proposals: [listed.proposals.find(row => row.id === postedProposal.id)], truncated: false });
   assert.deepEqual(await exportResultClosingProposals(db, controller, reversedFilters),
     { schemaVersion: 1, filters: reversedFilters, proposals: [listed.proposals.find(row => row.id === postedProposal.id)], truncated: false });
+  const firstRegistryPage = await listResultClosingProposals(db, manager, { period, limit: '1' });
+  assert.deepEqual(firstRegistryPage.proposals, listed.proposals.slice(0, 1));
+  assert.equal(firstRegistryPage.total, String(listed.proposals.length));
+  const pagedFilters = { period, limit: '1', cursor: firstRegistryPage.nextCursor };
+  const secondRegistryPage = await listResultClosingProposals(db, manager, pagedFilters);
+  assert.deepEqual(secondRegistryPage.proposals, listed.proposals.slice(1, 2));
+  assert.equal(secondRegistryPage.total, firstRegistryPage.total);
+  assert.deepEqual(await exportResultClosingProposals(db, manager, pagedFilters), {
+    schemaVersion: 1, filters: { ...pagedFilters, limit: 1 }, ...secondRegistryPage,
+  });
+  await assert.rejects(listResultClosingProposals(db, { ...manager, branchId: 'mg' }, pagedFilters),
+    { code: 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR' });
+  const reviewDay = new Date(approvedRegistry.proposals[0].reviewedAt).toISOString().slice(0, 10);
+  const reviewedFilters = { ...approvedFilters, reviewedFrom: reviewDay, reviewedTo: reviewDay };
+  assert.deepEqual((await listResultClosingProposals(db, manager, reviewedFilters)).proposals,
+    approvedRegistry.proposals.filter(row => new Date(row.reviewedAt).toISOString().startsWith(reviewDay)));
+  assert.deepEqual((await listResultClosingProposals(db, manager, { period, status: 'PENDING', reviewedFrom: reviewDay })).proposals, []);
   const unpostedApproved = await listResultClosingProposals(db, manager, { ...approvedFilters, postingStatus: 'UNPOSTED' });
   assert.deepEqual(unpostedApproved.proposals, approvedRegistry.proposals.filter(row => !row.posting));
   assert.deepEqual(await listResultClosingProposals(db, { ...manager, branchId: 'mg' }, reversedFilters),

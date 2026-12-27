@@ -585,7 +585,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       ])];
       history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
       return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], issue.reopenCount ?? '—',
-        history, controls];
+        activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), history, controls];
     };
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar ocorrências', 'secondary');
@@ -596,13 +596,15 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }),
       field('openedFrom', 'Abertura inicial (UTC)', { optional: true, type: 'date' }),
       field('openedTo', 'Abertura final (UTC)', { optional: true, type: 'date' }),
+      field('activityFrom', 'Última atividade a partir de (UTC)', { optional: true, type: 'date' }),
+      field('activityTo', 'Última atividade até (UTC)', { optional: true, type: 'date' }),
       field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }), submit);
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
     function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`),
-        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Histórico', 'Ações'], issues.map(renderIssue))
+        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Última atividade', 'Histórico', 'Ações'], issues.map(renderIssue))
           : element('p', 'Nenhuma ocorrência nesta página.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');

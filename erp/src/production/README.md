@@ -72,6 +72,8 @@ Com `daily=1`, o relatório inclui `daily` com as quantidades brutas, estornadas
 
 Com `daily=1`, `from` e `to` definem limites opcionais e inclusivos em UTC, no formato `AAAA-MM-DD`. O filtro recorta os detalhes diários e inclui `period` com as datas aplicadas e seus subtotais de produção e perda. O painel e o JSON mantêm a conferência integral entre os apontamentos e os contadores da ordem.
 
+Com `daily=1&dateBasis=EVENT_DATE`, o painel e o JSON exibem o apontamento na data UTC em que foi registrado e o estorno na data UTC da sua efetivação. Uma data com estornos de dias anteriores pode ter quantidade líquida negativa. As datas do recorte e os subtotais seguem essa mesma base, e os totais integrais da ordem são preservados.
+
 `POST /api/production/orders/:id/input-cost-preview/export` recebe as mesmas premissas da prévia e aplica os mesmos controles de acesso por perfil e filial. O JSON registra `schemaVersion: 1`, a prévia em `preview` e, em `assumptions`, a moeda normalizada e os custos unitários dos insumos com consumo líquido que entraram no cálculo. Uma premissa de preço zero aparece como `"0"`. Insumos sem preço aparecem em `preview.inputs` com `unitCostMinor: null`. O download usa as premissas da última consulta do painel e recalcula o relatório com o consumo e os estornos vigentes, em uma operação de leitura.
 
 ## Saldo reconciliado por lote

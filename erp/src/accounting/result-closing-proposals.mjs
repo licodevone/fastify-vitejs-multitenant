@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { lockBranchLedger, postJournalDelta, previewResultClosing } from './index.mjs';
 
@@ -61,7 +62,7 @@ async function requireOpenPeriod(client, companyId, date) {
   }
 }
 
-export async function listResultClosingProposals(db, actor, { period, status, postingStatus } = {}) {
+async function readResultClosingProposals(db, actor, { period, status, postingStatus, reviewedFrom, reviewedTo, limit, cursor } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
   if (status !== undefined && !proposalStatuses.has(status)) {
@@ -70,13 +71,20 @@ export async function listResultClosingProposals(db, actor, { period, status, po
   if (postingStatus !== undefined && !postingStatuses.has(postingStatus)) {
     fail(400, 'Informe uma situação de contabilização válida.', 'INVALID_RESULT_CLOSING_POSTING_STATUS');
   }
-  const { rows } = await db.query(`SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
-      SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
-        SELECT ${reversalColumns}, to_char(posting.period, 'YYYY-MM') AS period,
-          to_char(posting.accounting_date, 'YYYY-MM-DD') AS "accountingDate"
-        FROM erp_result_closing_reversal WHERE posting_id = posting.id
-      ) reversed) AS reversal FROM erp_result_closing_posting posting WHERE proposal_id = proposal.id
-    ) posted) AS posting FROM erp_result_closing_proposal proposal
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+      || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de datas do parecer em UTC.', 'INVALID_RESULT_CLOSING_PROPOSAL_REVIEW_RANGE');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 propostas.', 'INVALID_RESULT_CLOSING_PROPOSAL_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido de proposta.', 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+    SELECT proposal.* FROM erp_result_closing_proposal proposal
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
       AND ($4::text IS NULL OR status = $4)
       AND ($5::text IS NULL OR $5 = coalesce((
@@ -85,15 +93,40 @@ export async function listResultClosingProposals(db, actor, { period, status, po
         LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
         WHERE posting.proposal_id = proposal.id
       ), 'UNPOSTED'))
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $6`, [...keys, date, status ?? null, postingStatus ?? null, pageSize + 1]);
-  return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+      AND ($7::date IS NULL OR reviewed_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($8::date IS NULL OR reviewed_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+  ), anchor AS (
+    SELECT period, created_at, id FROM filtered WHERE id = $9::uuid
+  ), page AS (
+    SELECT * FROM filtered WHERE $9::uuid IS NULL OR (period, created_at, id) < (SELECT period, created_at, id FROM anchor)
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $6
+  )
+  SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
+      SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
+        SELECT ${reversalColumns}, to_char(posting.period, 'YYYY-MM') AS period,
+          to_char(posting.accounting_date, 'YYYY-MM-DD') AS "accountingDate"
+        FROM erp_result_closing_reversal WHERE posting_id = posting.id
+      ) reversed) AS reversal FROM erp_result_closing_posting posting WHERE proposal_id = proposal.id
+    ) posted) AS posting, counts.total, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
+    LEFT JOIN page proposal ON true ORDER BY proposal.period DESC, proposal.created_at DESC, proposal.id DESC`,
+  [...keys, date, status ?? null, postingStatus ?? null, size + 1, reviewedFrom ?? null, reviewedTo ?? null, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor do recorte de propostas consultado.', 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR');
+  const proposals = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
+  const truncated = rows.length > size;
+  const filters = { period: period ?? null, ...Object.fromEntries(Object.entries({
+    status, postingStatus, reviewedFrom, reviewedTo, limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase(),
+  }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { proposals, truncated,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? proposals.at(-1).id : null } : {}) } };
 }
 
-export async function exportResultClosingProposals(db, actor, { period, status, postingStatus } = {}) {
-  const report = await listResultClosingProposals(db, actor, { period, status, postingStatus });
-  const filters = { period: period ?? null };
-  if (status !== undefined) filters.status = status;
-  if (postingStatus !== undefined) filters.postingStatus = postingStatus;
+export async function listResultClosingProposals(db, actor, selection) {
+  return (await readResultClosingProposals(db, actor, selection)).report;
+}
+
+export async function exportResultClosingProposals(db, actor, selection) {
+  const { filters, report } = await readResultClosingProposals(db, actor, selection);
   return { schemaVersion: 1, filters, ...report };
 }
 

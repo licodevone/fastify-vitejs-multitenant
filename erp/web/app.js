@@ -1275,7 +1275,10 @@ function renderProductionOrderYield(path) {
   const submit = element("button", "Consultar apontamentos", "secondary");
   submit.type = "submit";
   filters.append(field("from", "Apontamentos a partir de (UTC)", { type: "date", optional: true }),
-    field("to", "Apontamentos até (UTC)", { type: "date", optional: true }), submit);
+    field("to", "Apontamentos até (UTC)", { type: "date", optional: true }),
+    field("dateBasis", "Data usada para os estornos", { optional: true, choices: [
+      ["", "Data do apontamento original"], ["EVENT_DATE", "Data do estorno"],
+    ] }), submit);
   panel.append(element("summary", "Conferir rendimento"), filters, output);
   const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 2 });
   async function load() {
@@ -1297,7 +1300,8 @@ function renderProductionOrderYield(path) {
         ]), download);
       if (report.period) output.append(element("p", `No intervalo selecionado, produção líquida ${report.period.output.net} e perda líquida ${report.period.loss.net}.`));
       if (report.daily.length) output.append(makeTable([
-        "Data do apontamento (UTC)", "Produção bruta", "Produção estornada", "Produção líquida", "Perda bruta", "Perda estornada", "Perda líquida",
+        report.dateBasis === "EVENT_DATE" ? "Data do evento (UTC)" : "Data do apontamento (UTC)",
+        "Produção bruta", "Produção estornada", "Produção líquida", "Perda bruta", "Perda estornada", "Perda líquida",
       ], report.daily.map(({ date, output: produced, loss }) => [date, produced.gross, produced.reversed, produced.net,
         loss.gross, loss.reversed, loss.net])));
     } catch (error) { output.textContent = error.message; }
@@ -3391,21 +3395,23 @@ function renderResultClosingProposals(month) {
     optional: true, choices: [["", "Todas"], ...Object.entries(statuses)],
   }), field("postingStatus", "Situação da contabilização", {
     optional: true, choices: [["", "Todas"], ...Object.entries(postingStatuses)],
-  }), submit);
+  }), field("reviewedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
+  field("reviewedTo", "Parecer até (UTC)", { optional: true, type: "date" }), submit);
   let loading = false;
-  async function load() {
+  function firstPage() {
+    const query = new URLSearchParams({ period: month, limit: "50" });
+    for (const [name, selected] of new FormData(form)) {
+      if (selected) query.set(name, selected);
+    }
+    return query;
+  }
+  async function load(query = firstPage()) {
     if (!panel.open || loading) return;
     loading = true;
     submit.disabled = true;
-    const query = new URLSearchParams({ period: month });
-    const filters = new FormData(form);
-    for (const name of ["status", "postingStatus"]) {
-      const selected = filters.get(name);
-      if (selected) query.set(name, selected);
-    }
     output.textContent = "Consultando propostas de encerramento…";
     try {
-      const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${query}`);
+      const { proposals, total, nextCursor } = await api(`${resultClosingProposalsPath}?${query}`);
       output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Revisão", "Contabilização", "Evidência", "Ações"], proposals.map(proposal => {
         const evidence = element("details");
         const actions = element("div", undefined, "filter");
@@ -3446,10 +3452,18 @@ function renderResultClosingProposals(month) {
         const postingStatus = proposal.posting?.reversal ? "REVERSED" : proposal.posting ? "POSTED" : "UNPOSTED";
         return [proposal.equityAccount, statuses[proposal.status], postingStatuses[postingStatus], evidence, actions];
       })) : element("p", "Nenhuma proposta no recorte consultado."));
-      if (truncated) output.append(element("p", "Há mais propostas no recorte consultado."));
+      output.prepend(element("p", `${total} propostas no recorte.`));
       const download = element("a", "Baixar propostas de encerramento em JSON", "secondary");
       download.href = `${resultClosingProposalsPath}/export?${query}`;
       output.append(download);
+      const visit = cursor => {
+        const page = new URLSearchParams(query);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void load(page);
+      };
+      if (query.has("cursor")) output.append(button("Primeira página de propostas", () => visit()));
+      if (nextCursor) output.append(button("Próxima página de propostas", () => visit(nextCursor)));
     } catch (error) { output.textContent = error.message; }
     finally {
       loading = false;
@@ -3460,7 +3474,7 @@ function renderResultClosingProposals(month) {
     event.preventDefault();
     void load();
   });
-  panel.addEventListener("toggle", load);
+  panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   panel.append(element("summary", "Propostas de encerramento do resultado"), form, output);
   return panel;
 }

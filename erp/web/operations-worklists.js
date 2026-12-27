@@ -2208,7 +2208,9 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
   consult.type = "submit";
   filters.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("shipmentId", "Identificador completo da expedição", { optional: true, maxLength: 120 }),
-    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), consult);
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+    field("lotCode", "Código completo do lote", { optional: true, maxLength: 80 }), consult);
   details.append(element("summary", "Conferência antes da expedição"), filters, output);
   const warehouse = actor.role === "warehouse";
   let activeQuery = new URLSearchParams({ limit: "100" });

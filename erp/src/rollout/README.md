@@ -77,6 +77,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `openedFrom` e `openedTo` filtram as ocorrências pela data de abertura em UTC, com limites inclusivos no formato `AAAA-MM-DD`. É possível informar apenas um dos limites. O intervalo se combina com os demais filtros e é aplicado antes dos totais e da paginação. A exportação JSON preserva as datas consultadas.
 
+`activityFrom` e `activityTo` selecionam pela data da última transição em UTC, com limites inclusivos. Uma ocorrência sem transições usa a própria data de abertura. Com o filtro, cada linha inclui `lastActivityAt`. O painel e o JSON mantêm o intervalo na paginação e as contagens abrangem todo o recorte.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.
