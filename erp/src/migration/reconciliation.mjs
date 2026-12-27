@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { isValidBrazilianCnpj, normalizeBrazilianCnpj } from '../localization/index.mjs';
+import { isValidPortugueseNif, normalizePortugueseNif } from '../localization/portugal.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
@@ -402,7 +404,7 @@ async function readCutoverReport(db, actor, id, {
         independentReviewApproved: batchStatus === 'APPROVED',
       },
     };
-    return { report, batchRows: batch.rows };
+    return { report, batchRows: batch.rows, auditLines: audit.lines };
   }
   const selected = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection)
     && (!identifier || line.entityId === (line.collection === 'partners' ? identifier.toLowerCase() : identifier.toUpperCase())));
@@ -440,15 +442,19 @@ export async function readMasterImportSourceCount(db, actor, id, selection = {})
   return report;
 }
 
+function sourceBatchIds(batchIds, minimum) {
+  const ids = typeof batchIds === 'string' && batchIds.length <= 380
+    ? batchIds.split(',').map(id => id.trim().toLowerCase()) : [];
+  if (ids.length < minimum || ids.length > 10 || ids.some(id => id.length !== 36 || !uuid.test(id)) || new Set(ids).size !== ids.length) {
+    fail(400, `Informe de ${minimum} a 10 identificadores de lotes distintos, separados por vírgula.`, 'INVALID_MASTER_IMPORT_SOURCE_BATCH_IDS');
+  }
+  return ids;
+}
+
 export async function readMasterImportGroupSourceCount(db, actor, selection = {}) {
   scope(actor);
   const { cutoffDate, counts } = sourceCountSelection(selection);
-  const { batchIds } = selection;
-  const ids = typeof batchIds === 'string' && batchIds.length <= 380
-    ? batchIds.split(',').map(id => id.trim().toLowerCase()) : [];
-  if (ids.length < 2 || ids.length > 10 || ids.some(id => id.length !== 36 || !uuid.test(id)) || new Set(ids).size !== ids.length) {
-    fail(400, 'Informe de dois a dez identificadores de lotes distintos, separados por vírgula.', 'INVALID_MASTER_IMPORT_SOURCE_BATCH_IDS');
-  }
+  const ids = sourceBatchIds(selection.batchIds, 2);
   const batchReports = [];
   const distinctIds = Object.fromEntries(importCollections.map(collection => [collection, new Set()]));
   for (const id of ids) {
@@ -475,6 +481,82 @@ export async function readMasterImportGroupSourceCount(db, actor, selection = {}
     originEvidenceComplete: batchReports.every(batch => batch.originEvidenceComplete),
     recordsWithoutOccurrences: collections.every(row => row.affectedRows === 0),
     independentReviewApproved: batchReports.every(batch => batch.batchStatus === 'APPROVED'),
+  } };
+}
+
+function sourceManifestKeys(partners, products) {
+  const invalid = () => fail(400, 'Informe até 1.000 identificadores distintos com SKU, CNPJ ou NIF válido.', 'INVALID_MASTER_IMPORT_MANIFEST');
+  if (!Array.isArray(partners) || !Array.isArray(products) || partners.length + products.length > 1000) invalid();
+  const keys = {
+    partners: partners.map(partner => {
+      if (!partner || typeof partner !== 'object' || Array.isArray(partner)
+        || Object.keys(partner).some(key => key !== 'taxCountry' && key !== 'taxId')) invalid();
+      const { taxCountry = 'BR', taxId } = partner;
+      if (taxCountry === 'BR' && isValidBrazilianCnpj(taxId)) return `BR:${normalizeBrazilianCnpj(taxId)}`;
+      if (taxCountry === 'PT' && isValidPortugueseNif(taxId)) return `PT:${normalizePortugueseNif(taxId)}`;
+      return invalid();
+    }),
+    products: products.map(value => {
+      const sku = typeof value === 'string' ? value.trim().toUpperCase() : '';
+      if (!/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(sku)) invalid();
+      return sku;
+    }),
+  };
+  if (Object.values(keys).some(items => new Set(items).size !== items.length)) invalid();
+  return keys;
+}
+
+export async function readMasterImportSourceManifest(db, actor, { cutoffDate, batchIds, partners, products } = {}) {
+  const [companyId, branchId] = scope(actor);
+  if (!isBusinessDate(cutoffDate)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
+  }
+  const ids = sourceBatchIds(batchIds, 1);
+  const expected = sourceManifestKeys(partners, products);
+  const counts = { partners: expected.partners.length, products: expected.products.length };
+  const batches = [];
+  const lines = [];
+  for (const id of ids) {
+    const { report, auditLines } = await readCutoverReport(db, actor, id, { cutoffDate }, counts);
+    const { batchId, batchStatus, checks: { originEvidenceComplete, recordsWithoutOccurrences, independentReviewApproved } } = report;
+    batches.push({ batchId, batchStatus, originEvidenceComplete, recordsWithoutOccurrences, independentReviewApproved });
+    lines.push(...auditLines.map(line => ({ ...line, batchId })));
+  }
+  const partnerEvents = lines.filter(line => line.collection === 'partners' && line.auditEventId !== null)
+    .map(line => line.auditEventId);
+  const { rows } = partnerEvents.length ? await db.query(`SELECT id::text,
+      after_snapshot->>'taxCountry' AS country, after_snapshot->>'taxId' AS "taxId"
+    FROM erp_master_change WHERE company_id = $1 AND id = ANY($2::bigint[])`, [companyId, partnerEvents]) : { rows: [] };
+  const partnerKeys = new Map(rows.filter(({ country, taxId }) => country && taxId)
+    .map(({ id, country, taxId }) => [id, `${country}:${taxId}`]));
+  const collections = importCollections.map(collection => {
+    const expectedSet = new Set(expected[collection]);
+    const imported = new Set();
+    const unexpectedImportRows = [];
+    const unknownImportRows = [];
+    const repeatedImportRows = [];
+    for (const line of lines.filter(line => line.collection === collection)) {
+      const key = collection === 'products' ? line.entityId : partnerKeys.get(line.auditEventId);
+      const position = { batchId: line.batchId, row: line.row };
+      if (key === undefined) {
+        unknownImportRows.push(position);
+        continue;
+      }
+      if (imported.has(key)) repeatedImportRows.push(position);
+      imported.add(key);
+      if (!expectedSet.has(key)) unexpectedImportRows.push(position);
+    }
+    const unmatchedSourceRows = expected[collection].flatMap((key, index) => imported.has(key) ? [] : [index + 1]);
+    const status = unknownImportRows.length ? 'INCONCLUSIVE'
+      : unmatchedSourceRows.length || unexpectedImportRows.length || repeatedImportRows.length ? 'DIVERGENT' : 'MATCHES';
+    return { collection, status, expected: expectedSet.size, matched: expectedSet.size - unmatchedSourceRows.length,
+      unmatchedSourceRows, unexpectedImportRows, unknownImportRows, repeatedImportRows };
+  });
+  return { schemaVersion: 1, companyId, branchId, cutoffDate, collections, batches, checks: {
+    manifestMatches: collections.every(row => row.status === 'MATCHES'),
+    originEvidenceComplete: batches.every(batch => batch.originEvidenceComplete),
+    recordsWithoutOccurrences: batches.every(batch => batch.recordsWithoutOccurrences),
+    independentReviewApproved: batches.every(batch => batch.independentReviewApproved),
   } };
 }
 

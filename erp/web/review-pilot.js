@@ -229,11 +229,57 @@ export function renderBank(container, context) {
     form.elements.namedItem("amountMinor").focus();
     void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });
   } });
-  container.replaceChildren(header, form, notice, output, next,
+  container.replaceChildren(header, form, notice, output, next, renderBankBalanceCheck(base, context),
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section,
     renderBankReconciliationEvents(context));
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
   if (context.worklistSelection) worklist.openInvoice(context.worklistSelection);
+}
+
+function renderBankBalanceCheck(base, { api, element, field, makeTable, accountingMoney }) {
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir saldo", "secondary");
+  submit.type = "submit";
+  form.append(field("accountCode", "Conta interna do extrato", { maxLength: 32 }),
+    field("currency", "Moeda", { value: "BRL", maxLength: 3 }),
+    field("from", "Data inicial do extrato", { type: "date" }),
+    field("to", "Data final do extrato", { type: "date" }),
+    field("openingMinor", "Saldo inicial em unidades mínimas", { maxLength: 39 }),
+    field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]));
+    for (const key of ["accountCode", "currency"]) params.set(key, params.get(key).toUpperCase());
+    const url = `${base}/balance-check?${params}`;
+    submit.disabled = true;
+    output.textContent = "Conferindo os lançamentos do período…";
+    try {
+      const report = await api(url);
+      const status = { NO_ENTRIES: "Sem lançamentos na conta e moeda no período",
+        CONSISTENT: "O saldo final calculado confere com o valor informado",
+        DIVERGENT: "O saldo final calculado diverge do valor informado" };
+      const amount = key => accountingMoney(report[key], report.currency);
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      download.href = `${url}&download=1`;
+      output.replaceChildren(element("p", status[report.status]),
+        makeTable(["Saldo inicial", "Créditos", "Débitos", "Saldo calculado", "Saldo informado", "Diferença"],
+          [["openingMinor", "creditMinor", "debitMinor", "calculatedClosingMinor", "declaredClosingMinor", "differenceMinor"].map(amount)]),
+        makeTable(["Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
+          [[report.entryCount, report.unmatchedCount, amount("unmatchedCreditMinor"), amount("unmatchedDebitMinor")]]),
+        download);
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  section.append(element("summary", "Conferir saldo do extrato"),
+    element("p", "Informe os saldos que constam no extrato externo. Use centavos para BRL e sinal negativo para saldos devedores."),
+    form, output);
+  return section;
 }
 
 function renderBankReconciliationEvents({ api, element, field, button, makeTable, accountingMoney, activityDate }) {

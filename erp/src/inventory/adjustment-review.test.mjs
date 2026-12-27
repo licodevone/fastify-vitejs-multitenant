@@ -81,7 +81,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
     './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
-    './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql']) {
+    './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql',
+    './211-inventory-valuation-resubmission.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -398,10 +399,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       const divergent = await register({ ...evidence, valuationReference: 'VAL-EXTERNA-%_17', movementId: '1',
         currency: 'EUR', quantityDelta: '-3', valueDeltaMinor: '-1' });
       assert.deepEqual(divergent.mismatches, ['MOVEMENT', 'CURRENCY', 'QUANTITY', 'AMOUNT']);
+      await assert.rejects(register({ ...evidence, supersedesId: divergent.id }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_PREDECESSOR' });
       await assert.rejects(decide(divergent.id), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_MISMATCH' });
       await decide(divergent.id, { ...approve, decision: 'reject' });
       await db.query("ALTER TABLE erp_inventory_adjustment_valuation_reconciliation ALTER COLUMN created_at SET DEFAULT timestamptz '2025-12-02 03:00:00+00'");
-      const matching = await register(evidence);
+      await assert.rejects(register({ ...evidence, supersedesId: randomUUID() }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND' });
+      const submissions = await Promise.allSettled([
+        register({ ...evidence, supersedesId: divergent.id }),
+        register({ ...evidence, supersedesId: divergent.id }),
+      ]);
+      const matching = submissions.find(result => result.status === 'fulfilled').value;
+      assert.equal(submissions.find(result => result.status === 'rejected').reason.code,
+        'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS');
+      assert.equal(matching.supersedesId, divergent.id);
       await db.query('ALTER TABLE erp_inventory_adjustment_valuation_reconciliation ALTER COLUMN created_at SET DEFAULT clock_timestamp()');
       assert.equal(matching.valueDeltaMinor, '-18014398509481986');
       assert.deepEqual(matching.mismatches, []);
@@ -459,6 +471,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(dossier.valuationBasis.evidenceReference, proposed.evidenceReference);
       assert.equal(dossier.valuationBasis.reviewedBy, reviewer.id);
       assert.equal(dossier.reconciliation.reviewedBy, reviewer.id);
+      assert.equal(dossier.reconciliation.supersedesId, divergent.id);
       assert.deepEqual(dossier.comparison, [
         { field: 'MOVEMENT', declared: '9007199254740996', documented: '9007199254740996', matches: true },
         { field: 'CURRENCY', declared: 'BRL', documented: 'BRL', matches: true },
@@ -470,6 +483,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.ok(dossier.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
       const rejectedDossier = await readDossier(divergent.id, manager);
       assert.equal(rejectedDossier.reconciliation.status, 'REJECTED');
+      assert.equal(rejectedDossier.reconciliation.supersededById, matching.id);
       assert.deepEqual(rejectedDossier.comparison.map(({ field, matches }) => [field, matches]),
         divergent.mismatches.map(field => [field, false]));
       assert.deepEqual(rejectedDossier.currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: false });
@@ -485,6 +499,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.deepEqual((await listInventoryAdjustmentValuationReconciliations(db, reviewer, trace)).reconciliations.map(entry =>
         [entry.status, entry.mismatches]), [['APPROVED', []], ['REJECTED', divergent.mismatches]]);
       const queue = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { limit: '1', sku: ' ABC-01 ' });
+      const { rows: [{ sequence }] } = await db.query(
+        'SELECT sequence::text FROM erp_inventory_adjustment_valuation_reconciliation WHERE id = $1', [matching.id]);
+      assert.ok(BigInt(sequence) > BigInt(Number.MAX_SAFE_INTEGER));
       const eachMismatch = { MOVEMENT: '1', CURRENCY: '1', QUANTITY: '1', AMOUNT: '1' };
       const noMismatch = { MOVEMENT: '0', CURRENCY: '0', QUANTITY: '0', AMOUNT: '0' };
       assert.deepEqual(queue, {
@@ -504,7 +521,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
           aboveDocumentedMinor: '0', belowDocumentedMinor: '0', netMinor: '0' }],
         pendingAging: { asOf: queue.pendingAging.asOf, timeZone: 'America/Sao_Paulo',
           days0To2: '0', days3To7: '0', days8OrMore: '0', createdAfter: '0' },
-        filters: { status: null, sku: 'ABC-01', cursor: null, limit: 1 }, truncated: true, nextCursor: '9007199254740996',
+        filters: { status: null, sku: 'ABC-01', cursor: null, limit: 1 }, truncated: true, nextCursor: sequence,
       });
       const next = { limit: 1, sku: 'ABC-01', cursor: queue.nextCursor };
       const last = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, next);

@@ -200,11 +200,30 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
     output.textContent = 'Consultando referências de valoração…';
     try {
       const { reconciliations, truncated } = await api(path);
+      const canDeclare = allowCreate && actor.role === 'accounting_manager'
+        && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status));
+      const declarationFields = [
+        { name: 'valuationReference', label: 'Referência da valoração', options: { maxLength: 160 } },
+        { name: 'movementId', label: 'Identificador do movimento' },
+        { name: 'currency', label: 'Moeda', options: { maxLength: 3 } },
+        { name: 'quantityDelta', label: 'Variação de quantidade com sinal' },
+        { name: 'valueDeltaMinor', label: 'Variação em unidades monetárias mínimas com sinal' }, reason,
+      ];
       const rows = reconciliations.map(record => {
         const controls = element('div', undefined, 'filter');
         const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
         dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
         controls.append(dossier);
+        for (const [id, label] of [[record.supersedesId, 'Baixar declaração anterior'], [record.supersededById, 'Baixar reapresentação']]) {
+          if (!id) continue;
+          const link = element('a', label, 'secondary');
+          link.href = `${path}/${encodeURIComponent(id)}/export`;
+          controls.append(link);
+        }
+        if (canDeclare && record.status === 'REJECTED' && !record.supersededById) {
+          controls.append(button('Reapresentar declaração', () => openOperationalForm('Reapresentar declaração de valoração',
+            path, declarationFields, `Declaração rejeitada: ${record.valuationReference}.`, { supersedesId: record.id })));
+        }
         if (actor.role === 'controller' && record.status === 'PENDING' && record.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
             if (decision === 'approve' && record.mismatches.length) continue;
@@ -218,14 +237,9 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
           record.reviewedBy ? `${record.reviewedBy} · ${activityDate(record.reviewedAt)} · ${record.reviewReason}` : '—', controls];
       });
       output.replaceChildren();
-      if (allowCreate && actor.role === 'accounting_manager' && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status))) {
-        output.append(button('Declarar referência de valoração', () => openOperationalForm('Declarar referência de valoração', path, [
-          { name: 'valuationReference', label: 'Referência da valoração', options: { maxLength: 160 } },
-          { name: 'movementId', label: 'Identificador do movimento' },
-          { name: 'currency', label: 'Moeda', options: { maxLength: 3 } },
-          { name: 'quantityDelta', label: 'Variação de quantidade com sinal' },
-          { name: 'valueDeltaMinor', label: 'Variação em unidades monetárias mínimas com sinal' }, reason,
-        ])));
+      if (canDeclare && !reconciliations.length) {
+        output.append(button('Declarar referência de valoração', () =>
+          openOperationalForm('Declarar referência de valoração', path, declarationFields)));
       }
       output.append(rows.length ? makeTable(['Referência', 'Movimento', 'Variação', 'Valor em unidades mínimas', 'Situação', 'Divergências',
         'Declaração', 'Revisão', 'Ações'], rows) : element('p', 'Nenhuma referência declarada.'));

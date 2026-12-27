@@ -29,8 +29,9 @@ $rehearsal = @'
 set -eu
 source=/tmp/pitr-source
 restored=/tmp/pitr-restored
-archive=/tmp/pitr-wal
-mkdir -m 700 "$archive"
+artifact=/var/lib/postgresql/data
+archive=$artifact/wal
+backup=$artifact/backup
 
 trap 'result=$?; if [ "$result" -ne 0 ]; then
     for file in /tmp/pitr-init.log /tmp/pitr-source.log /tmp/pitr-restored.log; do
@@ -44,6 +45,8 @@ query() {
     psql -X -qAt -v ON_ERROR_STOP=1 -h /tmp -p "$port" -U postgres -d postgres "$@"
 }
 
+prepare_source() {
+mkdir -m 700 "$archive"
 initdb --no-locale --auth=trust -D "$source" >/tmp/pitr-init.log 2>&1
 cat >> "$source/postgresql.conf" <<'CONFIG'
 listen_addresses = ''
@@ -51,7 +54,7 @@ unix_socket_directories = '/tmp'
 port = 5443
 wal_level = replica
 archive_mode = on
-archive_command = 'if test -f /tmp/pitr-wal/%f; then cmp /tmp/pitr-wal/%f %p; else cp %p /tmp/pitr-wal/%f; fi'
+archive_command = 'if test -f /var/lib/postgresql/data/wal/%f; then cmp /var/lib/postgresql/data/wal/%f %p; else cp %p /var/lib/postgresql/data/wal/%f.tmp && mv /var/lib/postgresql/data/wal/%f.tmp /var/lib/postgresql/data/wal/%f; fi'
 CONFIG
 pg_ctl -D "$source" -l /tmp/pitr-source.log -w -t 60 start >/dev/null
 query 5443 <<'SCHEMA'
@@ -99,7 +102,7 @@ VALUES ('pitr', '57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'PITR-INPUT', 3);
 COMMIT;
 BEFORE_BACKUP
 
-pg_basebackup -h /tmp -p 5443 -U postgres --no-password -D "$restored" --wal-method=stream --checkpoint=fast
+pg_basebackup -h /tmp -p 5443 -U postgres --no-password -D "$backup" --wal-method=stream --checkpoint=fast
 query 5443 <<'BEFORE_TARGET'
 BEGIN;
 UPDATE erp_purchase SET snapshot = '{"status":"RECEIVED"}';
@@ -202,12 +205,18 @@ until [ -s "$archive/$archived_wal" ]; do
     attempt=$((attempt + 1))
     sleep 1
 done
+printf '%s\n' "$target_lsn" > "$artifact/target-lsn"
+printf '%s\n' "$archived_wal" > "$artifact/archived-wal"
+}
 
+restore_backup() {
+pg_verifybackup "$backup"
+cp -a "$backup" "$restored"
 cat >> "$restored/postgresql.conf" <<'RECOVERY'
 port = 5444
 archive_mode = off
 hot_standby = off
-restore_command = 'test -f /tmp/pitr-wal/%f && cp /tmp/pitr-wal/%f %p'
+restore_command = 'test -f /var/lib/postgresql/data/wal/%f && cp /var/lib/postgresql/data/wal/%f %p'
 recovery_target_name = 'erp_pitr_target'
 recovery_target_action = promote
 RECOVERY
@@ -222,6 +231,7 @@ until [ "$(query 5444 -c 'SELECT NOT pg_is_in_recovery();' 2>/dev/null)" = t ]; 
     attempt=$((attempt + 1))
     sleep 1
 done
+}
 
 state_sql="SELECT (SELECT snapshot->>'status' FROM erp_purchase) || '|' ||
     (SELECT on_hand FROM erp_stock_position WHERE sku = 'PITR-001') || '|' ||
@@ -229,8 +239,6 @@ state_sql="SELECT (SELECT snapshot->>'status' FROM erp_purchase) || '|' ||
     (SELECT sum(on_hand_delta) FROM erp_stock_movement WHERE sku = 'PITR-001') || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY id) FROM erp_purchase_action) || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY request_key) FROM erp_action_request)"
-source_state=$(query 5443 -c "$state_sql")
-restored_state=$(query 5444 -c "$state_sql")
 
 accounting_state() {
     query "$1" <<'ACCOUNTING'
@@ -250,8 +258,6 @@ SELECT account || '|' || sum(debit_minor - credit_minor)
 FROM erp_ledger_line GROUP BY account ORDER BY account;
 ACCOUNTING
 }
-source_accounting=$(accounting_state 5443)
-restored_accounting=$(accounting_state 5444)
 
 production_state() {
     query "$1" <<'PRODUCTION'
@@ -262,8 +268,6 @@ WHERE production.company_id = 'pitr' AND production.branch_id = 'pitr-sp'
 ORDER BY event.occurred_at, event.action;
 PRODUCTION
 }
-source_production=$(production_state 5443)
-restored_production=$(production_state 5444)
 
 production_output_state() {
     query "$1" -v json="$2" <<'OUTPUT_STATE'
@@ -305,9 +309,7 @@ SELECT CASE WHEN :'json' = 'true' THEN row_to_json(output)::text ELSE
 FROM output;
 OUTPUT_STATE
 }
-source_output=$(production_output_state 5443 false)
-restored_output=$(production_output_state 5444 false)
-
+compare_states() {
 printf 'Origem (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$source_state"
 printf 'Recuperado (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$restored_state"
 printf 'Contabilidade na origem (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$source_accounting"
@@ -342,6 +344,7 @@ fi
 printf 'Estado: recuperado e conferido no alvo erp_pitr_target\n'
 printf 'Migrações SQL aplicadas: __ERP_MIGRATION_COUNT__\n'
 printf 'LSN do alvo: %s\nSegmento arquivado após o alvo: %s\n' "$target_lsn" "$archived_wal"
+}
 
 state_json() {
     query "$1" -v production_output="$(production_output_state "$1" true)" <<'EVIDENCE'
@@ -374,8 +377,32 @@ SELECT json_build_object(
 EVIDENCE
 }
 
+if [ "$ERP_PITR_PHASE" = source ]; then
+    prepare_source
+    query 5443 -c "$state_sql" > "$artifact/source-state"
+    accounting_state 5443 > "$artifact/source-accounting"
+    production_state 5443 > "$artifact/source-production"
+    production_output_state 5443 false > "$artifact/source-output"
+    if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then state_json 5443 > "$artifact/source.json"; fi
+    pg_ctl -D "$source" -m fast -w -t 60 stop >/dev/null
+    exit 0
+fi
+
+restore_backup
+target_lsn=$(cat "$artifact/target-lsn")
+archived_wal=$(cat "$artifact/archived-wal")
+source_state=$(cat "$artifact/source-state")
+source_accounting=$(cat "$artifact/source-accounting")
+source_production=$(cat "$artifact/source-production")
+source_output=$(cat "$artifact/source-output")
+restored_state=$(query 5444 -c "$state_sql")
+restored_accounting=$(accounting_state 5444)
+restored_production=$(production_state 5444)
+restored_output=$(production_output_state 5444 false)
+compare_states
+
 if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then
-    source_json=$(state_json 5443)
+    source_json=$(cat "$artifact/source.json")
     restored_json=$(state_json 5444)
     printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s}\n' \
         "$target_lsn" "$archived_wal" "$source_json" "$restored_json"
@@ -387,17 +414,28 @@ $rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', $schema)
 $rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n") + "`n# EOF"
 $dockerArgs = @('run', '--rm', '--interactive', '--pull', 'never', '--network', 'none', '--user', 'postgres', '--entrypoint', 'sh')
 if ($ReportPath) { $dockerArgs += @('--env', 'ERP_PITR_REPORT=1') }
-$dockerArgs += @('postgres:17-alpine', '-s')
 $prefix = 'ERP_PITR_REPORT '
 $evidence = $null
-$rehearsal | & docker @dockerArgs | ForEach-Object {
-    if ($ReportPath -and $_.StartsWith($prefix)) {
-        $evidence = $_.Substring($prefix.Length)
-    } else {
-        $_
+$volume = 'erp-pitr-' + [guid]::NewGuid().ToString('N')
+& docker volume create $volume | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o volume de contingência do ensaio PITR.' }
+try {
+    $mount = "type=volume,source=$volume,target=/var/lib/postgresql/data"
+    $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=source --mount $mount postgres:17-alpine -s
+    if ($LASTEXITCODE -ne 0) { throw "A preparação do backup PITR retornou código $LASTEXITCODE." }
+
+    $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=restore --mount "$mount,readonly" postgres:17-alpine -s | ForEach-Object {
+        if ($ReportPath -and $_.StartsWith($prefix)) {
+            $evidence = $_.Substring($prefix.Length)
+        } else {
+            $_
+        }
     }
+    if ($LASTEXITCODE -ne 0) { throw "A recuperação PITR retornou código $LASTEXITCODE." }
+} finally {
+    & docker volume rm $volume | Out-Null
+    if ($LASTEXITCODE -ne 0) { Write-Warning "O volume temporário $volume não pôde ser removido." }
 }
-if ($LASTEXITCODE -ne 0) { throw "O ensaio PITR retornou código $LASTEXITCODE." }
 $stopwatch.Stop()
 
 if ($ReportPath) {
@@ -409,6 +447,8 @@ if ($ReportPath) {
         startedAtUtc = $startedAt.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds
         migrationCount = $migrationFiles.Count
+        backupVerified = $true
+        restoreEnvironment = 'separate-container-read-only-volume'
         target = $verified.target
         source = $verified.source
         restored = $verified.restored

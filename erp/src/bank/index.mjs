@@ -264,6 +264,48 @@ export async function exportBankStatementRegistry(db, actor, filters) {
   return { schemaVersion: 1, filters: result.filters, ...result.report };
 }
 
+export async function readBankStatementBalance(db, actor, {
+  accountCode, currency, from, to, openingMinor, declaredClosingMinor,
+} = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  const account = code(accountCode);
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
+    || !isBusinessDate(from) || !isBusinessDate(to) || from > to) {
+    fail(400, 'Informe a moeda e um intervalo válido de datas do extrato.', 'INVALID_BANK_STATEMENT_BALANCE_FILTER');
+  }
+  const isSignedMinor = value => typeof value === 'string' && /^(?:0|-?[1-9][0-9]{0,37})$/.test(value)
+    && value === value.trim();
+  if (!isSignedMinor(openingMinor) || !isSignedMinor(declaredClosingMinor)) {
+    fail(400, 'Informe os saldos inicial e final como inteiros em unidades monetárias mínimas.', 'INVALID_BANK_STATEMENT_BALANCE_AMOUNT');
+  }
+  const { rows: [row] } = await db.query(`
+    WITH account AS (
+      SELECT id FROM erp_bank_statement_account WHERE company_id = $1 AND branch_id = $2 AND code = $3
+    ), totals AS (
+      SELECT count(*)::text AS "entryCount",
+        coalesce(sum(amount_minor) FILTER (WHERE direction = 'CREDIT'), 0)::text AS "creditMinor",
+        coalesce(sum(amount_minor) FILTER (WHERE direction = 'DEBIT'), 0)::text AS "debitMinor",
+        count(*) FILTER (WHERE matched_purchase_id IS NULL AND matched_sale_id IS NULL)::text AS "unmatchedCount",
+        coalesce(sum(amount_minor) FILTER (WHERE matched_purchase_id IS NULL AND matched_sale_id IS NULL
+          AND direction = 'CREDIT'), 0)::text AS "unmatchedCreditMinor",
+        coalesce(sum(amount_minor) FILTER (WHERE matched_purchase_id IS NULL AND matched_sale_id IS NULL
+          AND direction = 'DEBIT'), 0)::text AS "unmatchedDebitMinor"
+      FROM erp_bank_statement_entry
+      WHERE company_id = $1 AND branch_id = $2 AND account_id = (SELECT id FROM account)
+        AND currency = $4 AND posted_on BETWEEN $5::date AND $6::date
+    )
+    SELECT totals.* FROM totals WHERE EXISTS (SELECT 1 FROM account)`,
+  [actor.companyId, actor.branchId, account, currency, from, to]);
+  if (!row) fail(404, 'Conta de extrato não encontrada nesta filial.', 'BANK_STATEMENT_ACCOUNT_NOT_FOUND');
+  const net = BigInt(row.creditMinor) - BigInt(row.debitMinor);
+  const calculated = BigInt(openingMinor) + net;
+  const difference = calculated - BigInt(declaredClosingMinor);
+  const status = row.entryCount === '0' ? 'NO_ENTRIES' : difference === 0n ? 'CONSISTENT' : 'DIVERGENT';
+  return { schemaVersion: 1, accountCode: account, currency, from, to, status,
+    openingMinor, declaredClosingMinor, calculatedClosingMinor: String(calculated),
+    differenceMinor: String(difference), netMinor: String(net), ...row };
+}
+
 export async function listBankStatementEntries(db, actor, filters) {
   const { entries } = await readBankStatementRegistry(db, actor, filters);
   return entries;

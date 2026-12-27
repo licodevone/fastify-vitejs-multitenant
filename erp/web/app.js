@@ -5648,6 +5648,52 @@ function renderMasterImportSourceCount(path, statuses, { consolidated = false } 
   } };
 }
 
+function renderMasterImportSourceManifest(path) {
+  const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir manifesto", "secondary");
+  submit.type = "submit";
+  form.append(field("batchIds", "UUIDs de 1 a 10 lotes separados por vírgula", { maxLength: 380 }),
+    field("cutoffDate", "Data de corte (UTC)", { type: "date", value: new Date().toISOString().slice(0, 10) }),
+    field("manifest", "Manifesto JSON com listas partners e products", { multiline: true,
+      placeholder: '{"partners":[{"taxCountry":"BR","taxId":"04.252.011/0001-10"}],"products":["SKU-001"]}' }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const formData = new FormData(form);
+    let manifest;
+    try {
+      manifest = JSON.parse(formData.get("manifest"));
+    } catch {
+      output.textContent = "Envie um manifesto JSON válido.";
+      return;
+    }
+    submit.disabled = true;
+    output.textContent = "Conferindo o manifesto no corte…";
+    try {
+      const report = await api(path, { batchIds: formData.get("batchIds"), cutoffDate: formData.get("cutoffDate"),
+        partners: manifest?.partners, products: manifest?.products });
+      const status = { MATCHES: "Confere", DIVERGENT: "Divergente", INCONCLUSIVE: "Inconclusivo" };
+      const positions = rows => rows.map(row => `${row.batchId} · ${row.row}`).join(", ") || "—";
+      const check = value => value ? "Confere" : "Pendente";
+      output.replaceChildren(element("p", `Corte de ${report.cutoffDate} UTC · ${report.batches.length} lote(s)`),
+        makeTable(["Cadastro", "Resultado", "Declarados", "Encontrados", "Posições do manifesto sem correspondência verificada",
+          "Lotes e linhas fora do manifesto", "Lotes e linhas sem chave verificável", "Lotes e linhas repetidos"],
+        report.collections.map(row => [catalogTypes[row.collection].label, status[row.status], row.expected, row.matched,
+          row.unmatchedSourceRows.join(", ") || "—", positions(row.unexpectedImportRows),
+          positions(row.unknownImportRows), positions(row.repeatedImportRows)])),
+        makeTable(["Trilha de origem", "Sem ocorrência no corte", "Aprovação independente"],
+          [[check(report.checks.originEvidenceComplete), check(report.checks.recordsWithoutOccurrences), check(report.checks.independentReviewApproved)]]),
+        button("Baixar conferência em JSON", () => downloadJson(element, report, "manifesto-origem-cadastral.json")));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Conferir manifesto cadastral do legado"), form, output);
+  return panel;
+}
+
 function renderMasterImportBatches() {
   const path = "/api/catalog/imports/batches";
   const details = element("details", undefined, "accounting-section");
@@ -5673,7 +5719,8 @@ function renderMasterImportBatches() {
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
     field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }), submit);
-  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel, groupCount.panel);
+  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel, groupCount.panel,
+    renderMasterImportSourceManifest(`${path}/source-manifest`));
   function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     if (params.get("evidenceStatus") === "ALL") {

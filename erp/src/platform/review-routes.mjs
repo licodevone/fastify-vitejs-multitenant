@@ -1,6 +1,6 @@
 import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
-  readBankStatementRegistry } from '../bank/index.mjs';
+  readBankStatementBalance, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
@@ -48,6 +48,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays,
     pendingAge: query.pendingAge, minimumPendingHours: query.minimumPendingHours, ledgerStatus: query.ledgerStatus });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
+  app.get('/api/bank/statements/balance-check', async (request, reply) => {
+    const report = await readBankStatementBalance(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-saldo-extrato.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Cache-Control', 'private, no-store').send(report);

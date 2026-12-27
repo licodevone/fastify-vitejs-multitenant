@@ -10,7 +10,7 @@ import {
   exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
-  previewBankStatementImport, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
+  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -1296,6 +1296,45 @@ test('prévia do extrato confere referências, totaliza exatamente e preserva a 
   assert.ok(accepted.summary.some(row => row.currency === 'EUR' && row.direction === 'CREDIT'));
   assert.deepEqual(await listBankStatementEntries(db, controller), snapshot);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_bank_statement_account')).rows[0].count, 1);
+});
+
+test('saldo do extrato compara valores exatos por conta, moeda e período', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  const account = { accountCode: 'HML', accountLabel: 'Conta sintética' };
+  const credit = { reference: 'C-01', postedOn: '2026-12-20', direction: 'CREDIT', amountMinor: Number.MAX_SAFE_INTEGER, currency: 'BRL' };
+  const debit = { ...credit, reference: 'D-01', postedOn: '2026-12-21', direction: 'DEBIT', amountMinor: 25 };
+  const entries = [credit, { ...credit, reference: 'C-02' }, debit,
+    { ...debit, reference: 'OUTRO-DIA', postedOn: '2026-12-22' },
+    { ...debit, reference: 'OUTRA-MOEDA', currency: 'EUR' }];
+  await transaction(db, async client => {
+    await importBankStatement(client, treasury, { ...account, entries });
+    await importBankStatement(client, treasury, { ...account, accountCode: 'OUTRA', entries: [credit] });
+    await importBankStatement(client, { ...treasury, branchId: remote.branchId }, { ...account, entries: [credit] });
+    await client.query("INSERT INTO erp_purchase (company_id, branch_id, id, snapshot) VALUES ('co', 'main', $1, '{}')",
+      ['c90fb291-9fca-455b-9e52-33e2ad86e1f6']);
+    await client.query(`UPDATE erp_bank_statement_entry SET matched_purchase_id = 'c90fb291-9fca-455b-9e52-33e2ad86e1f6',
+      matched_payment_id = 'P-01', matched_by = 'controller', matched_at = now() WHERE reference = 'D-01'`);
+  });
+  const filters = { accountCode: 'HML', currency: 'BRL', from: '2026-12-20', to: '2026-12-21',
+    openingMinor: '-10', declaredClosingMinor: '18014398509481947' };
+  const report = await readBankStatementBalance(db, treasury, filters);
+  assert.deepEqual(report, { schemaVersion: 1, ...filters, status: 'CONSISTENT', entryCount: '3',
+    creditMinor: '18014398509481982', debitMinor: '25', netMinor: '18014398509481957',
+    calculatedClosingMinor: '18014398509481947', differenceMinor: '0', unmatchedCount: '2',
+    unmatchedCreditMinor: '18014398509481982', unmatchedDebitMinor: '0' });
+  const divergent = await readBankStatementBalance(db, controller, { ...filters, declaredClosingMinor: '18014398509481948' });
+  assert.equal(divergent.status, 'DIVERGENT');
+  assert.equal(divergent.differenceMinor, '-1');
+  const empty = await readBankStatementBalance(db, controller, { ...filters, currency: 'USD', declaredClosingMinor: '-10' });
+  assert.equal(empty.status, 'NO_ENTRIES');
+  assert.equal(empty.differenceMinor, '0');
+  assert.equal((await readBankStatementBalance(db, remote, filters)).entryCount, '1');
+  await assert.rejects(readBankStatementBalance(db, external, filters), { code: 'BANK_STATEMENT_ACCOUNT_NOT_FOUND' });
+  await assert.rejects(readBankStatementBalance(null, { ...controller, role: 'requester' }, filters), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  for (const value of ['1.10', '-0', '5\n', 5]) {
+    await assert.rejects(readBankStatementBalance(null, controller, { ...filters, openingMinor: value }),
+      { code: 'INVALID_BANK_STATEMENT_BALANCE_AMOUNT' });
+  }
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {

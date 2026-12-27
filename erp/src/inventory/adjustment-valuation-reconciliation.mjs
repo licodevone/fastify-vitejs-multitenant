@@ -8,7 +8,10 @@ const columns = `record.id, record.count_id AS "countId", record.basis_id AS "ba
   record.valuation_reference AS "valuationReference", record.movement_id::text AS "movementId", record.currency,
   record.quantity_delta::text AS "quantityDelta", record.value_delta_minor::text AS "valueDeltaMinor",
   record.reason, record.status, record.created_by AS "createdBy", record.created_at AS "createdAt",
-  record.reviewed_by AS "reviewedBy", record.reviewed_at AS "reviewedAt", record.review_reason AS "reviewReason"`;
+  record.reviewed_by AS "reviewedBy", record.reviewed_at AS "reviewedAt", record.review_reason AS "reviewReason",
+  record.supersedes_id AS "supersedesId"`;
+const successorColumn = `(SELECT successor.id FROM erp_inventory_adjustment_valuation_reconciliation successor
+  WHERE successor.supersedes_id = record.id) AS "supersededById"`;
 const comparisonFields = `basis.movement_id::text AS "basisMovementId", basis.currency AS "basisCurrency",
   basis.quantity_delta::text AS "basisQuantityDelta", basis.value_delta_minor::text AS "basisValueDeltaMinor"`;
 const pageSize = 100;
@@ -78,7 +81,7 @@ export async function listInventoryAdjustmentValuationReconciliations(db, actor,
   const keys = scope(actor, countId, ['accounting_manager', 'controller']);
   const { rows: [report] } = await db.query(`SELECT ARRAY(
       SELECT row_to_json(entry) FROM (
-        SELECT ${columns}, ${comparisonFields} FROM erp_inventory_adjustment_valuation_reconciliation record
+        SELECT ${columns}, ${comparisonFields}, ${successorColumn} FROM erp_inventory_adjustment_valuation_reconciliation record
         JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
         WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3
         ORDER BY record.sequence DESC LIMIT $4
@@ -95,7 +98,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
   if (typeof reconciliationId !== 'string' || !uuid.test(reconciliationId)) {
     fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
   }
-  const { rows: [stored] } = await db.query(`SELECT ${columns},
+  const { rows: [stored] } = await db.query(`SELECT ${columns}, ${successorColumn},
     jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
       'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
       'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
@@ -315,21 +318,36 @@ export async function createInventoryAdjustmentValuationReconciliation(client, a
   const keys = scope(actor, countId, ['accounting_manager']);
   const valuationReference = requiredText(input.valuationReference, 160, 'a referência de valoração');
   const reason = requiredText(input.reason, 400, 'a justificativa');
-  const { movementId, quantityDelta, valueDeltaMinor } = input;
+  const { movementId, quantityDelta, valueDeltaMinor, supersedesId } = input;
   const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   if (typeof movementId !== 'string' || !/^[1-9]\d{0,18}$/.test(movementId) || !/^[A-Z]{3}$/.test(currency)
     || typeof quantityDelta !== 'string' || !/^(?:0|-?[1-9]\d{0,15})$/.test(quantityDelta)
-    || typeof valueDeltaMinor !== 'string' || !/^(?:0|-?[1-9]\d{0,41})$/.test(valueDeltaMinor)) {
+    || typeof valueDeltaMinor !== 'string' || !/^(?:0|-?[1-9]\d{0,41})$/.test(valueDeltaMinor)
+    || (supersedesId !== undefined && (typeof supersedesId !== 'string' || !uuid.test(supersedesId)))) {
     fail(400, 'Informe movimento e valores inteiros exatos em texto e uma moeda de três letras.',
       'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT');
   }
   const basis = await approvedBasis(client, actor, countId);
+  if (supersedesId !== undefined) {
+    const { rows: [previous] } = await client.query(`SELECT status, basis_id AS "basisId"
+      FROM erp_inventory_adjustment_valuation_reconciliation
+      WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4`, [...keys, supersedesId]);
+    if (!previous) fail(404, 'Conferência anterior de valoração não encontrada nesta contagem.',
+      'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
+    if (previous.status !== 'REJECTED' || previous.basisId !== basis.id) {
+      fail(409, 'A reapresentação exige uma conferência rejeitada da mesma base documental.',
+        'INVENTORY_ADJUSTMENT_RECONCILIATION_PREDECESSOR');
+    }
+  }
   const { rows: [record] } = await client.query(`INSERT INTO erp_inventory_adjustment_valuation_reconciliation AS record
-      (company_id, branch_id, count_id, id, basis_id, valuation_reference, movement_id, currency, quantity_delta, value_delta_minor, reason, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-    ON CONFLICT (count_id) WHERE status IN ('PENDING', 'APPROVED') DO NOTHING RETURNING ${columns}`,
-  [...keys, randomUUID(), basis.id, valuationReference, movementId, currency, quantityDelta, valueDeltaMinor, reason, actor.id]);
-  if (!record) fail(409, 'A contagem já possui uma conferência em revisão ou aprovada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS');
+      (company_id, branch_id, count_id, id, basis_id, valuation_reference, movement_id, currency, quantity_delta, value_delta_minor,
+        reason, created_by, supersedes_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+    ON CONFLICT DO NOTHING RETURNING ${columns}`,
+  [...keys, randomUUID(), basis.id, valuationReference, movementId, currency, quantityDelta, valueDeltaMinor, reason, actor.id,
+    supersedesId ?? null]);
+  if (!record) fail(409, 'A contagem já possui uma conferência em revisão ou aprovada, ou o registro anterior já foi reapresentado.',
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS');
   return { ...record, mismatches: mismatches(record, basis) };
 }
 

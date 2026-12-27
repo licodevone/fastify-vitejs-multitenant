@@ -143,3 +143,9 @@ A consulta de extratos aceita `ledgerStatus=ALL|CONSISTENT|DIVERGENT|MISSING_ENT
 Com `candidateCoverage=1`, a fila informa quantas linhas bancárias atualmente livres na filial correspondem à moeda, direção e valor exato de cada documento pendente até a data de referência. `candidateState=NONE|UNIQUE|MULTIPLE` filtra os documentos pela quantidade de candidatos e mantém o resumo por situação antes desse filtro e da paginação. A contagem não associa documentos a linhas ou reserva candidatos. O painel e o JSON mostram a mesma cobertura.
 
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
+
+## Conferência de saldo do extrato
+
+Em **Conferir saldo do extrato**, a tesouraria ou a controladoria informa os saldos inicial e final do extrato de origem, a conta, a moeda e o período inclusivo. A consulta soma créditos e subtrai débitos da mesma conta e moeda na filial. O JSON de `GET /api/bank/statements/balance-check` aceita `accountCode`, `currency`, `from`, `to`, `openingMinor`, `declaredClosingMinor` e `download=1`. Valores informados e calculados usam inteiros com sinal em texto e unidades monetárias mínimas. A diferença é calculada como saldo calculado menos saldo final informado.
+
+O resultado distingue saldo consistente, divergência e recorte sem lançamentos. A conferência mantém separadas as contagens e somas das linhas ainda pendentes de conciliação. Os saldos informados são usados na consulta e acompanham o relatório, sem gravar valores ou alterar vínculos.

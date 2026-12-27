@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
-  readMasterImportGroupSourceCount, readMasterImportSourceCount, reviewMasterImportBatch } from './reconciliation.mjs';
+  readMasterImportGroupSourceCount, readMasterImportSourceCount, readMasterImportSourceManifest, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -45,6 +45,42 @@ async function fixtures(t) {
   await pool.query("INSERT INTO erp_branch VALUES ('a', 'sp', 'São Paulo', 'BR-SP'), ('a', 'mg', 'Minas Gerais', 'BR-MG'), ('b', 'sp', 'São Paulo', 'BR-SP')");
   return pool;
 }
+
+test('confronta chaves do manifesto sem expor valores e detecta substituições com a mesma contagem', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const portuguese = { taxCountry: 'PT', taxId: '500000050' };
+  const first = await withTransaction(db, client => applyMasterImport(client, actor, {
+    partners: [supplier], products: [product('PRIMEIRO-SKU')],
+  }));
+  const second = await withTransaction(db, client => applyMasterImport(client, actor, {
+    partners: [{ ...supplier, ...portuguese }], products: [product('SEGUNDO-SKU')],
+  }));
+  const options = { batchIds: `${first.batchId},${second.batchId}`, cutoffDate: '9999-12-30',
+    partners: [{ taxId: supplier.taxId }, portuguese], products: ['primeiro-sku', 'SEGUNDO-SKU'] };
+  const matched = await readMasterImportSourceManifest(db, reviewer, options);
+  assert.deepEqual(matched.checks, { manifestMatches: true, originEvidenceComplete: true,
+    recordsWithoutOccurrences: true, independentReviewApproved: false });
+  assert.deepEqual(matched.collections.map(row => [row.collection, row.status, row.matched]), [
+    ['partners', 'MATCHES', 2], ['products', 'MATCHES', 2],
+  ]);
+  const replaced = await readMasterImportSourceManifest(db, reviewer, { ...options, products: ['primeiro-sku', 'SUBSTITUTO-SKU'] });
+  assert.deepEqual(replaced.collections[1], { collection: 'products', status: 'DIVERGENT', expected: 2, matched: 1,
+    unmatchedSourceRows: [2], unexpectedImportRows: [{ batchId: second.batchId, row: 1 }], unknownImportRows: [], repeatedImportRows: [] });
+  assert.equal(replaced.checks.manifestMatches, false);
+  assert.doesNotMatch(JSON.stringify(replaced), /04252011000110|04\.252\.011|500000050|PRIMEIRO-SKU|SEGUNDO-SKU|SUBSTITUTO-SKU|entityId/);
+  await assert.rejects(readMasterImportSourceManifest(db, { ...reviewer, branchId: 'mg' }, options),
+    { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(readMasterImportSourceManifest(null, reviewer, { ...options, products: ['A', 'a'] }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST' });
+  await db.query("DELETE FROM erp_master_change WHERE entity = 'partner' AND entity_id = $1",
+    [first.created.find(row => row.collection === 'partners').record.id]);
+  const inconclusive = await readMasterImportSourceManifest(db, reviewer, options);
+  assert.equal(inconclusive.collections[0].status, 'INCONCLUSIVE');
+  assert.deepEqual(inconclusive.collections[0].unknownImportRows, [{ batchId: first.batchId, row: 1 }]);
+  assert.deepEqual(inconclusive.collections[0].unmatchedSourceRows, [1]);
+  assert.equal(inconclusive.checks.originEvidenceComplete, false);
+});
 
 test('nega a importação sem o perfil e valida o limite total antes de consultar o banco', async () => {
   await assert.rejects(previewMasterImport(null, { ...actor, role: 'requester' }, { partners: [supplier] }),

@@ -86,7 +86,7 @@ import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffin
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, compareMasterImportCutovers, compareMasterImportQuality, exportMasterImportBatch, exportMasterImportRegistry,
   getMasterImportBatch, listMasterImportBatches, readMasterImportCutover, readMasterImportGroupSourceCount, readMasterImportSourceCount,
-  reviewMasterImportBatch } from './migration/reconciliation.mjs';
+  readMasterImportSourceManifest, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -868,6 +868,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readMasterImportGroupSourceCount(client, actor, request.query),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contagens-origem-consolidadas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(`${masterImportBatchPath}/source-manifest`, { bodyLimit: 128 * 1024 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const selection = bodyObject(request);
+    const report = await transaction(pool, client => readMasterImportSourceManifest(client, actor, selection), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
