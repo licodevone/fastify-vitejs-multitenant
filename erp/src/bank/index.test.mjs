@@ -834,6 +834,24 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     { currency: 'USD', direction: 'CREDIT', source: 'STATEMENT', count: '1', amountMinor: '500' },
   ]);
   assert.deepEqual(agingBuckets, summary.map(row => ({ ...row, bucket: 'DAYS_0_7' })));
+  const currencySelection = { asOf, limit: 1, currencyTotals: '1' };
+  const currencyPage = await listBankReconciliationWorklist(db, treasury, currencySelection);
+  assert.deepEqual(currencyPage.currencyTotals, [
+    { currency: 'BRL', creditCount: '0', debitCount: '3', creditMinor: '0', debitMinor: '18014398509482032', netMinor: '-18014398509482032' },
+    { currency: 'USD', creditCount: '2', debitCount: '0', creditMinor: '1000', debitMinor: '0', netMinor: '1000' },
+  ]);
+  const currencyNext = { ...currencySelection, cursor: currencyPage.nextCursor };
+  const currencyNextPage = await listBankReconciliationWorklist(db, treasury, currencyNext);
+  assert.deepEqual(currencyNextPage.currencyTotals, currencyPage.currencyTotals);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, currencyNext), {
+    schemaVersion: 1, ...currencyNextPage,
+    filters: { ...currencyNext, currency: null, direction: null, source: null, accountCode: null, ageBucket: null },
+  });
+  const filteredCurrencyPage = await listBankReconciliationWorklist(db, treasury, { ...currencySelection, ageBucket: 'DAYS_8_30' });
+  assert.deepEqual(filteredCurrencyPage.currencyTotals, []);
+  assert.deepEqual(filteredCurrencyPage.agingBuckets, agingBuckets);
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, currencyTotals: '0' }),
+    { code: 'INVALID_BANK_WORKLIST_CURRENCY_TOTALS' });
   const range = { asOf, currency: 'BRL', minAmountMinor: '9007199254740991', maxAmountMinor: '9007199254740991', limit: 1 };
   const ranged = await listBankReconciliationWorklist(db, treasury, range);
   assert.deepEqual(ranged.lines.map(row => row.reference), ['D-01']);

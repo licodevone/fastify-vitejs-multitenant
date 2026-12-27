@@ -28,6 +28,8 @@ O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`)
 
 O painel e as duas rotas aceitam `from` e `to` no formato `AAAA-MM-DD` para recortar o histórico de recebimentos e notas pela data de registro (`occurredAt`) em UTC. Os limites são inclusivos e podem ser usados separadamente, combinados com SKU, situação e identificador. Documentos históricos sem data de registro ficam fora do recorte quando há filtro por data. Os totais de cada SKU continuam refletindo toda a compra e as datas selecionadas seguem no JSON.
 
+`reversedFrom` e `reversedTo` delimitam as datas de estorno dos recebimentos e das notas, também de forma inclusiva em UTC. Podem ser combinados com as datas de registro. Documentos sem evidência da data de estorno ficam fora do histórico filtrado, e os totais por SKU continuam cobrindo toda a compra.
+
 Use `sku` com o código exato do item para recortar as quantidades, os recebimentos e as notas. Documentos com várias linhas exibem somente as linhas do SKU consultado e entram uma única vez nas contagens do recorte. O painel e o JSON aplicam o mesmo filtro.
 
 O filtro `invoiceStatus` reduz o histórico de notas a vigentes (`ACTIVE`), bloqueadas (`BLOCKED`) ou estornadas (`REVERSED`). É combinável com `sku` e vale para a consulta e o download. A comparação de quantidades, as contagens por situação e os recebimentos continuam considerando todas as situações do SKU consultado.

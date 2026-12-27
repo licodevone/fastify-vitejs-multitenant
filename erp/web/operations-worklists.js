@@ -1652,24 +1652,35 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
     field("physicalStatus", "Situação física", { optional: true, choices: [["", "Todas"], ...Object.entries(physicalLabels)] }),
     submit);
   details.append(element("summary", "Números de série conferidos"), controls, form, output);
-  async function load() {
+  function firstPage() {
+    const params = new URLSearchParams({ limit: "50" });
+    for (const [name, value] of new FormData(form)) if (value.trim()) params.set(name, value.trim());
+    return params;
+  }
+  async function load(params = firstPage()) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const params = new URLSearchParams();
-    for (const [name, value] of new FormData(form)) if (value.trim()) params.set(name, value.trim());
     output.textContent = "Consultando números de série…";
     try {
-      const { serials, truncated } = await api(params.size ? `${path}?${params}` : path);
+      const { serials, total, nextCursor } = await api(`${path}?${params}`);
       const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", physicalLabels[row.physicalStatus], row.evidenceReference,
         activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
         renderIssueHistory(row),
       ]);
       output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação cadastral", "Situação física", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
-      if (truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      output.prepend(element("p", `${total} números de série no recorte.`));
       const download = element("a", "Baixar números de série em JSON", "secondary");
-      download.href = params.size ? `${path}/export?${params}` : `${path}/export`;
+      download.href = `${path}/export?${params}`;
       output.append(download);
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set("cursor", cursor);
+        else page.delete("cursor");
+        void load(page);
+      };
+      if (params.has("cursor")) output.append(button("Primeira página de séries", () => visit()));
+      if (nextCursor) output.append(button("Próxima página de séries", () => visit(nextCursor)));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

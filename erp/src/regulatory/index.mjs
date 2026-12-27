@@ -98,11 +98,14 @@ function validateEffectiveWindow(effectiveFrom, effectiveTo) {
 }
 
 async function readRegulatoryRegistry(db, actor, {
-  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, limit, cursor,
+  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, limit, cursor, summary,
 } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
+  }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar o resumo por jurisdição e etapa.', 'INVALID_REGULATORY_REGISTRY_SUMMARY');
   }
   const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
   validateEffectiveWindow(effectiveFrom, effectiveTo);
@@ -142,14 +145,22 @@ async function readRegulatoryRegistry(db, actor, {
     ), page AS (
       SELECT * FROM filtered WHERE ($9::timestamptz IS NULL OR (updated_at, id) < ($9, $10::uuid))
       ORDER BY updated_at DESC, id DESC LIMIT $4
+    ), jurisdiction_totals AS (
+      SELECT jurisdiction, status, count(*) AS count
+      FROM filtered WHERE $14::boolean GROUP BY jurisdiction, status
     ), totals AS (
-      SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
+      SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+        CASE WHEN $14::boolean THEN (SELECT jsonb_build_object(
+          'total', coalesce(sum(count), 0)::text,
+          'groups', coalesce(jsonb_agg(jsonb_build_object('jurisdiction', jurisdiction, 'status', status, 'total', count::text)
+            ORDER BY jurisdiction, status), '[]'::jsonb)
+        ) FROM jurisdiction_totals) END AS summary
     )
-    SELECT ${columns}, totals."filteredCount",
+    SELECT ${columns}, totals."filteredCount", totals.summary,
       to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
     FROM totals LEFT JOIN page c ON true ORDER BY c.updated_at DESC, c.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, pageSize + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
-      evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage, decidedFrom ?? null, decidedTo ?? null,
+      evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage, decidedFrom ?? null, decidedTo ?? null, summary === '1',
     ],
   );
   const page = rows[0].id ? rows.slice(0, pageSize) : [];
@@ -157,8 +168,9 @@ async function readRegulatoryRegistry(db, actor, {
   const last = page.at(-1);
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence, decidedFrom, decidedTo,
-      limit: limit === undefined ? undefined : pageSize, cursor }).filter(([, value]) => value !== undefined)) };
-  return { filters, changes: page.map(serialize), truncated, ...(showPage ? { filteredCount: rows[0].filteredCount,
+      limit: limit === undefined ? undefined : pageSize, cursor, summary }).filter(([, value]) => value !== undefined)) };
+  return { filters, changes: page.map(serialize), truncated, ...(summary === '1' ? { summary: rows[0].summary } : {}),
+    ...(showPage ? { filteredCount: rows[0].filteredCount,
     nextCursor: truncated ? `${last.cursor_time}|${last.id}` : null } : {}) };
 }
 
@@ -168,8 +180,9 @@ export async function listRegulatoryChanges(db, actor, selection) {
 }
 
 export async function listRegulatoryChangeRegistry(db, actor, selection) {
-  const { changes, filteredCount, nextCursor, truncated } = await readRegulatoryRegistry(db, actor, selection);
-  return { changes, ...(filteredCount === undefined ? {} : { filteredCount, nextCursor, truncated }) };
+  const { changes, filteredCount, nextCursor, truncated, summary } = await readRegulatoryRegistry(db, actor, selection);
+  return { changes, ...(summary === undefined ? {} : { summary }),
+    ...(filteredCount === undefined ? {} : { filteredCount, nextCursor, truncated }) };
 }
 
 export async function exportRegulatoryRegistry(db, actor, selection) {

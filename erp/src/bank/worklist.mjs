@@ -110,6 +110,13 @@ WITH receipt_scope AS (
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
   FROM filtered GROUP BY currency, direction, source
+), currency_totals AS (
+  SELECT currency, count(*) FILTER (WHERE direction = 'CREDIT')::text AS "creditCount",
+         count(*) FILTER (WHERE direction = 'DEBIT')::text AS "debitCount",
+         coalesce(sum(amount) FILTER (WHERE direction = 'CREDIT'), 0)::text AS "creditMinor",
+         coalesce(sum(amount) FILTER (WHERE direction = 'DEBIT'), 0)::text AS "debitMinor",
+         sum(CASE direction WHEN 'CREDIT' THEN amount ELSE -amount END)::text AS "netMinor"
+  FROM filtered WHERE $23::boolean GROUP BY currency
 ), aging AS (
   SELECT currency, direction, source, bucket,
          count(*)::text AS count, sum(amount)::text AS "amountMinor", min(age_days) AS youngest
@@ -128,6 +135,7 @@ WITH receipt_scope AS (
 SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
        EXISTS (SELECT 1 FROM receipt_scope WHERE line_evidence IS NOT NULL) AS "receiptEvidenceRecorded",
        coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
+       coalesce((SELECT jsonb_agg(to_jsonb(currency_totals) ORDER BY currency) FROM currency_totals), '[]') AS "currencyTotals",
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
        coalesce((SELECT jsonb_agg(to_jsonb(lines) - 'cursor_id' - 'priority_amount'
          ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
@@ -135,7 +143,7 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId,
-  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit,
+  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -158,6 +166,9 @@ async function readBankReconciliationWorklist(db, actor, {
   if (sort !== undefined && (sort !== 'HIGHEST_AMOUNT' || currency === undefined)) {
     fail(400, 'Selecione uma única moeda para ordenar as pendências pelo maior valor.', 'INVALID_BANK_WORKLIST_SORT');
   }
+  if (currencyTotals !== undefined && currencyTotals !== '1') {
+    fail(400, 'Use currencyTotals=1 para consultar os totais por moeda.', 'INVALID_BANK_WORKLIST_CURRENCY_TOTALS');
+  }
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -167,10 +178,11 @@ async function readBankReconciliationWorklist(db, actor, {
   if (minimumAmount !== null && maximumAmount !== null && BigInt(minimumAmount) > BigInt(maximumAmount)) {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
-  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
+  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines, currencyTotals: totals }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
-      ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0']);
+      ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
+      currencyTotals === '1']);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -182,6 +194,7 @@ async function readBankReconciliationWorklist(db, actor, {
   const last = page.at(-1);
   return {
     report: { asOf, summary, agingBuckets, lines: page, truncated,
+      ...(currencyTotals ? { currencyTotals: totals } : {}),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
@@ -192,6 +205,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(maximumAmount === null ? {} : { maxAmountMinor: maximumAmount }),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
       ...(sort ? { sort } : {}),
+      ...(currencyTotals ? { currencyTotals } : {}),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

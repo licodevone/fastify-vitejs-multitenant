@@ -295,6 +295,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.deepEqual((await get(`${supplierWorklistPath}&orderId=${id}&receiptReversal=WITHOUT_REVERSAL`, controller)).orders, []);
   assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).reversalReason, 'Devolução integral do recebimento');
+  const reversalDay = reversedReceiptReview.receipts.find(row => row.id === receiptId).reversedAt.slice(0, 10);
+  const datedReceiptReversalQuery = new URLSearchParams({ receiptId, reversedFrom: reversalDay, reversedTo: reversalDay });
+  const datedReceiptReversal = await get(`${receiptReviewPath}?${datedReceiptReversalQuery}`, controller);
+  assert.deepEqual(datedReceiptReversal.receipts.map(row => row.id), [receiptId]);
+  assert.deepEqual(datedReceiptReversal.items, reversedReceiptReview.items);
+  assert.deepEqual(await get(`${receiptReviewPath}/export?${datedReceiptReversalQuery}`, controller), {
+    schemaVersion: 1, purchaseId: id, ...datedReceiptReversal,
+  });
   assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).resolution.reason, 'Último lote conferido');
   assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).reversalReason, 'Nota cancelada em simulação');
   assert.equal(reversedReceiptReview.invoiceReview.summary.reversed, '1');
@@ -5054,6 +5062,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryDecisionQuery}`, regulatoryAnalyst), {
     schemaVersion: 1, filters: { ...regulatoryDecisionFilters, limit: 1 }, ...datedRegulatory,
   });
+  const summarizedRegulatory = await get(`${regulatoryUrl}?${regulatoryDecisionQuery}&summary=1`, regulatoryAnalyst);
+  assert.deepEqual(summarizedRegulatory, { ...datedRegulatory, summary: {
+    total: '1', groups: [{ jurisdiction: regulatoryRecorded.jurisdiction, status: 'ACTIVATION_RECORDED', total: '1' }],
+  } });
+  assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryDecisionQuery}&summary=1`, regulatoryAnalyst), {
+    schemaVersion: 1, filters: { ...regulatoryDecisionFilters, limit: 1, summary: '1' }, ...summarizedRegulatory,
+  });
   const regulatoryDossier = await app.inject({ url: `${changePath}/export`, headers: { cookie: regulatoryAnalyst } });
   assert.equal(regulatoryDossier.statusCode, 200, regulatoryDossier.payload);
   assert.equal(regulatoryDossier.headers['cache-control'], 'private, no-store');
@@ -7029,6 +7044,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...nextPriorityBankPage, filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT',
       source: null, accountCode: paginationAccount, ageBucket: null, limit: 1, sort: 'HIGHEST_AMOUNT', cursor: priorityBankPage.nextCursor },
   });
+  const bankTotalsPage = await get(`${worklistUrl}${priorityBankCursorQuery}&currencyTotals=1`, controller);
+  assert.deepEqual(bankTotalsPage.lines, nextPriorityBankPage.lines);
+  assert.deepEqual(bankTotalsPage.currencyTotals, [
+    { currency: 'BRL', creditCount: '0', debitCount: '2', creditMinor: '0', debitMinor: '130', netMinor: '-130' },
+  ]);
+  const bankTotalsExport = await get(`${priorityBankExportPath}${priorityBankCursorQuery}&currencyTotals=1`, controller);
+  assert.deepEqual(bankTotalsExport.currencyTotals, bankTotalsPage.currencyTotals);
+  assert.equal(bankTotalsExport.filters.currencyTotals, '1');
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -8269,6 +8292,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${serialPath}${serialStatusQuery}`, warehouse), serialRegistry);
   assert.deepEqual(await get(`${serialPath}/export${serialStatusQuery}`, warehouse),
     { schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001', status: 'RETIRED' }, ...serialRegistry });
+  const terminalSerialQuery = `${serialStatusQuery}&limit=1&cursor=${serialRegistry.serials[0].id}`;
+  const terminalSerialPage = await get(`${serialPath}${terminalSerialQuery}`, warehouse);
+  assert.deepEqual(terminalSerialPage, { serials: [], truncated: false, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${serialPath}/export${terminalSerialQuery}`, warehouse), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001', status: 'RETIRED', limit: 1, cursor: serialRegistry.serials[0].id },
+    ...terminalSerialPage,
+  });
   assert.deepEqual((await get(`${serialPath}?sku=CAIXA&serial=SN-001&status=REGISTERED`, warehouse)).serials, []);
   assert.equal((await get(`${serialPath}?status=INVALID`, warehouse, 400)).code, 'INVALID_STOCK_SERIAL_STATUS');
   assert.equal((await stock()).onHand, originBefore - 2);

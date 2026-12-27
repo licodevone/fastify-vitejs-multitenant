@@ -104,7 +104,7 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-async function readStockSerials(db, actor, { sku, serial, status, physicalStatus } = {}) {
+async function readStockSerials(db, actor, { sku, serial, status, physicalStatus, limit, cursor } = {}) {
   const params = scope(actor);
   if (status !== undefined && !['REGISTERED', 'RETIRED'].includes(status)) {
     fail(400, 'Informe uma situação cadastral válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_STATUS');
@@ -114,19 +114,41 @@ async function readStockSerials(db, actor, { sku, serial, status, physicalStatus
   }
   const skuFilter = sku === undefined ? null : code(sku, 'o SKU', 80);
   const serialFilter = serial === undefined ? null : code(serial, 'o número de série', 120);
-  const { rows } = await db.query(`${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 números de série.', 'INVALID_STOCK_SERIAL_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuidPattern.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o cadastro de séries.', 'INVALID_STOCK_SERIAL_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
+    ${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
     AND ($4::text IS NULL OR item.serial = $4) AND ($5::text IS NULL OR ${serialStatus} = $5)
-    AND ($6::text IS NULL OR lifecycle.status = $6) ORDER BY item.created_at DESC, item.id DESC LIMIT $7`,
-  [...params, skuFilter, serialFilter, status ?? null, physicalStatus ?? null, pageSize + 1]);
+    AND ($6::text IS NULL OR lifecycle.status = $6)
+  ), anchor AS (
+    SELECT "createdAt", id FROM filtered WHERE id = $8::uuid
+  ), page AS (
+    SELECT * FROM filtered WHERE $8::uuid IS NULL OR ("createdAt", id) < (SELECT "createdAt", id FROM anchor)
+    ORDER BY "createdAt" DESC, id DESC LIMIT $7
+  ) SELECT page.*, counts.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
+    LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+  [...params, skuFilter, serialFilter, status ?? null, physicalStatus ?? null, size + 1, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor do recorte de números de série consultado.', 'INVALID_STOCK_SERIAL_CURSOR');
+  const serials = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
+  const truncated = rows.length > size;
   const filters = { sku: skuFilter, serial: serialFilter };
   if (status !== undefined) filters.status = status;
   if (physicalStatus !== undefined) filters.physicalStatus = physicalStatus;
-  return { filters, serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (limit !== undefined) filters.limit = size;
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
+  return { filters, serials, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? serials.at(-1).id : null } : {}) };
 }
 
 export async function listStockSerials(db, actor, query) {
-  const { serials, truncated } = await readStockSerials(db, actor, query);
-  return { serials, truncated };
+  const { filters, ...report } = await readStockSerials(db, actor, query);
+  return report;
 }
 
 export async function exportStockSerials(db, actor, query) {

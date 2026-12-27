@@ -18,6 +18,8 @@ Use `decidedFrom` ou `decidedTo` (`AAAA-MM-DD`) para filtrar pela data UTC do ú
 
 O filtro `evidenceReference` localiza trechos literais de referências registradas em qualquer ciclo, sem distinção entre maiúsculas e minúsculas. Use `limit` de 1 a 100 e avance com `nextCursor` como `cursor`. A página e o JSON mostram `filteredCount` para todo o recorte, com ordenação decrescente por atualização e UUID. Como a página consulta o estado vigente, atualizações concorrentes podem mudar a posição dos registros.
 
+O painel usa `summary=1` para exibir a distribuição de mudanças por jurisdição e etapa. Tanto a consulta quanto o JSON retornam `summary.total` e `summary.groups` com contagens em texto decimal, calculadas depois dos filtros e antes da paginação.
+
 Em **Conferir ciclos de revisão**, o painel consulta `GET /api/regulatory/changes/:id/review-comparison` e separa as evidências do ciclo vigente das evidências do último ciclo devolvido. O quadro mostra a devolução, os campos cujo valor atual difere do registro devolvido e as etapas registradas, com autoria, data e evidência. Cada solicitação de ajustes inicia um novo ciclo, inclusive quando os campos do registro permanecem iguais. Use `?download=1` para baixar o mesmo relatório em JSON versionado no escopo da filial.
 
 Com `includeTiming=1`, a comparação e o JSON incluem os minutos completos entre abertura e preparação, preparação e simulação, simulação e envio, envio e decisão e aprovação e ativação registrada. A decisão corresponde à devolução ou à aprovação do ciclo. O tempo fica nulo enquanto um dos eventos do intervalo estiver ausente, ou se as datas estiverem fora de ordem. O painel consulta e exporta o relatório com essa opção.

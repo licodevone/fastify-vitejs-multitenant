@@ -318,17 +318,24 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
       ELSE '2080-02-29T00:00:00.000000Z'::timestamptz END
       WHERE change_id IN ($1, $2, $3) AND action IN ('approve', 'request_changes')`, [registered.id, returnedId, otherId]);
 
-    const filters = { jurisdiction: 'BR-SP', decidedFrom: '2080-02-29', decidedTo: '2080-02-29', limit: 1 };
+    const filters = { jurisdiction: 'BR-SP', decidedFrom: '2080-02-29', decidedTo: '2080-02-29', limit: 1, summary: '1' };
     const page = await listRegulatoryChangeRegistry(db, reviewer, filters);
     assert.equal(page.filteredCount, '2');
+    assert.deepEqual(page.summary, { total: '2', groups: [
+      { jurisdiction: 'BR-SP', status: 'ACTIVATION_RECORDED', total: '1' },
+      { jurisdiction: 'BR-SP', status: 'DRAFT', total: '1' },
+    ] });
     assert.ok(page.nextCursor);
     assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, filters), { schemaVersion: 1, filters: { status: null, ...filters }, ...page });
     const next = await listRegulatoryChangeRegistry(db, reviewer, { ...filters, cursor: page.nextCursor });
     assert.equal(next.filteredCount, page.filteredCount);
+    assert.deepEqual(next.summary, page.summary);
     assert.equal(next.nextCursor, null);
     assert.deepEqual([...page.changes, ...next.changes].map(row => row.id).sort(), [registered.id, returnedId].sort());
     assert.deepEqual((await listRegulatoryChanges(db, other, filters)).map(row => row.id), [otherId]);
     assert.deepEqual(await listRegulatoryChanges(db, external, filters), []);
+    assert.deepEqual((await listRegulatoryChangeRegistry(db, external, filters)).summary, { total: '0', groups: [] });
+    await assert.rejects(listRegulatoryChangeRegistry(null, reviewer, { summary: '0' }), { code: 'INVALID_REGULATORY_REGISTRY_SUMMARY' });
     const earlier = await listRegulatoryChanges(db, reviewer, { jurisdiction: 'BR-SP', decidedTo: '2080-02-28' });
     assert.ok(!earlier.some(row => [registered.id, returnedId].includes(row.id)));
     assert.deepEqual(await listRegulatoryChanges(db, reviewer, { decidedFrom: '2080-03-01' }), []);

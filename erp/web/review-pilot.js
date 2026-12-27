@@ -550,7 +550,7 @@ function renderBankWorklist(context) {
   let queryVersion = 0;
   function worklistParams() {
     const fields = new FormData(form);
-    const params = new URLSearchParams({ asOf: fields.get("asOf") });
+    const params = new URLSearchParams({ asOf: fields.get("asOf"), currencyTotals: "1" });
     if (fields.get("from")) params.set("from", fields.get("from"));
     if (fields.get("to")) params.set("to", fields.get("to"));
     const currency = fields.get("currency").trim().toUpperCase();
@@ -596,6 +596,12 @@ function renderBankWorklist(context) {
         void load(next);
       }, "secondary"));
       output.replaceChildren(pagination);
+      if (data.currencyTotals.length) {
+        output.append(element("h4", "Resumo das pendências por moeda"), makeTable(
+          ["Moeda", "Entradas", "Valor das entradas", "Saídas", "Valor das saídas", "Diferença"],
+          data.currencyTotals.map(row => [row.currency, row.creditCount, accountingMoney(row.creditMinor, row.currency),
+            row.debitCount, accountingMoney(row.debitMinor, row.currency), accountingMoney(row.netMinor, row.currency)])));
+      }
       if (data.agingBuckets.length) {
         output.append(element("h4", "Pendências em todas as faixas de idade"),
           makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
@@ -919,7 +925,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const results = element("div");
-  function show({ changes, filteredCount, nextCursor }, params) {
+  function show({ changes, filteredCount, nextCursor, summary }, params) {
     const download = element("a", "Baixar este recorte de mudanças em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     const navigation = element("div", undefined, "filter");
@@ -936,6 +942,12 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     }));
     results.replaceChildren(changes.length ? makeTable(columns, changes.map(changeRow))
       : element("p", "Nenhuma mudança nesta página da filial."), navigation);
+    if (summary?.groups.length) {
+      results.prepend(element("h4", "Mudanças por jurisdição e etapa"),
+        makeTable(["Jurisdição", "Etapa", "Mudanças no recorte"], summary.groups.map(row => [
+          row.jurisdiction, names[row.status], row.total,
+        ])));
+    }
     feedback.textContent = `${changes.length} nesta página de ${filteredCount} mudanças no recorte.`;
   }
   async function consult(params) {
@@ -950,9 +962,10 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     params.set("limit", "100");
+    params.set("summary", "1");
     await consult(params);
   });
-  show(data, new URLSearchParams({ limit: "100" }));
+  show(data, new URLSearchParams({ limit: "100", summary: "1" }));
   const deadlines = element("details", undefined, "accounting-section");
   const deadlineForm = element("form", undefined, "filter");
   const deadlineSubmit = element("button", "Consultar prazos", "secondary");

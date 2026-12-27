@@ -106,21 +106,23 @@ function summarizeRecordedAmounts(items, receipts, invoices) {
   });
 }
 
-function historyRange(from, to) {
+function historyRange(from, to, { kind = 'registro', code = 'INVALID_PURCHASE_RECEIPT_REVIEW_DATE_RANGE' } = {}) {
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
       || (from !== undefined && to !== undefined && from > to)) {
-    fail(400, 'Informe um intervalo válido de datas de registro em UTC.', 'INVALID_PURCHASE_RECEIPT_REVIEW_DATE_RANGE');
+    fail(400, `Informe um intervalo válido de datas de ${kind} em UTC.`, code);
   }
   if (from === undefined && to === undefined) return () => true;
   const start = from === undefined ? -Infinity : Date.parse(`${from}T00:00:00.000Z`);
   const end = to === undefined ? Infinity : Date.parse(`${to}T00:00:00.000Z`) + 86_400_000;
-  return ({ occurredAt }) => {
+  return occurredAt => {
     const timestamp = Date.parse(occurredAt);
     return timestamp >= start && timestamp < end;
   };
 }
 
-export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts, from, to } = {}) {
+export function summarizePurchaseReceipts(purchase, {
+  sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo,
+} = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
     fail(400, 'Informe um SKU válido para a conferência da compra.', 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
@@ -136,7 +138,11 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   }
   const selectedReceiptId = documentId(receiptId, 'do recebimento');
   const selectedInvoiceId = documentId(invoiceId, 'da nota');
-  const inHistoryRange = historyRange(from, to);
+  const inRegistrationRange = historyRange(from, to);
+  const inReversalRange = historyRange(reversedFrom, reversedTo, {
+    kind: 'estorno', code: 'INVALID_PURCHASE_RECEIPT_REVIEW_REVERSAL_RANGE',
+  });
+  const inHistoryRange = document => inRegistrationRange(document.occurredAt) && inReversalRange(document.reversal?.occurredAt);
   const selectedSku = sku?.trim();
   const totals = new Map();
   const receipts = [];
@@ -166,7 +172,8 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
   const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, receiptStatus,
-    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to }).filter(([, value]) => value !== undefined));
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo })
+    .filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
     items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId, inHistoryRange),

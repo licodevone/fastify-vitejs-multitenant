@@ -203,6 +203,18 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     assert.equal(registered.serials.length, 100);
     assert.ok(registered.serials.every(row => row.status === 'REGISTERED'));
     assert.equal(registered.truncated, true);
+    const pageSelection = { status: 'REGISTERED', physicalStatus: 'NO_MOVEMENT', limit: '2' };
+    const firstPage = await listStockSerials(db, controller, pageSelection);
+    assert.equal(firstPage.total, '101');
+    assert.deepEqual(firstPage.serials, registered.serials.slice(0, 2));
+    const secondSelection = { ...pageSelection, cursor: firstPage.nextCursor };
+    const secondPage = await listStockSerials(db, controller, secondSelection);
+    assert.equal(secondPage.total, '101');
+    assert.deepEqual(secondPage.serials, registered.serials.slice(2, 4));
+    assert.deepEqual(await exportStockSerials(db, controller, secondSelection), {
+      schemaVersion: 1, filters: { sku: null, serial: null, ...secondSelection, limit: 2 }, ...secondPage,
+    });
+    await assert.rejects(listStockSerials(db, target, secondSelection), { code: 'INVALID_STOCK_SERIAL_CURSOR' });
     const filter = { sku: ' a ', serial: ' sn-001 ' };
     const exported = await exportStockSerials(db, warehouse, filter);
     assert.deepEqual(exported, { schemaVersion: 1, filters: { sku: 'A', serial: 'SN-001' }, serials: [closed], truncated: false });

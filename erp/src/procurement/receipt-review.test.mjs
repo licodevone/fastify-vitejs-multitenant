@@ -175,6 +175,15 @@ test('conferência de recebimentos e notas preserva quantidades exatas e evidên
   assert.deepEqual(scopedHistory, { ...review, filters: { ...documentFilters, receiptId: 'R-2' }, receipts: [review.receipts[1]],
     invoiceReview: { ...review.invoiceReview, invoices: [review.invoiceReview.invoices[0]] } });
   assert.deepEqual(exportPurchaseReceiptReview(snapshot, documentFilters), { schemaVersion: 1, purchaseId: id, ...scopedHistory });
+  const reversalFilters = { from: '2026-12-01', to: '2026-12-01', reversedFrom: '2026-12-02', reversedTo: '2026-12-02' };
+  const datedReversals = summarizePurchaseReceipts(snapshot, reversalFilters);
+  assert.deepEqual(datedReversals, { ...review, filters: reversalFilters, receipts: [review.receipts[0]],
+    invoiceReview: { ...review.invoiceReview, invoices: [review.invoiceReview.invoices[4]] } });
+  assert.deepEqual(exportPurchaseReceiptReview(snapshot, reversalFilters), { schemaVersion: 1, purchaseId: id, ...datedReversals });
+  assert.deepEqual(summarizePurchaseReceipts(snapshot, { reversedTo: '2026-12-01' }).receipts, []);
+  assert.deepEqual(summarizePurchaseReceipts(snapshot, { reversedFrom: '2026-12-03' }).invoiceReview.invoices, []);
+  assert.throws(() => summarizePurchaseReceipts(snapshot, { reversedFrom: '2026-12-02', reversedTo: '2026-12-01' }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_REVERSAL_RANGE' });
   const mismatched = summarizePurchaseReceipts(snapshot, { sku: 'B', receiptId: 'R-2', invoiceId: 'N-2', invoiceStatus: 'REVERSED' });
   assert.deepEqual(mismatched.items, [review.items[1]]);
   assert.deepEqual(mismatched.receipts, []);

@@ -60,6 +60,8 @@ Quando houver mais linhas, a fila retorna `nextCursor`. Envie esse valor como `c
 
 Para priorizar pendências pelo maior valor, selecione uma moeda em `currency` e use `sort=HIGHEST_AMOUNT`. A fila compara os valores exatos em unidades monetárias mínimas e mantém a ordem por data, origem, referência e identificador nos empates. Os totais e as faixas de idade se mantêm em todas as páginas. O download registra a ordenação em `filters.sort`.
 
+O painel usa `currencyTotals=1` para mostrar, por moeda e antes do cursor, a quantidade e o valor das entradas e saídas do recorte, com a diferença entre os lados. Os campos `creditCount`, `debitCount`, `creditMinor`, `debitMinor` e `netMinor` são textos decimais. Os valores representam as evidências pendentes e podem incluir o documento interno e a linha do extrato da mesma operação. O download mantém o mesmo resumo e registra a opção em `filters.currencyTotals`.
+
 Use `from` e `to` no formato AAAA-MM-DD para definir um intervalo inclusivo de lançamentos. O limite final padrão é `asOf`. Quando informado, `to` deve ser igual ou anterior a `asOf`, que continua sendo a data de referência da idade das pendências. O intervalo filtra as linhas, os totais e as faixas de idade antes do limite de resultados. Os documentos internos usam a data no fuso contábil da empresa. A exportação registra os limites informados em `filters.from` e `filters.to`.
 
 Tesouraria e controladoria podem baixar o dossiê JSON diretamente nas linhas de extrato da fila de conciliação. O arquivo usa as permissões e o escopo da consulta do lançamento.
