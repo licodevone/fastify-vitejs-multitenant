@@ -244,21 +244,27 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
   const lineFields = { line: "posição", quantity: "quantidade", unitPriceMinor: "preço unitário", totalMinor: "total" };
   function renderComparison(path) {
     const details = element("details");
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar linhas", "secondary");
+    submit.type = "submit";
+    form.append(field("lineStatus", "Situação da linha", { optional: true, choices: [["", "Todas"], ...Object.entries(lineStatuses)] }),
+      field("shipmentId", "Identificador completo da expedição", { optional: true, maxLength: 120 }), submit);
     const status = element("p");
     status.setAttribute("role", "status");
     const lines = element("div");
     const download = element("a", "Baixar pré-conferência em JSON", "secondary");
-    download.href = `${path}/comparison?shipmentTotals=1&download=1`;
     download.hidden = true;
-    details.append(element("summary", "Comparar com a origem atual"), status, lines, download);
-    details.addEventListener("toggle", async () => {
-      if (!details.open || details.dataset.loading) return;
-      details.dataset.loading = "true";
+    details.append(element("summary", "Comparar com a origem atual"), form, status, lines, download);
+    async function load() {
+      if (submit.disabled) return;
+      submit.disabled = true;
       download.hidden = true;
       status.textContent = "Comparando a origem…";
       lines.replaceChildren();
+      const query = new URLSearchParams([["shipmentTotals", "1"], ...[...new FormData(form)]
+        .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)]);
       try {
-        const report = await api(`${path}/comparison?shipmentTotals=1`);
+        const report = await api(`${path}/comparison?${query}`);
         status.textContent = {
           MATCHED: "A origem corresponde ao registro da preparação.",
           CHANGED: `Dados alterados na origem. ${report.changedSections.map(section => sections[section]).join(", ")}.`,
@@ -271,18 +277,26 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
               ...[row.recordedMinor, row.currentMinor, row.changeMinor].map(value => accountingMoney(value, currency))])));
         }
         if (report.lineComparison) {
-          const { rows, summary } = report.lineComparison;
+          const { rows, summary, filteredCount } = report.lineComparison;
           const side = line => line ? `Linha ${line.line} · ${line.quantity} un. × ${accountingMoney(line.unitPriceMinor, "BRL")} · ${accountingMoney(line.totalMinor, "BRL")}` : "—";
-          lines.append(element("p", `${summary.matched} correspondentes, ${summary.changed} alteradas, ${summary.added} incluídas e ${summary.removed} removidas.`),
-            makeTable(["Expedição", "SKU", "Conferência", "Preparação", "Origem atual", "Campos alterados"], rows.map(row => [
+          lines.append(element("p", `Comparação completa · ${summary.matched} correspondentes, ${summary.changed} alteradas, ${summary.added} incluídas e ${summary.removed} removidas.`));
+          if (filteredCount !== undefined) lines.append(element("p", `${filteredCount} linha(s) no recorte.`));
+          if (rows.length) lines.append(makeTable(["Expedição", "SKU", "Conferência", "Preparação", "Origem atual", "Campos alterados"], rows.map(row => [
               row.shipmentId, row.sku, lineStatuses[row.status], side(row.recorded), side(row.current),
               row.changedFields.map(field => lineFields[field]).join(", ") || "—",
-            ])));
+          ])));
+          else lines.append(element("p", "Nenhuma linha neste recorte."));
         }
+        download.href = `${path}/comparison?${query}&download=1`;
         download.hidden = false;
       } catch (error) { status.textContent = error.message; }
-      finally { delete details.dataset.loading; }
+      finally { submit.disabled = false; }
+    }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void load();
     });
+    details.addEventListener("toggle", () => { if (details.open) void load(); });
     return details;
   }
   const renderRow = draft => {

@@ -869,6 +869,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const ledgerByReference = await get(`${ledgerUrl}&${ledgerReferenceQuery}`, controller);
   assert.deepEqual(ledgerByReference.entries, purchaseOnlyLedger.entries.filter(row => row.sourceReference?.includes(purchaseReference)));
   assert.ok(ledgerByReference.balances.length);
+  const exactLedgerSource = ledgerByReference.entries[0];
+  const ledgerSourceDay = exactLedgerSource.occurredAt.slice(0, 10);
+  const ledgerSourceFilters = { module: exactLedgerSource.module, sourceEntryId: exactLedgerSource.sourceEntryId,
+    documentId: exactLedgerSource.documentId, occurredFrom: ledgerSourceDay, occurredTo: ledgerSourceDay };
+  const ledgerSourceQuery = new URLSearchParams(ledgerSourceFilters);
+  const exactLedgerPage = await get(`${ledgerUrl}&${ledgerSourceQuery}`, controller);
+  assert.deepEqual(exactLedgerPage.entries, [exactLedgerSource]);
+  assert.deepEqual(await get(`/api/accounting/ledger/export?period=${date}&${ledgerSourceQuery}`, controller), {
+    schemaVersion: 1, ...exactLedgerPage, filters: { period: date, sourceReference: null, ...ledgerSourceFilters },
+  });
   const filteredLedgerExportPath = `/api/accounting/ledger/export?period=${date}&${ledgerReferenceQuery}`;
   await get(filteredLedgerExportPath, warehouse, 403);
   const ledgerDownload = await app.inject({ url: filteredLedgerExportPath, headers: { cookie: controller } });
@@ -3496,6 +3506,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${risks}/export?${riskSearchQuery}`, riskReviewer), {
     schemaVersion: 1, filters: { ...riskSearchFilters, cursor: null }, ...riskSearch,
   });
+  const scoredRiskFilters = { ...riskSearchFilters, minScore: 12, maxScore: 12, review: 'APPROVED' };
+  const scoredRiskQuery = new URLSearchParams(scoredRiskFilters);
+  const scoredRisk = await get(`${risks}?${scoredRiskQuery}`, riskReviewer);
+  assert.deepEqual(scoredRisk, { ...riskSearch, total: '1' });
+  assert.deepEqual(await get(`${risks}/export?${scoredRiskQuery}`, riskReviewer), {
+    schemaVersion: 1, filters: { ...scoredRiskFilters, cursor: null }, ...scoredRisk,
+  });
   const riskDossierFile = await app.inject({ url: `${riskPath}/export`, headers: { cookie: riskReviewer } });
   assert.equal(riskDossierFile.statusCode, 200, riskDossierFile.payload);
   assert.equal(riskDossierFile.headers['content-disposition'], 'attachment; filename="dossie-risco.json"');
@@ -4231,6 +4248,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bilateralComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-conciliacao-intercompanhia.json"');
   assert.equal(bilateralComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(bilateralComparisonDownload.json(), bilateralComparison);
+  const detailedBilateralComparison = await get(`${bilateralComparisonPath}?detail=1`, groupReviewer);
+  assert.deepEqual(detailedBilateralComparison, {
+    ...bilateralComparison, differences: null, unavailableReason: 'INVALID_ELIMINATION_SELECTION',
+  });
+  assert.deepEqual(await get(`${bilateralComparisonPath}?detail=1&download=1`, groupReviewer), detailedBilateralComparison);
   const bilateralFilters = { period: date, status: 'DRAFT', evidenceReference: 'evid-02', recordId: bilateralRecordId };
   const bilateralQuery = new URLSearchParams(bilateralFilters);
   const bilateralScope = { records: [bilateralRecord], truncated: false };
@@ -5234,6 +5256,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(outboundByShipment.shipmentComparison.rows.length > 0);
   assert.ok(outboundByShipment.shipmentComparison.rows.every(row => row.changeMinor === '0'));
   assert.deepEqual(await get(`${outboundByShipmentPath}&download=1`, fiscalReviewer), outboundByShipment);
+  const outboundLineFilters = { lineStatus: 'MATCHED', shipmentId: reviewedOutboundLines[0].shipmentId };
+  const outboundLineQuery = new URLSearchParams(outboundLineFilters);
+  const outboundLineSelection = await get(`${outboundByShipmentPath}&${outboundLineQuery}`, fiscalReviewer);
+  assert.deepEqual(outboundLineSelection.filters, outboundLineFilters);
+  assert.deepEqual(outboundLineSelection.shipmentComparison, outboundByShipment.shipmentComparison);
+  assert.deepEqual(outboundLineSelection.lineComparison.summary, outboundByShipment.lineComparison.summary);
+  assert.deepEqual(outboundLineSelection.lineComparison.rows, outboundByShipment.lineComparison.rows
+    .filter(row => row.shipmentId === outboundLineFilters.shipmentId));
+  assert.equal(outboundLineSelection.lineComparison.filteredCount, outboundLineSelection.lineComparison.rows.length);
+  assert.deepEqual(await get(`${outboundByShipmentPath}&${outboundLineQuery}&download=1`, fiscalReviewer), outboundLineSelection);
   await get(outboundDossierPath, requester, 403);
   await get(`${fiscalListPath}/${randomUUID()}/export`, fiscalReviewer, 404);
 

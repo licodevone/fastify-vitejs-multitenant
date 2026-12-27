@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const readRoles = new Set(['controller', 'accounting_manager']);
@@ -176,7 +177,9 @@ export async function exportAccountingPeriods(pool, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };
 }
 
-async function readLedger(pool, actor, { period, module, sourceReference, account, currency, documentId, entryKind, cursor, limit } = {}) {
+async function readLedger(pool, actor, {
+  period, module, sourceReference, sourceEntryId, account, currency, documentId, entryKind, occurredFrom, occurredTo, cursor, limit,
+} = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
@@ -185,6 +188,14 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
   const reference = typeof sourceReference === 'string' ? sourceReference.trim() : '';
   if (sourceReference !== undefined && (!reference || reference.length > 200 || reference.includes('\0'))) {
     fail(400, 'Informe até 200 caracteres da referência de origem.', 'INVALID_ACCOUNTING_LEDGER_REFERENCE');
+  }
+  const sourceId = typeof sourceEntryId === 'string' ? sourceEntryId.trim() : '';
+  if (sourceEntryId !== undefined && (!sourceId || sourceId.length > 200 || /[\u0000-\u001f\u007f]/.test(sourceId))) {
+    fail(400, 'Informe o identificador completo do lançamento de origem.', 'INVALID_ACCOUNTING_LEDGER_SOURCE_ENTRY');
+  }
+  if ((occurredFrom !== undefined && !isBusinessDate(occurredFrom)) || (occurredTo !== undefined && !isBusinessDate(occurredTo))
+      || (occurredFrom && occurredTo && occurredFrom > occurredTo)) {
+    fail(400, 'Informe um intervalo válido de datas dos lançamentos em UTC.', 'INVALID_ACCOUNTING_LEDGER_OCCURRENCE_RANGE');
   }
   const accountCode = typeof account === 'string' ? account.trim() : '';
   if (account !== undefined && (!accountCode || accountCode.length > 120 || /[\u0000-\u001f\u007f]/.test(accountCode))) {
@@ -218,6 +229,9 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
            WHERE candidate.entry_id = entry.id AND candidate.account COLLATE "C" = $6))
          AND ($7::text IS NULL OR entry.currency = $7)
          AND ($10::uuid IS NULL OR entry.document_id = $10)
+         AND ($12::text IS NULL OR entry.source_entry_id COLLATE "C" = $12)
+         AND ($13::date IS NULL OR entry.occurred_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($14::date IS NULL OR entry.occurred_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
          AND CASE WHEN $11::text IS NULL THEN true WHEN $11 = 'REVERSAL' THEN entry.reversal_of IS NOT NULL
            ELSE entry.reversal_of IS NULL AND (($11 = 'REVERSED') = EXISTS (
              SELECT 1 FROM erp_ledger_entry reversal
@@ -256,12 +270,15 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
             CASE WHEN $9::integer IS NOT NULL THEN (SELECT count(*)::text FROM scoped entry
               WHERE EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)) END AS total`,
     [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null,
-      cursor ?? null, paged ? size + 1 : null, documentId ?? null, entryKind ?? null],
+      cursor ?? null, paged ? size + 1 : null, documentId ?? null, entryKind ?? null,
+      sourceId || null, occurredFrom ?? null, occurredTo ?? null],
   );
   if (!result.cursorFound) fail(400, 'Informe um cursor da filial e competência consultadas.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
   const entries = paged ? result.entries.slice(0, size) : result.entries;
   const pagination = paged ? { total: result.total, nextCursor: result.entries.length > size ? entries.at(-1).id : null } : {};
   const filters = { period, module: module ?? null, sourceReference: reference || null,
+    ...(sourceEntryId === undefined ? {} : { sourceEntryId: sourceId }),
+    ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
     ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }),
     ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }), ...(entryKind === undefined ? {} : { entryKind }),
     ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit: size }) };

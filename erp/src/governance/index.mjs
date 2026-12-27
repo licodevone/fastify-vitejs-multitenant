@@ -6,6 +6,7 @@ const ownerRole = 'risk_owner';
 const reviewRole = 'risk_reviewer';
 const readers = new Set([ownerRole, reviewRole, 'controller']);
 const states = new Set(['OPEN', 'MITIGATING', 'CLOSED']);
+const reviewFilters = new Map([['PENDING', 'PENDING'], ['APPROVED', 'approve'], ['CHANGES_REQUESTED', 'changes_requested']]);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const pageSize = 100;
 const fields = `id, title, description, likelihood, impact, score, owner_id AS "ownerId", reviewer_id AS "reviewerId",
@@ -68,7 +69,16 @@ async function recordEvent(client, actor, previous, next, action, note) {
   return next;
 }
 
-async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title } = {}) {
+function scoreBound(value) {
+  if (value === undefined) return undefined;
+  const score = typeof value === 'string' && /^[1-9][0-9]?$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(score) || score < 1 || score > 25) {
+    fail(400, 'Informe pontuações inteiras de 1 a 25.', 'INVALID_RISK_SCORE_RANGE');
+  }
+  return score;
+}
+
+async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title, minScore, maxScore, review } = {}) {
   requireRead(actor);
   if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor de riscos inválido.', 'INVALID_CURSOR');
   if (status !== null && !states.has(status)) fail(400, 'Situação de risco inválida.', 'INVALID_RISK_STATUS');
@@ -77,16 +87,38 @@ async function readRiskRegistry(db, actor, { cursor = null, status = null, riskI
   }
   const search = title === undefined ? undefined : text(title, 'o trecho do título', 160);
   if (search?.includes('\0')) fail(400, 'Informe um trecho válido do título.', 'INVALID_RISK_INPUT');
+  const minimum = scoreBound(minScore);
+  const maximum = scoreBound(maxScore);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    fail(400, 'Informe a pontuação mínima antes da máxima.', 'INVALID_RISK_SCORE_RANGE');
+  }
+  if (review !== undefined && !reviewFilters.has(review)) {
+    fail(400, 'Informe uma situação válida para o parecer da mitigação.', 'INVALID_RISK_REVIEW_FILTER');
+  }
   const id = riskId?.toLowerCase();
+  const includeTotal = minimum !== undefined || maximum !== undefined || review !== undefined;
   const { rows } = await db.query(
-    `SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
-       AND ($3::uuid IS NULL OR id > $3) AND ($4::text IS NULL OR status = $4)
-       AND ($6::uuid IS NULL OR id = $6) AND ($7::text IS NULL OR strpos(lower(title), lower($7)) > 0)
-     ORDER BY id LIMIT $5`, [actor.companyId, actor.branchId, cursor, status, pageSize + 1, id ?? null, search ?? null],
+    `WITH filtered AS NOT MATERIALIZED (
+       SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
+         AND ($4::text IS NULL OR status = $4)
+         AND ($6::uuid IS NULL OR id = $6) AND ($7::text IS NULL OR strpos(lower(title), lower($7)) > 0)
+         AND ($8::int IS NULL OR score >= $8) AND ($9::int IS NULL OR score <= $9)
+         AND ($10::text IS NULL OR ($10 = 'PENDING' AND status = 'MITIGATING' AND review_decision IS NULL)
+           OR review_decision = $10)
+     ), page AS (
+       SELECT * FROM filtered WHERE $3::uuid IS NULL OR id > $3 ORDER BY id LIMIT $5
+     ) SELECT page.*, counts.total FROM (
+       SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+     ) counts LEFT JOIN page ON true ORDER BY page.id`,
+    [actor.companyId, actor.branchId, cursor, status, pageSize + 1, id ?? null, search ?? null,
+      minimum ?? null, maximum ?? null, reviewFilters.get(review) ?? null, includeTotal],
   );
   const filters = { status, cursor: cursor?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ riskId: id, title: search }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { risks: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null } };
+    ...Object.fromEntries(Object.entries({ riskId: id, title: search, minScore: minimum, maxScore: maximum, review })
+      .filter(([, value]) => value !== undefined)) };
+  const risks = rows[0].id ? rows.slice(0, pageSize).map(({ total, ...risk }) => risk) : [];
+  return { filters, report: { risks, nextCursor: rows.length > pageSize ? risks.at(-1).id : null,
+    ...(includeTotal ? { total: rows[0].total } : {}) } };
 }
 
 export async function listRisks(db, actor, selection) {

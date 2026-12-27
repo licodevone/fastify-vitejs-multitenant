@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const draftStatuses = new Set(['DRAFT', 'READY', 'CANCELLED']);
+const lineStatuses = new Set(['MATCHED', 'CHANGED', 'ADDED', 'REMOVED']);
 const draftReaders = ['billing', 'fiscal_reviewer'];
 const originIssues = new Set(['FISCAL_OUT_SALE_NOT_FOUND', 'FISCAL_OUT_INVOICE_NOT_FOUND', 'FISCAL_OUT_INVOICE_UNAVAILABLE',
   'FISCAL_OUT_CUSTOMER_REQUIRED', 'FISCAL_OUT_CUSTOMER_STALE', 'FISCAL_OUT_INVOICE_TOTAL_MISMATCH']);
@@ -211,12 +212,19 @@ function compareShipmentTotals(recorded, current, currency) {
   return { currency, rows };
 }
 
-export async function inspectOutboundFiscalDraft(db, actor, id, { shipmentTotals } = {}) {
+export async function inspectOutboundFiscalDraft(db, actor, id, { shipmentTotals, lineStatus, shipmentId } = {}) {
   const draft = await readDraft(db, actor, id);
   if (shipmentTotals !== undefined && shipmentTotals !== '1') {
     fail(400, 'Use shipmentTotals=1 para consultar os valores por expedição.', 'INVALID_FISCAL_OUT_SHIPMENT_TOTALS');
   }
-  const report = { schemaVersion: 1, draftId: draft.id, status: draft.status, environment: draft.environment, verification: draft.verification };
+  if (lineStatus !== undefined && !lineStatuses.has(lineStatus)) {
+    fail(400, 'Informe uma situação válida para comparar as linhas.', 'INVALID_FISCAL_OUT_LINE_STATUS');
+  }
+  const shipment = shipmentId === undefined ? undefined : label(shipmentId, 120, 'o identificador completo da expedição');
+  const filters = { ...(lineStatus === undefined ? {} : { lineStatus }), ...(shipment === undefined ? {} : { shipmentId: shipment }) };
+  const filtered = Object.keys(filters).length > 0;
+  const report = { schemaVersion: 1, draftId: draft.id, status: draft.status, environment: draft.environment,
+    verification: draft.verification, ...(filtered ? { filters } : {}) };
   let origin;
   try {
     origin = await readOrigin(db, actor, draft.sale_id, draft.invoice_id, { lock: false });
@@ -226,8 +234,11 @@ export async function inspectOutboundFiscalDraft(db, actor, id, { shipmentTotals
       ...(shipmentTotals === '1' ? { shipmentComparison: null } : {}), canReview: false };
   }
   const changes = changedSections(draft, origin);
+  const comparison = compareLines(draft.line_snapshot, origin.lines);
+  const rows = filtered ? comparison.rows.filter(row => (lineStatus === undefined || row.status === lineStatus)
+    && (shipment === undefined || row.shipmentId === shipment)) : comparison.rows;
   return { ...report, comparisonStatus: changes.length ? 'CHANGED' : 'MATCHED', originIssue: null, changedSections: changes,
-    lineComparison: compareLines(draft.line_snapshot, origin.lines),
+    lineComparison: { summary: comparison.summary, rows, ...(filtered ? { filteredCount: rows.length } : {}) },
     ...(shipmentTotals === '1' ? { shipmentComparison: compareShipmentTotals(draft.line_snapshot, origin.lines, origin.currency) } : {}),
     canReview: !changes.length && draft.status === 'DRAFT' && actor.role === 'fiscal_reviewer' && actor.id !== draft.created_by };
 }

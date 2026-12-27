@@ -553,6 +553,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(await ids('UNREVERSED'), ['OUT']);
     assert.deepEqual(await ids('REVERSED'), ['CANCEL']);
     assert.deepEqual(await ids('REVERSAL'), ['CANCEL-REV']);
+    const datedSource = { ...filters, sourceEntryId: ' CANCEL ', occurredFrom: '2026-08-02', occurredTo: '2026-08-02' };
+    const datedPage = await listLedger(pool, actor, datedSource);
+    assert.deepEqual(datedPage.entries.map(row => row.sourceEntryId), ['CANCEL']);
+    assert.equal(datedPage.total, '1');
+    assert.equal(datedPage.entries[0].lines.length, cancelled.lines.length);
+    assert.deepEqual(await exportLedger(pool, actor, datedSource), { schemaVersion: 1, ...datedPage,
+      filters: { ...datedSource, sourceEntryId: 'CANCEL', module: null, sourceReference: null },
+    });
+    assert.deepEqual((await listLedger(pool, actor, { ...datedSource, sourceEntryId: 'cancel' })).entries, []);
+    assert.deepEqual((await listLedger(pool, actor, { ...datedSource, occurredTo: '2026-08-01', occurredFrom: undefined })).entries, []);
+    await assert.rejects(listLedger(null, actor, { ...datedSource, occurredTo: '2026-08-01' }),
+      { code: 'INVALID_ACCOUNTING_LEDGER_OCCURRENCE_RANGE' });
     const nextMonth = await listLedger(pool, actor, { ...filters, period: '2026-09', entryKind: 'REVERSAL' });
     assert.deepEqual(nextMonth.entries.map(entry => entry.sourceEntryId), ['OUT-REV']);
     const scope = { ...filters, documentId: documentId.toUpperCase(), entryKind: 'REVERSED' };

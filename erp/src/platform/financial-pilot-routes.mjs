@@ -213,7 +213,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get(`${reconciliationPath}/:recordId/comparison`, async (request, reply) => {
     const actor = requireActor(request, { group: true });
-    const selection = { groupId: request.params.id, id: request.params.recordId };
+    const selection = { groupId: request.params.id, id: request.params.recordId, detail: request.query.detail };
     const comparison = await transaction(pool, client => compareIntercompanyReconciliation(client, actor, selection),
       { consistentSnapshot: true });
     if (request.query.download === '1') {

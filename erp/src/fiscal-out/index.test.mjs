@@ -108,6 +108,18 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
     { shipmentId: 'EXP-1', recordedLineCount: 1, currentLineCount: 0, recordedMinor: '700', currentMinor: '0', changeMinor: '-700' },
     { shipmentId: 'EXP-2', recordedLineCount: 0, currentLineCount: 1, recordedMinor: '0', currentMinor: '700', changeMinor: '700' },
   ]);
+  const removedLines = await inspect(reviewer, draft.id, { ...shipmentTotals, lineStatus: 'REMOVED', shipmentId: ' EXP-1 ' });
+  assert.deepEqual(removedLines.filters, { lineStatus: 'REMOVED', shipmentId: 'EXP-1' });
+  assert.deepEqual(removedLines.lineComparison, {
+    summary: replaced.lineComparison.summary, rows: [replaced.lineComparison.rows[0]], filteredCount: 1,
+  });
+  assert.deepEqual(removedLines.shipmentComparison, (await inspect(reviewer, draft.id, shipmentTotals)).shipmentComparison);
+  assert.equal(removedLines.comparisonStatus, 'CHANGED');
+  assert.equal(removedLines.canReview, false);
+  const emptySelection = await inspect(reviewer, draft.id, { lineStatus: 'REMOVED', shipmentId: 'EXP-2' });
+  assert.deepEqual(emptySelection.lineComparison, { summary: replaced.lineComparison.summary, rows: [], filteredCount: 0 });
+  await assert.rejects(inspect(reviewer, draft.id, { lineStatus: 'UNKNOWN' }), { code: 'INVALID_FISCAL_OUT_LINE_STATUS' });
+  await assert.rejects(inspect(reviewer, draft.id, { shipmentId: '' }), { code: 'INVALID_FISCAL_OUT_FIELD' });
   await assert.rejects(act(reviewer, draft.id, 'ready'), { code: 'FISCAL_OUT_ORIGIN_CHANGED' });
   await save(sale);
   const ready = await act(reviewer, draft.id, 'ready');

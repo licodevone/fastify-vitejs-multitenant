@@ -74,9 +74,19 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     { code: 'RISK_ASSIGNMENT_REQUIRED' });
   const mitigating = await act(owner, 'mitigate', { version: 1, mitigation: 'Buscar fornecedor alternativo.' });
   assert.equal(mitigating.status, 'MITIGATING');
+  const pendingSelection = { status: 'MITIGATING', minScore: '12', maxScore: '12', review: 'PENDING', riskId: risk.id };
+  const pendingRisks = await listRisks(db, reviewer, pendingSelection);
+  assert.deepEqual(pendingRisks, { risks: [mitigating], nextCursor: null, total: '1' });
+  assert.deepEqual(await exportRisks(db, reviewer, pendingSelection), {
+    schemaVersion: 1, filters: { ...pendingSelection, minScore: 12, maxScore: 12, cursor: null }, ...pendingRisks,
+  });
+  assert.deepEqual(await listRisks(db, reviewer, { ...pendingSelection, cursor: risk.id }), { risks: [], nextCursor: null, total: '1' });
+  assert.deepEqual(await listRisks(db, outsider, pendingSelection), { risks: [], nextCursor: null, total: '0' });
   await assert.rejects(act(owner, 'review', { version: 2, decision: 'approve', note: 'Tentativa' }), { code: 'RISK_ACCESS_DENIED' });
   const requested = await act(reviewer, 'review', { version: 2, decision: 'changes_requested', note: 'Inclua o critério de monitoração.' });
   assert.equal(requested.reviewDecision, 'changes_requested');
+  assert.deepEqual((await listRisks(db, reviewer, pendingSelection)).risks, []);
+  assert.deepEqual((await listRisks(db, reviewer, { review: 'CHANGES_REQUESTED' })).risks, [requested]);
   await assert.rejects(act(reviewer, 'close', { version: 3, note: 'Tentativa de encerramento' }), { code: 'RISK_INVALID_STATE' });
   const adjusted = await act(owner, 'mitigate', { version: 3, mitigation: 'Confirmar semanalmente o prazo alternativo.' });
   assert.equal(adjusted.reviewDecision, null);
@@ -89,6 +99,11 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   const closed = await act(reviewer, 'close', { version: 5, note: 'Aceite interno da ação registrada.' });
   assert.equal(closed.status, 'CLOSED');
   assert.ok(closed.closedAt);
+  assert.deepEqual((await listRisks(db, reviewer, { review: 'APPROVED', minScore: 13 })).risks, []);
+  assert.deepEqual((await listRisks(db, reviewer, { review: 'APPROVED', maxScore: 12 })).risks, [closed]);
+  await assert.rejects(listRisks(null, reviewer, { minScore: '26' }), { code: 'INVALID_RISK_SCORE_RANGE' });
+  await assert.rejects(listRisks(null, reviewer, { minScore: 12, maxScore: 10 }), { code: 'INVALID_RISK_SCORE_RANGE' });
+  await assert.rejects(listRisks(null, reviewer, { review: 'NONE' }), { code: 'INVALID_RISK_REVIEW_FILTER' });
   await assert.rejects(act(owner, 'mitigate', { version: 6, mitigation: 'Tentativa após encerramento.' }), { code: 'RISK_INVALID_STATE' });
   const reopened = await act(reviewer, 'reopen', { version: 6, note: 'Houve nova ocorrência.' });
   assert.equal(reopened.status, 'MITIGATING');

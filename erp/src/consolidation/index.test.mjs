@@ -396,10 +396,13 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       await assert.rejects(review(draft.id, 'approve', { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
 
       const mapping = [april.groupId, lhs.companyId, lhs.account];
-      const compare = (id = draft.id, actor = reviewer) => transaction(db, client =>
-        compareIntercompanyReconciliation(client, actor, { groupId: april.groupId, id }), { consistentSnapshot: true });
+      const compare = (id = draft.id, actor = reviewer, detail) => transaction(db, client =>
+        compareIntercompanyReconciliation(client, actor, { groupId: april.groupId, id, detail }), { consistentSnapshot: true });
       assert.deepEqual(await compare(), { schemaVersion: 1, recordId: draft.id, recordStatus: 'DRAFT',
         comparisonStatus: 'MATCHED', recorded: preview, current: preview });
+      const compareDetailed = (id, actor) => compare(id, actor, '1');
+      assert.deepEqual(await compareDetailed(), { ...await compare(), differences: [], unavailableReason: null });
+      await assert.rejects(compare(draft.id, reviewer, '0'), { code: 'INVALID_RECONCILIATION_COMPARISON_DETAIL' });
       await assert.rejects(compare(draft.id, { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       await assert.rejects(compare(randomUUID()), { code: 'RECONCILIATION_NOT_FOUND' });
       await db.query(`
@@ -411,6 +414,10 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       assert.equal(changed.current.amountMinor, String(max));
       assert.equal(changed.current.lines.find(line => line.companyId === lhs.companyId).groupAccount, 'BANK');
       assert.deepEqual(changed.recorded, preview);
+      assert.deepEqual(await compareDetailed(), { ...changed, unavailableReason: null, differences: [{
+        scope: 'LINE', entryId: lhs.entryId, lineNumber: lhs.lineNumber, field: 'groupAccount',
+        recorded: lhs.groupAccount, current: 'BANK',
+      }] });
       await assert.rejects(review(draft.id, 'approve'), { code: 'RECONCILIATION_SNAPSHOT_STALE' });
       const rejected = await review(draft.id, 'reject');
       assert.equal(rejected.status, 'REJECTED');
@@ -484,6 +491,8 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       try {
         assert.deepEqual(await compare(approved.id), { schemaVersion: 1, recordId: approved.id, recordStatus: 'APPROVED',
           comparisonStatus: 'UNAVAILABLE', recorded: approved.snapshot, current: null });
+        assert.deepEqual(await compareDetailed(approved.id), { ...await compare(approved.id),
+          differences: null, unavailableReason: 'ELIMINATION_LINES_INCOMPATIBLE' });
       } finally {
         await db.query("UPDATE erp_consolidation_member SET after_last_period = '2026-05-01' WHERE company_id = 'vertice'");
       }

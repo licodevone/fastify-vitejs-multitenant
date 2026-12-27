@@ -16,4 +16,6 @@ Cada linha do painel permite baixar o dossiê individual em `GET /api/fiscal/out
 
 `shipmentTotals=1` acrescenta a conferência por expedição, com contagem de linhas, valores da preparação e da origem atual e a diferença em unidades monetárias mínimas. Os valores são textos exatos. Expedições presentes em apenas uma base têm valor zero na outra. Origem indisponível retorna `shipmentComparison: null`. O painel e o download usam essa opção.
 
+Os filtros combináveis `lineStatus=MATCHED|CHANGED|ADDED|REMOVED` e `shipmentId` (identificador exato da expedição) recortam as linhas exibidas e acrescentam `lineComparison.filteredCount`. O diagnóstico, o resumo de linhas e os totais por expedição continuam refletindo toda a fatura. O painel e o JSON preservam o mesmo recorte.
+
 Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.

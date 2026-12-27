@@ -10,6 +10,8 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
 
   O parâmetro opcional `sourceReference` busca um trecho literal de até 200 caracteres na referência de origem, com distinção entre maiúsculas e minúsculas e remoção de espaços externos. Pode ser combinado com `module` e aplica o mesmo recorte aos lançamentos e aos totais.
 
+  Use `sourceEntryId` para localizar o identificador completo do lançamento de origem, com distinção entre maiúsculas e minúsculas. `occurredFrom` e `occurredTo` delimitam a data UTC do lançamento de forma inclusiva, dentro da competência contábil consultada. Os filtros podem ser combinados, preservam todas as partidas encontradas e se aplicam antes da paginação.
+
   `documentId` filtra pelo UUID completo do documento. `entryKind` aceita `UNREVERSED` para originais sem estorno até a competência consultada, `REVERSED` para originais estornados até essa competência e `REVERSAL` para os próprios estornos registrados no mês. Os filtros se aplicam às partidas completas dos lançamentos e aos totais do recorte no painel e no JSON.
   `account` seleciona lançamentos que contêm a conta exata, mantendo as contrapartidas e os totais de todas as contas dos lançamentos encontrados. `currency` seleciona a moeda exata com três letras maiúsculas. Ambos se combinam com os demais filtros e constam no JSON quando informados.
 

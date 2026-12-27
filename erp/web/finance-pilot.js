@@ -1100,6 +1100,14 @@ function renderReconciliationComparison(path, { api, element, makeTable, account
   const labels = { MATCHED: "A evidência registrada corresponde ao razão atual.",
     CHANGED: "A prévia atual difere da evidência registrada.",
     UNAVAILABLE: "O registro não tem um par de linhas elegível no razão atual." };
+  const fieldLabels = { groupName: "Nome do grupo", currency: "Moeda", amountMinor: "Valor em unidades mínimas",
+    companyId: "Código da empresa", companyName: "Nome da empresa", branchId: "Filial", account: "Conta local",
+    groupAccount: "Conta do grupo", sourceReference: "Referência de origem", debitMinor: "Débito em unidades mínimas",
+    creditMinor: "Crédito em unidades mínimas" };
+  const unavailableLabels = {
+    INVALID_ELIMINATION_SELECTION: "A referência registrada não identifica duas partidas válidas.",
+    ELIMINATION_LINES_INCOMPATIBLE: "As partidas não estão disponíveis ou não atendem aos critérios do par.",
+  };
   const sourceRows = snapshot => snapshot.lines.map(line => [
     line.companyName, line.branchId, `${line.entryId} / ${line.lineNumber}`, line.account, line.groupAccount,
     accountingMoney(line.debitMinor, line.currency), accountingMoney(line.creditMinor, line.currency),
@@ -1111,10 +1119,14 @@ function renderReconciliationComparison(path, { api, element, makeTable, account
     loading = true;
     output.textContent = "Comparando as linhas registradas com o razão…";
     try {
-      const { comparisonStatus, recorded, current } = await api(path);
+      const { comparisonStatus, recorded, current, differences, unavailableReason } = await api(`${path}?detail=1`);
       const download = element("a", "Baixar comparação em JSON", "secondary");
-      download.href = `${path}?download=1`;
+      download.href = `${path}?detail=1&download=1`;
       output.replaceChildren(element("p", labels[comparisonStatus]));
+      if (unavailableReason) output.append(element("p", unavailableLabels[unavailableReason]));
+      if (differences?.length) output.append(makeTable(["Referência", "Campo alterado", "Registrado", "Atual"],
+        differences.map(row => [row.scope === "LINE" ? `${row.entryId} / ${row.lineNumber}` : "Prévia",
+          fieldLabels[row.field], row.recorded ?? "—", row.current ?? "—"])));
       if (recorded.lines?.length) output.append(element("h4", recorded.group?.name ?
         `Linhas registradas · ${recorded.group.name}` : "Linhas registradas"), makeTable(columns, sourceRows(recorded)));
       if (comparisonStatus === "CHANGED") output.append(element("h4", `Linhas atuais · ${current.group.name}`), makeTable(columns, sourceRows(current)));

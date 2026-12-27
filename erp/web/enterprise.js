@@ -602,6 +602,10 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   const search = element("button", "Consultar riscos", "secondary");
   search.type = "submit";
   filters.append(field("status", "Situação do risco", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }),
+    field("review", "Parecer da mitigação", { optional: true, choices: [["", "Todos"], ["PENDING", "Aguardando parecer"],
+      ["APPROVED", "Aprovada"], ["CHANGES_REQUESTED", "Ajustes solicitados"]] }),
+    field("minScore", "Pontuação mínima", { optional: true, type: "number", min: 1, max: 25 }),
+    field("maxScore", "Pontuação máxima", { optional: true, type: "number", min: 1, max: 25 }),
     field("title", "Trecho do título", { optional: true, maxLength: 160 }),
     field("riskId", "UUID do risco", { optional: true, maxLength: 36 }), search);
   const output = element("div");
@@ -629,8 +633,9 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     search.disabled = next.disabled = true;
     feedback.textContent = "Consultando riscos…";
     try {
-      renderPage(await api(query.size ? `${base}?${query}` : base), query);
-      feedback.textContent = "Consulta concluída.";
+      const page = await api(query.size ? `${base}?${query}` : base);
+      renderPage(page, query);
+      feedback.textContent = page.total === undefined ? "Consulta concluída." : `${page.total} risco(s) no recorte.`;
     } catch (error) {
       feedback.textContent = error.message;
     } finally {

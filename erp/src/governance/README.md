@@ -12,6 +12,8 @@ Os perfis de governança e controle consultam os riscos da filial. As escritas t
 
 A consulta e o JSON também aceitam `riskId` (UUID completo) e `title` (trecho literal do título, sem distinção entre maiúsculas e minúsculas). Os filtros são combináveis e se aplicam antes do limite. `GET /api/governance/risks/:id/export` baixa o dossiê com o cadastro atual, o histórico de versões e o mesmo indicador de truncamento e escopo da consulta individual.
 
+O painel e o JSON permitem selecionar uma faixa inclusiva de pontuação com `minScore` e `maxScore` (inteiros de 1 a 25). `review` aceita `PENDING` para mitigações aguardando parecer, `APPROVED` para parecer favorável e `CHANGES_REQUESTED` para ajustes solicitados. Os filtros se combinam com os existentes. Quando algum deles é informado, `total` indica, em texto decimal, a quantidade de riscos no recorte completo da filial antes do cursor.
+
 ## Verificação mensal de controles
 
 O responsável designado registra o código do controle, a competência, o procedimento aplicado, a quantidade de elementos examinados, a quantidade aprovada e a referência da evidência. O resultado da amostra é eficaz quando todos os elementos passam. O revisor designado aprova a documentação do teste ou solicita ajustes mediante parecer, inclusive quando a amostra aponta falhas. O parecer confirma a análise interna da evidência apresentada.

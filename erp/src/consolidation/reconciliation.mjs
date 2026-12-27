@@ -173,9 +173,13 @@ export async function exportIntercompanyReconciliation(db, actor, selection) {
   return { schemaVersion: 1, record: await readGrantedReconciliation(db, actor, selection) };
 }
 
-export async function compareIntercompanyReconciliation(db, actor, selection) {
+export async function compareIntercompanyReconciliation(db, actor, selection = {}) {
   const record = await readGrantedReconciliation(db, actor, selection);
-  return { schemaVersion: 1, recordId: record.id, recordStatus: record.status, ...await compareSnapshot(db, actor, record) };
+  const { detail } = selection;
+  if (detail !== undefined && detail !== '1') {
+    fail(400, 'Use detail=1 para listar as diferenças da comparação intercompanhia.', 'INVALID_RECONCILIATION_COMPARISON_DETAIL');
+  }
+  return { schemaVersion: 1, recordId: record.id, recordStatus: record.status, ...await compareSnapshot(db, actor, record, detail === '1') };
 }
 
 export async function createIntercompanyReconciliation(client, actor, { groupId, period, lines, evidence, reason } = {}) {
@@ -206,7 +210,28 @@ export async function createIntercompanyReconciliation(client, actor, { groupId,
   return getRecord(client, groupId, id);
 }
 
-async function compareSnapshot(client, actor, record) {
+function snapshotDifferences(recorded, current) {
+  const differences = [];
+  function addDifference(scope, field, before, after) {
+    if (before !== after) differences.push({ ...scope, field, recorded: before ?? null, current: after ?? null });
+  }
+  const preview = { scope: 'PREVIEW' };
+  addDifference(preview, 'groupName', recorded.group?.name, current.group.name);
+  for (const field of ['currency', 'amountMinor']) {
+    addDifference(preview, field, recorded[field], current[field]);
+  }
+  for (const line of current.lines) {
+    const key = lineKey(line);
+    const previous = recorded.lines.find(candidate => candidate.entryId === key.entryId && candidate.lineNumber === key.lineNumber);
+    const source = { scope: 'LINE', ...key };
+    for (const field of ['companyId', 'companyName', 'branchId', 'account', 'groupAccount', 'currency', 'sourceReference', 'debitMinor', 'creditMinor']) {
+      addDifference(source, field, previous?.[field], line[field]);
+    }
+  }
+  return differences;
+}
+
+async function compareSnapshot(client, actor, record, detail = false) {
   const { groupId, period, snapshot } = record;
   const lines = Array.isArray(snapshot.lines) ? snapshot.lines.map(line => lineKey(line ?? {})) : [];
   let current;
@@ -214,9 +239,11 @@ async function compareSnapshot(client, actor, record) {
     current = await previewElimination(client, actor, { groupId, period, lines });
   } catch (error) {
     if (!['ELIMINATION_LINES_INCOMPATIBLE', 'INVALID_ELIMINATION_SELECTION'].includes(error.code)) throw error;
-    return { comparisonStatus: 'UNAVAILABLE', recorded: snapshot, current: null };
+    return { comparisonStatus: 'UNAVAILABLE', recorded: snapshot, current: null,
+      ...(detail ? { differences: null, unavailableReason: error.code } : {}) };
   }
-  return { comparisonStatus: isDeepStrictEqual(current, snapshot) ? 'MATCHED' : 'CHANGED', recorded: snapshot, current };
+  return { comparisonStatus: isDeepStrictEqual(current, snapshot) ? 'MATCHED' : 'CHANGED', recorded: snapshot, current,
+    ...(detail ? { differences: snapshotDifferences(snapshot, current), unavailableReason: null } : {}) };
 }
 
 async function verifyCurrentSnapshot(client, actor, record) {

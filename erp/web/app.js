@@ -4006,7 +4006,10 @@ function renderLedgerEntries(month, initialLedger) {
   submit.type = "submit";
   form.append(field("module", "Origem dos lançamentos", { choices: [["", "Todas"], ...Object.entries(modules)], optional: true }),
     field("sourceReference", "Trecho da referência de origem", { optional: true, maxLength: 200 }),
+    field("sourceEntryId", "ID completo do lançamento de origem", { optional: true, maxLength: 200 }),
     field("documentId", "UUID do documento", { optional: true, maxLength: 36 }),
+    field("occurredFrom", "Data inicial do lançamento (UTC)", { optional: true, type: "date" }),
+    field("occurredTo", "Data final do lançamento (UTC)", { optional: true, type: "date" }),
     field("entryKind", "Situação de estorno na competência", { optional: true, choices: [
       ["", "Todas"], ["UNREVERSED", "Originais sem estorno até a competência"],
       ["REVERSED", "Originais estornados até a competência"], ["REVERSAL", "Estornos registrados na competência"],
@@ -4027,7 +4030,8 @@ function renderLedgerEntries(month, initialLedger) {
     download.href = `${path}/export?${query}`;
     download.download = "razao-contabil.json";
     output.replaceChildren(element("p", `${ledger.total} lançamentos no recorte.`), renderEntries(ledger.entries));
-    if (["module", "sourceReference", "account", "currency", "documentId", "entryKind"].some(filter => query.has(filter)) && ledger.balances.length) {
+    if (["module", "sourceReference", "sourceEntryId", "account", "currency", "documentId", "entryKind", "occurredFrom", "occurredTo"]
+      .some(filter => query.has(filter)) && ledger.balances.length) {
       output.append(element("h4", "Totais dos lançamentos filtrados"),
         makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
           row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
