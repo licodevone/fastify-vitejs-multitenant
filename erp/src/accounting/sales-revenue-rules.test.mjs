@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { createSalesStore } from '../platform/sales-store.mjs';
+import { transaction } from '../platform/store.mjs';
+import { createSalesRevenueRule, listSalesRevenueRules, reviewSalesRevenueRule } from './sales-revenue-rules.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('faturamento usa a conta aprovada por filial e moeda e conserva partidas anteriores', { skip: !url }, async t => {
+  const schema = `erp_sales_rule_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await transaction(db, async client => {
+    const apply = async file => client.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../platform/003-sales-references.sql']) {
+      await apply(file);
+    }
+    await client.query(`INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B');
+      INSERT INTO erp_branch VALUES ('a','sp','Matriz','BR-SP'), ('a','mg','Filial','BR-MG'), ('b','sp','Externa','BR-SP')`);
+    for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './194-sales-revenue-rules.sql']) await apply(file);
+    await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+      VALUES ('a','SALES-LOCAL','Receita local','REVENUE',true), ('a','SALES-WHOLESALE','Receita atacado','REVENUE',true)`);
+  });
+  const sales = createSalesStore(db);
+  const manager = { companyId: 'a', branchId: 'sp', id: 'manager', role: 'accounting_manager' };
+  const controller = { ...manager, id: 'controller', role: 'controller' };
+  const propose = revenueAccount => transaction(db, client => createSalesRevenueRule(client, manager,
+    { currency: 'BRL', revenueAccount, reason: 'Configurar faturamento' }));
+  const review = (id, decision, actor = controller) => transaction(db, client =>
+    reviewSalesRevenueRule(client, actor, id, { decision, reason: 'Conferir classificação' }));
+  await assert.rejects(propose('BANK'), { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
+  const first = await propose('sales-local');
+  await assert.rejects(propose('SALES-WHOLESALE'), { code: 'SALES_REVENUE_RULE_PENDING' });
+  await assert.rejects(review(first.id, 'approve', { ...controller, id: manager.id }), { code: 'SALES_REVENUE_RULE_SEGREGATION' });
+  await assert.rejects(review(first.id, 'approve', { ...controller, branchId: 'mg' }), { code: 'SALES_REVENUE_RULE_NOT_FOUND' });
+
+  async function createOrder({ companyId, branchId, currency = 'BRL' }) {
+    const id = randomUUID();
+    const snapshot = { id, companyId, branchId, currency, status: 'SHIPPED', invoices: [], journal: [], timeline: [],
+      returns: [], receipts: [], stockEffects: [], shipments: [{ id: 'EXP', items: [{ sku: 'SKU', quantity: 5 }] }],
+      items: [{ sku: 'SKU', unitPriceMinor: 950 }] };
+    await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+      [id, companyId, branchId, snapshot]);
+    return snapshot;
+  }
+  async function invoice({ id, companyId, branchId }, invoiceId) {
+    return transaction(db, client => sales.mutateWithClient(client, {
+      actor: { companyId, branchId, id: 'billing', role: 'billing' }, id, action: 'invoice',
+      payload: { invoiceId, items: [{ shipmentId: 'EXP', sku: 'SKU', quantity: 1 }] },
+    }));
+  }
+  const order = await createOrder(manager);
+  const defaultInvoice = (await invoice(order, 'FAT-1')).journal[0];
+  assert.equal(defaultInvoice.lines[1].account, 'SALES');
+  assert.equal(defaultInvoice.revenueRuleId, undefined);
+  await review(first.id, 'approve');
+  const configuredInvoice = (await invoice(order, 'FAT-2')).journal[1];
+  assert.equal(configuredInvoice.revenueRuleId, first.id);
+  assert.deepEqual(configuredInvoice.lines, [
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: 950, creditMinor: 0 },
+    { account: 'SALES-LOCAL', debitMinor: 0, creditMinor: 950 },
+  ]);
+
+  const rejected = await propose('SALES-WHOLESALE');
+  await review(rejected.id, 'reject');
+  assert.equal((await invoice(order, 'FAT-3')).journal.at(-1).revenueRuleId, first.id);
+  const replacement = await propose('SALES-WHOLESALE');
+  await review(replacement.id, 'approve');
+  const replaced = await invoice(order, 'FAT-4');
+  assert.deepEqual(replaced.journal.slice(0, 2), [defaultInvoice, configuredInvoice]);
+  assert.equal(replaced.journal.at(-1).lines[1].account, 'SALES-WHOLESALE');
+  assert.equal(replaced.journal.at(-1).revenueRuleId, replacement.id);
+  const list = await listSalesRevenueRules(db, controller, { currency: 'BRL' });
+  assert.deepEqual(list.rules.map(row => [row.id, row.current]), [[replacement.id, true], [rejected.id, false], [first.id, false]]);
+  const { rows: [posted] } = await db.query(`SELECT line.account, line.credit_minor FROM erp_ledger_line line
+    JOIN erp_ledger_entry entry ON entry.id = line.entry_id
+    WHERE entry.document_id = $1 AND entry.source_reference = 'FAT-2' AND line.credit_minor > 0`, [order.id]);
+  assert.deepEqual(posted, { account: 'SALES-LOCAL', credit_minor: '950' });
+  for (const scope of [{ ...manager, branchId: 'mg' }, { ...manager, companyId: 'b' }, { ...manager, currency: 'USD' }]) {
+    const fallback = await invoice(await createOrder(scope), `FAT-${randomUUID()}`);
+    assert.equal(fallback.journal[0].lines[1].account, 'SALES');
+  }
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'SALES-WHOLESALE'");
+  await assert.rejects(invoice(order, 'FAT-5'), { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
+  assert.equal((await sales.get(manager, order.id)).invoices.length, 4);
+  await assert.rejects(db.query('DELETE FROM erp_sales_revenue_rule WHERE id = $1', [first.id]), { code: '55000' });
+});

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
+import { applySalesRevenueRule } from '../accounting/sales-revenue-rules.mjs';
 import { matchSaleBankStatementEntry, unmatchSaleBankStatementEntry } from '../bank/index.mjs';
 import { applySalesAction, readSalesLotCode } from '../sales/index.mjs';
 import { matchDispatchPacking } from '../sales/dispatch-packing.mjs';
@@ -102,6 +103,7 @@ export function createSalesStore(pool) {
         });
       }
     }
+    if (action === 'invoice') await applySalesRevenueRule(client, actor, order.journal.at(-1));
     await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
     await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
       previousEntries: previous?.journal, entries: order.journal });

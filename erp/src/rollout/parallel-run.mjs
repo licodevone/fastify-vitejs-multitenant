@@ -6,6 +6,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const maximumCount = 9223372036854775807n;
 const requiredDays = 2;
 const maximumPageSize = 100;
+const blockingDaySampleSize = 25;
 const observationFields = `o.id, to_char(o.business_date, 'YYYY-MM-DD') AS "businessDate", o.revision,
   o.legacy_reference AS "legacyReference", o.erp_reference AS "erpReference", o.checks,
   coalesce(r.status, 'PENDING') AS status, o.created_by AS "createdBy", o.created_at AS "createdAt",
@@ -115,9 +116,12 @@ WITH wave AS (
   SELECT * FROM revisions WHERE priority = 1
 ), summary AS (
   SELECT count(*) FILTER (WHERE status = 'APPROVED' AND NOT has_difference)::integer AS "reviewedDays",
-    coalesce(bool_or(status <> 'APPROVED'), false) AS unreviewed,
-    coalesce(bool_or(has_difference), false) AS differences,
-    coalesce(array_agg(id ORDER BY "businessDate") FILTER (WHERE status = 'APPROVED' AND NOT has_difference), '{}') AS "observationIds"
+    coalesce(array_agg(id ORDER BY "businessDate") FILTER (WHERE status = 'APPROVED' AND NOT has_difference), '{}') AS "observationIds",
+    jsonb_build_object('total', count(*)::text,
+      'pending', count(*) FILTER (WHERE status = 'PENDING')::text,
+      'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text,
+      'divergent', count(*) FILTER (WHERE has_difference)::text,
+      'blocked', count(*) FILTER (WHERE status <> 'APPROVED' OR has_difference)::text) AS "dayCounts"
   FROM daily
 ), filtered AS (
   SELECT * FROM revisions
@@ -150,6 +154,10 @@ SELECT wave.status AS "waveStatus", summary.*,
     AND (SELECT count(*) FROM erp_rollout_criterion WHERE wave_id = wave.id) = 4 AS "checklistComplete",
   (SELECT to_jsonb(cutover) FROM (SELECT ${cutoverFields} FROM erp_rollout_parallel_cutover WHERE wave_id = $3) cutover) AS cutover,
   ARRAY(SELECT to_jsonb(displayed) - 'priority' - 'has_difference' FROM displayed ORDER BY "businessDate" DESC, revision DESC) AS observations,
+  ARRAY(SELECT jsonb_build_object('observationId', id, 'businessDate', "businessDate", 'revision', revision,
+      'status', status, 'hasDifference', has_difference)
+    FROM daily WHERE status <> 'APPROVED' OR has_difference
+    ORDER BY "businessDate" DESC LIMIT ${blockingDaySampleSize}) AS "blockingDays",
   filtered_summary.totals AS "filteredSummary", ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
 FROM wave CROSS JOIN summary CROSS JOIN filtered_summary
 `;
@@ -170,14 +178,16 @@ async function snapshot(db, params, { from, to, status, revision, reconciliation
   if (result.waveStatus !== 'IN_PROGRESS') blockingCodes.push('WAVE_NOT_IN_PROGRESS');
   if (!result.checklistComplete) blockingCodes.push('CHECKLIST_INCOMPLETE');
   if (result.reviewedDays < requiredDays) blockingCodes.push('INSUFFICIENT_REVIEWED_DAYS');
-  if (result.unreviewed) blockingCodes.push('LATEST_REVISIONS_NOT_APPROVED');
-  if (result.differences) blockingCodes.push('UNRESOLVED_DIFFERENCES');
+  const { dayCounts, blockingDays } = result;
+  if (dayCounts.pending !== '0' || dayCounts.rejected !== '0') blockingCodes.push('LATEST_REVISIONS_NOT_APPROVED');
+  if (dayCounts.divergent !== '0') blockingCodes.push('UNRESOLVED_DIFFERENCES');
   if (result.cutover) blockingCodes.push('CUTOVER_ALREADY_AUTHORIZED');
   const observations = result.observations.slice(0, limit);
   const truncated = result.observations.length > limit;
   return {
     observations, truncated, nextCursor: truncated ? observations.at(-1).id : null, summary: result.filteredSummary,
-    cutover: result.cutover, readiness: { ready: blockingCodes.length === 0, requiredDays, reviewedDays: result.reviewedDays, blockingCodes },
+    cutover: result.cutover, readiness: { ready: blockingCodes.length === 0, requiredDays, reviewedDays: result.reviewedDays,
+      blockingCodes, dayCounts, blockingDays, blockingDaysTruncated: dayCounts.blocked !== String(blockingDays.length) },
     observationIds: result.observationIds,
   };
 }

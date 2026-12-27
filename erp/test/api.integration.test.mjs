@@ -5126,6 +5126,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const publicationInput = { ruleVersionId: newTaxRule.json().rule.id, reference: 'CAT-TST-01', evidenceReference: 'EVID-SIM-01', reason: 'Evidência da versão sintética' };
   const wrongJurisdiction = await post(taxMaker, catalogPublicationPath, { ...publicationInput, regulatoryChangeId: submittedChange.json().change.id });
   assert.equal(wrongJurisdiction.statusCode, 409, wrongJurisdiction.payload);
+  const rejectedPublication = await post(taxMaker, catalogPublicationPath, { ...publicationInput, reference: 'CAT-TST-REJEITADA' });
+  assert.equal(rejectedPublication.statusCode, 201, rejectedPublication.payload);
+  const rejectedPublicationId = rejectedPublication.json().publication.id;
+  const rejection = await post(taxChecker, `${catalogPublicationPath}/${rejectedPublicationId}/review`, {
+    decision: 'reject', reason: 'Evidência de teste insuficiente',
+  });
+  assert.equal(rejection.statusCode, 200, rejection.payload);
   const pendingPublication = await post(taxMaker, catalogPublicationPath, publicationInput);
   assert.equal(pendingPublication.statusCode, 201, pendingPublication.payload);
   const catalogPublicationId = pendingPublication.json().publication.id;
@@ -5587,6 +5594,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const slicedParallel = await get(`${parallelRunPath}?${parallelQuery}`, rolloutApprover);
   assert.deepEqual(slicedParallel.observations.map(row => row.businessDate), ['2026-12-19']);
   assert.equal(slicedParallel.readiness.reviewedDays, 2);
+  assert.deepEqual(slicedParallel.readiness.dayCounts, { total: '2', pending: '0', rejected: '0', divergent: '0', blocked: '0' });
+  assert.deepEqual(slicedParallel.readiness.blockingDays, []);
   assert.deepEqual(await get(`${parallelRunPath}/export?${parallelQuery}`, rolloutApprover), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: parallelFilters, ...slicedParallel,
   });
@@ -6290,6 +6299,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingDossier.ledgerEntry.sourceReference, 'ABERTURA-PILOTO');
   await get(openingDossierPath, requester, 403);
   await get(openingDossierPath, accountingManager, 404);
+  const openingReconciliationPath = `${accountingOpeningUrl}/${appliedOpening.json().batch.id}/reconciliation`;
+  await get(openingReconciliationPath, requester, 403);
+  await get(openingReconciliationPath, accountingManager, 404);
+  const openingReconciliation = await get(openingReconciliationPath, localAccountingManager);
+  assert.equal(openingReconciliation.status, 'MATCHED');
+  assert.equal(openingReconciliation.ledgerEntry.id, openingDossier.ledgerEntry.id);
+  assert.equal(openingReconciliation.lines.length, openingDossier.batch.lines.length);
+  assert.ok(openingReconciliation.lines.every(line => line.status === 'MATCHED'
+    && line.debitDeltaMinor === '0' && line.creditDeltaMinor === '0'));
+  const openingReconciliationFile = await app.inject({
+    url: `${openingReconciliationPath}?download=1`, headers: { cookie: controller },
+  });
+  assert.equal(openingReconciliationFile.statusCode, 200, openingReconciliationFile.payload);
+  assert.equal(openingReconciliationFile.headers['content-disposition'], 'attachment; filename="conferencia-abertura-contabil.json"');
+  assert.equal(openingReconciliationFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(openingReconciliationFile.json(), openingReconciliation);
   const appliedOpeningBalances = await get(`${accountingOpeningUrl}?status=APPLIED`, controller);
   assert.ok(appliedOpeningBalances.batches.some(row => row.id === appliedOpening.json().batch.id));
   assert.ok(appliedOpeningBalances.batches.every(row => row.status === 'APPLIED'));
@@ -6311,8 +6336,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${accountingOpeningUrl}?status=INVALID`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_STATUS');
   const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
   assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);
-  const openingReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);
-  assert.equal(openingReconciliation.balanced, true);
+  const openingPeriodReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);
+  assert.equal(openingPeriodReconciliation.balanced, true);
   const january = await get('/api/accounting/trial-balance?period=2027-01', controller);
   const januaryInventory = january.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(januaryInventory.openingAdjustmentMinor, '2000');
@@ -8501,7 +8526,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(integrationCoveragePath, warehouse, 403);
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
-    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION']);
+    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -8550,6 +8575,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(Number.isInteger(alertsCreated) && alertsCreated >= 0 && alertsCreated <= batchLimit);
   assert.equal(batchLimit, 250);
   if (alertsCreated < batchLimit) assert.deepEqual((await post(technicalActor, scanPath)).json(), { created: 0, batchLimit });
+  const taxAlertReference = `TAX-CATALOG-PUBLICATION:${rejectedPublicationId}`;
+  const taxAlertQuery = new URLSearchParams({ detailSource: 'TAX_CATALOG_PUBLICATION', detailReference: taxAlertReference });
+  const taxAlertCoverage = await get(`${integrationCoveragePath}?${taxAlertQuery}`, technicalActor);
+  assert.deepEqual(taxAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]), [[taxAlertReference, 'MATERIALIZED']]);
+  const taxAlertExport = await get(`${integrationCoveragePath}/export?${taxAlertQuery}`, controller);
+  assert.equal(taxAlertExport.schemaVersion, 1);
+  assert.deepEqual(taxAlertExport.sources, taxAlertCoverage.sources);
+  assert.deepEqual(taxAlertExport.detail, taxAlertCoverage.detail);
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);

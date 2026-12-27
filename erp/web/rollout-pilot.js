@@ -503,6 +503,18 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
           [[summary.total, summary.pending, summary.approved, summary.rejected, summary.matched, summary.divergent]]), rows.length
         ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Conciliação', 'Comparação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma comparação no recorte consultado.'));
+      if (readiness.blockingDays.length) {
+        const { dayCounts, blockingDays, blockingDaysTruncated } = readiness;
+        const diagnostics = element('div');
+        diagnostics.append(element('h4', 'Datas que impedem a autorização de corte'),
+          makeTable(['Dias observados', 'Dias com bloqueio', 'Em revisão', 'Rejeitados', 'Com divergências'],
+            [[dayCounts.total, dayCounts.blocked, dayCounts.pending, dayCounts.rejected, dayCounts.divergent]]),
+          makeTable(['Data de negócio', 'Última revisão', 'Situação', 'Conciliação'], blockingDays.map(day => [
+            day.businessDate, day.revision, labels[day.status], reconciliationLabels[day.hasDifference ? 'DIVERGENT' : 'MATCHED'],
+          ])));
+        if (blockingDaysTruncated) diagnostics.append(element('p', `${blockingDays.length} datas mais recentes de ${dayCounts.blocked} com bloqueio.`));
+        output.prepend(diagnostics);
+      }
       if (query.size) output.append(element('p', 'A análise de prontidão considera a última revisão de cada dia em toda a onda.'));
       const download = element('a', 'Baixar página de comparações em JSON', 'secondary');
       download.href = `${path}/export${suffix}`;

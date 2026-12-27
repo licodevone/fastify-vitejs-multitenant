@@ -32,6 +32,8 @@ A operação técnica e a controladoria podem consultar a cobertura dos detector
 
 A operação técnica pode acionar `POST /api/ops/alerts/integration-coverage/scan` para varrer imediatamente as evidências da filial autenticada. A solicitação usa a mesma janela, prioridade e deduplicação da varredura automática. O retorno agrega a quantidade de alertas efetivamente criados em `created` e o limite por execução em `batchLimit`.
 
+Rejeições de publicações do catálogo tributário em homologação entram na cobertura pela data do parecer, na fonte `TAX_CATALOG_PUBLICATION`. O alerta inclui apenas a referência interna `TAX-CATALOG-PUBLICATION:<UUID>`. Essa referência permite localizar a evidência no painel e na exportação da filial.
+
 Ao selecionar `detailSource` (`NFE_PREVIEW`, `MASTER_IMPORT` ou `OPENING_STOCK_RECONCILIATION`) ou `detailStatus` (`PENDING` ou `MATERIALIZED`), a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
 
 O filtro `detailReference` busca a referência interna completa exibida na tabela, com prefixo da origem e UUID, antes do limite de 100 registros. Pode ser usado sozinho ou com fonte e situação e integra os mesmos filtros na exportação JSON. A busca aceita diferenças entre maiúsculas e minúsculas e preserva os totais da filial no período selecionado.

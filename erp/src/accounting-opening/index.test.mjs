@@ -4,9 +4,10 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
+import { createAccountingCorrection, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances, listOpeningBalancePage,
-  listOpeningBalances } from './index.mjs';
+  listOpeningBalances, reconcileOpeningBalance } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -47,6 +48,9 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   const draftDossier = await exportOpeningBalanceDossier(pool, controller, first.id);
   assert.deepEqual(draftDossier, { schemaVersion: 1, batch: { ...first, effectiveAt: null },
     totals: { debitMinor: '9007199254740993', creditMinor: '9007199254740993' }, ledgerEntry: null });
+  assert.deepEqual(await reconcileOpeningBalance(pool, manager, first.id), {
+    ...draftDossier, reversal: null, status: 'NOT_APPLIED', metadataDifferences: [], lines: [],
+  });
   assert.deepEqual((await ledger()).entries, []);
   assert.deepEqual(await listOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }), []);
   await assert.rejects(act(first, 'apply', { ...manager, branchId: 'horizonte-mg' }), { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
@@ -90,6 +94,18 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.deepEqual(appliedDossier.ledgerEntry, { id: String(entries[0].id), sourceEntryId: appliedBatch.id,
     sourceReference: appliedBatch.reference, period: appliedBatch.period, currency: appliedBatch.currency,
     occurredAt: entries[0].occurredAt });
+  const reconciled = await reconcileOpeningBalance(pool, manager, appliedBatch.id);
+  assert.equal(reconciled.status, 'MATCHED');
+  assert.equal(reconciled.reversal, null);
+  assert.deepEqual(reconciled.metadataDifferences, []);
+  assert.deepEqual(reconciled.lines.find(line => line.account === 'BANK'), {
+    account: 'BANK', status: 'MATCHED', expectedDebitMinor: '9007199254740991', expectedCreditMinor: '0',
+    postedDebitMinor: '9007199254740991', postedCreditMinor: '0', postedLineCount: 1, debitDeltaMinor: '0', creditDeltaMinor: '0',
+  });
+  await assert.rejects(reconcileOpeningBalance(pool, { ...manager, branchId: 'horizonte-mg' }, appliedBatch.id),
+    { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
+  await assert.rejects(reconcileOpeningBalance(pool, { ...manager, role: 'requester' }, appliedBatch.id),
+    { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
   assert.equal((await exportOpeningBalanceDossier(pool, manager, rejectedDraft.id)).ledgerEntry, null);
   await assert.rejects(exportOpeningBalanceDossier(pool, { ...manager, branchId: 'horizonte-mg' }, appliedBatch.id), { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
   await assert.rejects(exportOpeningBalanceDossier(pool, { ...manager, role: 'requester' }, appliedBatch.id), { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
@@ -153,4 +169,35 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.deepEqual(await exportOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }, { status: 'APPLIED' }),
     { schemaVersion: 1, batches: [] });
   await assert.rejects(listOpeningBalances(pool, manager, { status: '' }), { code: 'INVALID_ACCOUNTING_OPENING_STATUS' });
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('ALTER TABLE erp_ledger_line DISABLE TRIGGER erp_ledger_line_append_only');
+    await client.query('ALTER TABLE erp_ledger_entry DISABLE TRIGGER erp_ledger_entry_append_only');
+    await client.query("UPDATE erp_ledger_line SET account = 'UNEXPECTED' WHERE entry_id = $1 AND account = 'BANK'", [entries[0].id]);
+    await client.query("UPDATE erp_ledger_entry SET source_reference = 'REMAPPED' WHERE id = $1", [entries[0].id]);
+    const mismatched = await reconcileOpeningBalance(client, manager, appliedBatch.id);
+    assert.equal(mismatched.status, 'DIVERGENT');
+    assert.deepEqual(mismatched.metadataDifferences, [
+      { field: 'sourceReference', expected: appliedBatch.reference, posted: 'REMAPPED' },
+    ]);
+    assert.deepEqual(mismatched.lines.filter(line => line.status !== 'MATCHED')
+      .map(line => [line.account, line.status, line.debitDeltaMinor]), [
+      ['BANK', 'MISSING', '-9007199254740991'], ['UNEXPECTED', 'UNEXPECTED', '9007199254740991'],
+    ]);
+    await client.query("UPDATE erp_ledger_entry SET source_entry_id = 'WRONG-ID' WHERE id = $1", [entries[0].id]);
+    assert.equal((await reconcileOpeningBalance(client, manager, appliedBatch.id)).status, 'MISSING_ENTRY');
+  } finally {
+    await client.query('ROLLBACK');
+    client.release();
+  }
+
+  const correction = await transaction(pool, client => createAccountingCorrection(client, controller,
+    { entryId: String(entries[0].id), period: draft.period, reason: 'Substituição de saldos migrados' }));
+  const approved = await transaction(pool, client => reviewAccountingCorrection(client, manager, correction.id,
+    { decision: 'approve', reason: 'Estorno conferido' }));
+  const reversed = await reconcileOpeningBalance(pool, manager, appliedBatch.id);
+  assert.equal(reversed.status, 'MATCHED');
+  assert.deepEqual(reversed.reversal, { id: approved.id, ledgerEntryId: String(approved.postedEntryId), period: draft.period });
 });

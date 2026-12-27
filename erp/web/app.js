@@ -3049,7 +3049,7 @@ function renderIntegrationAlertCoverage() {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
-    OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial" };
+    OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -4194,6 +4194,62 @@ function renderAccountingPeriods(periods) {
   return section;
 }
 
+function renderSalesRevenueRules() {
+  const path = "/api/accounting/sales-revenue-rules";
+  const labels = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  const actor = state.actor;
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  const submit = element("button", "Consultar regras", "secondary");
+  submit.type = "submit";
+  output.setAttribute("aria-live", "polite");
+  form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
+    openOperationalForm("Propor conta de receita de vendas", path, [
+      { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
+      { name: "revenueAccount", label: "Conta de receita", options: { maxLength: 40 } }, reason,
+    ])));
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando regras…";
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
+      [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    try {
+      const { rules, truncated } = await api(`${path}?${query}`);
+      const rows = rules.map(rule => {
+        const actions = element("div", undefined, "filter");
+        if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+            actions.append(button(label, () => openOperationalForm(`${label} regra de receita`,
+              `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
+          }
+        }
+        return [rule.currency, rule.revenueAccount, rule.current ? "Vigente" : labels[rule.status],
+          `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
+          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
+      });
+      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Situação", "Proposta", "Revisão", "Ações"], rows)
+        : element("p", "Nenhuma regra neste recorte."));
+      if (truncated) output.append(element("p", "Há mais regras no recorte. Refine os filtros."));
+      query.set("download", "1");
+      const download = element("a", "Baixar regras em JSON", "secondary");
+      download.href = `${path}?${query}`;
+      output.append(download);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  panel.addEventListener("toggle", () => { if (panel.open && !loaded) void load(); });
+  panel.append(element("summary", "Regras de receita de vendas"), form, output);
+  return panel;
+}
+
 function renderAccounting(container) {
   const { periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -4260,6 +4316,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
+    renderSalesRevenueRules(),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
@@ -4296,6 +4353,38 @@ function renderOpeningBalances(initial) {
     const dossier = element("a", "Baixar dossiê do lote em JSON", "secondary");
     dossier.href = `${base}/${encodeURIComponent(batch.id)}/export`;
     controls.append(dossier);
+    if (batch.status === "APPLIED") {
+      const path = `${base}/${encodeURIComponent(batch.id)}/reconciliation`;
+      const evidence = element("details");
+      const output = element("div");
+      output.setAttribute("aria-live", "polite");
+      evidence.append(element("summary", "Conferir lançamento no razão"), output);
+      evidence.addEventListener("toggle", async () => {
+        if (!evidence.open || evidence.dataset.loading === "true" || evidence.dataset.loaded === "true") return;
+        evidence.dataset.loading = "true";
+        output.textContent = "Consultando lançamento de abertura…";
+        try {
+          const { status, reversal, metadataDifferences, lines } = await api(path);
+          const labels = { MATCHED: "Conferido", MISSING_ENTRY: "Lançamento ausente", DIVERGENT: "Divergente",
+            MISSING: "Conta ausente", UNEXPECTED: "Conta inesperada", NOT_APPLIED: "Lote sem aplicação" };
+          const metadata = { sourceReference: "Referência", period: "Competência", currency: "Moeda", occurredAt: "Data efetiva" };
+          const money = value => accountingMoney(value, batch.currency);
+          output.replaceChildren(element("p", labels[status]));
+          if (reversal) output.append(element("p", `Estorno ${reversal.id} aprovado na competência ${reversal.period}.`));
+          if (metadataDifferences.length) output.append(makeTable(["Campo", "Esperado", "Lançado"], metadataDifferences
+            .map(row => [metadata[row.field], row.expected ?? "—", row.posted ?? "—"])));
+          if (lines.length) output.append(makeTable(["Conta", "Débito esperado", "Débito lançado", "Crédito esperado", "Crédito lançado", "Linhas", "Situação"],
+            lines.map(row => [row.account, money(row.expectedDebitMinor), money(row.postedDebitMinor),
+              money(row.expectedCreditMinor), money(row.postedCreditMinor), row.postedLineCount, labels[row.status]])));
+          const download = element("a", "Baixar conferência em JSON", "secondary");
+          download.href = `${path}?download=1`;
+          output.append(download);
+          evidence.dataset.loaded = "true";
+        } catch (error) { output.textContent = error.message; }
+        finally { delete evidence.dataset.loading; }
+      });
+      controls.append(evidence);
+    }
     if (state.actor.role === "accounting_manager" && batch.status === "DRAFT") {
       for (const [action, label] of [["apply", "Aplicar abertura"], ["reject", "Rejeitar lote"]]) controls.append(button(label,
         () => openOperationalForm(label, `${base}/${encodeURIComponent(batch.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));

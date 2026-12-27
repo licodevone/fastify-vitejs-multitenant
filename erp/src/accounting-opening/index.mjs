@@ -120,27 +120,85 @@ export async function exportOpeningBalances(db, actor, selection) {
   return { schemaVersion: 1, ...(filters.q || Object.keys(filters).length > 2 ? { filters } : {}), ...report };
 }
 
-export async function exportOpeningBalanceDossier(db, actor, id) {
+async function readOpeningBalanceDossier(db, actor, id, includeReconciliation) {
   requireRole(actor, ['controller', 'accounting_manager']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
   const { rows: [result] } = await db.query(
-    `SELECT ${columns}, effective_at AS "effectiveAt", (
-       SELECT jsonb_build_object('id', entry.id::text, 'sourceEntryId', entry.source_entry_id,
+    `SELECT batch.id, batch.reference, to_char(batch.period, 'YYYY-MM') AS period,
+       batch.currency, batch.lines, batch.status, batch.reason,
+       batch.correction_id AS "correctionId", batch.created_by AS "createdBy", batch.created_at AS "createdAt",
+       batch.decided_by AS "decidedBy", batch.decided_at AS "decidedAt", batch.effective_at AS "effectiveAt",
+       CASE WHEN entry.id IS NOT NULL THEN jsonb_build_object('id', entry.id::text, 'sourceEntryId', entry.source_entry_id,
          'sourceReference', entry.source_reference, 'period', to_char(entry.period, 'YYYY-MM'),
-         'occurredAt', entry.occurred_at, 'currency', entry.currency)
-       FROM erp_ledger_entry entry WHERE batch.status = 'APPLIED' AND entry.company_id = batch.company_id
-         AND entry.branch_id = batch.branch_id AND entry.module = 'opening_balance'
-         AND entry.document_id = batch.id AND entry.source_entry_id = batch.id::text
-     ) AS "ledgerEntry"
-     FROM erp_accounting_opening batch WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [actor.companyId, actor.branchId, id],
+         'occurredAt', entry.occurred_at, 'currency', entry.currency) END AS "ledgerEntry",
+       CASE WHEN $4 THEN (
+         SELECT coalesce(jsonb_agg(jsonb_build_object('account', line.account,
+           'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
+           ORDER BY line.line_number), '[]'::jsonb)
+         FROM erp_ledger_line line WHERE line.entry_id = entry.id
+       ) END AS "postedLines",
+       CASE WHEN $4 THEN (
+         SELECT jsonb_build_object('id', correction.id, 'ledgerEntryId', correction.posted_entry_id::text,
+           'period', to_char(correction.period, 'YYYY-MM'))
+         FROM erp_accounting_correction correction WHERE correction.entry_id = entry.id AND correction.status = 'APPROVED'
+           AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id
+       ) END AS reversal
+     FROM erp_accounting_opening batch
+     LEFT JOIN erp_ledger_entry entry ON batch.status = 'APPLIED' AND entry.company_id = batch.company_id
+       AND entry.branch_id = batch.branch_id AND entry.module = 'opening_balance'
+       AND entry.document_id = batch.id AND entry.source_entry_id = batch.id::text
+     WHERE batch.company_id = $1 AND batch.branch_id = $2 AND batch.id = $3`,
+    [actor.companyId, actor.branchId, id, includeReconciliation],
   );
   if (!result) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
-  const { ledgerEntry, ...batch } = result;
+  const { ledgerEntry, postedLines, reversal, id: batchId, reference, period, currency, lines, status,
+    correctionId, createdBy, createdAt, decidedBy, decidedAt, reason, effectiveAt } = result;
+  const batch = { id: batchId, reference, period, currency, lines, status, correctionId, createdBy, createdAt,
+    decidedBy, decidedAt, reason, effectiveAt };
   const totals = batch.lines.reduce(({ debit, credit }, line) => ({
     debit: debit + BigInt(line.debitMinor), credit: credit + BigInt(line.creditMinor),
   }), { debit: 0n, credit: 0n });
   return { schemaVersion: 1, batch, totals: { debitMinor: totals.debit.toString(), creditMinor: totals.credit.toString() },
-    ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null };
+    ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null,
+    ...(includeReconciliation ? { postedLines, reversal } : {}) };
+}
+
+export async function exportOpeningBalanceDossier(db, actor, id) {
+  return readOpeningBalanceDossier(db, actor, id, false);
+}
+
+export async function reconcileOpeningBalance(db, actor, id) {
+  const { postedLines, ...dossier } = await readOpeningBalanceDossier(db, actor, id, true);
+  const { batch, ledgerEntry } = dossier;
+  const expected = new Map(batch.lines.map(line => [line.account, line]));
+  const posted = new Map();
+  for (const line of postedLines) {
+    const account = posted.get(line.account) ?? { debit: 0n, credit: 0n, count: 0 };
+    account.debit += BigInt(line.debitMinor);
+    account.credit += BigInt(line.creditMinor);
+    account.count += 1;
+    posted.set(line.account, account);
+  }
+  const accounts = [...new Set([...expected.keys(), ...posted.keys()])].sort();
+  const lines = batch.status !== 'APPLIED' ? [] : accounts.map(account => {
+    const target = expected.get(account);
+    const actual = posted.get(account);
+    const debitDelta = (actual?.debit ?? 0n) - BigInt(target?.debitMinor ?? 0);
+    const creditDelta = (actual?.credit ?? 0n) - BigInt(target?.creditMinor ?? 0);
+    const status = !target ? 'UNEXPECTED' : !actual ? 'MISSING'
+      : debitDelta === 0n && creditDelta === 0n && actual.count === 1 ? 'MATCHED' : 'DIVERGENT';
+    return { account, status, expectedDebitMinor: String(target?.debitMinor ?? 0), expectedCreditMinor: String(target?.creditMinor ?? 0),
+      postedDebitMinor: String(actual?.debit ?? 0n), postedCreditMinor: String(actual?.credit ?? 0n), postedLineCount: actual?.count ?? 0,
+      debitDeltaMinor: String(debitDelta), creditDeltaMinor: String(creditDelta) };
+  });
+  const metadataDifferences = !ledgerEntry ? [] : [
+    ['sourceReference', batch.reference], ['period', batch.period], ['currency', batch.currency],
+    ['occurredAt', batch.effectiveAt?.toISOString() ?? null],
+  ].filter(([key, value]) => ledgerEntry[key] !== value)
+    .map(([field, value]) => ({ field, expected: value, posted: ledgerEntry[field] }));
+  const status = batch.status !== 'APPLIED' ? 'NOT_APPLIED' : !ledgerEntry ? 'MISSING_ENTRY'
+    : metadataDifferences.length || lines.some(line => line.status !== 'MATCHED') ? 'DIVERGENT' : 'MATCHED';
+  return { ...dossier, status, metadataDifferences, lines };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

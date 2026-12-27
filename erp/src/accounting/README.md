@@ -136,3 +136,11 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 `GET /api/accounting/liability-account-movements` usa os mesmos parâmetros para contas lançáveis do passivo. O saldo anterior, a abertura, os movimentos líquidos e o saldo final usam natureza credora. Os débitos e créditos brutos permanecem em colunas próprias. O painel e `download=1` incluem os movimentos por módulo de origem.
 
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
+
+## Regras de receita de vendas
+
+`GET /api/accounting/sales-revenue-rules` apresenta as propostas e decisões da filial, com filtros opcionais `currency` e `status`. A resposta identifica a aprovação mais recente de cada moeda com `current` e permite baixar o mesmo recorte com `download=1`. O painel de contabilidade usa esses contratos.
+
+`POST /api/accounting/sales-revenue-rules` permite que a gestão contábil proponha `currency`, `revenueAccount` e `reason`. A controladoria pode aprovar ou rejeitar uma proposta de outra pessoa em `POST /api/accounting/sales-revenue-rules/:id/review`, com `decision` e `reason`. Há uma proposta em revisão por filial e moeda. As decisões preservam o histórico e a aprovação verifica se a conta está ativa, é postável e é do tipo receita.
+
+Cada novo faturamento usa a última regra aprovada da empresa, filial e moeda para selecionar a conta creditada. O processo revalida a conta antes de lançar e registra o ID da regra no diário do pedido. Quando ainda não há aprovação, a conta creditada é `SALES`. Para voltar à conta padrão após uma configuração, a gestão pode propor `SALES` e solicitar aprovação. O débito permanece em contas a receber, e devoluções registram a contrapartida em `SALES_RETURNS`.

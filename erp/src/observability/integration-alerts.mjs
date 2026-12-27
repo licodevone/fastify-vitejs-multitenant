@@ -7,9 +7,9 @@ const batchSize = 250;
 const maxCalendarDays = 31;
 const detailLimit = 100;
 const dayMs = 86_400_000;
-const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
+const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -56,6 +56,14 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     FROM erp_opening_stock_reconciliation reconciliation CROSS JOIN bounds
     WHERE ${when('reconciliation.created_at')}
       AND reconciliation.difference_count > 0 ${scope('reconciliation')}
+    UNION ALL
+    SELECT 'TAX_CATALOG_PUBLICATION', publication.company_id, publication.branch_id,
+      'AUTO-INTEGRATION:TAX-CATALOG-PUBLICATION:' || publication.id,
+      'TAX-CATALOG-PUBLICATION:' || publication.id, publication.reviewed_at,
+      'Uma publicação de teste do catálogo tributário foi rejeitada na conferência independente.'
+    FROM erp_tax_catalog_publication publication CROSS JOIN bounds
+    WHERE ${when('publication.reviewed_at')}
+      AND publication.status = 'REJECTED' ${scope('publication')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

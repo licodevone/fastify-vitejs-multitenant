@@ -4,6 +4,7 @@ import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
+import { createSalesRevenueRule, listSalesRevenueRules, reviewSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
@@ -1259,6 +1260,27 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
+  const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
+  app.get(salesRevenueRulesPath, async (request, reply) => {
+    const report = await listSalesRevenueRules(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="regras-receita-vendas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(salesRevenueRulesPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const rule = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'sales-revenue-rules', action: 'create', payload },
+      client => createSalesRevenueRule(client, actor, payload));
+    return reply.code(201).send({ rule });
+  });
+  app.post(`${salesRevenueRulesPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const { id } = request.params;
+    const rule = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'sales-revenue-rules', action: 'review', id, payload },
+      client => reviewSalesRevenueRule(client, actor, id, payload));
+    return { rule };
+  });
   app.get('/api/accounting/accounts/export', async (request, reply) => {
     const report = await exportChartAccounts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="plano-de-contas.json"')

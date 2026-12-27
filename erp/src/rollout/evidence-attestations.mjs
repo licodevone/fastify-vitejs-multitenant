@@ -170,6 +170,12 @@ function compareBundles(attestation, bundle, includeItemDetails = false) {
   const current = JSON.parse(JSON.stringify(bundle));
   const frozenSections = evidenceSections(attestation.bundle);
   const currentSections = evidenceSections(current);
+  // Earlier snapshots did not store the derived breakdown of blocking days.
+  if (frozenSections.PARALLEL_RUN.readiness.dayCounts === undefined) {
+    delete currentSections.PARALLEL_RUN.readiness.dayCounts;
+    delete currentSections.PARALLEL_RUN.readiness.blockingDays;
+    delete currentSections.PARALLEL_RUN.readiness.blockingDaysTruncated;
+  }
   const changedSections = Object.keys(currentSections).filter(key => !isDeepStrictEqual(frozenSections[key], currentSections[key]));
   const partialSections = Object.keys(currentSections).filter(key => frozenSections[key]?.truncated || currentSections[key]?.truncated);
   const addedGaps = current.gaps.filter(gap => !attestation.gaps.includes(gap));

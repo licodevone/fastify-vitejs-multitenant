@@ -355,6 +355,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await review(second.id);
     const blocked = await getParallelRun(db, approver, id);
     assert.ok(blocked.readiness.blockingCodes.includes('UNRESOLVED_DIFFERENCES'));
+    assert.deepEqual(blocked.readiness.dayCounts, { total: '2', pending: '0', rejected: '0', divergent: '1', blocked: '1' });
+    assert.deepEqual(blocked.readiness.blockingDays, [{
+      observationId: mismatch.id, businessDate: '2025-11-14', revision: 1, status: 'APPROVED', hasDifference: true,
+    }]);
+    assert.equal(blocked.readiness.blockingDaysTruncated, false);
     const parallelFilters = { from: '2025-11-15', to: '2025-11-15', status: 'APPROVED', reconciliation: 'MATCHED' };
     const filtered = await getParallelRun(db, approver, id, parallelFilters);
     assert.deepEqual(filtered.observations.map(row => row.id), [second.id]);
@@ -384,6 +389,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(compareParallelObservation(db, other, id, corrected.id), { code: 'PARALLEL_RUN_OBSERVATION_NOT_FOUND' });
     await assert.rejects(compareParallelObservation(db, approver, id, id), { code: 'PARALLEL_RUN_OBSERVATION_NOT_FOUND' });
     const pendingCorrection = await getParallelRun(db, approver, id);
+    assert.deepEqual(pendingCorrection.readiness.dayCounts, { total: '2', pending: '1', rejected: '0', divergent: '0', blocked: '1' });
+    assert.deepEqual(pendingCorrection.readiness.blockingDays, [{
+      observationId: corrected.id, businessDate: '2025-11-14', revision: 2, status: 'PENDING', hasDifference: false,
+    }]);
     const firstPage = await getParallelRun(db, approver, id, { limit: '1' });
     assert.deepEqual(firstPage.observations.map(row => row.id), [second.id]);
     assert.equal(firstPage.nextCursor, second.id);
@@ -466,7 +475,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const reviews = await Promise.allSettled([review(corrected.id), review(corrected.id)]);
     assert.equal(reviews.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_ALREADY_REVIEWED');
-    assert.equal((await getParallelRun(db, approver, id)).readiness.ready, true);
+    const ready = (await getParallelRun(db, approver, id)).readiness;
+    assert.equal(ready.ready, true);
+    assert.deepEqual(ready.blockingDays, []);
     const authorizations = await Promise.allSettled([authorizeCutover(), authorizeCutover()]);
     const cutover = authorizations.find(result => result.status === 'fulfilled').value;
     assert.deepEqual(cutover.observationIds, [corrected.id, second.id]);
@@ -1052,5 +1063,42 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { field: 'openSevereIssues', before: '1', after: '0' },
       ]);
     });
+  });
+
+  await t.test('prontidão limita a amostra sem perder totais e preserva dossiês anteriores', async () => {
+    const { id } = await create(planner, { name: 'Onda com datas bloqueadas', plannedStartDate: '2025-11-01' });
+    const waveAction = (actor, action, fields = {}) => transaction(db, client =>
+      actOnRolloutWave(client, actor, id, action, { reason: 'Preparar operação paralela', ...fields }));
+    for (const criterion of ROLLOUT_CRITERIA) {
+      await waveAction(planner, 'record_evidence', { criterion, evidenceReference: `PAR-${criterion}` });
+    }
+    await waveAction(approver, 'approve');
+    await waveAction(approver, 'start');
+    const observations = [];
+    for (let day = 1; day <= 26; day += 1) {
+      observations.push(await transaction(db, client => createParallelObservation(client, planner, id, {
+        businessDate: `2025-11-${String(day).padStart(2, '0')}`, legacyReference: 'LEG', erpReference: 'ERP', reason: 'Conferir compras',
+        checks: [{ metric: 'Compras', legacyCount: '1', erpCount: day === 26 ? '2' : '1' }],
+      })));
+    }
+    await transaction(db, client => reviewParallelObservation(client, approver, id, observations[25].id, {
+      decision: 'reject', reason: 'Revisão independente encontrou diferença',
+    }));
+    const report = await exportParallelRun(db, approver, id, { status: 'APPROVED', limit: 1 });
+    assert.deepEqual(report.observations, []);
+    assert.deepEqual(report.readiness.dayCounts, { total: '26', pending: '25', rejected: '1', divergent: '1', blocked: '26' });
+    assert.deepEqual(report.readiness.blockingDays.map(day => day.observationId), observations.slice(1).reverse().map(row => row.id));
+    assert.deepEqual(report.readiness.blockingDays[0], {
+      businessDate: '2025-11-26', observationId: observations[25].id, revision: 1, status: 'REJECTED', hasDifference: true,
+    });
+    assert.equal(report.readiness.blockingDaysTruncated, true);
+    const bundle = await bundleFor(id);
+    const { dayCounts, blockingDays, blockingDaysTruncated, ...legacyReadiness } = bundle.parallelRun.readiness;
+    bundle.parallelRun.readiness = legacyReadiness;
+    const attestationId = randomUUID();
+    await db.query(`INSERT INTO erp_rollout_evidence_attestation (id, company_id, branch_id, wave_id, bundle, reason, created_by)
+      VALUES ($1, $2, $3, $4, $5, 'Dossiê antes do diagnóstico de datas', $6)`,
+    [attestationId, planner.companyId, planner.branchId, id, bundle, planner.id]);
+    assert.equal((await compare(id, attestationId)).status, 'CURRENT');
   });
 });
