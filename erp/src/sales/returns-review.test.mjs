@@ -19,6 +19,9 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, actor, { orderId: 'PED-1' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { returnId: ['DEV-1'] }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundId: 'REEMB-1\0' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-02-30' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-12-22', refundTo: '2026-12-21' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: 'invalido' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const invalidInstant = Buffer.from(JSON.stringify(['2026-02-30T00:00:00.000000Z', randomUUID(), 'DEV-1'])).toString('base64url');
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: invalidInstant }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
@@ -50,7 +53,8 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
     lotInspectionReference: 'CONF-1', items: [{ sku: 'A', shipmentId: 'EXP-1', positionId: 'principal', lotCode: 'LOTE-1', quantity: 2 },
       { sku: 'B', shipmentId: 'EXP-1', positionId: 'principal', quantity: 1 }], amountMinor: Number.MAX_SAFE_INTEGER };
   const bankId = randomUUID();
-  const refund = { returnId: document.id, id: 'REEMB-1', occurredAt: '2026-12-21T10:00:00Z', amountMinor: 100 };
+  const refund = { returnId: document.id, id: 'REEMB-1', occurredAt: '2026-12-21T03:00:00Z', amountMinor: 100 };
+  const nextRefundDay = '2026-12-22T03:00:00Z';
   async function addSale(scope, currency, returns, refunds = [], invoices = []) {
     const id = randomUUID();
     await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
@@ -60,8 +64,8 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   const secondReturn = { ...document, id: 'DEV-2', amountMinor: 20, occurredAt: '2026-12-19T13:00:00Z' };
   const originalOrder = await addSale(actor, 'BRL', [document, secondReturn], [
     { ...refund, reconciliation: { statementEntryId: bankId } }, { ...refund, id: 'REEMB-2', amountMinor: 75 },
-    { ...refund, id: 'REEMB-3', amountMinor: 50, reconciliation: { statementEntryId: randomUUID() } },
-    { ...refund, returnId: secondReturn.id, id: 'REEMB-4', amountMinor: 20 },
+    { ...refund, id: 'REEMB-3', occurredAt: nextRefundDay, amountMinor: 50, reconciliation: { statementEntryId: randomUUID() } },
+    { ...refund, returnId: secondReturn.id, id: 'REEMB-4', occurredAt: nextRefundDay, amountMinor: 20 },
   ], [{ id: document.invoiceId, refundableMinor: 99 }]);
   await addSale(actor, 'BRL', [{ ...document, amountMinor: 10, occurredAt: '2026-12-19T23:00:00Z' }]);
   await addSale(actor, 'USD', [{ ...document, amountMinor: 250 }]);
@@ -161,6 +165,21 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.deepEqual((await listSalesReturnsReview(db, actor, { ...refundFilters, returnId: secondReturn.id })).returns, []);
   assert.deepEqual((await listSalesReturnsReview(db, actor, { ...refundFilters, refundId: 'reemb-2' })).returns, []);
   assert.deepEqual((await listSalesReturnsReview(db, { ...actor, branchId: 'mg' }, refundFilters)).returns, []);
+  const refundDateFilters = { ...filters, refundFrom: '2026-12-21', refundTo: '2026-12-21' };
+  const refundDatePage = await listSalesReturnsReview(db, actor, refundDateFilters);
+  assert.equal(refundDatePage.refundFrom, refundDateFilters.refundFrom);
+  assert.equal(refundDatePage.refundTo, refundDateFilters.refundTo);
+  assert.equal(refundDatePage.truncated, false);
+  assert.equal(refundDatePage.summary[0].returnCount, '1');
+  assert.equal(refundDatePage.summary[0].pendingRefundMinor, '125');
+  assert.deepEqual(refundDatePage.returns, exactRefund.returns);
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, refundDateFilters), { schemaVersion: 1, ...refundDatePage });
+  assert.deepEqual((await listSalesReturnsReview(db, actor, { ...refundDateFilters, refundId: 'REEMB-3' })).returns, []);
+  const laterRefunds = await listSalesReturnsReview(db, actor, { ...filters, refundFrom: '2026-12-22' });
+  assert.equal(laterRefunds.summary[0].returnCount, '2');
+  const laterPage = await listSalesReturnsReview(db, actor, { ...filters, refundFrom: '2026-12-22', cursor: laterRefunds.nextCursor });
+  assert.deepEqual(laterPage.returns.map(row => row.returnId), [secondReturn.id]);
+  assert.deepEqual(laterPage.summary, laterRefunds.summary);
   const orderNextFilters = { ...orderFilters, cursor: orderReport.nextCursor };
   const orderNext = await listSalesReturnsReview(db, actor, orderNextFilters);
   assert.equal(orderNext.cursor, orderReport.nextCursor);

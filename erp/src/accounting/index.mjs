@@ -368,11 +368,15 @@ export async function exportPeriodBalancesByType(db, actor, filters) {
   return { schemaVersion: 1, ...summary };
 }
 
-export async function readMonthlyIncomeStatement(db, actor, { period, currency } = {}) {
+export async function readMonthlyIncomeStatement(db, actor, { period, currency, account } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_INCOME_STATEMENT_CURRENCY');
+  }
+  const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
+  if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
+    fail(400, 'Informe o código completo da conta contábil.', 'INVALID_INCOME_STATEMENT_ACCOUNT');
   }
   const { rows: movements } = await db.query(`SELECT entry.currency, line.account, chart.type,
       sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"
@@ -381,8 +385,9 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency }
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
       AND entry.module NOT IN ('opening_balance', 'result_closing')
       AND ($4::text IS NULL OR entry.currency = $4)
+      AND ($5::text IS NULL OR (line.account = $5 AND (chart.type IS NULL OR chart.type IN ('REVENUE', 'EXPENSE'))))
     GROUP BY entry.currency, line.account, chart.type ORDER BY entry.currency, line.account`,
-  [actor.companyId, actor.branchId, date, currency ?? null]);
+  [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null]);
   const groups = new Map();
   for (const movement of movements) {
     const { currency: code, type } = movement;
@@ -400,20 +405,20 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency }
       group.accounts.push({ account, type, debitMinor, creditMinor, amountMinor: String(amount) });
     }
   }
-  return { schemaVersion: 1, period, currency: currency ?? null,
+  return { schemaVersion: 1, period, currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}),
     currencies: [...groups.values()].map(({ revenue, expense, unclassifiedAccounts, ...group }) => ({
       ...group, status: unclassifiedAccounts.length ? 'INCOMPLETE' : 'CLASSIFIED', unclassifiedAccounts,
       revenueMinor: String(revenue), expenseMinor: String(expense), resultMinor: String(revenue - expense),
     })) };
 }
 
-export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency } = {}) {
+export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency });
-  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency });
+  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency, account });
+  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency, account });
   const fromGroups = new Map(baseline.currencies.map(group => [group.currency, group]));
   const toGroups = new Map(current.currencies.map(group => [group.currency, group]));
   const currencies = [...new Set([...fromGroups.keys(), ...toGroups.keys()])].sort().map(code => {
@@ -441,7 +446,7 @@ export async function compareMonthlyIncomeStatements(db, actor, { from, to, curr
       accounts: [...accountChanges.values()].sort((left, right) => left.account.localeCompare(right.account))
         .map(row => ({ ...row, changeMinor: String(BigInt(row.toMinor) - BigInt(row.fromMinor)) })) };
   });
-  return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
+  return { schemaVersion: 1, from, to, currency: currency ?? null, ...(baseline.account ? { account: baseline.account } : {}), currencies };
 }
 
 export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {

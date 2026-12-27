@@ -911,7 +911,9 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     field("jurisdiction", "Código da jurisdição", { optional: true, maxLength: 40, placeholder: "BR ou BR-SP" }),
     field("evidenceReference", "Referência da evidência", { optional: true, maxLength: 400 }),
     field("effectiveFrom", "Vigência a partir de", { optional: true, type: "date" }),
-    field("effectiveTo", "Vigência até", { optional: true, type: "date" }), submit);
+    field("effectiveTo", "Vigência até", { optional: true, type: "date" }),
+    field("decidedFrom", "Último parecer a partir de (UTC)", { optional: true, type: "date" }),
+    field("decidedTo", "Último parecer até (UTC)", { optional: true, type: "date" }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const results = element("div");

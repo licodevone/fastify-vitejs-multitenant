@@ -97,13 +97,19 @@ function validateEffectiveWindow(effectiveFrom, effectiveTo) {
   }
 }
 
-async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, limit, cursor } = {}) {
+async function readRegulatoryRegistry(db, actor, {
+  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, limit, cursor,
+} = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
   }
   const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
   validateEffectiveWindow(effectiveFrom, effectiveTo);
+  if ((decidedFrom !== undefined && !isBusinessDate(decidedFrom)) || (decidedTo !== undefined && !isBusinessDate(decidedTo))
+      || (decidedFrom && decidedTo && decidedFrom > decidedTo)) {
+    fail(400, 'Informe um intervalo válido de datas do último parecer em UTC.', 'INVALID_REGULATORY_DECIDED_WINDOW');
+  }
   const evidence = evidenceReference === undefined ? undefined : text(evidenceReference, 'a referência da evidência', 400);
   if (evidence?.includes('\0')) fail(400, 'Informe uma referência da evidência válida.', 'INVALID_REGULATORY_INPUT');
   const pageSize = limit === undefined ? registryLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -124,6 +130,15 @@ async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effecti
         AND ($6::date IS NULL OR c.effective_date >= $6) AND ($7::date IS NULL OR c.effective_date <= $7)
         AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM erp_regulatory_change_event event
           WHERE event.change_id = c.id AND strpos(lower(event.evidence_reference), lower($8)) > 0))
+        AND (($12::date IS NULL AND $13::date IS NULL) OR EXISTS (
+          SELECT 1 FROM (
+            SELECT event.occurred_at FROM erp_regulatory_change_event event
+            WHERE event.change_id = c.id AND event.action IN ('approve', 'request_changes')
+            ORDER BY event.id DESC LIMIT 1
+          ) decision
+          WHERE ($12::date IS NULL OR decision.occurred_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
+            AND ($13::date IS NULL OR decision.occurred_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        ))
     ), page AS (
       SELECT * FROM filtered WHERE ($9::timestamptz IS NULL OR (updated_at, id) < ($9, $10::uuid))
       ORDER BY updated_at DESC, id DESC LIMIT $4
@@ -134,14 +149,14 @@ async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effecti
       to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
     FROM totals LEFT JOIN page c ON true ORDER BY c.updated_at DESC, c.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, pageSize + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
-      evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage,
+      evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage, decidedFrom ?? null, decidedTo ?? null,
     ],
   );
   const page = rows[0].id ? rows.slice(0, pageSize) : [];
   const truncated = rows.length > pageSize;
   const last = page.at(-1);
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence,
+    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence, decidedFrom, decidedTo,
       limit: limit === undefined ? undefined : pageSize, cursor }).filter(([, value]) => value !== undefined)) };
   return { filters, changes: page.map(serialize), truncated, ...(showPage ? { filteredCount: rows[0].filteredCount,
     nextCursor: truncated ? `${last.cursor_time}|${last.id}` : null } : {}) };

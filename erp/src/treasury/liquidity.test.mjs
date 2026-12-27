@@ -22,6 +22,7 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(listLiquidityPlans(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
   await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanRegistry(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
+  await assert.rejects(listLiquidityPlans(db, treasury, { includeTotal: 'yes' }), { code: 'INVALID_LIQUIDITY_PLAN_TOTAL' });
   await assert.rejects(exportLiquidityPlanRegistry(db, { ...treasury, role: 'sales' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanDossier(db, treasury, `${randomUUID()}\n`), { code: 'INVALID_LIQUIDITY_PLAN_ID' });
 });
@@ -384,6 +385,12 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.ok(nextPlanPage.plans[0].id < recent.nextCursor);
     assert.deepEqual(await exportLiquidityPlanRegistry(pool, treasury, pageFilters),
       { schemaVersion: 1, filters: pageFilters, ...nextPlanPage });
+    const countFilters = { status: 'PENDING', includeTotal: '1' };
+    assert.deepEqual(await listLiquidityPlans(pool, treasury, countFilters), { ...recent, total: '101' });
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, treasury, { ...pageFilters, ...countFilters }),
+      { schemaVersion: 1, filters: { ...pageFilters, ...countFilters }, ...nextPlanPage, total: '101' });
+    assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, countFilters),
+      { plans: [], truncated: false, total: '0' });
     await assert.rejects(listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, pageFilters),
       { code: 'INVALID_LIQUIDITY_PLAN_CURSOR' });
     const exact = await listLiquidityPlans(pool, treasury, { planId: plan.id.toUpperCase() });

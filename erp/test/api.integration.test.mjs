@@ -1007,6 +1007,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${liquidityPath}/export?${exactLiquidityQuery}`, treasury), {
     schemaVersion: 1, filters: { ...exactLiquidityFilters, cursor: exactPlanId, limit: 1 }, ...emptyLiquidityPage,
   });
+  exactLiquidityQuery.set('includeTotal', '1');
+  assert.deepEqual(await get(`${liquidityPath}?${exactLiquidityQuery}`, treasury), { ...emptyLiquidityPage, total: '1' });
+  assert.deepEqual(await get(`${liquidityPath}/export?${exactLiquidityQuery}`, treasury), {
+    schemaVersion: 1, filters: { ...exactLiquidityFilters, cursor: exactPlanId, limit: 1, includeTotal: '1' },
+    ...emptyLiquidityPage, total: '1',
+  });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   assert.deepEqual(await get(liquidityPremisePath, controller), { schemaVersion: 1, plan: liquidityReport.plan });
   const { projection: cashProjection } = liquidityReport;
@@ -4630,6 +4636,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledReturns = await get(`${returnsReviewPath}${returnStateQuery}`, treasury);
   assert.deepEqual(reconciledReturns.returns, [reviewedReturn]);
   assert.deepEqual(await get(`${returnsExportPath}${returnStateQuery}`, treasury), { schemaVersion: 1, ...reconciledReturns });
+  const refundDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' })
+    .format(new Date(reviewedReturn.refunds[0].occurredAt));
+  const refundDateQuery = `${returnStateQuery}&refundFrom=${refundDay}&refundTo=${refundDay}`;
+  const datedReturns = await get(`${returnsReviewPath}${refundDateQuery}`, treasury);
+  assert.deepEqual(datedReturns.returns, [reviewedReturn]);
+  assert.deepEqual(await get(`${returnsExportPath}${refundDateQuery}`, treasury), { schemaVersion: 1, ...datedReturns });
   assert.equal(reviewedReturn.residualCreditMinor, '0');
   assert.equal(reviewedReturn.eligibleRefundMinor, '0');
   const invoiceReturnsPath = `/api/sales/${refunded.id}/returns-review/invoices/${encodeURIComponent(reviewedReturn.invoiceId)}`;
@@ -4884,6 +4896,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(regulatoryEvidence.nextCursor, null);
   assert.deepEqual(await get(`${regulatoryUrl}/export${regulatoryEvidenceQuery}`, regulatoryAnalyst), {
     schemaVersion: 1, filters: { status: null, evidenceReference: 'sim-01', limit: 1 }, ...regulatoryEvidence,
+  });
+  const regulatoryDecisionDay = regulatoryRecorded.history.findLast(event => event.action === 'approve').occurredAt.slice(0, 10);
+  const regulatoryDecisionFilters = { ...regulatoryFilters, decidedFrom: regulatoryDecisionDay, decidedTo: regulatoryDecisionDay };
+  const regulatoryDecisionQuery = new URLSearchParams({ ...regulatoryDecisionFilters, limit: '1' });
+  const datedRegulatory = await get(`${regulatoryUrl}?${regulatoryDecisionQuery}`, regulatoryAnalyst);
+  assert.deepEqual(datedRegulatory.changes.map(change => change.id), [regulatoryRecorded.id]);
+  assert.equal(datedRegulatory.filteredCount, '1');
+  assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryDecisionQuery}`, regulatoryAnalyst), {
+    schemaVersion: 1, filters: { ...regulatoryDecisionFilters, limit: 1 }, ...datedRegulatory,
   });
   const regulatoryDossier = await app.inject({ url: `${changePath}/export`, headers: { cookie: regulatoryAnalyst } });
   assert.equal(regulatoryDossier.statusCode, 200, regulatoryDossier.payload);
@@ -6104,6 +6125,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeComparisonDownload.statusCode, 200, incomeComparisonDownload.payload);
   assert.equal(incomeComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-resultados-mensais.json"');
   assert.deepEqual(incomeComparisonDownload.json(), incomeComparison);
+  const scopedIncomeStatement = await get(`${incomeStatementPath}?${incomeStatementQuery}&account=nao-existe`, controller);
+  assert.deepEqual(scopedIncomeStatement, { ...incomeStatement, account: 'NAO-EXISTE', currencies: [] });
+  assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}&account=nao-existe`, controller), scopedIncomeStatement);
+  const scopedIncomeComparison = await get(`${incomeComparisonPath}&account=nao-existe&download=1`, controller);
+  assert.deepEqual(scopedIncomeComparison, { ...incomeComparison, account: 'NAO-EXISTE', currencies: [] });
   const financialPositionPath = '/api/accounting/financial-position';
   await get(`${financialPositionPath}?${incomeStatementQuery}`, warehouse, 403);
   const financialPosition = await get(`${financialPositionPath}?${incomeStatementQuery}`, controller);

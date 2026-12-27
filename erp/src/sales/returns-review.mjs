@@ -39,7 +39,9 @@ function residualCredit(document, refunds) {
   return `greatest((${document}->>'amountMinor')::numeric - (${refunds}), 0)`;
 }
 
-function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::text') {
+function reviewedQuery(invoiceId, {
+  returnId = 'NULL::text', refundId = 'NULL::text', refundFrom = 'NULL::date', refundTo = 'NULL::date',
+} = {}) {
   return `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
               ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -67,9 +69,12 @@ function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::tex
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
     AND (${returnId} IS NULL OR document->>'id' = ${returnId})
-    AND (${refundId} IS NULL OR EXISTS (
+    AND ((${refundId} IS NULL AND ${refundFrom} IS NULL AND ${refundTo} IS NULL) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(sale.snapshot->'refunds') refund
-      WHERE refund->>'returnId' = document->>'id' AND refund->>'id' = ${refundId}
+      WHERE refund->>'returnId' = document->>'id'
+        AND (${refundId} IS NULL OR refund->>'id' = ${refundId})
+        AND (${refundFrom} IS NULL OR (refund->>'occurredAt')::timestamptz >= (${refundFrom}::timestamp AT TIME ZONE bounds.zone))
+        AND (${refundTo} IS NULL OR (refund->>'occurredAt')::timestamptz < ((${refundTo} + 1)::timestamp AT TIME ZONE bounds.zone))
     ))
     AND ((${invoiceId} IS NULL
       AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
@@ -114,7 +119,9 @@ function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::tex
 )`;
 }
 
-const query = `${reviewedQuery('$12::text', '$16::text', '$17::text')}, invoice_allocations AS (
+const query = `${reviewedQuery('$12::text', {
+  returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date',
+})}, invoice_allocations AS (
   SELECT order_id, occurred_at, document->>'id' AS return_id,
     CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
       coalesce(sum(residual) OVER (ORDER BY occurred_at, document->>'id'
@@ -292,7 +299,8 @@ function validDocumentId(value) {
 }
 
 export async function listSalesReturnsReview(db, actor, {
-  from, to, currency, exception, orderId, returnId, refundId, refundProgress, refundReconciliationStatus, cursor, limit = 50,
+  from, to, currency, exception, orderId, returnId, refundId, refundFrom, refundTo,
+  refundProgress, refundReconciliationStatus, cursor, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -301,6 +309,8 @@ export async function listSalesReturnsReview(db, actor, {
     || (exception !== undefined && !exceptions.has(exception))
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
     || (returnId !== undefined && !validDocumentId(returnId)) || (refundId !== undefined && !validDocumentId(refundId))
+    || (refundFrom !== undefined && !isBusinessDate(refundFrom)) || (refundTo !== undefined && !isBusinessDate(refundTo))
+    || (refundFrom && refundTo && refundFrom > refundTo)
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || !Number.isInteger(size) || size < 1 || size > 100) {
@@ -311,13 +321,14 @@ export async function listSalesReturnsReview(db, actor, {
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
-    refundProgress ?? null, refundReconciliationStatus ?? null]);
+    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
   return { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(returnId === undefined ? {} : { returnId }), ...(refundId === undefined ? {} : { refundId }),
+    ...(refundFrom === undefined ? {} : { refundFrom }), ...(refundTo === undefined ? {} : { refundTo }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(cursor === undefined ? {} : { cursor }),
@@ -395,7 +406,8 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   }
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
-      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null]);
+      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
+      null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

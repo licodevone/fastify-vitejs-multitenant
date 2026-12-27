@@ -3468,7 +3468,8 @@ function renderMonthlyIncomeStatement(month) {
   const submit = element("button", "Consultar resultado", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência", { type: "month", value: month }),
-    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   let loaded = false;
@@ -3477,7 +3478,9 @@ function renderMonthlyIncomeStatement(month) {
     const data = new FormData(form);
     const selection = new URLSearchParams({ period: data.get("period") });
     const currency = data.get("currency").trim().toUpperCase();
+    const account = data.get("account").trim().toUpperCase();
     if (currency) selection.set("currency", currency);
+    if (account) selection.set("account", account);
     submit.disabled = true;
     output.textContent = "Consultando o resultado da competência…";
     try {
@@ -3516,7 +3519,8 @@ function renderIncomeStatementComparison(month) {
   submit.type = "submit";
   form.append(field("from", "Competência de referência", { type: "month" }),
     field("to", "Competência comparada", { type: "month", value: month }),
-    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const totals = [["Receitas", "revenueMinor", "revenueChangeMinor"], ["Despesas", "expenseMinor", "expenseChangeMinor"],
@@ -3527,7 +3531,9 @@ function renderIncomeStatementComparison(month) {
     const data = new FormData(form);
     const params = new URLSearchParams({ from: data.get("from"), to: data.get("to") });
     const currency = data.get("currency").trim().toUpperCase();
+    const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    if (account) params.set("account", account);
     submit.disabled = true;
     output.textContent = "Comparando os resultados mensais…";
     try {

@@ -299,6 +299,44 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.ok(remainder.changes.every(change => !largePage.changes.some(previous => previous.id === change.id)));
   });
 
+  await t.test('filtra pelo último parecer registrado em UTC e mantém o total antes da página', async () => {
+    const makeReturned = async actor => {
+      const change = await create(actor);
+      for (const [action, evidenceReference] of [['prepare', 'PREP-INTERVALO'], ['simulate', 'SIM-INTERVALO'], ['submit']]) {
+        await transaction(db, client => actOnRegulatoryChange(client, actor, change.id, action,
+          { reason: 'Preparar parecer no intervalo', evidenceReference }));
+      }
+      await transaction(db, client => actOnRegulatoryChange(client, { ...actor, id: 'reviewer', role: 'regulatory_reviewer' },
+        change.id, 'request_changes', { reason: 'Conferir o recorte' }));
+      return change.id;
+    };
+    const returnedId = await makeReturned(analyst);
+    const otherId = await makeReturned(other);
+    await db.query(`UPDATE erp_regulatory_change_event SET occurred_at = CASE
+      WHEN change_id = $1 AND action = 'request_changes' THEN '2080-02-28T23:59:59.999999Z'::timestamptz
+      WHEN change_id = $1 THEN '2080-02-29T23:59:59.999999Z'::timestamptz
+      ELSE '2080-02-29T00:00:00.000000Z'::timestamptz END
+      WHERE change_id IN ($1, $2, $3) AND action IN ('approve', 'request_changes')`, [registered.id, returnedId, otherId]);
+
+    const filters = { jurisdiction: 'BR-SP', decidedFrom: '2080-02-29', decidedTo: '2080-02-29', limit: 1 };
+    const page = await listRegulatoryChangeRegistry(db, reviewer, filters);
+    assert.equal(page.filteredCount, '2');
+    assert.ok(page.nextCursor);
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, filters), { schemaVersion: 1, filters: { status: null, ...filters }, ...page });
+    const next = await listRegulatoryChangeRegistry(db, reviewer, { ...filters, cursor: page.nextCursor });
+    assert.equal(next.filteredCount, page.filteredCount);
+    assert.equal(next.nextCursor, null);
+    assert.deepEqual([...page.changes, ...next.changes].map(row => row.id).sort(), [registered.id, returnedId].sort());
+    assert.deepEqual((await listRegulatoryChanges(db, other, filters)).map(row => row.id), [otherId]);
+    assert.deepEqual(await listRegulatoryChanges(db, external, filters), []);
+    const earlier = await listRegulatoryChanges(db, reviewer, { jurisdiction: 'BR-SP', decidedTo: '2080-02-28' });
+    assert.ok(!earlier.some(row => [registered.id, returnedId].includes(row.id)));
+    assert.deepEqual(await listRegulatoryChanges(db, reviewer, { decidedFrom: '2080-03-01' }), []);
+    for (const selection of [{ decidedTo: '2081-02-29' }, { decidedFrom: '2080-02-29', decidedTo: '2080-02-28' }]) {
+      await assert.rejects(listRegulatoryChanges(null, reviewer, selection), { code: 'INVALID_REGULATORY_DECIDED_WINDOW' });
+    }
+  });
+
   await t.test('compara somente a devolução mais recente e a diferença líquida dos campos', async () => {
     const { id } = await create(analyst);
     const advance = (actor, action, payload = {}) => transaction(db, client =>

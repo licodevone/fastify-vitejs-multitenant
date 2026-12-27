@@ -1587,12 +1587,13 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   }
   async function loadPlans(params = planFilters()) {
     if (submit.disabled) return;
-    const query = params.size ? `?${params}` : "";
+    params.set("includeTotal", "1");
+    const query = `?${params}`;
     submit.disabled = true;
     output.textContent = "Consultando planos…";
     try {
-      const { plans, nextCursor } = await api(path + query);
-      output.replaceChildren();
+      const { plans, nextCursor, total } = await api(path + query);
+      output.replaceChildren(element("p", `${total} plano(s) no recorte da filial.`));
       if (actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
         { name: "reference", label: "Referência do plano" }, { name: "currency", label: "Moeda (código de três letras)", options: { maxLength: 3, value: "BRL" } },
         { name: "asOf", label: "Data inicial", options: { type: "date", value: asOf } }, { name: "through", label: "Data final", options: { type: "date" } },

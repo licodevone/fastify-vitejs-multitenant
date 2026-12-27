@@ -91,6 +91,8 @@ No fechamento da competência, a aplicação repete a avaliação dentro da tran
 
 Controle e gestão contábil podem consultar `GET /api/accounting/monthly-income-statement?period=AAAA-MM`, com filtro opcional `currency`. A consulta usa a filial autenticada, a competência do razão e o tipo atual da conta. Expõe receitas como créditos menos débitos, despesas como débitos menos créditos e resultado como receitas menos despesas, com valores textuais exatos e detalhe por conta. Exclui lançamentos de abertura e encerramento, inclusive estornos registrados nesses módulos. As contas ausentes do plano atual têm os seus totais de débito e crédito apresentados à parte e sinalizam classificação incompleta para a moeda. O sufixo `/export` baixa o mesmo relatório em JSON.
 
+O filtro opcional `account` seleciona o código completo de uma conta de receita, despesa ou sem classificação no plano atual antes do cálculo dos totais, inclusive na comparação entre competências e nas exportações. Pode ser combinado com `currency`. Quando usado, o código normalizado em maiúsculas aparece em `account` no JSON e a situação de classificação reflete as partidas selecionadas. O painel preserva a consulta no download.
+
 ## Posição patrimonial interna
 
 `GET /api/accounting/financial-position?period=AAAA-MM` apresenta os saldos acumulados da filial por moeda. Controle e gestão contábil podem usar o filtro opcional `currency` e baixar o mesmo JSON pelo sufixo `/export`.

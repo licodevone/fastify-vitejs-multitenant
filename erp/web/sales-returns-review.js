@@ -20,6 +20,8 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     field('refundId', 'ID completo do reembolso', { maxLength: 120, optional: true }),
     field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
+    field('refundFrom', 'Data inicial do reembolso', { type: 'date', optional: true }),
+    field('refundTo', 'Data final do reembolso', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
     ...refundStatusFields(field), submit);
@@ -50,8 +52,11 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     submit.disabled = next.disabled = true;
     output.textContent = 'Consultando devoluções…';
     try {
-      const { from, to, timeZone, summary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
-      output.replaceChildren(element('p', `De ${from} a ${to} · ${timeZone}`));
+      const { from, to, refundFrom, refundTo, timeZone, summary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
+      const refundWindow = [refundFrom && `a partir de ${refundFrom}`, refundTo && `até ${refundTo}`].filter(Boolean).join(' ');
+      output.replaceChildren(element('p', `Devoluções de ${from} a ${to} · ${timeZone}`));
+      if (refundWindow) output.append(element('p', `Com reembolsos ${refundWindow}`));
+      const localDay = new Intl.DateTimeFormat('pt-BR', { timeZone, dateStyle: 'short' });
       if (summary.length) {
         const totals = summary.map(row => [row.currency, row.returnCount,
           ...[row.creditMinor, row.residualCreditMinor, row.pendingRefundMinor, row.reconciledRefundMinor]
@@ -75,8 +80,9 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
           evidence.append(makeTable(['Expedição', 'SKU', 'Posição', 'Lote', 'Quantidade'], row.items.map(item => [
             item.shipmentId, item.sku, item.positionId, item.lotCode ?? '—', item.quantity,
           ])));
-          if (row.refunds.length) evidence.append(makeTable(['Reembolso', 'Valor', 'Situação', 'Linha do extrato'], row.refunds.map(refund => [
-            refund.refundId, accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
+          if (row.refunds.length) evidence.append(makeTable(['Reembolso', 'Data local', 'Valor', 'Situação', 'Linha do extrato'], row.refunds.map(refund => [
+            refund.refundId, refund.occurredAt ? localDay.format(new Date(refund.occurredAt)) : '—',
+            accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
           ])));
           if (row.invoiceId) evidence.append(renderSalesInvoiceReturnsDossier(row,
             { api, element, field, button, makeTable, accountingMoney }, { from, to }));

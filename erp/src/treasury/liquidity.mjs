@@ -49,7 +49,7 @@ async function getPlan(db, parameters, id, lock = false) {
   return plan;
 }
 
-async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to, planId, cursor, limit } = {}) {
+async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to, planId, cursor, limit, includeTotal } = {}) {
   const parameters = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os planos de liquidez.', 'INVALID_LIQUIDITY_PLAN_STATUS');
@@ -69,30 +69,37 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
   if (!Number.isInteger(size) || size < 1 || size > listLimit) {
     fail(400, 'Informe um limite entre 1 e 100 planos.', 'INVALID_LIQUIDITY_PLAN_LIMIT');
   }
+  if (includeTotal !== undefined && includeTotal !== '1') {
+    fail(400, 'Use includeTotal=1 para consultar o total dos planos.', 'INVALID_LIQUIDITY_PLAN_TOTAL');
+  }
   const { rows } = await db.query(`WITH anchor AS (
     SELECT created_at, id FROM erp_liquidity_plan WHERE company_id = $1 AND branch_id = $2 AND id = $10
-  ), page AS (${selectPlan}
+  ), filtered AS NOT MATERIALIZED (${selectPlan}
     AND ($3::text IS NULL OR COALESCE(review.status, 'PENDING') = $3)
     AND ($5::text IS NULL OR plan.currency = $5)
     AND ($6::text IS NULL OR strpos(lower(plan.reference), lower($6)) > 0)
     AND ($7::date IS NULL OR plan.through_date >= $7)
     AND ($8::date IS NULL OR plan.as_of <= $8)
     AND ($9::uuid IS NULL OR plan.id = $9)
-    AND ($10::uuid IS NULL OR (plan.created_at, plan.id) < (SELECT created_at, id FROM anchor))
-    ORDER BY plan.created_at DESC, plan.id DESC LIMIT $4
+  ), page AS (
+    SELECT * FROM filtered
+    WHERE $10::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+    ORDER BY "createdAt" DESC, id DESC LIMIT $4
   )
-  SELECT page.*, validation."cursorFound" FROM (
-    SELECT $10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound"
+  SELECT page.*, validation."cursorFound", validation.total FROM (
+    SELECT $10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound",
+      CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
   ) validation LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
-    ...parameters, status ?? null, size + 1, currency ?? null, search ?? null, from ?? null, to ?? null, id ?? null, cursor ?? null,
+    ...parameters, status ?? null, size + 1, currency ?? null, search ?? null, from ?? null, to ?? null, id ?? null, cursor ?? null, includeTotal === '1',
   ]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de plano desta filial.', 'INVALID_LIQUIDITY_PLAN_CURSOR');
-  const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, ...plan }) => plan) : [];
+  const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, ...plan }) => plan) : [];
   const truncated = rows.length > size;
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, currency, reference: search, from, to, planId: id,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal })
     .filter(([, value]) => value !== undefined));
-  return { filters, registry: { plans, truncated, ...(truncated ? { nextCursor: plans.at(-1).id } : {}) } };
+  return { filters, registry: { plans, truncated, ...(truncated ? { nextCursor: plans.at(-1).id } : {}),
+    ...(includeTotal === '1' ? { total: rows[0].total } : {}) } };
 }
 
 export async function listLiquidityPlans(db, actor, selection) {
