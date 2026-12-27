@@ -61,7 +61,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const bankEvidencePath = '/api/bank/statements/balance-check/evidence';
   app.get(bankEvidencePath, async (request, reply) => {
-    const report = await listBankBalanceEvidence(pool, requireActor(request), request.query);
+    const actor = requireActor(request);
+    const report = request.query.validity === '1'
+      ? await transaction(pool, client => listBankBalanceEvidence(client, actor, request.query), { consistentSnapshot: true })
+      : await listBankBalanceEvidence(pool, actor, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="registro-evidencias-saldo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

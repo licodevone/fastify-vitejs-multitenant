@@ -34,6 +34,10 @@ Após uma recomendação de retirada, o perfil solicitante pode registrar a refe
 
 O registro documenta a declaração do operador referente à retirada externa. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e verificação com identidades corporativas são entregas posteriores.
 
+Os perfis de revisão podem documentar a conferência independente pelo painel ou por `POST /api/access-review/reviews/:id/removal-evidence/verification` com o campo `note`. A conferência exige evidência registrada e uma identidade diferente do titular, do autor do parecer e do operador que registrou a referência. A trilha preserva uma conferência imutável com data, autoria e nota no dossiê, e expõe somente a data nos relatórios resumidos que filtram evidência. O fluxo documenta a conferência humana da evidência fornecida.
+
 `removalEvidence=ALL|PENDING|RECORDED` limita a fila e o JSON às recomendações de retirada, com opção de selecionar evidência ausente ou registrada. A consulta conta ambas as situações em `removalSummary` antes desse recorte e da paginação, respeitando os demais filtros. O JSON filtrado contém a data da evidência quando disponível. Referência e autoria ficam no dossiê individual.
+
+O mesmo filtro aceita `AWAITING_VERIFICATION` para evidência registrada ainda sem conferência e `VERIFIED` para evidência conferida. `RECORDED` abrange toda evidência registrada.
 
 No acompanhamento das concessões vigentes, `latestRemovalEvidence=ALL|PENDING|RECORDED|OVERDUE` considera a evidência somente do último parecer concluído de retirada da concessão. Para consultar atrasos, informe também `removalDeadlineDays` de zero a 3650. Uma pendência fica em atraso ao atingir o prazo em dias completos desde o parecer. A data do registro encerra a contagem da evidência entregue. `summary.removalSummary` totaliza pendências, registros e atrasos no recorte dos outros filtros antes da paginação. O JSON da fila inclui situação, data e tempo decorrido. A referência e a autoria permanecem no dossiê da revisão.

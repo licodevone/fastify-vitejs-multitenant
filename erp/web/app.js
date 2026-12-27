@@ -266,6 +266,9 @@ async function loadView() {
   const purchases = view === "compras";
   const proposalPanel = select("purchase-proposals");
   proposalPanel.hidden = !purchases || state.actor.role !== "requester";
+  const testCoveragePanel = select("nfe-internal-test-coverage");
+  testCoveragePanel.hidden = !purchases || !["accounts", "controller"].includes(state.actor.role);
+  testCoveragePanel.replaceChildren(...(testCoveragePanel.hidden ? [] : [incomingNfeInternalTestCoverage()]));
   select("purchase-list").hidden = !purchases;
   select("summary").hidden = !purchases;
   select("alternate-view").hidden = purchases;
@@ -6587,6 +6590,47 @@ function renderIncomingNfeCoverage(purchaseId) {
   });
   panel.append(element("summary", "Cobertura das quantidades declaradas"), form, output);
   return panel;
+}
+
+function incomingNfeInternalTestCoverage() {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cobertura", "secondary");
+  submit.type = "submit";
+  form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }), submit);
+  let request = 0;
+  const load = async () => {
+    const serial = ++request;
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const endpoint = "/api/fiscal/nfe/incoming/internal-test-coverage";
+    const path = query.size ? `${endpoint}?${query}` : endpoint;
+    output.replaceChildren(element("p", "Consultando ensaios internos…"));
+    try {
+      const report = await api(path);
+      if (!details.isConnected || serial !== request) return;
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${endpoint}?${query}`;
+      output.replaceChildren(element("p", `Pré-entradas no recorte: ${report.documentCount}.`),
+        makeTable(["Último resultado registrado", "Pré-entradas"], [
+          ["Sem ensaio", report.noTestCount], ["Aprovado", report.passedCount], ["Reprovado", report.failedCount],
+        ]), download);
+    } catch (error) {
+      if (details.isConnected && serial === request) output.replaceChildren(element("p", error.message, "feedback error"));
+    }
+  };
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open) void load();
+  });
+  details.append(element("summary", "Cobertura dos ensaios internos de NF-e na filial"),
+    element("p", "O resumo usa o último ensaio registrado de cada pré-entrada. Consulte a vigência na pré-entrada correspondente."), form, output);
+  return details;
 }
 
 function incomingNfeSection(purchase) {

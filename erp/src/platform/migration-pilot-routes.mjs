@@ -5,7 +5,7 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalancePage, readOpeningBalanceCoverage, reconcileOpeningBalance } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
-  readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence } from '../access-review/index.mjs';
+  readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence, verifyAccessRemovalEvidence } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale, readQuotationSaleReadiness } from '../crm/quotations.mjs';
@@ -1064,6 +1064,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const removalEvidence = await mutate(request, actor, { module: 'access-review', action: 'record-removal-evidence', id, payload },
       client => recordAccessRemovalEvidence(client, actor, id, payload));
     return reply.code(201).send({ removalEvidence });
+  });
+  app.post('/api/access-review/reviews/:id/removal-evidence/verification', async (request, reply) => {
+    const actor = requireActor(request, { accessReview: true });
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const removalVerification = await mutate(request, actor, { module: 'access-review', action: 'verify-removal-evidence', id, payload },
+      client => verifyAccessRemovalEvidence(client, actor, id, payload));
+    return reply.code(201).send({ removalVerification });
   });
 
   const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku,

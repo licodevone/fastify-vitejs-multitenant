@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
-  listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence } from './index.mjs';
+  listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence,
+  verifyAccessRemovalEvidence } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -33,7 +34,7 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './041-access-review.sql', './209-access-removal-evidence.sql']) {
+  for (const file of ['../platform/001-initial.sql', './041-access-review.sql', './209-access-removal-evidence.sql', './225-access-removal-verification.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('horizonte','Horizonte'), ('vertice','Vértice');
@@ -308,6 +309,38 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const writes = await Promise.allSettled([record(requester, withdrawal.id), record(requester, withdrawal.id)]);
   const recorded = writes.find(result => result.status === 'fulfilled').value;
   assert.equal(writes.find(result => result.status === 'rejected').reason.code, 'ACCESS_REMOVAL_EVIDENCE_EXISTS');
+  const verificationInput = { note: 'Conferência do chamado de teste IAM-EXT' };
+  const verify = (actor, id, payload = verificationInput) => transaction(db, client => verifyAccessRemovalEvidence(client, actor, id, payload));
+  await assert.rejects(verify(requester, withdrawal.id), { code: 'ACCESS_REVIEW_DENIED' });
+  await assert.rejects(verify(remote, withdrawal.id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(verify(backup, removal.id), { code: 'ACCESS_REMOVAL_EVIDENCE_REQUIRED' });
+  for (const actor of [reviewer, backup, { ...reviewer, id: requester.id }]) {
+    await assert.rejects(verify(actor, withdrawal.id), { code: 'ACCESS_REMOVAL_VERIFICATION_SEGREGATION' });
+  }
+  await assert.rejects(verify(backup, withdrawal.id, { ...verificationInput, verifiedBy: backup.id }),
+    { code: 'INVALID_ACCESS_REMOVAL_VERIFICATION' });
+  const verificationTarget = await create(requester, { ...input, personaId: roleOnlyGrant.personaId, reference: 'DESLIGAMENTO-CONFERENCIA' });
+  await decide(reviewer, verificationTarget.id, 'remove');
+  const verificationEvidence = await record(requester, verificationTarget.id);
+  const awaiting = await listAccessReviews(db, reviewer, { id: verificationTarget.id, removalEvidence: 'AWAITING_VERIFICATION', limit: '1' });
+  assert.equal(awaiting.total, '1');
+  assert.equal(awaiting.reviews[0].removalVerifiedAt, undefined);
+  await assert.rejects(db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by)
+    VALUES ($1, $2, $3)`, [verificationTarget.id, verificationInput.note, reviewer.id]), { code: '23514' });
+  await assert.rejects(db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by, verified_at)
+    VALUES ($1, $2, $3, '2000-01-01')`, [verificationTarget.id, verificationInput.note, backup.id]), { code: '23514' });
+  const verificationWrites = await Promise.allSettled([verify(backup, verificationTarget.id), verify(backup, verificationTarget.id)]);
+  const verification = verificationWrites.find(result => result.status === 'fulfilled').value;
+  assert.equal(verificationWrites.find(result => result.status === 'rejected').reason.code, 'ACCESS_REMOVAL_VERIFICATION_EXISTS');
+  assert.equal(verification.verifiedBy, backup.id);
+  assert.ok(verification.verifiedAt >= verificationEvidence.recordedAt);
+  assert.deepEqual((await exportAccessReview(db, reviewer, verificationTarget.id)).removalVerification, verification);
+  const verificationExport = await exportAccessReviewRegistry(db, reviewer, { id: verificationTarget.id, removalEvidence: 'VERIFIED', limit: '1' });
+  assert.equal(verificationExport.total, '1');
+  assert.deepEqual(verificationExport.reviews[0].removalVerifiedAt, verification.verifiedAt);
+  assert.doesNotMatch(JSON.stringify(verificationExport), /IAM-EXT|verifiedBy|recordedBy/);
+  assert.equal((await listAccessReviews(db, reviewer, { id: verificationTarget.id, removalEvidence: 'AWAITING_VERIFICATION', limit: '1' })).total, '0');
+  await assert.rejects(db.query('DELETE FROM erp_access_removal_verification WHERE review_id = $1', [verificationTarget.id]), { code: '23514' });
   assert.equal(recorded.reference, evidenceInput.reference);
   assert.equal(recorded.recordedBy, requester.id);
   assert.equal((await listAccessReviews(db, reviewer, { id: withdrawal.id })).reviews[0].removalRecordedAt.getTime(),
@@ -316,10 +349,10 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.doesNotMatch(JSON.stringify(await exportAccessReviewRegistry(db, reviewer, { id: withdrawal.id })), /IAM-EXT|recordedBy/);
   const recommendations = await listAccessReviews(db, reviewer, { removalEvidence: 'ALL', limit: '1' });
   assert.equal(recommendations.reviews.length, 1);
-  assert.equal(recommendations.total, String(BigInt(initialRemovals.total) + 2n));
+  assert.equal(recommendations.total, String(BigInt(initialRemovals.total) + 3n));
   assert.deepEqual(recommendations.removalSummary, {
     pending: String(BigInt(initialRemovals.removalSummary.pending) + 1n),
-    recorded: String(BigInt(initialRemovals.removalSummary.recorded) + 1n),
+    recorded: String(BigInt(initialRemovals.removalSummary.recorded) + 2n),
   });
   const pendingRemoval = await listAccessReviews(db, reviewer, { removalEvidence: 'PENDING', id: removal.id, limit: '1' });
   assert.deepEqual(pendingRemoval.reviews.map(row => row.id), [removal.id]);

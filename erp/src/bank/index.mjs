@@ -412,7 +412,7 @@ export async function getBankBalanceEvidence(db, actor, id) {
   return evidence;
 }
 
-export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, currency, recordedFrom, recordedTo, reviewStatus, limit } = {}) {
+export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, currency, recordedFrom, recordedTo, reviewStatus, limit, validity } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const scope = [actor.companyId, actor.branchId];
   if (accountCode !== undefined) code(accountCode);
@@ -422,14 +422,18 @@ export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, 
     || (reviewStatus !== undefined && !['ALL', 'PENDING', 'APPROVED', 'REJECTED'].includes(reviewStatus))) {
     fail(400, 'Informe moeda, datas de registro e situação do parecer válidas.', 'INVALID_BANK_BALANCE_EVIDENCE_FILTER');
   }
-  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? 50;
-  if (!Number.isInteger(size) || size < 1 || size > 100) {
-    fail(400, 'Informe um limite entre 1 e 100 evidências.', 'INVALID_BANK_BALANCE_EVIDENCE_LIMIT');
+  if (validity !== undefined && validity !== '1') {
+    fail(400, 'Use validity=1 para conferir a vigência dos pareceres aprovados.', 'INVALID_BANK_BALANCE_EVIDENCE_VALIDITY');
+  }
+  const maxSize = validity ? 10 : 100;
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? (validity ? 10 : 50);
+  if (!Number.isInteger(size) || size < 1 || size > maxSize) {
+    fail(400, `Informe um limite entre 1 e ${maxSize} evidências.`, 'INVALID_BANK_BALANCE_EVIDENCE_LIMIT');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as evidências bancárias.', 'INVALID_BANK_BALANCE_EVIDENCE_CURSOR');
   }
-  const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, reviewStatus,
+  const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, reviewStatus, validity,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const includeSummary = Object.keys(filters).length > 0;
   const { rows } = await db.query(`WITH eligible AS (
@@ -453,14 +457,28 @@ export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, 
       CASE WHEN $10::boolean THEN (SELECT jsonb_build_object(
         'pending', count(*) FILTER (WHERE decision IS NULL)::text,
         'approved', count(*) FILTER (WHERE decision = 'approve')::text,
-        'rejected', count(*) FILTER (WHERE decision = 'reject')::text) FROM eligible) END AS "reviewSummary"
+        'rejected', count(*) FILTER (WHERE decision = 'reject')::text) FROM eligible) END AS "reviewSummary",
+      CASE WHEN $11::boolean AND page.decision = 'approve' THEN (
+        SELECT report FROM erp_bank_balance_evidence
+        WHERE company_id = $1 AND branch_id = $2 AND id = page.id
+      ) END AS "frozenReport"
     FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...scope, cursor ?? null, accountCode ?? null, currency ?? null, recordedFrom ?? null, recordedTo ?? null, reviewStatus ?? null,
-    size + 1, includeSummary]);
+    size + 1, includeSummary, validity === '1']);
   if (!rows[0].cursorFound) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   const { filteredCount, reviewSummary } = rows[0];
-  const evidence = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, reviewSummary, ...row }) => row) : [];
+  const evidence = [];
+  const validitySummary = { current: 0, outdated: 0 };
+  for (const { cursorFound, filteredCount, reviewSummary, frozenReport, ...row } of rows.slice(0, size)) {
+    if (!row.id) break;
+    if (frozenReport) {
+      const comparison = await compareRecordedBankBalance(db, actor, frozenReport);
+      validitySummary[comparison.status === 'CURRENT' ? 'current' : 'outdated']++;
+      evidence.push({ ...row, validity: comparison.status });
+    } else evidence.push(row);
+  }
   return { schemaVersion: 1, evidence, nextCursor: rows.length > size ? evidence.at(-1).id : null,
+    ...(validity ? { validitySummary } : {}),
     ...(includeSummary ? { filters: { ...filters, ...(cursor ? { cursor: cursor.toLowerCase() } : {}) }, filteredCount, reviewSummary } : {}) };
 }
 

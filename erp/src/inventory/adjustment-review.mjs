@@ -262,7 +262,7 @@ export async function exportInventoryAdjustmentReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-function validateAdjustmentPreviewRequest(actor, countId) {
+export function validateInventoryAdjustmentScope(actor, countId) {
   requireAdjustmentAccess(actor);
   if (typeof countId !== 'string' || !validCountId.test(countId)) {
     fail(400, 'Informe uma contagem válida.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
@@ -270,7 +270,7 @@ function validateAdjustmentPreviewRequest(actor, countId) {
 }
 
 export async function readInventoryAdjustment(db, actor, countId) {
-  validateAdjustmentPreviewRequest(actor, countId);
+  validateInventoryAdjustmentScope(actor, countId);
   const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
   if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
   return adjustment;
@@ -289,7 +289,7 @@ export async function readTracedAdjustment(db, actor, countId) {
 }
 
 export async function previewInventoryAdjustmentValuation(db, actor, countId, input) {
-  validateAdjustmentPreviewRequest(actor, countId);
+  validateInventoryAdjustmentScope(actor, countId);
   const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   const amount = input?.unitCostMinor;
   const unitCostMinor = Number.isSafeInteger(amount) ? String(amount) : amount;

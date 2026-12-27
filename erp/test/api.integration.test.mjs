@@ -991,6 +991,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(internalNfeValidityDownload.json(), internalNfeValidity);
   await get(internalNfeValidityPath, remoteController, 404);
   await get(internalNfeValidityPath, warehouse, 403);
+  const internalNfeCoveragePath = `${fiscalUrl}/internal-test-coverage`;
+  const internalNfeCoverage = await get(internalNfeCoveragePath, accounts);
+  assert.equal(internalNfeCoverage.documentCount, '1');
+  assert.equal(internalNfeCoverage.noTestCount, '1');
+  assert.equal(internalNfeCoverage.basis, 'LATEST_RECORDED_INTERNAL_TEST');
+  assert.equal((await get(internalNfeCoveragePath, remoteController)).documentCount, '0');
+  await get(internalNfeCoveragePath, warehouse, 403);
+  assert.equal((await get(`${internalNfeCoveragePath}?asOf=2000-01-01`, accounts)).documentCount, '0');
+  const internalNfeCoverageDownload = await app.inject({ url: `${internalNfeCoveragePath}?download=1`, headers: { cookie: controller } });
+  assert.equal(internalNfeCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-ensaios-internos-nfe.json"');
+  assert.equal(internalNfeCoverageDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(internalNfeCoverageDownload.json(), internalNfeCoverage);
   const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
   const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
   const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
@@ -2701,12 +2713,34 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(evidenceRecords.records.map(row => row.id), [postingEvidenceRecord.id]);
   assert.equal(evidenceRecords.nextCursor, null);
   assert.equal(evidenceRecords.records[0].report, undefined);
-  const evidenceRecordComparisonPath = `${postingEvidenceRecordsPath}/${postingEvidenceRecord.id}/comparison`;
+  const evidenceRecordPath = `${postingEvidenceRecordsPath}/${postingEvidenceRecord.id}`;
+  const evidenceRecordFile = await app.inject({ url: `${evidenceRecordPath}?download=1`, headers: { cookie: controller } });
+  assert.equal(evidenceRecordFile.statusCode, 200, evidenceRecordFile.payload);
+  assert.equal(evidenceRecordFile.headers['content-disposition'], 'attachment; filename="registro-documental-ajuste.json"');
+  assert.equal(evidenceRecordFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(evidenceRecordFile.json(), postingEvidenceRecord);
+  assert.deepEqual(await get(evidenceRecordPath, localAccountingManager), postingEvidenceRecord);
+  await get(evidenceRecordPath, warehouse, 403);
+  await get(evidenceRecordPath, remoteController, 404);
+  await get(`${postingEvidenceRecordsPath}/id-invalido`, controller, 404);
+  await get(`/api/stock/inventory-adjustments/${randomUUID()}/posting-evidence/records/${postingEvidenceRecord.id}`, controller, 404);
+  const evidenceRecordComparisonPath = `${evidenceRecordPath}/comparison`;
   const evidenceRecordComparison = await get(evidenceRecordComparisonPath, controller);
   assert.deepEqual(evidenceRecordComparison.changedFields, []);
   assert.equal(evidenceRecordComparison.status, 'CURRENT');
   assert.deepEqual(await get(`${evidenceRecordComparisonPath}?download=1`, controller), evidenceRecordComparison);
   await get(evidenceRecordComparisonPath, remoteController, 404);
+  const evidencePeriod = ['horizonte', `${documentedPostingEvidence.period}-01`];
+  await pool.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = $1 AND period = $2", evidencePeriod);
+  try {
+    const outdated = await get(evidenceRecordComparisonPath, controller);
+    assert.equal(outdated.status, 'OUTDATED');
+    assert.equal(outdated.current.periodStatus, 'CLOSED');
+    assert.ok(outdated.changedFields.includes('periodStatus'));
+    assert.deepEqual(await get(evidenceRecordPath, controller), postingEvidenceRecord);
+  } finally {
+    await pool.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = $1 AND period = $2", evidencePeriod);
+  }
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_record WHERE id = $1', [postingEvidenceRecord.id]), { code: 'P0001' });
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
@@ -4639,6 +4673,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const evidenceRegistryFile = await app.inject({ url: `${bankEvidenceRegistryPath}&download=1`, headers: { cookie: treasury } });
   assert.equal(evidenceRegistryFile.headers['content-disposition'], 'attachment; filename="registro-evidencias-saldo.json"');
   assert.deepEqual(evidenceRegistryFile.json(), evidenceRegistry);
+  const registryValidityPath = `${bankEvidenceRegistryPath}&validity=1`;
+  const registryValidity = await get(registryValidityPath, controller);
+  assert.deepEqual(registryValidity.validitySummary, { current: 1, outdated: 0 });
+  assert.deepEqual(registryValidity.evidence, [{ ...evidenceRegistry.evidence[0], validity: 'CURRENT' }]);
+  assert.deepEqual(await get(`${registryValidityPath}&download=1`, treasury), registryValidity);
+  assert.deepEqual((await get(registryValidityPath, remoteController)).validitySummary, { current: 0, outdated: 0 });
+  await get(registryValidityPath, requester, 403);
+  assert.equal((await get(`${bankEvidenceRegistryPath}&validity=0`, controller, 400)).code,
+    'INVALID_BANK_BALANCE_EVIDENCE_VALIDITY');
   assert.equal((await post(requester, statementCheckpointsPath, statementCheckpointsPayload)).statusCode, 403);
   await get(balancePath, requester, 403);
   await get(balancePath, remoteController, 404);
@@ -8070,6 +8113,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(removalRegistryExport.reviews[0].removalRecordedAt, removalEvidence.recordedAt);
   assert.doesNotMatch(JSON.stringify(removalRegistryExport), /IAM-EXT|recordedBy/);
   assert.equal((await post(accessRequester, removalEvidencePath, removalEvidenceInput)).statusCode, 409);
+  const accessVerifier = await login('horizonte-sp-risk_reviewer');
+  const accessVerificationPath = `${removalEvidencePath}/verification`;
+  const accessVerificationInput = { note: 'Conferência do chamado sintético IAM-EXT' };
+  const awaitingVerificationPath = `${accessUrl}?id=${review.id}&removalEvidence=AWAITING_VERIFICATION&limit=1`;
+  assert.equal((await get(awaitingVerificationPath, accessVerifier)).total, '1');
+  assert.equal((await post(accessReviewer, accessVerificationPath, accessVerificationInput)).json().code,
+    'ACCESS_REMOVAL_VERIFICATION_SEGREGATION');
+  const accessVerificationKey = randomUUID();
+  const verifiedAccess = await post(accessVerifier, accessVerificationPath, accessVerificationInput, accessVerificationKey);
+  assert.equal(verifiedAccess.statusCode, 201, verifiedAccess.payload);
+  const { removalVerification } = verifiedAccess.json();
+  assert.equal(removalVerification.verifiedBy, 'horizonte-sp-risk_reviewer');
+  assert.equal(removalVerification.note, accessVerificationInput.note);
+  assert.deepEqual((await post(accessVerifier, accessVerificationPath, accessVerificationInput, accessVerificationKey)).json(), verifiedAccess.json());
+  assert.equal((await post(accessVerifier, accessVerificationPath, accessVerificationInput)).statusCode, 409);
+  assert.equal((await get(awaitingVerificationPath, accessVerifier)).total, '0');
+  const verifiedRegistry = await get(`${accessUrl}/export?id=${review.id}&removalEvidence=VERIFIED&limit=1`, accessVerifier);
+  assert.equal(verifiedRegistry.reviews[0].removalVerifiedAt, removalVerification.verifiedAt);
+  assert.doesNotMatch(JSON.stringify(verifiedRegistry), /IAM-EXT|verifiedBy|recordedBy/);
+  const verifiedDossier = await get(reviewedAccessPath, accessVerifier);
+  assert.deepEqual(verifiedDossier.removalEvidence, removalEvidence);
+  assert.deepEqual(verifiedDossier.removalVerification, removalVerification);
 
   const lossOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(lossOrder.statusCode, 201, lossOrder.payload);

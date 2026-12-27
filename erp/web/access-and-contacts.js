@@ -4,6 +4,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   header.append(element("h2", "Revisão de acessos da filial"));
   const personLabel = id => personas.find(person => person.id === id)?.name ?? id;
   const roleLabel = role => roleLabels[role] ?? role;
+  const canReview = ["access_review_reviewer", "risk_reviewer"].includes(actor.role);
   const reviewable = grants.filter(grant => grant.personaId !== actor.id);
   if (actor.role === "access_review_requester" && reviewable.length) header.append(button("Solicitar revisão",
     () => openOperationalForm("Solicitar revisão de acesso", base, [
@@ -17,7 +18,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     UNAVAILABLE: "Concessão ausente no catálogo atual da filial" };
   const reviewRow = review => {
     const controls = element("div", undefined, "filter");
-    if (["access_review_reviewer", "risk_reviewer"].includes(actor.role) && review.status === "PENDING" &&
+    if (canReview && review.status === "PENDING" &&
         review.createdBy !== actor.id && review.grant.personaId !== actor.id) {
       controls.append(button("Registrar decisão", () => openOperationalForm("Registrar decisão sobre acesso", `${base}/${encodeURIComponent(review.id)}/decision`, [
         { name: "decision", label: "Decisão", options: { choices: Object.entries(decisionLabels) } },
@@ -27,6 +28,17 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     if (review.decision === "remove") {
       if (review.removalRecordedAt) {
         controls.append(element("p", `Evidência declarada em ${new Date(review.removalRecordedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} UTC`));
+        if (review.removalVerifiedAt) {
+          controls.append(element("p", `Evidência conferida em ${new Date(review.removalVerifiedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} UTC`));
+        } else {
+          controls.append(element("p", "Aguardando conferência independente"));
+          if (canReview && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
+            controls.append(button("Conferir evidência de retirada", () => openOperationalForm("Conferir evidência de retirada",
+              `${base}/${encodeURIComponent(review.id)}/removal-evidence/verification`, [
+                { name: "note", label: "Nota de conferência", options: { maxLength: 500 } },
+              ], "Consulte a referência no dossiê da revisão e registre o que foi conferido.")));
+          }
+        }
       } else if (actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
         controls.append(button("Registrar evidência de retirada", () => openOperationalForm("Registrar evidência de retirada",
           `${base}/${encodeURIComponent(review.id)}/removal-evidence`, [
@@ -112,7 +124,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     field("decision", "Parecer", { optional: true, choices: [["", "Todos"], ...Object.entries(decisionLabels)] }),
     field("removalEvidence", "Evidência das retiradas recomendadas", { optional: true,
       choices: [["", "Qualquer revisão"], ["ALL", "Todas as recomendações de retirada"],
-        ["PENDING", "Sem evidência registrada"], ["RECORDED", "Com evidência registrada"]] }),
+        ["PENDING", "Sem evidência registrada"], ["RECORDED", "Com evidência registrada"],
+        ["AWAITING_VERIFICATION", "Aguardando conferência"], ["VERIFIED", "Evidência conferida"]] }),
     field("id", "UUID da revisão", { optional: true, maxLength: 36 }),
     field("openedFrom", "Abertas a partir de (UTC)", { optional: true, type: "date" }),
     field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }),

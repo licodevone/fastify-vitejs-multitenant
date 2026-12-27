@@ -282,6 +282,33 @@ export async function readIncomingNfeInternalTestValidity(db, actor, id) {
   return { ...report, status, latest, changedFields };
 }
 
+export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf } = {}) {
+  requireRole(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
+  }
+  const { rows: [counts] } = await db.query(`WITH bounds AS (
+      SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    )
+    SELECT count(*)::text AS "documentCount",
+      count(*) FILTER (WHERE latest.outcome IS NULL)::text AS "noTestCount",
+      count(*) FILTER (WHERE latest.outcome = 'PASSED')::text AS "passedCount",
+      count(*) FILTER (WHERE latest.outcome = 'FAILED')::text AS "failedCount",
+      max(latest.recorded_at) AS "latestRecordedAt"
+    FROM erp_incoming_nfe AS document CROSS JOIN bounds
+    LEFT JOIN LATERAL (
+      SELECT outcome, recorded_at FROM erp_incoming_nfe_internal_test
+      WHERE document_id = document.id AND (ends_at IS NULL OR recorded_at < ends_at)
+      ORDER BY recorded_at DESC, id DESC LIMIT 1
+    ) AS latest ON true
+    WHERE document.company_id = $1 AND document.branch_id = $2
+      AND (ends_at IS NULL OR document.imported_at < ends_at)`, [actor.companyId, actor.branchId, asOf ?? null]);
+  return {
+    schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, asOf: asOf ?? null,
+    basis: 'LATEST_RECORDED_INTERNAL_TEST', verification: 'unverified', ...counts,
+  };
+}
+
 export async function readIncomingNfeCoverage(db, actor, purchaseId, { asOf } = {}) {
   requireRole(actor);
   checkId(purchaseId);

@@ -1421,6 +1421,9 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   assert.equal(reconciled.changes[0].recorded.unmatchedCount, '1');
   assert.equal(reconciled.changes[0].current.unmatchedCount, '0');
   assert.equal((await approve(awaitingLink.id)).decision, 'approve');
+  const currentRegistry = await listBankBalanceEvidence(db, controller, { validity: '1', reviewStatus: 'APPROVED' });
+  assert.deepEqual(currentRegistry.validitySummary, { current: 2, outdated: 0 });
+  assert.deepEqual(currentRegistry.evidence.map(row => row.validity), ['CURRENT', 'CURRENT']);
   await assert.rejects(approve(ready.id), { code: 'BANK_BALANCE_EVIDENCE_REVIEWED' });
   await assert.rejects(db.query('DELETE FROM erp_bank_balance_evidence_review WHERE evidence_id = $1', [ready.id]), { code: '55000' });
 
@@ -1450,6 +1453,16 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   assert.equal(nextApproved.nextCursor, null);
   assert.deepEqual(new Set([...approvedPage.evidence, ...nextApproved.evidence].map(row => row.id)), new Set([ready.id, awaitingLink.id]));
   assert.doesNotMatch(JSON.stringify(approvedPage), /checkpoints|dailyBalances/);
+  const validityPage = await listBankBalanceEvidence(db, controller, { ...approvedSelection, validity: '1' });
+  assert.deepEqual(validityPage.validitySummary, { current: 0, outdated: 1 });
+  assert.equal(validityPage.evidence[0].validity, 'OUTDATED');
+  assert.equal(validityPage.nextCursor, approvedPage.nextCursor);
+  assert.doesNotMatch(JSON.stringify(validityPage), /frozenReport|checkpoints|dailyBalances/);
+  const allWithValidity = await listBankBalanceEvidence(db, controller, { validity: '1' });
+  assert.deepEqual(allWithValidity.validitySummary, { current: 0, outdated: 2 });
+  assert.equal(allWithValidity.evidence.filter(row => row.validity === undefined).length, 2);
+  await assert.rejects(listBankBalanceEvidence(db, controller, { validity: '1', limit: '11' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_LIMIT' });
   await assert.rejects(listBankBalanceEvidence(db, controller, { ...approvedSelection, cursor: outdated.id }),
     { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
   assert.deepEqual((await listBankBalanceEvidence(db, remote, approvedSelection)).reviewSummary,

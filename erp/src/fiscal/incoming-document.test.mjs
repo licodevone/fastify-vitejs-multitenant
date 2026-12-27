@@ -5,7 +5,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
   listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
-  readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
+  readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -274,6 +274,14 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const noRun = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(noRun.status, 'NO_TEST');
     assert.equal(noRun.latest, null);
+    const coverageBeforeRun = await readIncomingNfeInternalTestCoverage(db, actor);
+    assert.equal(coverageBeforeRun.noTestCount, coverageBeforeRun.documentCount);
+    assert.equal(coverageBeforeRun.latestRecordedAt, null);
+    const emptyBranch = await readIncomingNfeInternalTestCoverage(db, other);
+    assert.equal(emptyBranch.branchId, other.branchId);
+    assert.equal(emptyBranch.documentCount, '0');
+    await assert.rejects(readIncomingNfeInternalTestCoverage(db, { ...actor, role: 'warehouse' }), { code: 'FISCAL_ACCESS_DENIED' });
+    await assert.rejects(readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2026-02-30' }), { code: 'INVALID_NFE_INTERNAL_TEST_CUTOFF' });
     const runInput = { reference: 'ens-001', outcome: 'PASSED' };
     const attempted = await Promise.allSettled(Array.from({ length: 2 }, () => recordIncomingNfeInternalTest(db, actor, declared.id, runInput)));
     assert.equal(attempted.filter(run => run.status === 'fulfilled').length, 1);
@@ -285,6 +293,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(firstRun.readiness, readiness);
     assert.equal(verification, 'unverified');
     assert.equal((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).status, 'CURRENT_PASSED');
+    assert.equal((await readIncomingNfeInternalTestCoverage(db, actor)).passedCount, '1');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
     const failedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
@@ -315,6 +324,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
     const changedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(changedValidity.status, 'OUTDATED');
+    const historicalCoverage = await readIncomingNfeInternalTestCoverage(db, actor);
+    assert.deepEqual(historicalCoverage, { ...coverageBeforeRun,
+      noTestCount: (BigInt(coverageBeforeRun.noTestCount) - 1n).toString(),
+      failedCount: '1', latestRecordedAt: failedRun.recordedAt });
+    const earlyCutoff = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2000-01-01' });
+    assert.deepEqual(earlyCutoff, { ...emptyBranch, branchId: actor.branchId, asOf: '2000-01-01' });
     assert.deepEqual(changedValidity.changedFields, ['purchaseRevision', 'status', 'checks', 'units']);
     assert.doesNotMatch(JSON.stringify(changedValidity), /accessKey|preview|ZZZZZZZZZZZZ00|000000000000000/);
     await assert.rejects(readIncomingNfeInternalTestValidity(db, other, declared.id), { code: 'NFE_NOT_FOUND' });

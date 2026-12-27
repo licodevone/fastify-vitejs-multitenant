@@ -338,6 +338,9 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
     field("recordedTo", "Registro até (UTC)", { optional: true, type: "date" }),
     field("reviewStatus", "Situação do parecer", { choices: [
       ["ALL", "Todas"], ["PENDING", "Pendentes"], ["APPROVED", "Aprovadas"], ["REJECTED", "Rejeitadas"],
+    ] }),
+    field("validity", "Vigência das evidências aprovadas", { optional: true, choices: [
+      ["", "Somente parecer registrado"], ["1", "Conferir com o extrato atual"],
     ] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -351,7 +354,10 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
       if (cursor) params.set("cursor", cursor);
       const page = await api(`${path}?${params}`);
       activeFilters = filters;
-      output.replaceChildren(page.evidence.length ? makeTable(["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer", "Ações"],
+      const consultValidity = Boolean(page.validitySummary);
+      const columns = ["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer",
+        ...(consultValidity ? ["Vigência"] : []), "Ações"];
+      output.replaceChildren(page.evidence.length ? makeTable(columns,
         page.evidence.map(row => {
           const controls = element("div", undefined, "filter");
           const endpoint = `${path}/${encodeURIComponent(row.id)}`;
@@ -392,11 +398,16 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
             }
           }
           const status = row.decision === "approve" ? "Aprovada" : row.decision === "reject" ? "Rejeitada" : "Pendente";
+          const validity = row.validity === "CURRENT" ? "Vigente" : row.validity === "OUTDATED" ? "Desatualizada" : "—";
           return [row.sourceReference, `${row.accountCode} · ${row.currency}`, `${row.from} a ${row.to}`,
-            activityDate(row.createdAt), status, controls];
+            activityDate(row.createdAt), status, ...(consultValidity ? [validity] : []), controls];
         })) : element("p", "Nenhuma evidência de saldo nesta página."));
       const { pending, approved, rejected } = page.reviewSummary;
       output.prepend(element("p", `${page.filteredCount} evidência(s) no recorte. ${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) antes do filtro de situação.`));
+      if (consultValidity) {
+        const { current, outdated } = page.validitySummary;
+        output.prepend(element("p", `Nesta página, ${current} evidência(s) aprovada(s) vigente(s) e ${outdated} desatualizada(s).`));
+      }
       const registryDownload = element("a", "Baixar página do registro em JSON", "secondary");
       registryDownload.href = `${path}?${params}&download=1`;
       output.append(registryDownload);

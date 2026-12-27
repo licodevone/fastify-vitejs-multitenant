@@ -18,8 +18,8 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest,
-  registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
+  readIncomingNfeInternalTestValidity, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -56,7 +56,8 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, inspectInventoryAdjustmentPostingEvidence,
-  listInventoryAdjustmentPostingEvidenceRecords, recordInventoryAdjustmentPostingEvidence } from './inventory/adjustment-posting-evidence.mjs';
+  listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence }
+  from './inventory/adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
   listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
@@ -983,6 +984,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => recordInventoryAdjustmentPostingEvidence(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).header('Cache-Control', 'private, no-store').send(record);
   });
+  app.get(`${postingEvidenceRecordsPath}/:recordId`, async (request, reply) => {
+    const { id, recordId } = request.params;
+    const record = await readInventoryAdjustmentPostingEvidenceRecord(pool, requireActor(request), id, recordId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="registro-documental-ajuste.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(record);
+  });
   app.get(`${postingEvidenceRecordsPath}/:recordId/comparison`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, recordId } = request.params;
@@ -1226,6 +1233,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const { purchaseId, asOf } = request.query;
     const report = await readIncomingNfeCoverage(pool, requireActor(request), purchaseId, { asOf });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-pre-entradas-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/internal-test-coverage', async (request, reply) => {
+    const report = await readIncomingNfeInternalTestCoverage(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-ensaios-internos-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/:id', async request => ({

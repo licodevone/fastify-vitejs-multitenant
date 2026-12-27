@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
-import { readInventoryAdjustment } from './adjustment-review.mjs';
+import { readInventoryAdjustment, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
 import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
 export async function inspectInventoryAdjustmentPostingEvidence(client, actor, countId) {
@@ -67,13 +67,21 @@ export async function listInventoryAdjustmentPostingEvidenceRecords(db, actor, c
   return { schemaVersion: 1, records, nextCursor: rows.length > 50 ? records.at(-1).id : null };
 }
 
-export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
-  const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, countId, evidenceId) {
+  validateInventoryAdjustmentScope(actor, countId);
   const notFound = () => fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   if (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId)) notFound();
-  const { rows: [record] } = await client.query(`SELECT ${fields}, report FROM erp_inventory_posting_evidence_record
-    WHERE count_id = $1 AND id = $2`, [current.countId, evidenceId]);
+  const { rows: [record] } = await db.query(`SELECT ${fields}, report FROM erp_inventory_posting_evidence_record
+    WHERE id = $4 AND count_id = (SELECT id FROM erp_inventory_count
+      WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'APPROVED')`,
+  [countId, actor.companyId, actor.branchId, evidenceId]);
   if (!record) notFound();
+  return record;
+}
+
+export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
+  const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+  const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, current.countId, evidenceId);
   const normalized = JSON.parse(JSON.stringify(current));
   const changedFields = [...new Set([...Object.keys(record.report), ...Object.keys(normalized)])].sort()
     .filter(key => !isDeepStrictEqual(record.report[key], normalized[key]));

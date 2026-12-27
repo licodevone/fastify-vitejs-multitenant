@@ -143,7 +143,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       try {
         const report = await api(`${url}/records${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
         const rows = report.records.map(record => {
-          const endpoint = `${url}/records/${encodeURIComponent(record.id)}/comparison`;
+          const recordEndpoint = `${url}/records/${encodeURIComponent(record.id)}`;
+          const endpoint = `${recordEndpoint}/comparison`;
+          const recordDownload = element('a', 'Baixar registro documental em JSON', 'secondary');
+          recordDownload.href = `${recordEndpoint}?download=1`;
           const details = element('details');
           const output = element('div');
           output.setAttribute('aria-live', 'polite');
@@ -164,9 +167,9 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             } catch (error) { output.textContent = error.message; }
             finally { delete details.dataset.loading; }
           });
-          return [activityDate(record.recordedAt), record.recordedBy, record.reason, details];
+          return [activityDate(record.recordedAt), record.recordedBy, record.reason, recordDownload, details];
         });
-        entries.replaceChildren(rows.length ? makeTable(['Data', 'Responsável', 'Justificativa', 'Consulta'], rows)
+        entries.replaceChildren(rows.length ? makeTable(['Data', 'Responsável', 'Justificativa', 'Registro', 'Comparação'], rows)
           : element('p', 'Nenhum registro documental para este ajuste.'));
         if (cursor) entries.append(button('Primeira página', () => void loadHistory()));
         if (report.nextCursor) entries.append(button('Próxima página', () => void loadHistory(report.nextCursor)));
