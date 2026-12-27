@@ -329,11 +329,17 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
       filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size } } : {}) };
 }
 
-async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = {}) {
+async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, sourceStatus, cursor, limit } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   if (status !== undefined && !allocationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a alocação orçamentária.', 'INVALID_BUDGET_USAGE_STATUS');
+  }
+  if (purchaseId !== undefined && (typeof purchaseId !== 'string' || purchaseId.length !== 36 || !uuid.test(purchaseId))) {
+    fail(400, 'Informe o UUID completo da compra.', 'INVALID_BUDGET_USAGE_PURCHASE');
+  }
+  if (sourceStatus !== undefined && !['MATCHED', 'DIVERGENT', 'NOT_APPLICABLE'].includes(sourceStatus)) {
+    fail(400, 'Informe uma situação válida para o vínculo de origem.', 'INVALID_BUDGET_USAGE_SOURCE_STATUS');
   }
   const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
@@ -354,6 +360,10 @@ async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = 
         coalesce(sum(variance), 0) AS variance, count(*)::integer AS allocation_count,
         (count(*) FILTER (WHERE source_matches IS FALSE))::integer AS mismatch_count
       FROM usage
+    ), selected AS NOT MATERIALIZED (
+      SELECT * FROM usage WHERE ($4::text IS NULL OR status = $4) AND ($8::uuid IS NULL OR purchase_id = $8)
+        AND ($9::text IS NULL OR CASE WHEN source_matches IS TRUE THEN 'MATCHED'
+          WHEN source_matches IS FALSE THEN 'DIVERGENT' ELSE 'NOT_APPLICABLE' END = $9)
     )
     SELECT budget.status,
       ${usageBudget} AS budget,
@@ -364,19 +374,21 @@ async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = 
         'allocationCount', totals.allocation_count, 'mismatchCount', totals.mismatch_count) AS totals,
       coalesce((SELECT jsonb_agg(${usageDetail}
         ORDER BY detail.purchase_id, detail.revision DESC)
-        FROM (SELECT * FROM usage WHERE ($4::text IS NULL OR status = $4)
-          AND ($5::uuid IS NULL OR purchase_id > $5 OR (purchase_id = $5 AND revision < $6::integer))
-          ORDER BY purchase_id, revision DESC LIMIT $7) detail), '[]'::jsonb) AS allocations
+        FROM (SELECT * FROM selected WHERE ($5::uuid IS NULL OR purchase_id > $5 OR (purchase_id = $5 AND revision < $6::integer))
+          ORDER BY purchase_id, revision DESC LIMIT $7) detail), '[]'::jsonb) AS allocations,
+      CASE WHEN $8::uuid IS NOT NULL OR $9::text IS NOT NULL THEN (SELECT count(*)::text FROM selected) END AS "filteredCount"
     FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id, status ?? null, afterPurchase ?? null,
-    afterRevision ?? null, size + 1]);
+    afterRevision ?? null, size + 1, purchaseId ?? null, sourceStatus ?? null]);
   assertApprovedBudget(report);
   const { budget, totals } = report;
   const allocations = report.allocations.slice(0, size);
   const truncated = report.allocations.length > size;
   const last = allocations.at(-1);
-  const filters = Object.fromEntries(Object.entries({ status, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
+  const filters = Object.fromEntries(Object.entries({ status, purchaseId: purchaseId?.toLowerCase(), sourceStatus,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { filters, report: { budget, totals, allocations, truncated,
+    ...(report.filteredCount === null ? {} : { filteredCount: report.filteredCount }),
     ...(truncated ? { nextCursor: `${last.purchaseId}/${last.revision}` } : {}) } };
 }
 

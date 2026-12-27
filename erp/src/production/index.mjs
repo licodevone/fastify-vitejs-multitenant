@@ -210,14 +210,47 @@ export async function readProductionOrderYield(db, actor, orderId, { daily, from
     ...(ranged ? { period: { from: from ?? null, to: to ?? null, ...movements(summary.rangedTotals) } } : {}) };
 }
 
-export async function exportProductionReportDossier(db, actor, orderId, reportId) {
+function reconcileReportMovements({ sku, report, movements, components, planned, recordedQuantity }) {
+  if (!components.length) return { status: 'UNAVAILABLE', rows: [] };
+  const quantityReported = BigInt(recordedQuantity);
+  const expected = new Map(components.map(part => [part.sku, -(BigInt(part.quantity) * quantityReported / BigInt(planned))]));
+  if (report.kind === 'OUTPUT') expected.set(sku, quantityReported);
+  const observed = new Map();
+  for (const move of movements) {
+    const phase = move.sourceType.endsWith('_reversal') ? 'REVERSAL' : 'ORIGINAL';
+    if (!observed.has(move.sku)) observed.set(move.sku, new Map());
+    const phases = observed.get(move.sku);
+    const current = phases.get(phase) ?? { onHand: 0n, reserved: false, count: 0 };
+    phases.set(phase, { onHand: current.onHand + BigInt(move.onHandDelta),
+      reserved: current.reserved || BigInt(move.reservedDelta) !== 0n, count: current.count + 1 });
+  }
+  const rows = [];
+  for (const product of [...new Set([...expected.keys(), ...observed.keys()])].sort()) {
+    const quantity = expected.get(product) ?? 0n;
+    for (const [phase, target] of [['ORIGINAL', quantity], ['REVERSAL', report.reversal ? -quantity : 0n]]) {
+      const { onHand = 0n, reserved = false, count = 0 } = observed.get(product)?.get(phase) ?? {};
+      if (target === 0n && count === 0) continue;
+      const matched = onHand === target && !reserved && count === Number(target !== 0n);
+      rows.push({ sku: product, phase, expectedOnHandDelta: String(target), recordedOnHandDelta: String(onHand),
+        difference: String(onHand - target), movementCount: count, hasReservationChange: reserved, status: matched ? 'MATCHED' : 'DIVERGENT' });
+    }
+  }
+  return { status: rows.some(row => row.status === 'DIVERGENT') ? 'DIVERGENT' : 'MATCHED', rows };
+}
+
+export async function exportProductionReportDossier(db, actor, orderId, reportId, { reconciliation } = {}) {
   authorize(actor, readers);
   if ([orderId, reportId].some(id => typeof id !== 'string' || id.length !== 36 || !validId.test(id))) {
     fail(400, 'Informe uma ordem e um apontamento de produção válidos.', 'INVALID_PRODUCTION_REPORT');
   }
+  if (reconciliation !== undefined && reconciliation !== '1') {
+    fail(400, 'Use reconciliation=1 para conferir os movimentos do apontamento.', 'INVALID_PRODUCTION_REPORT_RECONCILIATION');
+  }
   const { rows: [dossier] } = await db.query(`SELECT order_row.id AS "orderId", order_row.sku,
     order_row.bill_revision AS "billRevision", (order_row.routing_snapshot->>'revision')::integer AS "routingRevision",
-    ${reportDetails} AS report,
+    ${reportDetails} AS report, order_row.quantity::text AS planned, report.quantity::text AS "recordedQuantity",
+    CASE WHEN $5::boolean THEN ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity::text)
+      FROM erp_production_order_component part WHERE part.company_id = $1 AND part.order_id = order_row.id) END AS components,
     ARRAY(SELECT jsonb_build_object('sku', input.input_sku, 'lotCode', source.lot_code, 'quantity', input.quantity, 'reportId', source.id)
       FROM erp_production_input_lot input JOIN erp_production_report source ON source.id = input.input_report_id
       WHERE input.output_report_id = report.id AND input.company_id = $1 AND input.branch_id = $2
@@ -232,9 +265,10 @@ export async function exportProductionReportDossier(db, actor, orderId, reportId
     FROM erp_production_order order_row JOIN erp_production_report report
       ON report.company_id = order_row.company_id AND report.order_id = order_row.id ${reportReversal}
     WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 AND report.id = $4`,
-  [actor.companyId, actor.branchId, orderId, reportId]);
+  [actor.companyId, actor.branchId, orderId, reportId, reconciliation === '1']);
   if (!dossier) fail(404, 'Apontamento não encontrado nesta ordem e filial.', 'PRODUCTION_REPORT_NOT_FOUND');
-  return { schemaVersion: 1, ...dossier };
+  const { planned, recordedQuantity, components, ...report } = dossier;
+  return { schemaVersion: 1, ...report, ...(components ? { reconciliation: reconcileReportMovements(dossier) } : {}) };
 }
 
 function normalizeLotCode(value) {

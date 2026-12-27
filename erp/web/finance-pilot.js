@@ -138,7 +138,7 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
   return section;
 }
 
-function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, {
+function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, filteredCount }, {
   api, element, field, button, makeTable, accountingMoney, activityDate,
 }, path, params, load) {
   const display = value => accountingMoney(value, budget.currency);
@@ -176,17 +176,24 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, 
   const search = element("button", "Consultar alocações", "secondary");
   search.type = "submit";
   form.append(field("status", "Situação da alocação", { optional: true,
-    choices: [["", "Todas"], ...Object.entries(states)], value: params.get("status") ?? "" }), search);
+    choices: [["", "Todas"], ...Object.entries(states)], value: params.get("status") ?? "" }),
+    field("purchaseId", "UUID da compra", { optional: true, maxLength: 36, value: params.get("purchaseId") ?? "" }),
+    field("sourceStatus", "Vínculo de origem", { optional: true, value: params.get("sourceStatus") ?? "", choices: [
+      ["", "Todos"], ["MATCHED", "Conferido"], ["DIVERGENT", "Divergente"], ["NOT_APPLICABLE", "Não se aplica"],
+    ] }), search);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const status = new FormData(form).get("status");
     const selected = new URLSearchParams(params);
     selected.delete("cursor");
-    if (status) selected.set("status", status);
-    else selected.delete("status");
+    for (const [key, input] of new FormData(form)) {
+      const value = input.trim();
+      if (value) selected.set(key, value);
+      else selected.delete(key);
+    }
     void load(selected);
   });
   output.append(element("p", "Os totais incluem todas as alocações da dotação."), form);
+  if (filteredCount !== undefined) output.append(element("p", `${filteredCount} alocações no recorte.`));
   if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido", "Ações"],
     allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
       ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), sourceLabel(row.sourceMatches), dossierButton(row)])), dossier);
@@ -879,9 +886,14 @@ function renderConsolidationBranchIssues(path, scope, { api, element, field, mak
   return details;
 }
 
-function renderMappingGaps(base, period, { companyId, currency }, { api, element, makeTable, accountingMoney }) {
+function renderMappingGaps(base, period, { companyId, currency }, { api, element, field, makeTable, accountingMoney }) {
   const path = `${base}/mapping-gaps`;
   const section = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar lacunas", "secondary");
+  submit.type = "submit";
+  form.append(field("branchId", "Código da filial", { optional: true, maxLength: 120 }),
+    field("account", "Trecho do código da conta local", { optional: true, maxLength: 120 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const columns = ["Filial", "Partidas", "Débito", "Crédito", "Movimento líquido"];
@@ -889,10 +901,11 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
   const types = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
   let loaded = false;
   let loading = false;
-  async function load(afterAccount) {
+  async function load(selection = new URLSearchParams(), afterAccount) {
     if (loading) return;
     loading = true;
     const query = new URLSearchParams({ period, companyId, currency });
+    for (const [key, value] of selection) query.set(key, value);
     if (afterAccount !== undefined) query.set("afterAccount", afterAccount);
     output.textContent = "Consultando contas locais…";
     try {
@@ -912,13 +925,13 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
       if (afterAccount !== undefined) {
         const first = element("button", "Primeira página", "secondary");
         first.type = "button";
-        first.addEventListener("click", () => { void load(); });
+        first.addEventListener("click", () => { void load(selection); });
         output.append(first);
       }
       if (nextAfterAccount !== null) {
         const next = element("button", "Próxima página", "secondary");
         next.type = "button";
-        next.addEventListener("click", () => { void load(nextAfterAccount); });
+        next.addEventListener("click", () => { void load(selection, nextAfterAccount); });
         output.append(next);
       }
       loaded = true;
@@ -926,7 +939,12 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
     finally { loading = false; }
   }
   section.addEventListener("toggle", () => { if (section.open && !loaded) void load(); });
-  section.append(element("summary", "Ver contas e filiais"), output);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(selection);
+  });
+  section.append(element("summary", "Ver contas e filiais"), form, output);
   return section;
 }
 

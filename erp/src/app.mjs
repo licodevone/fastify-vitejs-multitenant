@@ -1317,7 +1317,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/production/orders/:id/reports/:reportId/export', async (request, reply) => {
-    const report = await exportProductionReportDossier(pool, requireActor(request), request.params.id, request.params.reportId);
+    const report = await exportProductionReportDossier(pool, requireActor(request), request.params.id, request.params.reportId, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-apontamento-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

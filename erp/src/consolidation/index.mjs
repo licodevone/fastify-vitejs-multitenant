@@ -243,10 +243,14 @@ export async function readConsolidationBranchIssues(db, actor, { groupId, period
     nextAfterEntry: report.entries.length > entries.length ? entries.at(-1).entryId : null };
 }
 
-export async function readConsolidationMappingGaps(db, actor, { groupId, period, companyId, currency, afterAccount } = {}) {
+export async function readConsolidationMappingGaps(db, actor, { groupId, period, companyId, currency, afterAccount, branchId, account } = {}) {
   validateGroupPeriod(actor, groupId, period);
+  const branch = typeof branchId === 'string' ? branchId.trim() : branchId;
+  const term = typeof account === 'string' ? account.trim() : account;
+  const validFilter = value => value === undefined || (typeof value === 'string' && value.length > 0 && value.length <= 120 && !value.includes('\0'));
   if (typeof companyId !== 'string' || !companyId.trim() || companyId.length > 120 || companyId.includes('\0')
       || typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)
+      || !validFilter(branch) || !validFilter(term)
       || (afterAccount !== undefined && (typeof afterAccount !== 'string' || !afterAccount.trim() || afterAccount.includes('\0')))) {
     fail(400, 'Informe empresa participante, moeda e cursor válidos para consultar as equivalências.', 'INVALID_CONSOLIDATION_MAPPING_FILTERS');
   }
@@ -265,7 +269,9 @@ export async function readConsolidationMappingGaps(db, actor, { groupId, period,
     FROM entity JOIN erp_ledger_entry ledger ON ledger.company_id = entity.id AND ledger.period = $5 AND ledger.currency = $7
     JOIN erp_branch branch ON (branch.company_id, branch.id) = (ledger.company_id, ledger.branch_id)
     JOIN erp_ledger_line line ON line.entry_id = ledger.id
-    WHERE NOT EXISTS (
+    WHERE ($10::text IS NULL OR branch.id = $10)
+      AND ($11::text IS NULL OR strpos(lower(line.account), lower($11)) > 0)
+      AND NOT EXISTS (
       SELECT 1 FROM erp_consolidation_account_map mapping
       WHERE (mapping.group_id, mapping.company_id, mapping.local_account) = (entity.group_id, entity.id, line.account)
     )
@@ -298,10 +304,14 @@ export async function readConsolidationMappingGaps(db, actor, { groupId, period,
       FROM page JOIN page_branches USING (account)
       LEFT JOIN erp_chart_account chart ON chart.company_id = entity.id AND chart.code = page.account), '[]') AS accounts
   FROM entity CROSS JOIN totals`,
-  [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, companyId, currency, afterAccount ?? null, pageSize + 1]);
+  [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, companyId, currency, afterAccount ?? null, pageSize + 1,
+    branch ?? null, term ?? null]);
   if (!row) fail(404, 'Empresa participante do grupo não encontrada nesta competência.', 'CONSOLIDATION_MEMBER_NOT_FOUND');
   const accounts = row.accounts.slice(0, pageSize);
   return { schemaVersion: 1, ...row, period, currency, accounts,
+    ...(branch === undefined && term === undefined ? {} : { filters: {
+      ...(branch === undefined ? {} : { branchId: branch }), ...(term === undefined ? {} : { account: term }),
+    } }),
     afterAccount: afterAccount ?? null, nextAfterAccount: row.accounts.length > pageSize ? accounts.at(-1).account : null };
 }
 

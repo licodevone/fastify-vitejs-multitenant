@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const categories = ['DOCUMENT_REJECTION', 'RECONCILIATION', 'PERFORMANCE', 'OPERATIONAL'];
@@ -61,13 +62,17 @@ async function getIssue(db, cutoverId, issueId) {
 }
 
 async function readRolloutSupport(db, actor, waveId,
-  { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens } = {}) {
+  { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
     fail(400, 'Informe situação, categoria e gravidade válidas para filtrar as ocorrências.', 'INVALID_ROLLOUT_SUPPORT_FILTERS');
   }
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência da ocorrência', 160);
+  if ((openedFrom !== undefined && !isBusinessDate(openedFrom)) || (openedTo !== undefined && !isBusinessDate(openedTo))
+      || (openedFrom && openedTo && openedFrom > openedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de abertura em UTC.', 'INVALID_ROLLOUT_SUPPORT_OPENED_WINDOW');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para consultar ocorrências.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   }
@@ -99,6 +104,8 @@ async function readRolloutSupport(db, actor, waveId,
       ) latest ON true
       WHERE ($6::text IS NULL OR candidate.category = $6) AND ($7::text IS NULL OR candidate.severity = $7)
         AND ($8::text IS NULL OR strpos(lower(candidate.reference), lower($8)) > 0)
+        AND ($11::date IS NULL OR candidate.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR candidate.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), filtered AS (
       SELECT * FROM classified WHERE ($5::text IS NULL OR status = $5)
         AND ($10::integer IS NULL OR reopen_count >= $10)
@@ -119,14 +126,15 @@ async function readRolloutSupport(db, actor, waveId,
       ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
     ORDER BY issue.created_at DESC, issue.id DESC`,
-  [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null]);
+  [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
+    openedFrom ?? null, openedTo ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, ...issue }) => ({
     ...issue, ...(minimum === undefined ? {} : { reopenCount }),
   })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
-    limit: pageLimit === limit ? undefined : size, minimumReopens: minimum }).filter(([, value]) => value !== undefined));
+    limit: pageLimit === limit ? undefined : size, minimumReopens: minimum, openedFrom, openedTo }).filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts, ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }

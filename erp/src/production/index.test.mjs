@@ -493,6 +493,18 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       ['BB', 'production_loss', lossId, '-3'], ['CC', 'production_loss', lossId, '-3'],
       ['BB', 'production_loss_reversal', reversal.id, '3'], ['CC', 'production_loss_reversal', reversal.id, '3'],
     ]);
+    const reconciledDossier = await exportProductionReportDossier(db, planner, order.id, lossId, { reconciliation: '1' });
+    assert.equal(reconciledDossier.reconciliation.status, 'MATCHED');
+    assert.deepEqual(reconciledDossier.reconciliation.rows.map(row => [row.sku, row.phase, row.expectedOnHandDelta, row.difference]), [
+      ['BB', 'ORIGINAL', '-3', '0'], ['BB', 'REVERSAL', '3', '0'], ['CC', 'ORIGINAL', '-3', '0'], ['CC', 'REVERSAL', '3', '0'],
+    ]);
+    const { rows: extraMoves } = await db.query(`INSERT INTO erp_stock_movement
+      (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+      VALUES ('co', 'main', 'BB', 'production_loss', $1, -1, 0), ('co', 'main', 'BB', 'production_loss', $1, 1, 0) RETURNING id`, [lossId]);
+    const divergentDossier = await exportProductionReportDossier(db, planner, order.id, lossId, { reconciliation: '1' });
+    assert.equal(divergentDossier.reconciliation.status, 'DIVERGENT');
+    assert.deepEqual(divergentDossier.reconciliation.rows[0], { ...reconciledDossier.reconciliation.rows[0], movementCount: 3, status: 'DIVERGENT' });
+    await db.query('DELETE FROM erp_stock_movement WHERE id = ANY($1::bigint[])', [extraMoves.map(row => row.id)]);
     await assert.rejects(exportProductionReportDossier(db, { ...planner, branchId: 'other' }, order.id, lossId), { code: 'PRODUCTION_REPORT_NOT_FOUND' });
     await assert.rejects(exportProductionReportDossier(db, planner, randomUUID(), lossId), { code: 'PRODUCTION_REPORT_NOT_FOUND' });
     assert.deepEqual(await listStock(db, planner), before.map(position =>

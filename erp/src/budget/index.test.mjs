@@ -208,6 +208,16 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(mismatch.totals.mismatchCount, 1);
   assert.equal((await getBudgetPeriodUsage(db, manager, { period: budgetRef.period })).currencies[0].mismatchCount, '1');
   assert.equal(mismatch.allocations[0].sourceMatches, false);
+  const sourceFilters = { purchaseId: winner.id.toUpperCase(), sourceStatus: 'DIVERGENT', limit: '1' };
+  const sourcePage = await getBudgetUsage(db, manager, draft.id, sourceFilters);
+  assert.equal(sourcePage.filteredCount, '1');
+  assert.deepEqual(sourcePage.totals, mismatch.totals);
+  assert.deepEqual(sourcePage.allocations, mismatch.allocations);
+  const sourceTail = await exportBudgetUsage(db, manager, draft.id, { ...sourceFilters, cursor: `${winner.id}/1` });
+  assert.deepEqual(sourceTail.allocations, []);
+  assert.equal(sourceTail.filteredCount, '1');
+  assert.deepEqual(sourceTail.filters, { purchaseId: winner.id, sourceStatus: 'DIVERGENT', limit: 1, cursor: `${winner.id}/1` });
+  assert.equal((await getBudgetUsage(db, manager, draft.id, { ...sourceFilters, sourceStatus: 'MATCHED' })).filteredCount, '0');
   assert.equal(mismatch.totals.invoicedMinor, '0');
   const mismatchedDossier = await dossier();
   assert.equal(mismatchedDossier.allocation.sourceMatches, false);

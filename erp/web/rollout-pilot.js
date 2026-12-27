@@ -591,6 +591,8 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
       field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }),
       field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }),
+      field('openedFrom', 'Abertura inicial (UTC)', { optional: true, type: 'date' }),
+      field('openedTo', 'Abertura final (UTC)', { optional: true, type: 'date' }),
       field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }), submit);
     const notice = element('p');
     notice.setAttribute('role', 'status');

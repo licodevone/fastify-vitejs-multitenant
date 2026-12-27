@@ -73,6 +73,8 @@ A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (
 
 `minimumReopens` filtra pelo número mínimo de reaberturas registradas no histórico da ocorrência. O valor zero inclui todas as ocorrências dos demais filtros e ativa a contagem. Com esse filtro, cada linha mostra `reopenCount`, e `counts.reopenedIssues` indica quantas ocorrências do recorte completo já foram reabertas pelo menos uma vez. O painel e o JSON mantêm essas contagens na navegação.
 
+`openedFrom` e `openedTo` filtram as ocorrências pela data de abertura em UTC, com limites inclusivos no formato `AAAA-MM-DD`. É possível informar apenas um dos limites. O intervalo se combina com os demais filtros e é aplicado antes dos totais e da paginação. A exportação JSON preserva as datas consultadas.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

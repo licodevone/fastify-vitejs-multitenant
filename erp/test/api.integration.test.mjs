@@ -3656,6 +3656,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const committedBudgetUsage = await get(`${budgetUsagePath}?${budgetUsageFilter}`, budgetApprover);
   assert.deepEqual(committedBudgetUsage.allocations.map(row => row.status), ['COMMITTED']);
   assert.deepEqual(committedBudgetUsage.totals, budgetUsage.totals);
+  const budgetPurchaseId = committedBudgetUsage.allocations[0].purchaseId;
+  const budgetSourceStatus = committedBudgetUsage.allocations[0].sourceMatches ? 'MATCHED' : 'DIVERGENT';
+  const budgetSourceQuery = new URLSearchParams({ status: 'COMMITTED', purchaseId: budgetPurchaseId, sourceStatus: budgetSourceStatus, limit: '1' });
+  const budgetSourcePage = await get(`${budgetUsagePath}?${budgetSourceQuery}`, budgetApprover);
+  assert.deepEqual(budgetSourcePage.allocations, committedBudgetUsage.allocations);
+  assert.deepEqual(budgetSourcePage.totals, budgetUsage.totals);
+  assert.equal(budgetSourcePage.filteredCount, '1');
+  assert.deepEqual(await get(`${budgetUsageExportPath}?${budgetSourceQuery}`, budgetApprover), { schemaVersion: 1,
+    filters: { status: 'COMMITTED', purchaseId: budgetPurchaseId, sourceStatus: budgetSourceStatus, limit: 1 }, ...budgetSourcePage });
   const committedBudgetCursor = `${committedBudgetUsage.allocations[0].purchaseId}/${committedBudgetUsage.allocations[0].revision}`;
   const committedBudgetQuery = `${budgetUsageFilter}&cursor=${encodeURIComponent(committedBudgetCursor)}`;
   const committedBudgetNext = await get(`${budgetUsagePath}?${committedBudgetQuery}`, budgetApprover);
@@ -3967,6 +3976,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(mappingGapsDownload.headers['content-disposition'], 'attachment; filename="contas-sem-equivalencia.json"');
   assert.equal(mappingGapsDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(mappingGapsDownload.json(), mappingGaps);
+  const mappingAccountQuery = new URLSearchParams({ branchId: 'horizonte-sp', account: '%' });
+  const emptyMappingAccount = await get(`${mappingGapsPath}&${mappingAccountQuery}`, groupController);
+  assert.deepEqual(emptyMappingAccount.filters, { branchId: 'horizonte-sp', account: '%' });
+  assert.equal(emptyMappingAccount.totals.accountCount, '0');
+  assert.deepEqual(emptyMappingAccount.accounts, []);
+  assert.deepEqual(await get(`${mappingGapsPath}&${mappingAccountQuery}&download=1`, groupController), emptyMappingAccount);
   const trialBalanceExport = `${groupUrl}/${groupId}/trial-balance/export?period=${date}`;
   await get(trialBalanceExport, controller, 403);
   const trialBalanceDownload = await app.inject({ url: trialBalanceExport, headers: { cookie: groupController } });
@@ -5458,6 +5473,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${supportExportPath}?${supportQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: supportFilters, ...filteredSupport,
   });
+  const supportOpenedDay = filteredSupport.issues[0].createdAt.slice(0, 10);
+  const supportDateFilters = { openedFrom: supportOpenedDay, openedTo: supportOpenedDay };
+  const supportDateQuery = `${supportQuery}&${new URLSearchParams(supportDateFilters)}`;
+  assert.deepEqual(await get(`${supportPath}?${supportDateQuery}`, rolloutPlanner), filteredSupport);
+  assert.deepEqual(await get(`${supportExportPath}?${supportDateQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...supportFilters, ...supportDateFilters }, ...filteredSupport,
+  });
   const supportCursorQuery = new URLSearchParams({ ...supportFilters, cursor: issueIdForDecision, limit: '1' });
   const emptySupportPage = await get(`${supportPath}?${supportCursorQuery}`, rolloutPlanner);
   assert.deepEqual(emptySupportPage, { issues: [], truncated: false, counts: filteredSupport.counts });
@@ -6839,6 +6861,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(lossDossier.report, reversedLoss.json().order.reports.find(report => report.id === reportId));
   assert.deepEqual(lossDossier.movements.filter(row => row.sku === 'CAIXA').map(row => [row.sourceType, row.onHandDelta]),
     [['production_loss', '-1'], ['production_loss_reversal', '1']]);
+  const reconciledLossDossier = await get(`${lossDossierPath}?reconciliation=1`, productionManager);
+  assert.equal(reconciledLossDossier.reconciliation.status, 'MATCHED');
+  assert.deepEqual(reconciledLossDossier.reconciliation.rows.filter(row => row.sku === 'CAIXA').map(row => [row.phase, row.difference]),
+    [['ORIGINAL', '0'], ['REVERSAL', '0']]);
   await get(lossDossierPath, requester, 403);
   const stockHistory = '/api/stock/movements?sku=CAIXA&from=' + date + '-01&to=9999-12-31&limit=1';
   const movementPage = await get(stockHistory, warehouse);

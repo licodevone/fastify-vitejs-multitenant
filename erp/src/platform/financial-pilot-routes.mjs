@@ -176,9 +176,8 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/consolidation/groups/:id/mapping-gaps', async (request, reply) => {
     const actor = requireActor(request, { group: true });
-    const { period, companyId, currency, afterAccount, download } = request.query;
-    const report = await readConsolidationMappingGaps(pool, actor, { groupId: request.params.id, period, companyId, currency, afterAccount });
-    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="contas-sem-equivalencia.json"');
+    const report = await readConsolidationMappingGaps(pool, actor, { ...request.query, groupId: request.params.id });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="contas-sem-equivalencia.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/consolidation/groups/:id/elimination-preview', async request => listEliminationLines(

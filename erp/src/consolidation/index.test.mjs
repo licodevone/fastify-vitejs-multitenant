@@ -259,6 +259,18 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     const empty = await readConsolidationMappingGaps(db, controller, { ...selection, currency: 'USD' });
     assert.deepEqual(empty.totals, { accountCount: '0', lineCount: '0', debitMinor: '0', creditMinor: '0', netMinor: '0' });
     assert.deepEqual(empty.accounts, []);
+    const branchSelection = { ...selection, branchId: 'horizonte-mg', account: localAccount.code.toLowerCase() };
+    const branchDetails = await readConsolidationMappingGaps(db, controller, branchSelection);
+    assert.deepEqual(branchDetails.filters, { branchId: branchSelection.branchId, account: branchSelection.account });
+    assert.deepEqual(branchDetails.totals, { accountCount: '1', lineCount: '1', debitMinor: String(max), creditMinor: '0', netMinor: String(max) });
+    assert.deepEqual(branchDetails.accounts[0].branches, [details.accounts[0].branches[0]]);
+    for (const filters of [{ ...branchSelection, account: '%' }, { ...branchSelection, branchId: 'sem-filial' }]) {
+      const missing = await readConsolidationMappingGaps(db, controller, filters);
+      assert.deepEqual(missing.accounts, []);
+      assert.deepEqual(missing.totals, empty.totals);
+    }
+    await assert.rejects(readConsolidationMappingGaps(null, controller, { ...selection, account: '\0' }),
+      { code: 'INVALID_CONSOLIDATION_MAPPING_FILTERS' });
     await assert.rejects(readConsolidationMappingGaps(db, { ...controller, branchId: 'horizonte-mg' }, selection),
       { code: 'CONSOLIDATION_MEMBER_NOT_FOUND' });
     await assert.rejects(readConsolidationMappingGaps(db, controller, { ...selection, companyId: 'outside' }),
@@ -273,13 +285,14 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         ],
       })),
     }));
-    const july = { ...selection, period: '2026-07' };
+    const july = { ...selection, period: '2026-07', branchId: 'horizonte-sp', account: 'sem-plano' };
     const first = await readConsolidationMappingGaps(db, controller, july);
     assert.equal(first.accounts.length, 50);
     assert.equal(first.nextAfterAccount, 'SEM-PLANO-50');
     const second = await readConsolidationMappingGaps(db, controller, { ...july, afterAccount: first.nextAfterAccount });
     assert.deepEqual(second.accounts.map(row => [row.account, row.type]), [['SEM-PLANO-51', null]]);
     assert.deepEqual(second.totals, first.totals);
+    assert.deepEqual(second.filters, first.filters);
     assert.equal(second.totals.accountCount, '51');
     assert.equal(second.nextAfterAccount, null);
   });

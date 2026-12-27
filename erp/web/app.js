@@ -1342,8 +1342,29 @@ function renderProductionOrders() {
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
               "Após conferir o saldo do produto acabado, o ERP restitui os insumos, inclusive às origens identificadas por lote.", { reportId: report.id }));
           }
-          const dossier = element("a", "Baixar dossiê do apontamento em JSON", "secondary");
-          dossier.href = `${base}/${encodeURIComponent(order.id)}/reports/${encodeURIComponent(report.id)}/export`;
+          const path = `${base}/${encodeURIComponent(order.id)}/reports/${encodeURIComponent(report.id)}/export?reconciliation=1`;
+          const dossier = element("details");
+          const reconciliation = element("div");
+          reconciliation.setAttribute("aria-live", "polite");
+          const download = element("a", "Baixar dossiê do apontamento em JSON", "secondary");
+          download.href = path;
+          dossier.append(element("summary", "Conferir movimentos"), reconciliation, download);
+          dossier.addEventListener("toggle", async () => {
+            if (!dossier.open || dossier.dataset.loaded || dossier.dataset.loading) return;
+            dossier.dataset.loading = "true";
+            reconciliation.textContent = "Conferindo movimentos…";
+            try {
+              const { reconciliation: evidence } = await api(path);
+              const rows = evidence.rows.map(row => [row.sku, row.phase === "ORIGINAL" ? "Original" : "Estorno", row.expectedOnHandDelta,
+                row.recordedOnHandDelta, row.difference, row.movementCount, row.hasReservationChange ? "Sim" : "Não", row.status === "MATCHED" ? "Conferido" : "Divergente"]);
+              const statements = { MATCHED: "Movimentos conferidos.", DIVERGENT: "Há divergências nos movimentos.",
+                UNAVAILABLE: "A ordem não tem estrutura congelada disponível para conferir os movimentos." };
+              reconciliation.replaceChildren(element("p", statements[evidence.status]));
+              if (rows.length) reconciliation.append(makeTable(["SKU", "Etapa", "Delta esperado", "Delta registrado", "Diferença", "Movimentos", "Afetou reserva", "Situação"], rows));
+              dossier.dataset.loaded = "true";
+            } catch (error) { reconciliation.textContent = error.message; }
+            finally { delete dossier.dataset.loading; }
+          });
           return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, report.lotCode ?? "—",
             activityDate(report.reportedAt), report.reason, reversal, dossier];
         })));

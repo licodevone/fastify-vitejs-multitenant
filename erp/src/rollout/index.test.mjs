@@ -768,6 +768,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, minimumReopens: '2' }), {
         ...emptySupport, counts: { ...emptySupport.counts, reopenedIssues: '0' },
       });
+      const openedDay = new Date(listed.createdAt).toISOString().slice(0, 10);
+      const openedWindow = { openedFrom: openedDay, openedTo: openedDay };
+      const datedSelection = { ...reopenedFilters, ...openedWindow };
+      assert.deepEqual(await listRolloutSupport(db, planner, id, datedSelection), reopenedSupport);
+      assert.deepEqual(await exportRolloutSupport(db, approver, id, datedSelection), {
+        schemaVersion: 1, waveId: id, filters: { ...datedSelection, minimumReopens: 1, limit: 1 }, ...reopenedSupport,
+      });
+      const nextDay = new Date(Date.parse(openedDay) + 86_400_000).toISOString().slice(0, 10);
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, openedFrom: nextDay }), emptySupport);
+      await assert.rejects(listRolloutSupport(null, planner, id, { openedFrom: nextDay, openedTo: openedDay }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_OPENED_WINDOW' });
       await assert.rejects(listRolloutSupport(null, planner, id, { minimumReopens: '-1' }),
         { code: 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS' });
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
