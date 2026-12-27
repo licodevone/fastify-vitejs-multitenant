@@ -5073,6 +5073,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(regulatoryDossier.statusCode, 200, regulatoryDossier.payload);
   assert.equal(regulatoryDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(regulatoryDossier.json(), { schemaVersion: 1, change: regulatoryRecorded });
+  assert.equal(regulatoryRecorded.activationTiming.timeZone, 'America/Sao_Paulo');
+  assert.equal(regulatoryRecorded.activationTiming.daysFromEffective, Math.round((
+    Date.parse(regulatoryRecorded.activationTiming.localDate) - Date.parse(regulatoryRecorded.effectiveDate)
+  ) / 86_400_000));
   await get(`${changePath}/export`, requester, 403);
   const regulatoryComparisonPath = `${changePath}/review-comparison`;
   await get(regulatoryComparisonPath, requester, 403);
@@ -5957,6 +5961,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const cutDiagnosis = await get(`${cutEvidencePath}&diagnostics=1`, warehouse);
   assert.deepEqual(cutDiagnosis.causeCounts, {});
   assert.deepEqual(cutDiagnosis.rows[0].causes, []);
+  assert.deepEqual(cutDiagnosis.directionCounts, { shortage: '0', excess: '0', balanced: '1' });
+  assert.equal(cutDiagnosis.rows[0].quantityDelta, '0');
+  const cutShortages = await get(`${cutEvidencePath}&direction=SHORTAGE`, warehouse);
+  assert.equal(cutShortages.summary.filteredCount, '0');
+  assert.deepEqual(cutShortages.rows, []);
   assert.deepEqual(await get(`${cutEvidencePath}&diagnostics=1&download=1`, controller), cutDiagnosis);
   const openingStockRegistry = await get(openingUrl, controller);
   const openingStockExportPath = `${openingUrl}/export`;
@@ -6343,6 +6352,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}&account=nao-existe`, controller), scopedIncomeStatement);
   const scopedIncomeComparison = await get(`${incomeComparisonPath}&account=nao-existe&download=1`, controller);
   assert.deepEqual(scopedIncomeComparison, { ...incomeComparison, account: 'NAO-EXISTE', currencies: [] });
+  const accumulatedIncomePath = '/api/accounting/accumulated-income-statement?from=2026-12&to=2027-01&currency=BRL';
+  await get(accumulatedIncomePath, warehouse, 403);
+  const accumulatedIncome = await get(accumulatedIncomePath, controller);
+  assert.deepEqual(accumulatedIncome.months.map(row => row.period), ['2026-12', '2027-01']);
+  assert.deepEqual(accumulatedIncome.months[1].currencies, incomeStatement.currencies);
+  const accumulatedIncomeDownload = await app.inject({ url: `${accumulatedIncomePath}&download=1`, headers: { cookie: controller } });
+  assert.equal(accumulatedIncomeDownload.statusCode, 200, accumulatedIncomeDownload.payload);
+  assert.equal(accumulatedIncomeDownload.headers['cache-control'], 'private, no-store');
+  assert.equal(accumulatedIncomeDownload.headers['content-disposition'], 'attachment; filename="resultado-contabil-acumulado.json"');
+  assert.deepEqual(accumulatedIncomeDownload.json(), accumulatedIncome);
   const financialPositionPath = '/api/accounting/financial-position';
   await get(`${financialPositionPath}?${incomeStatementQuery}`, warehouse, 403);
   const financialPosition = await get(`${financialPositionPath}?${incomeStatementQuery}`, controller);

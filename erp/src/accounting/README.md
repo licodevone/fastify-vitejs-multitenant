@@ -105,6 +105,8 @@ Controle e gestão contábil podem consultar `GET /api/accounting/monthly-income
 
 O filtro opcional `account` seleciona o código completo de uma conta de receita, despesa ou sem classificação no plano atual antes do cálculo dos totais, inclusive na comparação entre competências e nas exportações. Pode ser combinado com `currency`. Quando usado, o código normalizado em maiúsculas aparece em `account` no JSON e a situação de classificação reflete as partidas selecionadas. O painel preserva a consulta no download.
 
+`GET /api/accounting/accumulated-income-statement?from=AAAA-MM&to=AAAA-MM` apresenta o resultado acumulado entre competências inclusivas, com até 120 meses. Controle e gestão contábil podem consultar a filial autenticada e restringir o cálculo por `currency` e `account`. O cálculo usa a mesma classificação e exclusões do resultado mensal. `currencies` reúne os totais e as contas por moeda no intervalo. `months` detalha cada competência, inclusive meses sem movimentos, que trazem uma lista de moedas vazia. O painel mostra o acumulado, a composição mensal e as ocorrências sem classificação. Use `download=1` para baixar o relatório completo com valores exatos em unidades monetárias mínimas.
+
 ## Posição patrimonial interna
 
 `GET /api/accounting/financial-position?period=AAAA-MM` apresenta os saldos acumulados da filial por moeda. Controle e gestão contábil podem usar o filtro opcional `currency` e baixar o mesmo JSON pelo sufixo `/export`.

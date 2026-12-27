@@ -171,24 +171,30 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     panel.setAttribute('aria-live', 'polite');
     form.append(field('sku', 'SKU exato', { optional: true, maxLength: 120 }),
       field('result', 'Resultado por SKU', { optional: true, choices: [['', 'Todos'], ...Object.entries(results)] }),
-      field('cause', 'Causa da divergência', { optional: true, choices: [['', 'Todas'], ...Object.entries(causes)] }), submit);
+      field('cause', 'Causa da divergência', { optional: true, choices: [['', 'Todas'], ...Object.entries(causes)] }),
+      field('direction', 'Diferença física', { optional: true, choices: [
+        ['', 'Todas'], ['SHORTAGE', 'Falta'], ['EXCESS', 'Excesso'], ['BALANCED', 'Sem diferença física'],
+      ] }), submit);
     async function loadEvidence(params) {
       if (submit.disabled) return;
       submit.disabled = true;
       panel.textContent = 'Consultando movimentos da abertura…';
       try {
         params.set('diagnostics', '1');
-        const { summary, causeCounts, rows, nextCursor } = await api(`${evidencePath}?${params}`);
+        const { summary, causeCounts, directionCounts, rows, nextCursor } = await api(`${evidencePath}?${params}`);
         const download = element('a', 'Baixar página da evidência em JSON', 'secondary');
         download.href = `${evidencePath}?${params}&download=1`;
         panel.replaceChildren(
           makeTable(['SKUs no lote e nos movimentos', 'Conferidos', 'Ausentes', 'Divergentes', 'Adicionais', 'No recorte'],
             [[summary.total, summary.matched, summary.missing, summary.mismatched, summary.unexpected, summary.filteredCount]]),
+          makeTable(['SKUs com falta no recorte', 'SKUs com excesso no recorte', 'SKUs sem diferença física no recorte'],
+            [[directionCounts.shortage, directionCounts.excess, directionCounts.balanced]]),
           element('p', 'Causas em todo o lote. Um SKU pode ter mais de uma causa.'),
           makeTable(['Causa', 'SKUs'], Object.entries(causes).map(([code, label]) => [label, causeCounts[code] ?? '0'])),
-          rows.length ? makeTable(['SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimentos', 'Resultado', 'Causas'],
+          rows.length ? makeTable(['SKU', 'Esperado', 'Registrado', 'Diferença física', 'Reservado', 'Movimentos', 'Resultado', 'Causas'],
             rows.map(row => [row.sku, row.expectedQuantity ?? '—', row.actualQuantity ?? '—',
-              row.reservedDelta ?? '—', row.movementCount, results[row.result], row.causes.map(code => causes[code]).join(' · ') || '—']))
+              row.quantityDelta, row.reservedDelta ?? '—', row.movementCount, results[row.result],
+              row.causes.map(code => causes[code]).join(' · ') || '—']))
             : element('p', 'Nenhum SKU nesta página.'),
           download,
         );

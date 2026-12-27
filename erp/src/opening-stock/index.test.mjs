@@ -387,11 +387,23 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(diagnosed.summary.filteredCount, '1');
     assert.equal(diagnosed.filters.cause, 'MULTIPLE_MOVEMENTS');
     assert.deepEqual(diagnosed.rows.map(row => [row.sku, row.causes]), [['C', ['MULTIPLE_MOVEMENTS', 'QUANTITY_MISMATCH']]]);
+    const excess = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { direction: 'EXCESS', limit: '1' });
+    assert.equal(excess.filters.direction, 'EXCESS');
+    assert.deepEqual(excess.directionCounts, { shortage: '0', excess: '251', balanced: '0' });
+    assert.equal(excess.summary.filteredCount, '251');
+    assert.deepEqual(excess.rows.map(row => [row.sku, row.quantityDelta, row.direction]), [['C', '1', 'EXCESS']]);
+    const nextExcess = await readOpeningStockCurrentEvidence(db, checker, divergent.id,
+      { direction: 'EXCESS', limit: '1', cursor: excess.nextCursor });
+    assert.deepEqual(nextExcess.directionCounts, excess.directionCounts);
+    assert.equal(nextExcess.rows[0].expectedQuantity, null);
+    assert.equal(nextExcess.rows[0].quantityDelta, nextExcess.rows[0].actualQuantity);
     const noMatches = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { sku: 'C', cause: 'UNEXPECTED_MOVEMENT' });
     assert.deepEqual(noMatches.rows, []);
     assert.deepEqual(noMatches.causeCounts, diagnosed.causeCounts);
     await assert.rejects(readOpeningStockCurrentEvidence(db, checker, divergent.id, { cause: 'INVALID' }),
       { code: 'INVALID_OPENING_STOCK_EVIDENCE_CAUSE' });
+    await assert.rejects(readOpeningStockCurrentEvidence(db, checker, divergent.id, { direction: 'INVALID' }),
+      { code: 'INVALID_OPENING_STOCK_EVIDENCE_DIRECTION' });
     await assert.rejects(readOpeningStockCurrentEvidence(db, { ...checker, branchId: 'other' }, divergent.id),
       { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
     await assert.rejects(readOpeningStockCurrentEvidence(db, { ...checker, role: 'requester' }, divergent.id),
@@ -403,9 +415,16 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const reserved = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { cause: 'RESERVATION_MISMATCH' });
     assert.deepEqual(reserved.rows.map(row => [row.sku, row.reservedDelta, row.causes]),
       [['C', '2', ['MULTIPLE_MOVEMENTS', 'QUANTITY_MISMATCH', 'RESERVATION_MISMATCH']]]);
+    await db.query(`UPDATE erp_stock_movement SET on_hand_delta = 3
+      WHERE company_id = 'co' AND branch_id = 'main' AND source_type = 'opening_stock' AND source_id = $1 AND sku = 'C'`, [divergent.id]);
+    const balanced = await readOpeningStockCurrentEvidence(db, checker, divergent.id,
+      { direction: 'BALANCED', cause: 'RESERVATION_MISMATCH' });
+    assert.deepEqual(balanced.rows.map(row => [row.sku, row.result, row.quantityDelta]), [['C', 'MISMATCHED', '0']]);
     await db.query(`DELETE FROM erp_stock_movement
       WHERE company_id = 'co' AND branch_id = 'main' AND source_type = 'opening_stock' AND source_id = $1 AND sku = 'C'`, [divergent.id]);
-    const missing = await readOpeningStockCurrentEvidence(db, checker, divergent.id, { cause: 'MISSING_MOVEMENT' });
-    assert.deepEqual(missing.rows.map(row => [row.sku, row.result, row.causes]), [['C', 'MISSING', ['MISSING_MOVEMENT']]]);
+    const missing = await readOpeningStockCurrentEvidence(db, checker, divergent.id,
+      { cause: 'MISSING_MOVEMENT', direction: 'SHORTAGE' });
+    assert.deepEqual(missing.rows.map(row => [row.sku, row.result, row.quantityDelta, row.causes]),
+      [['C', 'MISSING', '-6', ['MISSING_MOVEMENT']]]);
   });
 });

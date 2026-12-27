@@ -44,6 +44,9 @@ test('confere reembolsos com extrato, separa moedas e mant√©m valores exatos al√
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
+    '../production/039-production-reports.sql', '../production/044-production-loss.sql', '../production/061-production-output-lots.sql',
+    '../production/062-production-lot-stock.sql', '../production/065-sales-production-lots.sql', '../production/068-sales-lot-returns.sql',
     '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql', '../bank/109-sale-refund-bank-reconciliation.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
@@ -71,6 +74,27 @@ test('confere reembolsos com extrato, separa moedas e mant√©m valores exatos al√
   await addSale(actor, 'USD', [{ ...document, amountMinor: 250 }]);
   const otherBranchOrder = await addSale({ ...actor, branchId: 'mg' }, 'BRL', [document]);
   const otherCompanyOrder = await addSale({ ...actor, companyId: 'b' }, 'BRL', [document]);
+  const billId = randomUUID();
+  const lotOrder = randomUUID();
+  const lotReport = randomUUID();
+  const lotEvent = randomUUID();
+  const secondLotEvent = randomUUID();
+  await db.query(`INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('a','A','Produto','UN')`);
+  await db.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('a','sp','A',10)");
+  await db.query(`INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
+    VALUES ($1,'a','A',1,'DRAFT','planner')`, [billId]);
+  await db.query(`INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by)
+    VALUES ($1,'a','sp','A',$2,1,10,'DRAFT','planner')`, [lotOrder, billId]);
+  await db.query(`INSERT INTO erp_production_report (id, company_id, order_id, quantity, reported_by, reason, lot_branch_id, lot_sku, lot_code)
+    VALUES ($1,'a',$2,10,'operator','fixture','sp','A','LOTE-1')`, [lotReport, lotOrder]);
+  await db.query(`INSERT INTO erp_production_lot_stock (report_id, company_id, branch_id, sku, quantity) VALUES ($1,'a','sp','A',10)`, [lotReport]);
+  await db.query(`UPDATE erp_sales_order SET snapshot = snapshot || $2::jsonb WHERE id = $1`, [originalOrder, {
+    stockEffects: [document, secondReturn].map((record, index) => ({ id: `S-${index + 1}`, kind: 'RETURN', reference: record.id })),
+  }]);
+  await db.query(`INSERT INTO erp_production_lot_stock_event
+    (id, report_id, action, quantity, actor_id, reason, sale_order_id, sale_stock_effect_id)
+    VALUES ($1,$3,'sale_return',2,'warehouse','fixture',$4,'S-1'),
+      ($2,$3,'sale_return',1,'warehouse','fixture',$4,'S-2')`, [lotEvent, secondLotEvent, lotReport, originalOrder]);
   const account = randomUUID();
   await db.query(`INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
     VALUES ($1,'a','sp','C1','Conta','treasury')`, [account]);
@@ -89,6 +113,15 @@ test('confere reembolsos com extrato, separa moedas e mant√©m valores exatos al√
   assert.equal(report.returns[0].orderId, originalOrder);
   assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
+  assert.deepEqual(report.returns[0].lotStockEvidence, [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2',
+    recordedQuantity: '2', differenceQuantity: '0', status: 'MATCHED', eventIds: [lotEvent] }]);
+  const lotEvidence = await listSalesReturnsReview(db, actor, { ...filters, limit: 10 });
+  assert.deepEqual(lotEvidence.returns.find(row => row.returnId === secondReturn.id).lotStockEvidence,
+    [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2', recordedQuantity: '1', differenceQuantity: '-1',
+      status: 'DIVERGENT', eventIds: [secondLotEvent] }]);
+  assert.deepEqual(lotEvidence.returns.find(row => row.orderId !== originalOrder).lotStockEvidence,
+    [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2', recordedQuantity: '0', differenceQuantity: '-2',
+      status: 'MISSING', eventIds: [] }]);
   assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
   const stateFilters = { ...filters, refundProgress: 'PARTIAL', refundReconciliationStatus: 'PARTIAL' };
   const statePage = await listSalesReturnsReview(db, actor, stateFilters);
@@ -103,6 +136,7 @@ test('confere reembolsos com extrato, separa moedas e mant√©m valores exatos al√
   assert.deepEqual((await listSalesReturnsReview(db, actor, { ...stateFilters, refundReconciliationStatus: 'RECONCILED' })).returns, []);
   await assert.rejects(listSalesReturnsReview(null, actor, { refundProgress: 'UNKNOWN' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const invoiceWithRefunds = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, { limit: 1 });
+  assert.deepEqual(invoiceWithRefunds.returns[0].lotStockEvidence, report.returns[0].lotStockEvidence);
   const byStatus = [
     { status: 'PENDING', refundCount: '2', amountMinor: '95' },
     { status: 'LINK_UNCONFIRMED', refundCount: '1', amountMinor: '50' },

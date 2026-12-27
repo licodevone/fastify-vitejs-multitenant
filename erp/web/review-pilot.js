@@ -891,9 +891,16 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       history.replaceChildren(history.firstChild, result);
       try {
         const { change: detail } = await api(path);
-        result.replaceWith(makeTable(["Etapa", "Data", "Responsável", "Justificativa", "Evidência"], detail.history.map(event => [
+        const timing = detail.activationTiming;
+        const historyTable = makeTable(["Etapa", "Data", "Responsável", "Justificativa", "Evidência"], detail.history.map(event => [
           actions[event.action] ?? "Registro", activityDate(event.occurredAt), event.actorId, event.reason ?? "—", event.evidenceReference ?? "—",
-        ])));
+        ]));
+        if (timing) {
+          const days = Math.abs(timing.daysFromEffective);
+          const interval = timing.daysFromEffective === 0 ? "no dia da vigência"
+            : `${days} ${days === 1 ? "dia" : "dias"} ${timing.daysFromEffective < 0 ? "antes" : "depois"} da vigência`;
+          result.replaceWith(element("p", `Registro de ativação em ${timing.localDate} (${timing.timeZone}), ${interval}.`), historyTable);
+        } else result.replaceWith(historyTable);
         history.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
     });

@@ -8,6 +8,13 @@ function refundStatusFields(field) {
     field('refundReconciliationStatus', 'Situação da conciliação', { choices: [['', 'Todas'], ...Object.entries(reconciliation)], optional: true })];
 }
 
+function lotStockTable(rows, makeTable) {
+  const labels = { MATCHED: 'Conferido', MISSING: 'Evento ausente', DIVERGENT: 'Quantidade divergente' };
+  return makeTable(['SKU', 'Lote', 'Devolvido', 'Registrado no lote', 'Diferença', 'Situação', 'Eventos'],
+    rows.map(row => [row.sku, row.lotCode, row.expectedQuantity, row.recordedQuantity, row.differenceQuantity,
+      labels[row.status], row.eventIds.join(', ') || '—']));
+}
+
 export function renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }) {
   const path = '/api/sales/returns-review';
   const section = element('details', undefined, 'accounting-section');
@@ -80,6 +87,9 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
           evidence.append(makeTable(['Expedição', 'SKU', 'Posição', 'Lote', 'Quantidade'], row.items.map(item => [
             item.shipmentId, item.sku, item.positionId, item.lotCode ?? '—', item.quantity,
           ])));
+          if (row.lotStockEvidence.length) {
+            evidence.append(element('p', 'Movimentos de retorno por lote'), lotStockTable(row.lotStockEvidence, makeTable));
+          }
           if (row.refunds.length) evidence.append(makeTable(['Reembolso', 'Data local', 'Valor', 'Situação', 'Linha do extrato'], row.refunds.map(refund => [
             refund.refundId, refund.occurredAt ? localDay.format(new Date(refund.occurredAt)) : '—',
             accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
@@ -264,9 +274,10 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       if (report.before) result.append(element('p', `Devoluções anteriores a ${report.before} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
       if (report.from) result.append(element('p', `Devoluções de ${report.from} a ${report.to} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
       if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual', 'Elegível individual',
-        'Parcela simulada'], returns.map(record => [
+        'Parcela simulada', 'Estoque por lote'], returns.map(record => [
         record.returnId, record.returnedOn, amount(record.creditMinor), amount(record.residualCreditMinor),
         amount(record.eligibleRefundMinor), amount(record.allocatedRefundMinor),
+        record.lotStockEvidence.length ? lotStockTable(record.lotStockEvidence, makeTable) : '—',
       ])));
       download.href = `${path}/export${query}`;
       nextCursor = report.nextCursor;

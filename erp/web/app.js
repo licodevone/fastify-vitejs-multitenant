@@ -3615,6 +3615,61 @@ function renderIncomeStatementComparison(month) {
   return section;
 }
 
+function renderAccumulatedIncomeStatement(month) {
+  const path = "/api/accounting/accumulated-income-statement";
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar acumulado", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Competência inicial", { type: "month", value: `${month.slice(0, 4)}-01` }),
+    field("to", "Competência final", { type: "month", value: month }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const totalsColumns = ["Moeda", "Receitas", "Despesas", "Resultado", "Classificação"];
+  function totalsRow(group) {
+    return [group.currency, ...[group.revenueMinor, group.expenseMinor, group.resultMinor].map(amount => accountingMoney(amount, group.currency)),
+      group.status === "INCOMPLETE" ? "Há contas sem classificação" : "Completa"];
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const params = new URLSearchParams({ from: data.get("from"), to: data.get("to") });
+    const currency = data.get("currency").trim().toUpperCase();
+    const account = data.get("account").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    if (account) params.set("account", account);
+    submit.disabled = true;
+    output.textContent = "Consultando o resultado acumulado…";
+    try {
+      const report = await api(`${path}?${params}`);
+      output.replaceChildren(report.currencies.length ? makeTable(totalsColumns, report.currencies.map(totalsRow))
+        : element("p", "Nenhum movimento neste recorte."));
+      if (report.currencies.length) {
+        output.append(element("h4", "Composição por competência"),
+          makeTable(["Competência", ...totalsColumns], report.months.flatMap(({ period, currencies }) =>
+            currencies.length ? currencies.map(group => [period, ...totalsRow(group)]) : [[period, "—", "—", "—", "—", "Sem movimentos"]])));
+      }
+      const accounts = report.currencies.flatMap(group => group.accounts.map(row => [row.account, group.currency,
+        row.type === "REVENUE" ? "Receita" : "Despesa", accountingMoney(row.amountMinor, group.currency)]));
+      if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Tipo", "Movimento líquido acumulado"], accounts));
+      const issues = report.months.flatMap(({ period, currencies }) => currencies.flatMap(group =>
+        group.unclassifiedAccounts.map(row => [period, row.account, group.currency,
+          accountingMoney(row.debitMinor, group.currency), accountingMoney(row.creditMinor, group.currency)])));
+      if (issues.length) output.append(element("h4", "Movimentos em contas sem classificação"),
+        makeTable(["Competência", "Conta", "Moeda", "Débito", "Crédito"], issues));
+      const download = element("a", "Baixar resultado acumulado em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Resultado acumulado por competência"), form, output);
+  return section;
+}
+
 function renderFinancialPosition(month) {
   const path = "/api/accounting/financial-position";
   const section = element("details", undefined, "accounting-section");
@@ -4204,7 +4259,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
-    renderMonthlyIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
+    renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());

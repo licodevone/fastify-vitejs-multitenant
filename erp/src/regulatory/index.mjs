@@ -9,6 +9,9 @@ const registryLimit = 100;
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const columns = "c.*, to_char(c.effective_date, 'YYYY-MM-DD') AS effective_iso";
+const branchTimeZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+  ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+    THEN 'America/Sao_Paulo' ELSE 'UTC' END) END`;
 const transitions = new Map([
   ['revise', { role: 'regulatory_analyst', from: 'DRAFT', to: 'DRAFT' }],
   ['prepare', { role: 'regulatory_analyst', from: 'DRAFT', to: 'PREPARED', evidence: true }],
@@ -232,9 +235,7 @@ async function readRegulatoryDeadlines(db, actor, {
     fail(400, 'Informe um cursor válido para a fila de prazos.', 'INVALID_REGULATORY_DEADLINE_CURSOR');
   }
   const { rows } = await db.query(`WITH zone AS (
-    SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
-      ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
-        THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS time_zone
+    SELECT ${branchTimeZone} AS time_zone
     FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
     WHERE branch.company_id = $1 AND branch.id = $2
   ), local_clock AS (
@@ -318,15 +319,29 @@ export async function exportRegulatoryDeadlines(db, actor, options) {
 export async function getRegulatoryChange(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(
-    `SELECT ${columns}, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+    `SELECT ${columns}, zone.time_zone, to_char(activation.local_date, 'YYYY-MM-DD') AS activation_date,
+      activation.local_date - c.effective_date AS activation_offset_days,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
       'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
       'evidenceReference', e.evidence_reference, 'details', e.details, 'occurredAt', e.occurred_at) ORDER BY e.id)
       FROM erp_regulatory_change_event e WHERE e.change_id = c.id), '[]'::jsonb) AS history
-     FROM erp_regulatory_change c WHERE c.company_id = $1 AND c.branch_id = $2 AND c.id = $3`,
+     FROM erp_regulatory_change c
+     JOIN erp_branch branch ON branch.company_id = c.company_id AND branch.id = c.branch_id
+     LEFT JOIN erp_accounting_policy policy ON policy.company_id = c.company_id
+     CROSS JOIN LATERAL (SELECT ${branchTimeZone} AS time_zone) zone
+     LEFT JOIN LATERAL (
+       SELECT (e.occurred_at AT TIME ZONE zone.time_zone)::date AS local_date
+       FROM erp_regulatory_change_event e WHERE e.change_id = c.id AND e.action = 'record_activation'
+       ORDER BY e.id DESC LIMIT 1
+     ) activation ON true
+     WHERE c.company_id = $1 AND c.branch_id = $2 AND c.id = $3`,
     [actor.companyId, actor.branchId, identifier(id)],
   );
   if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
-  return { ...serialize(row), history: row.history };
+  const activationTiming = row.activation_date === null ? null : {
+    localDate: row.activation_date, timeZone: row.time_zone, daysFromEffective: row.activation_offset_days,
+  };
+  return { ...serialize(row), history: row.history, activationTiming };
 }
 
 export async function exportRegulatoryChangeDossier(db, actor, id) {

@@ -385,9 +385,7 @@ export async function exportPeriodBalancesByType(db, actor, filters) {
   return { schemaVersion: 1, ...summary };
 }
 
-export async function readMonthlyIncomeStatement(db, actor, { period, currency, account } = {}) {
-  requireRead(actor);
-  const date = periodDate(period);
+function incomeStatementFilters(currency, account) {
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_INCOME_STATEMENT_CURRENCY');
   }
@@ -395,16 +393,26 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency, 
   if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta contábil.', 'INVALID_INCOME_STATEMENT_ACCOUNT');
   }
+  return { currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}) };
+}
+
+async function incomeStatementMovements(db, actor, { from, to, currency, account, monthlyBreakdown = false }) {
+  const periodColumn = monthlyBreakdown ? ", to_char(entry.period, 'YYYY-MM') AS period" : '';
+  const periodGrouping = monthlyBreakdown ? ', ROLLUP(entry.period)' : '';
   const { rows: movements } = await db.query(`SELECT entry.currency, line.account, chart.type,
-      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"
+      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor"${periodColumn}
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     LEFT JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
-    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period BETWEEN $3 AND $4
       AND entry.module NOT IN ('opening_balance', 'result_closing')
-      AND ($4::text IS NULL OR entry.currency = $4)
-      AND ($5::text IS NULL OR (line.account = $5 AND (chart.type IS NULL OR chart.type IN ('REVENUE', 'EXPENSE'))))
-    GROUP BY entry.currency, line.account, chart.type ORDER BY entry.currency, line.account`,
-  [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null]);
+      AND ($5::text IS NULL OR entry.currency = $5)
+      AND ($6::text IS NULL OR (line.account = $6 AND (chart.type IS NULL OR chart.type IN ('REVENUE', 'EXPENSE'))))
+    GROUP BY entry.currency, line.account, chart.type${periodGrouping} ORDER BY entry.currency, line.account`,
+  [actor.companyId, actor.branchId, from, to, currency, account ?? null]);
+  return movements;
+}
+
+function summarizeIncomeStatement(movements) {
   const groups = new Map();
   for (const movement of movements) {
     const { currency: code, type } = movement;
@@ -422,11 +430,46 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency, 
       group.accounts.push({ account, type, debitMinor, creditMinor, amountMinor: String(amount) });
     }
   }
-  return { schemaVersion: 1, period, currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}),
-    currencies: [...groups.values()].map(({ revenue, expense, unclassifiedAccounts, ...group }) => ({
-      ...group, status: unclassifiedAccounts.length ? 'INCOMPLETE' : 'CLASSIFIED', unclassifiedAccounts,
-      revenueMinor: String(revenue), expenseMinor: String(expense), resultMinor: String(revenue - expense),
-    })) };
+  return [...groups.values()].map(({ revenue, expense, unclassifiedAccounts, ...group }) => ({
+    ...group, status: unclassifiedAccounts.length ? 'INCOMPLETE' : 'CLASSIFIED', unclassifiedAccounts,
+    revenueMinor: String(revenue), expenseMinor: String(expense), resultMinor: String(revenue - expense),
+  }));
+}
+
+export async function readMonthlyIncomeStatement(db, actor, { period, currency, account } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const filters = incomeStatementFilters(currency, account);
+  const movements = await incomeStatementMovements(db, actor, { from: date, to: date, ...filters });
+  return { schemaVersion: 1, period, ...filters, currencies: summarizeIncomeStatement(movements) };
+}
+
+export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account } = {}) {
+  requireRead(actor);
+  const start = periodDate(from);
+  const end = periodDate(to);
+  if (start > end) fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  const monthNumber = period => Number(period.slice(0, 4)) * 12 + Number(period.slice(5, 7)) - 1;
+  const firstMonth = monthNumber(from);
+  const lastMonth = monthNumber(to);
+  if (lastMonth - firstMonth >= 120) {
+    fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_INCOME_STATEMENT_RANGE');
+  }
+  const filters = incomeStatementFilters(currency, account);
+  const movements = await incomeStatementMovements(db, actor, { from: start, to: end, ...filters, monthlyBreakdown: true });
+  const totals = [];
+  const monthly = new Map();
+  for (let month = firstMonth; month <= lastMonth; month += 1) {
+    const year = String(Math.floor(month / 12)).padStart(4, '0');
+    const period = `${year}-${String(month % 12 + 1).padStart(2, '0')}`;
+    monthly.set(period, []);
+  }
+  for (const movement of movements) {
+    const scope = movement.period === null ? totals : monthly.get(movement.period);
+    scope.push(movement);
+  }
+  return { schemaVersion: 1, from, to, ...filters, currencies: summarizeIncomeStatement(totals),
+    months: [...monthly].map(([period, rows]) => ({ period, currencies: summarizeIncomeStatement(rows) })) };
 }
 
 export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account } = {}) {

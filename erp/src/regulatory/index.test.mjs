@@ -43,6 +43,7 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.equal(draft.jurisdiction, 'BR-SP');
   assert.equal(draft.sourceUrl, 'https://example.invalid/norma?versao=2');
   assert.equal(draft.status, 'DRAFT');
+  assert.equal(draft.activationTiming, null);
   assert.deepEqual(await listRegulatoryChanges(db, other), []);
   assert.deepEqual(await listRegulatoryChanges(db, external), []);
   await assert.rejects(getRegulatoryChange(db, other, draft.id), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
@@ -264,6 +265,25 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual((await exportRegulatoryRegistry(db, external, activation)).changes, []);
     await assert.rejects(exportRegulatoryRegistry(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
     await assert.rejects(exportRegulatoryRegistry(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
+  });
+
+  await t.test('compara o registro de ativação e a vigência pelo dia local da filial', async () => {
+    const activation = (await getRegulatoryChange(db, reviewer, registered.id)).history.at(-1);
+    try {
+      for (const [timestamp, localDate, daysFromEffective] of [
+        ['2027-03-01T02:59:59Z', '2027-02-28', -1],
+        ['2027-03-01T03:00:00Z', '2027-03-01', 0],
+        ['2027-03-03T02:59:59Z', '2027-03-02', 1],
+      ]) {
+        await db.query("UPDATE erp_regulatory_change_event SET occurred_at = $1 WHERE change_id = $2 AND action = 'record_activation'",
+          [timestamp, registered.id]);
+        const dossier = await exportRegulatoryChangeDossier(db, reviewer, registered.id);
+        assert.deepEqual(dossier.change.activationTiming, { localDate, timeZone: 'America/Sao_Paulo', daysFromEffective });
+      }
+    } finally {
+      await db.query("UPDATE erp_regulatory_change_event SET occurred_at = $1 WHERE change_id = $2 AND action = 'record_activation'",
+        [activation.occurredAt, registered.id]);
+    }
   });
 
   await t.test('busca referências do histórico e pagina o registro sem perder precisão do cursor', async () => {

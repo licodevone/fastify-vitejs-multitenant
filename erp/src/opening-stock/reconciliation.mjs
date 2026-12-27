@@ -77,7 +77,9 @@ async function snapshot(db, params) {
   return { ...evidence, digest: completeEvidence === null ? null : createHash('sha256').update(completeEvidence, 'utf8').digest('hex') };
 }
 
-export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku, result, cursor, limit = 50, cause, diagnostics } = {}) {
+export async function readOpeningStockCurrentEvidence(db, actor, batchId, {
+  sku, result, cursor, limit = 50, cause, direction, diagnostics,
+} = {}) {
   const key = [...scope(actor), identifier(batchId).toLowerCase()];
   if (result !== undefined && !['MATCHED', 'MISSING', 'MISMATCHED', 'UNEXPECTED'].includes(result)) {
     fail(400, 'Selecione um resultado válido para o confronto.', 'INVALID_OPENING_STOCK_EVIDENCE_RESULT');
@@ -88,7 +90,10 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
   if (diagnostics !== undefined && diagnostics !== '1') {
     fail(400, 'Informe diagnóstico igual a 1 para incluir as causas.', 'INVALID_OPENING_STOCK_EVIDENCE_DIAGNOSTICS');
   }
-  const includeCauses = diagnostics === '1' || cause !== undefined;
+  if (direction !== undefined && !['SHORTAGE', 'EXCESS', 'BALANCED'].includes(direction)) {
+    fail(400, 'Selecione uma direção válida para a diferença física.', 'INVALID_OPENING_STOCK_EVIDENCE_DIRECTION');
+  }
+  const includeDiagnostics = diagnostics === '1' || cause !== undefined || direction !== undefined;
   const selectedSku = sku === undefined ? null : requiredText(sku, 'o SKU', 120);
   const afterSku = cursor === undefined ? null : requiredText(cursor, 'o cursor', 120);
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
@@ -96,17 +101,21 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
     fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_OPENING_STOCK_EVIDENCE_LIMIT');
   }
   const { reference, cutoffDate } = await getBatch(db, key);
-  const { rows: [report] } = await db.query(`${evidenceQuery}, diagnosed AS (
-      SELECT compared.*, CASE WHEN $9::boolean THEN array_remove(ARRAY[
+  const { rows: [report] } = await db.query(`${evidenceQuery}, quantities AS (
+      SELECT compared.*, coalesce("actualQuantity"::numeric, 0) - coalesce("expectedQuantity"::numeric, 0) AS delta
+      FROM compared
+    ), diagnosed AS (
+      SELECT quantities.*, CASE WHEN delta < 0 THEN 'SHORTAGE' WHEN delta > 0 THEN 'EXCESS' ELSE 'BALANCED' END AS direction,
+        CASE WHEN $9::boolean THEN array_remove(ARRAY[
         CASE WHEN result = 'MISSING' THEN 'MISSING_MOVEMENT' END,
         CASE WHEN result = 'UNEXPECTED' THEN 'UNEXPECTED_MOVEMENT' END,
         CASE WHEN "movementCount"::bigint > 1 THEN 'MULTIPLE_MOVEMENTS' END,
         CASE WHEN "expectedQuantity"::numeric <> "actualQuantity"::numeric THEN 'QUANTITY_MISMATCH' END,
         CASE WHEN "reservedDelta"::numeric <> 0 THEN 'RESERVATION_MISMATCH' END
-      ], NULL) END AS causes FROM compared
+      ], NULL) END AS causes FROM quantities
     ), filtered AS (
       SELECT * FROM diagnosed WHERE ($4::text IS NULL OR sku = $4) AND ($5::text IS NULL OR result = $5)
-        AND ($8::text IS NULL OR $8 = ANY(causes))
+        AND ($8::text IS NULL OR $8 = ANY(causes)) AND ($10::text IS NULL OR direction = $10)
     ), page AS (
       SELECT * FROM filtered WHERE ($6::text IS NULL OR sku COLLATE "C" > $6)
       ORDER BY sku COLLATE "C" LIMIT $7
@@ -121,12 +130,19 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
     CASE WHEN $9 THEN (SELECT coalesce(jsonb_object_agg(cause, count), '{}'::jsonb)
       FROM (SELECT cause, count(*)::text FROM diagnosed CROSS JOIN LATERAL unnest(causes) AS cause GROUP BY cause) counts)
     END AS "causeCounts",
-    ARRAY(SELECT CASE WHEN $9 THEN to_jsonb(page) ELSE to_jsonb(page) - 'causes' END FROM page ORDER BY sku COLLATE "C") AS rows
-    FROM compared`, [...key, selectedSku, result ?? null, afterSku, size + 1, cause ?? null, includeCauses]);
+    CASE WHEN $9 THEN (SELECT jsonb_build_object(
+      'shortage', count(*) FILTER (WHERE direction = 'SHORTAGE')::text,
+      'excess', count(*) FILTER (WHERE direction = 'EXCESS')::text,
+      'balanced', count(*) FILTER (WHERE direction = 'BALANCED')::text)
+      FROM filtered) END AS "directionCounts",
+    ARRAY(SELECT CASE WHEN $9 THEN (to_jsonb(page) - 'delta') || jsonb_build_object('quantityDelta', delta::text)
+      ELSE to_jsonb(page) - ARRAY['causes', 'delta', 'direction'] END FROM page ORDER BY sku COLLATE "C") AS rows
+    FROM compared`, [...key, selectedSku, result ?? null, afterSku, size + 1, cause ?? null, includeDiagnostics, direction ?? null]);
   const rows = report.rows.slice(0, size);
   return { schemaVersion: 1, batchId: key[2], reference, cutoffDate,
-    filters: { sku: selectedSku, result: result ?? null, cursor: afterSku, limit: size, ...(includeCauses ? { cause: cause ?? null } : {}) },
-    summary: report.summary, ...(includeCauses ? { causeCounts: report.causeCounts } : {}),
+    filters: { sku: selectedSku, result: result ?? null, cursor: afterSku, limit: size,
+      ...(includeDiagnostics ? { cause: cause ?? null, direction: direction ?? null } : {}) },
+    summary: report.summary, ...(includeDiagnostics ? { causeCounts: report.causeCounts, directionCounts: report.directionCounts } : {}),
     rows, nextCursor: report.rows.length > size ? rows.at(-1).sku : null };
 }
 

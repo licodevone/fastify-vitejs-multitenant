@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readEquityMovements, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -405,6 +405,31 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const may = await readMonthlyIncomeStatement(pool, actor, { period: '2026-05', currency: 'BRL' });
     assert.equal(may.currencies[0].status, 'INCOMPLETE');
     assert.deepEqual(may.currencies[0].unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', debitMinor: '0', creditMinor: '6' }]);
+    const accumulatedFilters = { from: '2026-05', to: period };
+    const accumulated = await readAccumulatedIncomeStatement(pool, actor, accumulatedFilters);
+    assert.deepEqual(accumulated.months, [
+      { period: '2026-05', currencies: (await readMonthlyIncomeStatement(pool, actor, { period: '2026-05' })).currencies },
+      { period, currencies: income.currencies },
+    ]);
+    assert.deepEqual(accumulated.currencies.map(row => [row.currency, row.status, row.revenueMinor, row.expenseMinor, row.resultMinor]), [
+      ['BRL', 'INCOMPLETE', '9007199254741012', '12', '9007199254741000'],
+      ['USD', 'CLASSIFIED', '0', '5', '-5'],
+    ]);
+    const selectedAccumulated = await readAccumulatedIncomeStatement(pool, actor,
+      { ...accumulatedFilters, from: '2026-04', currency: 'BRL', account: ' test_revenue ' });
+    assert.equal(selectedAccumulated.account, 'TEST_REVENUE');
+    assert.deepEqual(selectedAccumulated.months[0], { period: '2026-04', currencies: [] });
+    assert.deepEqual(selectedAccumulated.currencies[0].accounts, [{ account: 'TEST_REVENUE', type: 'REVENUE',
+      debitMinor: '0', creditMinor: '9007199254741012', amountMinor: '9007199254741012' }]);
+    assert.equal(selectedAccumulated.currencies[0].status, 'CLASSIFIED');
+    assert.deepEqual((await readAccumulatedIncomeStatement(pool, { ...actor, branchId: 'mg' },
+      { ...accumulatedFilters, account: 'TEST_REVENUE' })).currencies, []);
+    await assert.rejects(readAccumulatedIncomeStatement(null, actor, { from: period, to: '2026-05' }),
+      { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
+    await assert.rejects(readAccumulatedIncomeStatement(null, actor, { from: '2016-06', to: period }),
+      { code: 'INVALID_INCOME_STATEMENT_RANGE' });
+    await assert.rejects(readAccumulatedIncomeStatement(null, { ...actor, role: 'warehouse' }, accumulatedFilters),
+      { code: 'ACCOUNTING_ACCESS_DENIED' });
     const revenueOnly = await readMonthlyIncomeStatement(pool, actor, { period, currency: 'BRL', account: ' test_revenue ' });
     assert.deepEqual(revenueOnly, { schemaVersion: 1, period, currency: 'BRL', account: 'TEST_REVENUE', currencies: [{
       currency: 'BRL', status: 'CLASSIFIED', revenueMinor: '21', expenseMinor: '0', resultMinor: '21', unclassifiedAccounts: [],
@@ -490,6 +515,7 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await postJournalDelta(client, actor, { module: 'result_closing', documentId: closingDocumentId, entries: [closeEntry] });
     });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
+    assert.deepEqual(await readAccumulatedIncomeStatement(pool, actor, accumulatedFilters), accumulated);
     assert.deepEqual(await compareMonthlyIncomeStatements(pool, actor, { from: '2026-05', to: period, currency: 'BRL' }), comparison);
     const [afterClosing] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
     assert.equal(afterClosing.equityMinor, '21');

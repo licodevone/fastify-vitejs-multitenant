@@ -186,6 +186,37 @@ const query = `${reviewedQuery('$12::text', {
   WHERE $9::timestamptz IS NULL OR filtered.occurred_at < $9
     OR (filtered.occurred_at = $9 AND (filtered.order_id, document->>'id') > ($10::uuid, $11::text))
   ORDER BY filtered.occurred_at DESC, filtered.order_id, document->>'id' LIMIT $6
+), page_with_stock AS (
+  SELECT page.*, evidence.rows AS "lotStockEvidence"
+  FROM page
+  JOIN erp_sales_order sale ON sale.id = page."orderId" AND sale.company_id = $1 AND sale.branch_id = $2
+  CROSS JOIN LATERAL (
+    WITH expected AS (
+      SELECT item->>'sku' AS sku, item->>'lotCode' AS lot_code, sum((item->>'quantity')::numeric) AS quantity
+      FROM jsonb_array_elements(page.items) item WHERE item->>'lotCode' IS NOT NULL
+      GROUP BY 1, 2
+    ), recorded AS (
+      SELECT report.lot_sku AS sku, report.lot_code, sum(event.quantity) AS quantity,
+        jsonb_agg(event.id ORDER BY event.id) AS events
+      FROM (
+        SELECT DISTINCT effect->>'id' AS id
+        FROM jsonb_array_elements(sale.snapshot->'stockEffects') effect
+        WHERE effect->>'kind' = 'RETURN' AND effect->>'reference' = page."returnId"
+      ) effects
+      JOIN erp_production_lot_stock_event event ON event.sale_order_id = sale.id
+        AND event.sale_stock_effect_id = effects.id AND event.action = 'sale_return'
+      JOIN erp_production_report report ON report.id = event.report_id
+        AND report.company_id = $1 AND report.lot_branch_id = $2
+      GROUP BY 1, 2
+    )
+    SELECT coalesce(jsonb_agg(jsonb_build_object('sku', sku, 'lotCode', lot_code,
+      'expectedQuantity', coalesce(expected.quantity, 0)::text, 'recordedQuantity', coalesce(recorded.quantity, 0)::text,
+      'differenceQuantity', (coalesce(recorded.quantity, 0) - coalesce(expected.quantity, 0))::text,
+      'status', CASE WHEN recorded.quantity IS NULL THEN 'MISSING'
+        WHEN expected.quantity = recorded.quantity THEN 'MATCHED' ELSE 'DIVERGENT' END,
+      'eventIds', coalesce(recorded.events, '[]'::jsonb)) ORDER BY sku, lot_code), '[]'::jsonb) AS rows
+    FROM expected FULL JOIN recorded USING (sku, lot_code)
+  ) evidence
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   (SELECT info FROM invoice_dossier) AS "invoiceInfo",
@@ -200,7 +231,8 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(summary) - 'orderId' ORDER BY currency) FROM summary WHERE "orderId" IS NULL), '[]') AS summary,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "orderId") FROM summary
     WHERE "orderId" IN (SELECT "orderId" FROM page ORDER BY "occurredAt" DESC, "orderId", "returnId" LIMIT ($6 - 1))), '[]') AS "orderSummary",
-  coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
+  coalesce((SELECT jsonb_agg(to_jsonb(page_with_stock) ORDER BY "occurredAt" DESC, "orderId", "returnId")
+    FROM page_with_stock), '[]') AS returns
 FROM bounds`;
 
 const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS (
