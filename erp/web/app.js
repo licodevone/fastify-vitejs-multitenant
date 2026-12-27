@@ -4433,6 +4433,47 @@ function renderHistoricalSalesReturns(rulesPath) {
   return panel;
 }
 
+function renderPurchasePaymentDiagnosis() {
+  const path = "/api/accounting/purchase-payment-rules/diagnosis";
+  const panel = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar diagnóstico", "secondary");
+  submit.type = "submit";
+  form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }), submit);
+  const issues = { MISSING: "Ausente", INACTIVE: "Inativa", NOT_POSTABLE: "Bloqueada para lançamentos", WRONG_TYPE: "Tipo incompatível" };
+  const account = ({ code, issues: codes }) => codes.length ? `${code} · ${codes.map(item => issues[item]).join(", ")}` : code;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando diagnóstico…";
+    const currency = new FormData(form).get("currency").trim().toUpperCase();
+    const query = currency ? new URLSearchParams({ currency }) : new URLSearchParams();
+    try {
+      const report = await api(`${path}?${query}`);
+      output.replaceChildren(makeTable(["Moeda", "Regra", "Contas a pagar", "Conta de crédito", "Contas disponíveis"],
+        report.current.map(row => [row.currency ?? "Padrão", row.ruleId ?? "Padrão", account(row.payable), account(row.credit), row.ready ? "Sim" : "Não"])));
+      output.append(element("h4", "Pagamentos passíveis de estorno"));
+      if (report.reversalExposure.length) output.append(makeTable(["Moeda", "Pagamentos", "Bloqueados por conta", "Valor bloqueado", "Sem partida verificável"],
+        report.reversalExposure.map(row => [row.currency, row.paymentCount, row.blockedCount,
+          accountingMoney(row.blockedMinor, row.currency), row.unverifiedCount])));
+      else output.append(element("p", "Nenhum pagamento passível de estorno nesta seleção."));
+      if (report.payments.length) output.append(makeTable(["Pedido", "Nota", "Pagamento", "Valor", "Conferência", "Contas indisponíveis"],
+        report.payments.map(row => [row.orderId, row.invoiceId, row.paymentId, accountingMoney(row.amountMinor, row.currency),
+          row.status === "BLOCKED" ? "Bloqueado por conta" : "Partida original indisponível", row.unavailableAccounts.join(", ") || "—"])));
+      if (report.truncated) output.append(element("p", "A lista apresenta até 25 pagamentos. O resumo considera toda a seleção."));
+      query.set("download", "1");
+      const download = element("a", "Baixar diagnóstico em JSON", "secondary");
+      download.href = `${path}?${query}`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Diagnóstico das contas de pagamento e estorno"), form, output);
+  return panel;
+}
+
 function renderPurchasePaymentRules() {
   const path = "/api/accounting/purchase-payment-rules";
   const panel = element("details", undefined, "accounting-section");
@@ -4657,7 +4698,7 @@ function renderAccounting(container) {
   }
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
-    renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentRuleApplications(), renderPurchasePaymentSimulation(month),
+    renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentDiagnosis(), renderPurchasePaymentRuleApplications(), renderPurchasePaymentSimulation(month),
     renderBalanceAccountMovements(month), renderBalanceAccountMovements(month, { liability: true }), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.openingBalances), renderAccounts());
@@ -5459,6 +5500,8 @@ function renderMasterImportBatches() {
   const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
   const quality = renderMasterImportQuality(path, labels);
   const evidenceLabels = { COMPLETE: "Completa", PARTIAL: "Parcial", MISSING: "Sem evidência" };
+  const originIssues = { NON_INITIAL_VERSION: "Versão importada não inicial", INSERTION_NOT_FOUND: "Inserção não localizada",
+    INITIAL_EVENT_NOT_INSERTION: "Evento inicial sem inserção", AUTHOR_MISMATCH: "Autoria divergente" };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar lotes", "secondary");
   submit.type = "submit";
@@ -5467,6 +5510,8 @@ function renderMasterImportBatches() {
     field("composition", "Composição do lote", { optional: true, choices: [["", "Todas"], ["PARTNERS", "Somente parceiros"],
       ["PRODUCTS", "Somente produtos"], ["MIXED", "Parceiros e produtos"]] }),
     field("evidenceStatus", "Trilha de origem", { optional: true, choices: [["", "—"], ["ALL", "Conferir todas"], ...Object.entries(evidenceLabels)] }),
+    field("originIssue", "Causa da ausência de trilha", { optional: true,
+      choices: [["", "—"], ["ALL", "Resumir todas"], ...Object.entries(originIssues)] }),
     field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
@@ -5478,6 +5523,10 @@ function renderMasterImportBatches() {
       params.delete("evidenceStatus");
       params.set("evidenceCoverage", "1");
     }
+    if (params.get("originIssue") === "ALL") {
+      params.delete("originIssue");
+      params.set("originIssueSummary", "1");
+    }
     params.set("limit", "50");
     return params;
   }
@@ -5487,7 +5536,7 @@ function renderMasterImportBatches() {
     submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";
     try {
-      const { batches, filteredCount, nextCursor, evidenceSummary } = await api(path + query);
+      const { batches, filteredCount, nextCursor, evidenceSummary, originIssueSummary } = await api(path + query);
       const rows = batches.map(batch => {
         const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
         const audit = element("details");
@@ -5499,8 +5548,6 @@ function renderMasterImportBatches() {
           lines.textContent = "Consultando registros da importação…";
           try {
             const { batch: { audit: evidence } } = await api(`${batchPath}?originDiagnostics=1`);
-            const originIssues = { NON_INITIAL_VERSION: "Versão importada não inicial", INSERTION_NOT_FOUND: "Inserção não localizada",
-              INITIAL_EVENT_NOT_INSERTION: "Evento inicial sem inserção", AUTHOR_MISMATCH: "Autoria divergente" };
             lines.replaceChildren(element("p", `${evidence.matched} de ${evidence.total} registros localizados na trilha cadastral.`),
               makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada", "Evento de origem", "Data do evento", "Diagnóstico"], evidence.lines.map(row => [
                 catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
@@ -5530,14 +5577,19 @@ function renderMasterImportBatches() {
         }
         return [batch.id.slice(0, 8).toUpperCase(), activityDate(batch.createdAt), batch.partnerCount, batch.productCount, labels[batch.status],
           ...(evidenceSummary ? [`${evidenceLabels[batch.evidenceStatus]} · ${batch.matchedRecords} com trilha, ${batch.missingRecords} sem trilha`] : []),
+          ...(originIssueSummary ? [Object.entries(batch.originIssueCounts).filter(([, count]) => count > 0)
+            .map(([issue, count]) => `${originIssues[issue]} (${count})`).join(" · ") || "—"] : []),
           batch.evidenceReference ?? "—", batch.reviewReason ?? "—", evidence, controls];
       });
       const columns = ["Lote", "Importado em", "Parceiros", "Produtos", "Situação",
-        ...(evidenceSummary ? ["Trilha de origem"] : []), "Evidência", "Parecer", "Conferência cadastral", "Ações"];
+        ...(evidenceSummary ? ["Trilha de origem"] : []), ...(originIssueSummary ? ["Causas por lote"] : []),
+        "Evidência", "Parecer", "Conferência cadastral", "Ações"];
       output.replaceChildren(rows.length ? makeTable(columns, rows)
         : element("p", "Nenhum lote neste recorte da filial."));
       if (evidenceSummary) output.prepend(element("p",
         `Cobertura da trilha: ${evidenceSummary.complete} lote(s) com trilha completa, ${evidenceSummary.partial} com trilha parcial, ${evidenceSummary.missing} sem evidência.`));
+      if (originIssueSummary) output.prepend(makeTable(["Causa", "Lotes", "Linhas"],
+        originIssueSummary.map(row => [originIssues[row.issue], row.batches, row.lines])));
       output.prepend(element("p", `${filteredCount} lote(s) no recorte.`));
       const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
       downloadRegistry.href = `${path}/export${query}`;

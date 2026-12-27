@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
+const candidateStates = new Set(['NONE', 'UNIQUE', 'MULTIPLE']);
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
@@ -104,9 +105,25 @@ WITH receipt_scope AS (
                  WHEN age_days <= 60 THEN 'DAYS_31_60'
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
+), statement_candidates AS (
+  SELECT entry.currency, entry.direction, entry.amount_minor::numeric AS amount, count(*) AS candidates
+  FROM erp_bank_statement_entry entry
+  WHERE $24::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.posted_on <= $3::date
+    AND entry.matched_purchase_id IS NULL AND entry.matched_sale_id IS NULL
+    AND EXISTS (SELECT 1 FROM pending
+      WHERE source <> 'STATEMENT' AND (currency, direction, amount) = (entry.currency, entry.direction, entry.amount_minor))
+  GROUP BY entry.currency, entry.direction, entry.amount_minor
+), assessed AS (
+  SELECT pending.*, CASE WHEN $24::boolean AND source <> 'STATEMENT'
+      THEN coalesce(candidates, 0)::text END AS candidate_count,
+    CASE WHEN $24::boolean AND source <> 'STATEMENT' THEN CASE coalesce(candidates, 0)
+      WHEN 0 THEN 'NONE' WHEN 1 THEN 'UNIQUE' ELSE 'MULTIPLE' END END AS candidate_state
+  FROM pending LEFT JOIN statement_candidates USING (currency, direction, amount)
+), available AS (
+  SELECT * FROM assessed WHERE $25::text IS NULL OR candidate_state = $25
 ), filtered AS (
   SELECT *, CASE WHEN $21::boolean THEN -amount ELSE 0 END AS priority_amount
-  FROM pending WHERE $8::text IS NULL OR bucket = $8
+  FROM available WHERE $8::text IS NULL OR bucket = $8
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
   FROM filtered GROUP BY currency, direction, source
@@ -120,12 +137,13 @@ WITH receipt_scope AS (
 ), aging AS (
   SELECT currency, direction, source, bucket,
          count(*)::text AS count, sum(amount)::text AS "amountMinor", min(age_days) AS youngest
-  FROM pending GROUP BY currency, direction, source, bucket
+  FROM available GROUP BY currency, direction, source, bucket
 ), lines AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId",
-         COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount
+         COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount,
+         candidate_count, candidate_state
   FROM filtered
   WHERE $15::date IS NULL OR (priority_amount, recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
     > (-$22::numeric, $15::date, $16::text, $17::text, $18::uuid)
@@ -137,13 +155,21 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
        coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(currency_totals) ORDER BY currency) FROM currency_totals), '[]') AS "currencyTotals",
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
-       coalesce((SELECT jsonb_agg(to_jsonb(lines) - 'cursor_id' - 'priority_amount'
+       CASE WHEN $24::boolean THEN (
+         SELECT jsonb_build_object('none', count(*) FILTER (WHERE candidate_state = 'NONE')::text,
+           'unique', count(*) FILTER (WHERE candidate_state = 'UNIQUE')::text,
+           'multiple', count(*) FILTER (WHERE candidate_state = 'MULTIPLE')::text)
+         FROM assessed WHERE $8::text IS NULL OR bucket = $8
+       ) END AS "candidateSummary",
+       coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state'])
+         || CASE WHEN candidate_state IS NULL THEN '{}'::jsonb
+           ELSE jsonb_build_object('candidateCount', candidate_count, 'candidateState', candidate_state) END
          ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId,
-  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals,
+  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -169,6 +195,12 @@ async function readBankReconciliationWorklist(db, actor, {
   if (currencyTotals !== undefined && currencyTotals !== '1') {
     fail(400, 'Use currencyTotals=1 para consultar os totais por moeda.', 'INVALID_BANK_WORKLIST_CURRENCY_TOTALS');
   }
+  if ((candidateCoverage !== undefined && candidateCoverage !== '1')
+    || (candidateState !== undefined && !candidateStates.has(candidateState))) {
+    fail(400, 'Informe uma situação válida da disponibilidade de candidatos ou use candidateCoverage=1.',
+      'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE');
+  }
+  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined;
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -178,11 +210,11 @@ async function readBankReconciliationWorklist(db, actor, {
   if (minimumAmount !== null && maximumAmount !== null && BigInt(minimumAmount) > BigInt(maximumAmount)) {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
-  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines, currencyTotals: totals }] } = await db.query(worklist,
+  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines, currencyTotals: totals, candidateSummary }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
-      currencyTotals === '1']);
+      currencyTotals === '1', includeCandidates, candidateState ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -195,6 +227,7 @@ async function readBankReconciliationWorklist(db, actor, {
   return {
     report: { asOf, summary, agingBuckets, lines: page, truncated,
       ...(currencyTotals ? { currencyTotals: totals } : {}),
+      ...(includeCandidates ? { candidateSummary } : {}),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
@@ -206,6 +239,8 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
       ...(sort ? { sort } : {}),
       ...(currencyTotals ? { currencyTotals } : {}),
+      ...(candidateCoverage === undefined ? {} : { candidateCoverage }),
+      ...(candidateState === undefined ? {} : { candidateState }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { simulatePurchasePayment } from './purchase-payment-simulation.mjs';
-import { createPurchasePaymentRule, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
+import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
   reviewPurchasePaymentRule } from './purchase-payment-rules.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 
@@ -92,11 +92,30 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
   assert.equal(posted.journal.at(-1).lines[1].account, 'BANK-LOCAL');
   const replacement = await propose('BANK');
   await approve(replacement.id);
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT historical_account_availability');
+    await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'co' AND code = 'BANK-LOCAL'");
+    const diagnosis = await diagnosePurchasePaymentRules(client, actor, { currency: 'BRL' });
+    assert.deepEqual(diagnosis.current.map(row => [row.ruleId, row.credit.code, row.ready]), [[replacement.id, 'BANK', true]]);
+    assert.deepEqual(diagnosis.reversalExposure, [
+      { currency: 'BRL', paymentCount: '2', blockedCount: '1', blockedMinor: '3250', unverifiedCount: '1' },
+    ]);
+    assert.deepEqual(diagnosis.payments.map(row => [row.paymentId, row.status, row.unavailableAccounts]), [
+      ['P-NEW', 'BLOCKED', ['BANK-LOCAL']], ['LEGACY', 'UNVERIFIED', []],
+    ]);
+    await client.query('ROLLBACK TO SAVEPOINT historical_account_availability');
+  });
+  const remoteDiagnosis = await diagnosePurchasePaymentRules(db, { ...actor, branchId: 'other' }, { currency: 'BRL' });
+  assert.equal(remoteDiagnosis.current[0].ruleId, null);
+  assert.deepEqual(remoteDiagnosis.reversalExposure, []);
+  await assert.rejects(diagnosePurchasePaymentRules(null, { ...actor, role: 'treasury' }), { code: 'PURCHASE_PAYMENT_RULE_DENIED' });
   const reversal = await store.mutate({ actor, id: orderId, action: 'reverse',
     payload: { type: 'payment', id: 'P-NEW', reason: 'Estornar pagamento após trocar a regra' }, key: randomUUID() });
   assert.equal(reversal.payments.at(-1).paymentRuleId, first.id);
   assert.equal(reversal.journal.at(-1).lines[1].account, 'BANK-LOCAL');
   assert.equal(reversal.journal.at(-1).lines[1].debitMinor, 3250);
+  const afterReversal = await diagnosePurchasePaymentRules(db, actor);
+  assert.deepEqual(afterReversal.payments.map(row => row.paymentId), ['LEGACY']);
   const { rows: ledger } = await db.query(`SELECT line.account, line.debit_minor::text AS debit, line.credit_minor::text AS credit
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id WHERE entry.document_id = $1
     AND line.account = 'BANK-LOCAL' ORDER BY entry.id`, [orderId]);

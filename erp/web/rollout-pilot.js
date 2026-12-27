@@ -412,7 +412,11 @@ function renderBranchSupportOverview({ api, element, field, button, makeTable, a
   const severity = { LOW: 'Baixa', MEDIUM: 'Média', HIGH: 'Alta', CRITICAL: 'Crítica' };
   form.append(field('status', 'Etapa', { optional: true, choices: [['', 'Todas'], ...Object.entries(stage)] }),
     field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(category)] }),
-    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severity)] }), submit);
+    field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severity)] }),
+    field('targetHours', 'Meta de encerramento desde a abertura (h)', { optional: true, type: 'number', min: 1, max: 87600 }),
+    field('targetStatus', 'Cumprimento da meta', { optional: true, choices: [
+      ['', 'Todos'], ['OVERDUE', 'Fora da meta'], ['WITHIN_TARGET', 'Dentro da meta'],
+    ] }), submit);
   const download = element('a', 'Baixar visão da filial em JSON', 'secondary');
   download.hidden = true;
   let loaded = false;
@@ -427,10 +431,14 @@ function renderBranchSupportOverview({ api, element, field, button, makeTable, a
       output.replaceChildren(element('p', `${pending} pendências em ${waves} ondas no recorte.`), makeTable(
         ['Abertas', 'Em atendimento', 'Aguardando validação', 'Altas', 'Críticas'], [[open, inProgress, resolved, high, critical]],
       ));
+      const target = report.targetSummary;
+      if (target) output.append(element('p', `Meta de ${report.filters.targetHours} h no recorte, antes do filtro de cumprimento.`),
+        makeTable(['Dentro da meta', 'Fora da meta'], [[target.withinTarget, target.overdue]]));
       if (report.waves.length) {
         const detailFilters = new URLSearchParams(query);
         detailFilters.delete('cursor');
-        output.append(makeTable(['Onda', 'Pendências', 'Abertas', 'Em atendimento', 'Aguardando validação', 'Altas', 'Críticas', 'Mais antiga', 'Abertura'],
+        output.append(makeTable(['Onda', 'Pendências', 'Abertas', 'Em atendimento', 'Aguardando validação', 'Altas', 'Críticas',
+          ...(target ? ['Dentro da meta', 'Fora da meta'] : []), 'Mais antiga', 'Abertura'],
           report.waves.map(row => {
             const link = element('a', row.oldestReference);
             const filters = new URLSearchParams(detailFilters);
@@ -439,7 +447,8 @@ function renderBranchSupportOverview({ api, element, field, button, makeTable, a
             link.setAttribute('aria-label', `Baixar pendências de ${row.name} com referência ${row.oldestReference}`);
             const oldest = element('span');
             oldest.append(link, element('span', ` · ${severity[row.oldestSeverity]} · ${stage[row.oldestStatus]}`));
-            return [row.name, row.pending, row.open, row.inProgress, row.resolved, row.high, row.critical, oldest, activityDate(row.oldestOpenedAt)];
+            return [row.name, row.pending, row.open, row.inProgress, row.resolved, row.high, row.critical,
+              ...(target ? [row.targetSummary.withinTarget, row.targetSummary.overdue] : []), oldest, activityDate(row.oldestOpenedAt)];
           })));
       }
       if (report.nextCursor) output.append(button('Próximas ondas', () => {

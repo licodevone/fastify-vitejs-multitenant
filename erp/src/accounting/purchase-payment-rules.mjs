@@ -48,6 +48,79 @@ export async function listPurchasePaymentRules(db, actor, { currency, status } =
     truncated: rows.length > 100 };
 }
 
+export async function diagnosePurchasePaymentRules(db, actor, { currency } = {}) {
+  const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (currency !== undefined && !validCurrency(currency)) {
+    fail(400, 'Informe uma moeda válida.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
+  }
+  const sampleSize = 25;
+  const { rows: [report] } = await db.query(`WITH current_rules AS (
+    SELECT DISTINCT ON (currency) id, currency, credit_account FROM erp_purchase_payment_rule
+    WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+      AND ($3::text IS NULL OR currency = $3) ORDER BY currency, sequence DESC
+  ), effective_rules AS (
+    SELECT * FROM current_rules
+    UNION ALL SELECT NULL::uuid, $3::text, 'BANK' WHERE $3 IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
+  ), accounts AS (
+    SELECT code, type, postable, active FROM erp_chart_account WHERE company_id = $1
+  ), current_status AS (
+    SELECT rule.id AS "ruleId", rule.currency, rule.credit_account AS "creditAccount",
+      to_jsonb(credit) AS credit, to_jsonb(payable) AS payable
+    FROM effective_rules rule
+    LEFT JOIN accounts credit ON credit.code = rule.credit_account
+    LEFT JOIN accounts payable ON payable.code = 'ACCOUNTS_PAYABLE'
+  ), payments AS (
+    SELECT purchase.id AS order_id, purchase.snapshot->>'currency' AS currency, payment->>'id' AS payment_id,
+      payment->>'invoiceId' AS invoice_id, (payment->>'amountMinor')::numeric AS amount_minor,
+      (payment->>'occurredAt')::timestamptz AS occurred_at, journal.lines
+    FROM erp_purchase purchase CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
+    LEFT JOIN LATERAL (
+      SELECT entry->'lines' AS lines FROM jsonb_array_elements(purchase.snapshot->'journal') entry
+      WHERE entry->>'id' = payment->>'journalId' AND entry->>'sourceType' = 'payment'
+        AND entry->>'sourceId' = payment->>'id' AND entry->>'reversalOf' IS NULL LIMIT 1
+    ) journal ON true
+    WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' IN ('RECORDED', 'RECONCILED')
+      AND ($3::text IS NULL OR purchase.snapshot->>'currency' = $3)
+  ), classified AS (
+    SELECT payments.*, check_accounts.unavailable AS "unavailableAccounts",
+      CASE WHEN check_accounts.line_count = 0 THEN 'UNVERIFIED'
+        WHEN cardinality(check_accounts.unavailable) > 0 THEN 'BLOCKED' ELSE 'AVAILABLE' END AS status
+    FROM payments CROSS JOIN LATERAL (
+      SELECT count(*) AS line_count,
+        coalesce(array_agg(DISTINCT (line->>'account') ORDER BY (line->>'account'))
+          FILTER (WHERE NOT coalesce(account.active AND account.postable, false)), '{}') AS unavailable
+      FROM jsonb_array_elements(payments.lines) line LEFT JOIN accounts account ON account.code = line->>'account'
+    ) check_accounts
+  ), totals AS (
+    SELECT currency, count(*)::text AS "paymentCount",
+      count(*) FILTER (WHERE status = 'BLOCKED')::text AS "blockedCount",
+      count(*) FILTER (WHERE status = 'UNVERIFIED')::text AS "unverifiedCount",
+      coalesce(sum(amount_minor) FILTER (WHERE status = 'BLOCKED'), 0)::text AS "blockedMinor"
+    FROM classified GROUP BY currency
+  ), sample AS (
+    SELECT order_id AS "orderId", invoice_id AS "invoiceId", payment_id AS "paymentId", currency, status,
+      amount_minor::text AS "amountMinor", "unavailableAccounts", occurred_at
+    FROM classified WHERE status <> 'AVAILABLE' ORDER BY occurred_at DESC NULLS LAST, order_id, payment_id LIMIT $4
+  )
+  SELECT ARRAY(SELECT to_jsonb(current_status) FROM current_status ORDER BY currency NULLS LAST) AS current,
+    ARRAY(SELECT to_jsonb(totals) FROM totals ORDER BY currency) AS totals,
+    ARRAY(SELECT to_jsonb(sample) - 'occurred_at' FROM sample ORDER BY occurred_at DESC NULLS LAST, "orderId", "paymentId") AS payments`,
+  [...keys, currency ?? null, sampleSize + 1]);
+  const inspect = (code, account, requiredAsset) => ({
+    code, issues: !account ? ['MISSING'] : [
+      ...(!account.active ? ['INACTIVE'] : []), ...(!account.postable ? ['NOT_POSTABLE'] : []),
+      ...(requiredAsset && account.type !== 'ASSET' ? ['WRONG_TYPE'] : []),
+    ],
+  });
+  const current = report.current.map(({ ruleId, currency, creditAccount, credit, payable }) => {
+    const creditCheck = inspect(creditAccount, credit, Boolean(ruleId));
+    const payableCheck = inspect('ACCOUNTS_PAYABLE', payable, false);
+    return { ruleId, currency, credit: creditCheck, payable: payableCheck, ready: !creditCheck.issues.length && !payableCheck.issues.length };
+  });
+  return { schemaVersion: 1, currency: currency ?? null, current, reversalExposure: report.totals,
+    payments: report.payments.slice(0, sampleSize), truncated: report.payments.length > sampleSize };
+}
+
 export async function createPurchasePaymentRule(client, actor, { currency, creditAccount, reason }) {
   const keys = scope(actor, ['accounting_manager']);
   const account = typeof creditAccount === 'string' ? creditAccount.trim().toUpperCase() : '';

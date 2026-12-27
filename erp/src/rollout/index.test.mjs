@@ -88,10 +88,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const remoteCompany = await addWave(external, 'Outra empresa');
       await addIssue(remoteBranch.cutoverId, 'OUTRA-FILIAL', 'HIGH', '2026-12-01T00:00:00Z');
       await addIssue(remoteCompany.cutoverId, 'OUTRA-EMPRESA', 'HIGH', '2026-12-01T00:00:00Z');
-      const oldest = await addIssue(first.cutoverId, 'PENDENTE-ANTIGA', 'HIGH', '2026-12-01T00:00:00Z');
-      const resolved = await addIssue(first.cutoverId, 'VALIDAR', 'LOW', '2026-12-02T00:00:00Z');
-      const closed = await addIssue(first.cutoverId, 'ENCERRADA', 'CRITICAL', '2026-11-30T00:00:00Z');
-      await addIssue(second.cutoverId, 'PENDENTE-POSTERIOR', 'CRITICAL', '2026-12-03T00:00:00Z');
+      const { rows: [clock] } = await client.query('SELECT statement_timestamp() AS now');
+      const daysAgo = days => new Date(clock.now.getTime() - days * 86400000);
+      const oldest = await addIssue(first.cutoverId, 'PENDENTE-ANTIGA', 'HIGH', daysAgo(3));
+      const resolved = await addIssue(first.cutoverId, 'VALIDAR', 'LOW', daysAgo(2));
+      const closed = await addIssue(first.cutoverId, 'ENCERRADA', 'CRITICAL', daysAgo(4));
+      await addIssue(second.cutoverId, 'PENDENTE-POSTERIOR', 'CRITICAL', daysAgo(1));
       await client.query(`INSERT INTO erp_rollout_support_issue_event
         (issue_id, sequence, action, status, reason, evidence_reference, actor_id) VALUES
         ($1, 1, 'start', 'IN_PROGRESS', 'Validar', NULL, 'planner'),
@@ -110,6 +112,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(next.nextCursor, null);
       const critical = await readBranchRolloutSupport(client, planner, { severity: 'CRITICAL', status: 'OPEN', category: 'OPERATIONAL' });
       assert.deepEqual(critical.waves.map(row => row.waveId), [second.wave.id]);
+      const fresh = await addIssue(second.cutoverId, 'DENTRO-DA-META', 'HIGH', clock.now);
+      const withTarget = await readBranchRolloutSupport(client, planner, { targetHours: '1', limit: '1' });
+      assert.deepEqual(withTarget.targetSummary, { overdue: '3', withinTarget: '1' });
+      assert.deepEqual(withTarget.waves[0].targetSummary, { overdue: '2', withinTarget: '0' });
+      const targetNext = await readBranchRolloutSupport(client, planner, { targetHours: '1', limit: '1', cursor: withTarget.nextCursor });
+      assert.deepEqual(targetNext.targetSummary, withTarget.targetSummary);
+      assert.deepEqual(targetNext.waves[0].targetSummary, { overdue: '1', withinTarget: '1' });
+      const within = await readBranchRolloutSupport(client, planner, { targetHours: '1', targetStatus: 'WITHIN_TARGET' });
+      assert.equal(within.summary.pending, '1');
+      assert.deepEqual(within.targetSummary, withTarget.targetSummary);
+      assert.deepEqual(within.waves.map(row => [row.waveId, row.oldestIssueId]), [[second.wave.id, fresh]]);
+      await assert.rejects(readBranchRolloutSupport(null, planner, { targetStatus: 'OVERDUE' }), { code: 'INVALID_BRANCH_ROLLOUT_SUPPORT_TARGET' });
       assert.deepEqual((await readBranchRolloutSupport(client, other)).waves.map(row => row.waveId), [remoteBranch.wave.id]);
       await assert.rejects(readBranchRolloutSupport(client, planner, { cursor: remoteCompany.wave.id }), { code: 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR' });
       await assert.rejects(readBranchRolloutSupport(null, { ...planner, role: 'requester' }), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });

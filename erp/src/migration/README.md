@@ -63,6 +63,8 @@ No registro de importações, use `evidenceCoverage=1` para contar os registros 
 
 O dossiê do lote aceita `originDiagnostics=1` na consulta e na exportação. A tabela e o JSON distinguem uma versão importada não inicial, uma inserção não localizada, um evento inicial que contém versão anterior e uma inserção de autoria divergente. O resumo conta linhas por causa. A consulta mostra os metadados das linhas e não inclui os valores nem os autores dos eventos que não correspondem à importação.
 
+Na fila de lotes, `originIssueSummary=1` mostra as mesmas causas por lote em `originIssueCounts`. O filtro `originIssue` aceita `NON_INITIAL_VERSION`, `INSERTION_NOT_FOUND`, `INITIAL_EVENT_NOT_INSERTION` ou `AUTHOR_MISMATCH` e mantém lotes com pelo menos uma linha na causa selecionada. O painel e o JSON mostram o total de lotes e linhas por causa em `originIssueSummary`, antes desse filtro e da paginação, respeitando os outros filtros do recorte.
+
 ## Comparação de qualidade entre lotes
 
 `GET /api/catalog/imports/batches/:id/quality-comparison` consulta dois lotes da mesma filial em uma data comum de corte UTC. Informe `otherBatchId` e `cutoffDate`. O resultado informa quantidades de cadastros, situação de revisão no corte, cobertura de auditoria e ocorrências por tipo. As diferenças usam o lote comparado menos o de referência. Taxas são arredondadas ao ponto-base mais próximo e usam como denominador os cadastros de cada lote. O resultado contém metadados agregados, sem linhas cadastrais. O painel suporta seleção dos lotes e `download=1` retorna a mesma comparação em JSON.

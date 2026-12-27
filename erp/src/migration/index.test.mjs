@@ -255,6 +255,30 @@ test('dossiê distingue as causas da falta de trilha sem expor valores e identid
   });
   assert.ok(report.audit.lines.slice(1).every(row => row.auditEventId === null && row.occurredAt === null));
   assert.doesNotMatch(JSON.stringify(report), /confidencial/);
+  const missingBatchId = randomUUID();
+  await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by)
+    VALUES ($1, $2, $3, 0, 1, $4, $5)`, [missingBatchId, actor.companyId, actor.branchId,
+    JSON.stringify([{ collection: 'products', row: 1, entityId: 'ABSENT-2', recordVersion: 1 }]), actor.id]);
+  const scopeByCause = { originIssue: 'INSERTION_NOT_FOUND', limit: '1' };
+  const firstPage = await listMasterImportBatches(db, reviewer, scopeByCause);
+  assert.equal(firstPage.filteredCount, '2');
+  const nextPage = await listMasterImportBatches(db, reviewer, { ...scopeByCause, cursor: firstPage.nextCursor });
+  assert.deepEqual(new Set([firstPage.batches[0].id, nextPage.batches[0].id]), new Set([batchId, missingBatchId]));
+  assert.deepEqual(firstPage.originIssueSummary, [
+    { issue: 'AUTHOR_MISMATCH', batches: '1', lines: '1' }, { issue: 'INITIAL_EVENT_NOT_INSERTION', batches: '1', lines: '1' },
+    { issue: 'INSERTION_NOT_FOUND', batches: '2', lines: '2' }, { issue: 'NON_INITIAL_VERSION', batches: '1', lines: '1' },
+  ]);
+  assert.deepEqual(nextPage.originIssueSummary, firstPage.originIssueSummary);
+  const filtered = await exportMasterImportRegistry(db, reviewer, { ...scopeByCause, evidenceStatus: 'PARTIAL' });
+  assert.equal(filtered.filteredCount, '1');
+  assert.equal(filtered.filters.originIssue, 'INSERTION_NOT_FOUND');
+  assert.deepEqual(filtered.batches[0].originIssueCounts, report.audit.originIssueCounts);
+  assert.ok(filtered.originIssueSummary.every(row => row.batches === '1' && row.lines === '1'));
+  assert.doesNotMatch(JSON.stringify(filtered), /confidencial|ABSENT/);
+  assert.ok((await listMasterImportBatches(db, { ...reviewer, branchId: 'mg' }, scopeByCause))
+    .originIssueSummary.every(row => row.batches === '0' && row.lines === '0'));
+  await assert.rejects(listMasterImportBatches(null, reviewer, { originIssue: 'INVALID' }),
+    { code: 'INVALID_MASTER_IMPORT_ORIGIN_ISSUE_FILTER' });
   assert.equal((await getMasterImportBatch(db, reviewer, batchId, { includeAudit: true })).audit.originIssueCounts, undefined);
   await assert.rejects(getMasterImportBatch(db, { ...reviewer, branchId: 'mg' }, batchId, { originDiagnostics: '1' }),
     { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });

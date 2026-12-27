@@ -1000,6 +1000,23 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4), ($5,$6,$3,$4)',
     [randomUUID(), controller.companyId, controller.branchId, { currency: 'USD', receipts }, randomUUID(), external.companyId]);
   const asOf = '2026-12-19';
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT bank_candidate_coverage');
+    const report = { ...purchase, payments: [...purchase.payments,
+      { ...purchase.payments[0], id: 'P-MULTI', amountMinor }] };
+    await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, report]);
+    const coverage = await listBankReconciliationWorklist(client, treasury, { asOf, candidateCoverage: '1', limit: '1' });
+    assert.deepEqual(coverage.candidateSummary, { none: '1', unique: '1', multiple: '1' });
+    const multiple = await exportBankReconciliationWorklist(client, treasury, { asOf, candidateState: 'MULTIPLE', limit: '1' });
+    assert.deepEqual(multiple.lines.map(row => [row.reference, row.candidateCount, row.candidateState]), [['P-MULTI', '2', 'MULTIPLE']]);
+    assert.deepEqual(multiple.candidateSummary, coverage.candidateSummary);
+    const unique = await listBankReconciliationWorklist(client, treasury, { asOf, candidateState: 'UNIQUE' });
+    assert.deepEqual(unique.lines.map(row => [row.reference, row.candidateCount]), [['C-ERP', '1']]);
+    assert.deepEqual((await listBankReconciliationWorklist(client, remote, { asOf, candidateState: 'MULTIPLE' })).lines, []);
+    await client.query('ROLLBACK TO SAVEPOINT bank_candidate_coverage');
+  });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
+    { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
   const { summary, agingBuckets, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });
   assert.equal(truncated, true);
   assert.equal(lines.length, 1);

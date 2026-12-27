@@ -8,7 +8,7 @@ import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRe
   reviewSalesRevenueRule, simulateSalesRevenueRule } from './accounting/sales-revenue-rules.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { simulatePurchasePayment } from './accounting/purchase-payment-simulation.mjs';
-import { createPurchasePaymentRule, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
+import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePaymentRules, reportPurchasePaymentRuleApplications,
   reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
@@ -1284,6 +1284,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   const salesRevenueRulesPath = '/api/accounting/sales-revenue-rules';
   const purchasePaymentRulesPath = '/api/accounting/purchase-payment-rules';
+  app.get(`${purchasePaymentRulesPath}/diagnosis`, async (request, reply) => {
+    const report = await diagnosePurchasePaymentRules(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="diagnostico-pagamentos-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(purchasePaymentRulesPath, async (request, reply) => {
     const report = await listPurchasePaymentRules(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="regras-pagamento-compra.json"');

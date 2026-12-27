@@ -304,6 +304,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(paymentSimulation.current.paymentLines, paid.journal.at(-1).lines.map(line => ({
     account: line.account, debitMinor: String(line.debitMinor), creditMinor: String(line.creditMinor),
   })));
+  const purchaseRuleDiagnosisPath = `${purchaseRulePath}/diagnosis?currency=BRL`;
+  await get(purchaseRuleDiagnosisPath, treasury, 403);
+  const purchaseRuleDiagnosis = await get(purchaseRuleDiagnosisPath, controller);
+  assert.deepEqual(purchaseRuleDiagnosis.current.map(row => [row.currency, row.ruleId, row.credit.code, row.ready]),
+    [['BRL', null, 'BANK', true]]);
+  assert.deepEqual(purchaseRuleDiagnosis.reversalExposure,
+    [{ currency: 'BRL', paymentCount: '1', blockedCount: '0', blockedMinor: '0', unverifiedCount: '0' }]);
+  assert.deepEqual(await get(`${purchaseRuleDiagnosisPath}&download=1`, controller), purchaseRuleDiagnosis);
   await expectPurchase(command(controller, 'reconcile', { paymentId: 'P-1', reference: 'EXTRATO-001' }));
   await expectPurchase(command(controller, 'reverse', { type: 'payment', id: 'P-1', reason: 'Crédito identificado', reference: 'EXTRATO-EST-001' }));
   const purchasePaymentTracePath = `/api/accounting/purchases/${id}/payment-rule-applications`;
@@ -706,6 +714,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(importEvidenceExport.evidenceSummary, importEvidence.evidenceSummary);
   assert.deepEqual(importEvidenceExport.filters, { status: null, searchApplied: true, evidenceStatus: 'COMPLETE', limit: 1 });
   assert.equal(importEvidenceExport.batches[0].matchedRecords, importedBatch.total);
+  const importOriginQuery = new URLSearchParams({ q: importedBatch.id, originIssue: 'AUTHOR_MISMATCH', limit: '1' });
+  const importOriginRegistry = await get(`${importRegistryPath}?${importOriginQuery}`, controller);
+  assert.equal(importOriginRegistry.filteredCount, '0');
+  assert.ok(importOriginRegistry.originIssueSummary.every(row => row.batches === '0' && row.lines === '0'));
+  assert.deepEqual(await get(`${importRegistryPath}/export?${importOriginQuery}`, controller), { schemaVersion: 1,
+    filters: { status: null, searchApplied: true, originIssue: 'AUTHOR_MISMATCH', limit: 1 }, ...importOriginRegistry });
   const approvedImportBatches = await get(`${importRegistryPath}?status=APPROVED`, controller);
   assert.ok(approvedImportBatches.batches.some(row => row.id === importedBatch.id));
   assert.ok(approvedImportBatches.batches.every(row => row.status === 'APPROVED'));
@@ -4501,6 +4515,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchaseCandidates.matched, false);
   assert.ok(purchaseCandidates.candidates.some(row =>
     row.source === 'SUPPLIER_PAYMENT' && row.documentId === linkedPurchase.id && row.reference === 'P-EXTRATO'));
+  const candidateCoverageQuery = new URLSearchParams({ asOf: '2027-01-31', documentId: linkedPurchase.id,
+    source: 'SUPPLIER_PAYMENT', candidateCoverage: '1' });
+  const candidateCoverageReport = await get(`/api/bank/reconciliation-worklist?${candidateCoverageQuery}`, controller);
+  const coveredPayment = candidateCoverageReport.lines.find(row => row.reference === 'P-EXTRATO');
+  assert.ok(BigInt(coveredPayment.candidateCount) >= 1n);
+  assert.ok(['UNIQUE', 'MULTIPLE'].includes(coveredPayment.candidateState));
+  const candidateCoverageExport = await get(`/api/bank/reconciliation-worklist/export?${candidateCoverageQuery}`, controller);
+  assert.deepEqual(candidateCoverageExport.candidateSummary, candidateCoverageReport.candidateSummary);
+  assert.deepEqual(candidateCoverageExport.lines, candidateCoverageReport.lines);
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
   const filteredCandidatesPath = `${matchCandidatesPath(correctEntry)}?${candidateFilters}`;
   assert.deepEqual((await get(filteredCandidatesPath, controller)).candidates.map(row => row.reference), ['P-EXTRATO']);
@@ -5921,6 +5944,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(branchSupportFile.json(), branchSupportOverview);
   const idleSupportQuery = 'idleHours=1&minimumIdleHours=0';
   const supportTargetQuery = 'targetHours=24&targetStatus=WITHIN_TARGET';
+  const branchSupportTargetPath = `${branchSupportPath}&${supportTargetQuery}`;
+  const branchSupportTarget = await get(branchSupportTargetPath, rolloutPlanner);
+  assert.deepEqual(branchSupportTarget.targetSummary, { overdue: '0', withinTarget: '1' });
+  assert.deepEqual(branchSupportTarget.waves.map(row => [row.waveId, row.targetSummary]), [
+    [wave.json().wave.id, { overdue: '0', withinTarget: '1' }],
+  ]);
+  assert.deepEqual(await get(`${branchSupportTargetPath}&download=1`, rolloutPlanner), branchSupportTarget);
   const supportTarget = await get(`${supportPath}?${supportTargetQuery}`, rolloutPlanner);
   assert.deepEqual(supportTarget.targetSummary, { overdue: '0', withinTarget: '1' });
   assert.deepEqual(supportTarget.issues.map(row => [row.id, row.targetStatus]), [[reportedIssue.json().issue.id, 'WITHIN_TARGET']]);

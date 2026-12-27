@@ -75,7 +75,12 @@ const pendingCounts = `
   count(*) FILTER (WHERE severity = 'HIGH')::text AS high,
   count(*) FILTER (WHERE severity = 'CRITICAL')::text AS critical`;
 
-export async function readBranchRolloutSupport(db, actor, { status, category, severity, cursor, limit: pageLimit = '25' } = {}) {
+const targetCounts = `jsonb_build_object('overdue', count(*) FILTER (WHERE target_status = 'OVERDUE')::text,
+  'withinTarget', count(*) FILTER (WHERE target_status = 'WITHIN_TARGET')::text)`;
+
+export async function readBranchRolloutSupport(db, actor, {
+  status, category, severity, cursor, limit: pageLimit = '25', targetHours, targetStatus,
+} = {}) {
   const keys = branchScope(actor);
   if ((status !== undefined && !['OPEN', 'IN_PROGRESS', 'RESOLVED'].includes(status))
       || (category !== undefined && !categories.includes(category)) || (severity !== undefined && !severities.includes(severity))) {
@@ -84,6 +89,11 @@ export async function readBranchRolloutSupport(db, actor, { status, category, se
   const size = typeof pageLimit === 'string' && /^[1-9][0-9]{0,2}$/.test(pageLimit) ? Number(pageLimit) : pageLimit;
   if (!Number.isInteger(size) || size < 1 || size > limit) {
     fail(400, 'Informe um limite de 1 a 100 ondas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_LIMIT');
+  }
+  const target = typeof targetHours === 'string' && /^[1-9][0-9]{0,4}$/.test(targetHours) ? Number(targetHours) : targetHours;
+  if ((target !== undefined && (!Number.isInteger(target) || target < 1 || target > 87600))
+      || (targetStatus !== undefined && (target === undefined || !['OVERDUE', 'WITHIN_TARGET'].includes(targetStatus)))) {
+    fail(400, 'Informe uma meta inteira de 1 a 87600 horas para consultar o cumprimento nas ondas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_TARGET');
   }
   const cursorId = cursor === undefined ? null : identifier(cursor).toLowerCase();
   const { rows: [report] } = await db.query(`WITH scoped AS (
@@ -98,8 +108,15 @@ export async function readBranchRolloutSupport(db, actor, { status, category, se
     ) latest ON true
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND ($4::text IS NULL OR issue.category = $4)
       AND ($5::text IS NULL OR issue.severity = $5)
+  ), classified AS (
+    SELECT scoped.*, CASE WHEN $8::integer IS NOT NULL THEN
+      CASE WHEN statement_timestamp() > created_at + make_interval(hours => $8)
+        THEN 'OVERDUE' ELSE 'WITHIN_TARGET' END END AS target_status
+    FROM scoped WHERE status <> 'CLOSED' AND ($3::text IS NULL OR status = $3)
   ), pending AS (
-    SELECT * FROM scoped WHERE status <> 'CLOSED' AND ($3::text IS NULL OR status = $3)
+    SELECT * FROM classified WHERE $9::text IS NULL OR target_status = $9
+  ), wave_targets AS (
+    SELECT wave_id, ${targetCounts} AS "targetSummary" FROM classified WHERE $8::integer IS NOT NULL GROUP BY wave_id
   ), oldest AS (
     SELECT DISTINCT ON (wave_id) wave_id, id, reference, severity, status, created_at
     FROM pending ORDER BY wave_id, created_at, id
@@ -109,7 +126,9 @@ export async function readBranchRolloutSupport(db, actor, { status, category, se
     SELECT wave_counts.wave_id AS "waveId", name, wave_status AS "waveStatus", pending, open, "inProgress", resolved, high, critical,
       oldest.created_at AS "oldestOpenedAt", oldest.id AS "oldestIssueId", oldest.reference AS "oldestReference",
       oldest.status AS "oldestStatus", oldest.severity AS "oldestSeverity"
+      ${target === undefined ? '' : ', wave_targets."targetSummary"'}
     FROM wave_counts JOIN oldest USING (wave_id)
+    ${target === undefined ? '' : 'JOIN wave_targets USING (wave_id)'}
   ), anchor AS (
     SELECT "oldestOpenedAt", "waveId" FROM waves WHERE "waveId" = $6::uuid
   ), page AS (
@@ -120,12 +139,15 @@ export async function readBranchRolloutSupport(db, actor, { status, category, se
   )
   SELECT to_jsonb(totals) AS summary,
     ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "oldestOpenedAt", "waveId") AS waves,
-    ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
-  FROM totals`, [...keys, status ?? null, category ?? null, severity ?? null, cursorId, size + 1]);
+    ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    CASE WHEN $8::integer IS NOT NULL THEN (SELECT ${targetCounts} FROM classified) END AS "targetSummary"
+  FROM totals`, [...keys, status ?? null, category ?? null, severity ?? null, cursorId, size + 1, target ?? null, targetStatus ?? null]);
   if (!report.cursorFound) fail(400, 'Use um cursor de onda deste recorte da filial.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR');
   const waves = report.waves.slice(0, size);
-  return { schemaVersion: 1, filters: { status: status ?? null, category: category ?? null, severity: severity ?? null, cursor: cursorId, limit: size },
-    summary: report.summary, waves, nextCursor: report.waves.length > size ? waves.at(-1).waveId : null };
+  return { schemaVersion: 1, filters: { status: status ?? null, category: category ?? null, severity: severity ?? null, cursor: cursorId, limit: size,
+    ...(target === undefined ? {} : { targetHours: target }), ...(targetStatus === undefined ? {} : { targetStatus }) },
+    summary: report.summary, ...(target === undefined ? {} : { targetSummary: report.targetSummary }),
+    waves, nextCursor: report.waves.length > size ? waves.at(-1).waveId : null };
 }
 
 export async function readRolloutSupportTrend(db, actor, waveId, {
