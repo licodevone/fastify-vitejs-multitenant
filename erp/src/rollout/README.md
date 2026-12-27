@@ -163,4 +163,6 @@ Com `supportSummary=1`, o painel e o JSON incluem `evidence.supportSummary` para
 
 O filtro `severeSeverity=CRITICAL|HIGH` restringe as ocorrências pendentes exibidas e paginadas a uma gravidade. O relatório identifica a gravidade e o total filtrado em `evidence.severeSeverity` e `evidence.severeFilteredCount`. Envie a mesma gravidade com o cursor da próxima página. Os bloqueios, os totais da onda e o resumo de suporte continuam abrangendo todas as ocorrências pendentes.
 
+Com `evidenceReview=1`, o quadro e o JSON incluem `evidence.evidenceReview`. Para ensaio, janela e decisão, o relatório informa a situação do registro mais recente e conta os registros pendentes, confirmados e devolvidos de todo o corte. A evidência vigente aparece no quadro próprio. Um novo registro em revisão pode coexistir com uma evidência confirmada usada na conclusão.
+
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

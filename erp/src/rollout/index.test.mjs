@@ -636,12 +636,29 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(windowReviews.find(result => result.status === 'rejected').reason.code, 'CUTOVER_WINDOW_ALREADY_REVIEWED');
       const second = await recordWindow({ communicationReference: 'AVISO-2' });
       assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
+      const reviewSelection = { evidenceReview: '1', severeLimit: '1' };
+      const awaitingReview = await getWaveClosureReadiness(db, planner, id, reviewSelection);
+      assert.equal(awaitingReview.evidence.window.id, first.id);
+      assert.deepEqual(awaitingReview.evidence.evidenceReview.map(({ type, latest, pending, confirmed, returned }) =>
+        [type, latest?.id ?? null, latest?.status ?? null, pending, confirmed, returned]), [
+        ['REHEARSAL', passed.id, 'CONFIRMED', '0', '1', '2'],
+        ['WINDOW', second.id, 'PENDING', '1', '1', '0'],
+        ['EXCEPTION', null, null, '0', '0', '0'],
+      ]);
+      assert.equal(awaitingReview.evidence.evidenceReview[1].latest.reviewedAt, null);
+      assert.equal((await getWaveClosureReadiness(db, planner, id)).evidence.evidenceReview, undefined);
+      await assert.rejects(getWaveClosureReadiness(db, other, id, reviewSelection), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(getWaveClosureReadiness(db, planner, id, { evidenceReview: '0' }),
+        { code: 'INVALID_ROLLOUT_CLOSURE_EVIDENCE_REVIEW' });
       const windowDiff = (await compare(id, rehearsalSnapshot.id)).sectionChanges.find(section => section.section === 'CUTOVER_WINDOWS');
       assert.deepEqual(windowDiff.changes[0].after.details, {
         startsAt: first.startsAt.toISOString(), endsAt: first.endsAt.toISOString(), communicatedAt: first.communicatedAt.toISOString(),
       });
       assert.equal((await reviewWindow(second.id, 'return')).status, 'RETURNED');
       assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
+      const returnedWindow = (await getWaveClosureReadiness(db, approver, id, reviewSelection)).evidence.evidenceReview[1];
+      assert.equal(returnedWindow.latest.status, 'RETURNED');
+      assert.equal(returnedWindow.returned, '1');
       const third = await recordWindow({ communicationReference: 'AVISO-3' });
       await reviewWindow(third.id);
       const result = await listCutoverWindows(db, planner, id);
@@ -782,7 +799,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(blocked.blockers, ['INTERRUPTION_IN_EFFECT']);
       assert.equal(blocked.evidence.effectiveDecision.id, interruption.id);
       assert.deepEqual(blocked.evidence.severeIssues, []);
-      await confirm(await propose('CONTINUE'));
+      const continuation = await propose('CONTINUE');
+      const pendingContinuation = await getWaveClosureReadiness(client, planner, id, { evidenceReview: '1' });
+      assert.deepEqual(pendingContinuation.blockers, ['INTERRUPTION_IN_EFFECT']);
+      assert.equal(pendingContinuation.evidence.effectiveDecision.id, interruption.id);
+      assert.equal(pendingContinuation.evidence.evidenceReview[2].latest.id, continuation.id);
+      assert.equal(pendingContinuation.evidence.evidenceReview[2].pending, '1');
+      await confirm(continuation);
       assert.equal((await getWaveClosureReadiness(client, approver, id)).status, 'READY');
       assert.equal((await conclude()).status, 'CONCLUDED');
       const concluded = await getWaveClosureReadiness(client, planner, id);

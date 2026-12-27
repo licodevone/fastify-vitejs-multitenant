@@ -5,7 +5,7 @@ const currencyFormat = /^[A-Z]{3}$/;
 const accountFormat = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const uuidFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
-const columns = `id, currency, revenue_account AS "revenueAccount", status, reason,
+const columns = `id, currency, revenue_account AS "revenueAccount", return_account AS "returnAccount", status, reason,
   created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
@@ -55,15 +55,20 @@ export async function createSalesRevenueRule(client, actor, input) {
   const keys = scope(actor, ['accounting_manager']);
   const { currency } = input;
   const revenueAccount = typeof input.revenueAccount === 'string' ? input.revenueAccount.trim().toUpperCase() : '';
+  const returnAccount = typeof input.returnAccount === 'string' ? input.returnAccount.trim().toUpperCase() : null;
   const reason = reasonText(input.reason);
   if (!validCurrency(currency) || !accountFormat.test(revenueAccount)) {
     fail(400, 'Informe a moeda e o código da conta de receita.', 'SALES_REVENUE_RULE_INVALID_INPUT');
   }
+  if (input.returnAccount !== undefined && input.returnAccount !== null && !accountFormat.test(returnAccount ?? '')) {
+    fail(400, 'Informe um código válido para a conta de devoluções.', 'SALES_REVENUE_RULE_INVALID_RETURN_ACCOUNT');
+  }
   await requireRevenueAccount(client, actor.companyId, revenueAccount);
+  if (returnAccount) await requireRevenueAccount(client, actor.companyId, returnAccount);
   const { rows: [rule] } = await client.query(`INSERT INTO erp_sales_revenue_rule
-    (company_id, branch_id, id, currency, revenue_account, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    (company_id, branch_id, id, currency, revenue_account, return_account, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
     ON CONFLICT (company_id, branch_id, currency) WHERE status = 'PENDING' DO NOTHING RETURNING ${columns}`,
-  [...keys, randomUUID(), currency, revenueAccount, reason, actor.id]);
+  [...keys, randomUUID(), currency, revenueAccount, returnAccount, reason, actor.id]);
   if (!rule) fail(409, 'Já há uma regra em revisão para esta moeda.', 'SALES_REVENUE_RULE_PENDING');
   return rule;
 }
@@ -83,7 +88,10 @@ export async function reviewSalesRevenueRule(client, actor, id, input) {
   if (current.createdBy === actor.id) fail(403, 'A regra exige revisão independente.', 'SALES_REVENUE_RULE_SEGREGATION');
   if (current.status !== 'PENDING') fail(409, 'A proposta já recebeu uma decisão.', 'SALES_REVENUE_RULE_REVIEWED');
   const approved = input.decision === 'approve';
-  if (approved) await requireRevenueAccount(client, actor.companyId, current.revenueAccount);
+  if (approved) {
+    await requireRevenueAccount(client, actor.companyId, current.revenueAccount);
+    if (current.returnAccount) await requireRevenueAccount(client, actor.companyId, current.returnAccount);
+  }
   const { rows: [rule] } = await client.query(`UPDATE erp_sales_revenue_rule
     SET status = $4, review_reason = $5, reviewed_by = $6, reviewed_at = greatest(clock_timestamp(), created_at)
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
@@ -92,11 +100,13 @@ export async function reviewSalesRevenueRule(client, actor, id, input) {
 }
 
 export async function applySalesRevenueRule(client, actor, journalEntry) {
-  const { rows: [rule] } = await client.query(`SELECT id, revenue_account FROM erp_sales_revenue_rule
+  const { rows: [rule] } = await client.query(`SELECT id, revenue_account, return_account FROM erp_sales_revenue_rule
     WHERE company_id = $1 AND branch_id = $2 AND currency = $3 AND status = 'APPROVED'
     ORDER BY sequence DESC LIMIT 1`, [actor.companyId, actor.branchId, journalEntry.currency]);
   if (!rule) return;
   await requireRevenueAccount(client, actor.companyId, rule.revenue_account);
+  if (rule.return_account) await requireRevenueAccount(client, actor.companyId, rule.return_account);
   journalEntry.lines.find(line => line.account === 'SALES').account = rule.revenue_account;
   journalEntry.revenueRuleId = rule.id;
+  if (rule.return_account) journalEntry.returnAccount = rule.return_account;
 }

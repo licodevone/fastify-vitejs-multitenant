@@ -103,7 +103,9 @@ export async function getRolloutWave(db, actor, id) {
   return { ...serialize(row), history: row.history };
 }
 
-export async function getWaveClosureReadiness(client, actor, id, { severeLimit, severeCursor, severeSeverity, supportSummary } = {}) {
+export async function getWaveClosureReadiness(client, actor, id, {
+  severeLimit, severeCursor, severeSeverity, supportSummary, evidenceReview,
+} = {}) {
   const wave = await getRolloutWave(client, actor, id);
   const size = typeof severeLimit === 'string' && /^[1-9]\d?$/.test(severeLimit) ? Number(severeLimit) : severeLimit;
   if (size !== undefined && (!Number.isInteger(size) || size < 1 || size > 25)) {
@@ -115,11 +117,15 @@ export async function getWaveClosureReadiness(client, actor, id, { severeLimit, 
   if (supportSummary !== undefined && supportSummary !== '1') {
     fail(400, 'Use supportSummary=1 para consultar o resumo de suporte da onda.', 'INVALID_ROLLOUT_CLOSURE_SUPPORT_SUMMARY');
   }
+  if (evidenceReview !== undefined && evidenceReview !== '1') {
+    fail(400, 'Use evidenceReview=1 para consultar as revisões das evidências.', 'INVALID_ROLLOUT_CLOSURE_EVIDENCE_REVIEW');
+  }
   if (severeSeverity !== undefined && !['CRITICAL', 'HIGH'].includes(severeSeverity)) {
     fail(400, 'Selecione gravidade crítica ou alta para as ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_SEVERITY');
   }
   const controls = await readCutoverControls(client, wave.id, {
     includeEvidence: true, severeLimit: size, severeCursor, severeSeverity, includeSupportSummary: supportSummary === '1',
+    includeEvidenceReview: evidenceReview === '1',
   });
   const missingCriteria = ROLLOUT_CRITERIA.filter(criterion =>
     !wave.checklist.some(item => item.criterion === criterion && item.evidenceReference));

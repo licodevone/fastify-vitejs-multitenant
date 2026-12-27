@@ -82,7 +82,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     submit.disabled = true;
     result.textContent = 'Consultando controles da conclusão…';
     try {
-      const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1' });
+      const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1', evidenceReview: '1' });
       if (appliedSeverity) query.set('severeSeverity', appliedSeverity);
       if (cursor) query.set('severeCursor', cursor);
       const report = await api(`${path}?${query}`);
@@ -94,7 +94,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
       }
       if (report.evidence) {
         const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor, supportSummary,
-          severeSeverity, severeFilteredCount } = report.evidence;
+          severeSeverity, severeFilteredCount, evidenceReview } = report.evidence;
         const describe = item => item ? [item.reference, item.reviewedBy, activityDate(item.reviewedAt)] : ['—', '—', '—'];
         result.append(makeTable(['Evidência vigente', 'Referência', 'Revisão', 'Data'], [
           ['Ensaio confirmado', ...describe(rehearsal)],
@@ -102,6 +102,14 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
           [effectiveDecision?.decision === 'INTERRUPT' ? 'Interrupção confirmada'
             : effectiveDecision ? 'Retomada confirmada' : 'Decisão de interrupção ou retomada', ...describe(effectiveDecision)],
         ]), element('p', `${report.summary.openSevereIssues} ocorrências graves aguardam encerramento.`));
+        const evidenceTypes = { REHEARSAL: 'Ensaio de retorno', WINDOW: 'Janela de corte', EXCEPTION: 'Interrupção ou retomada' };
+        const reviewStatuses = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
+        if (evidenceReview?.some(row => row.latest)) {
+          result.append(makeTable(['Tipo', 'Registro mais recente', 'Situação da revisão', 'Pendentes', 'Confirmados', 'Devolvidos'],
+            evidenceReview.map(({ type, latest, pending, confirmed, returned }) => [
+              evidenceTypes[type], latest?.reference ?? '—', latest ? reviewStatuses[latest.status] : '—', pending, confirmed, returned,
+            ])));
+        }
         if (supportSummary.length) result.append(makeTable(['Gravidade', 'Etapa', 'Ocorrências pendentes', 'Abertura mais antiga'],
           supportSummary.map(row => [severities[row.severity], issueStatuses[row.status], row.count, activityDate(row.oldestOpenedAt)])));
         if (severeSeverity) result.append(element('p', `Gravidade ${severities[severeSeverity].toLowerCase()} · ${severeFilteredCount} ocorrências pendentes.`));

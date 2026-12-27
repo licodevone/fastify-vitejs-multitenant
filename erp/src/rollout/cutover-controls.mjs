@@ -1,14 +1,48 @@
 import { fail } from '../platform/errors.mjs';
 
 const severePageSize = 25;
+const evidenceReviewSummary = `WITH history AS (
+  SELECT 'REHEARSAL' AS type, evidence.id, evidence.reference, evidence.created_at, review.status, review.reviewed_at,
+    0 AS revision
+  FROM erp_rollout_cutover_rehearsal evidence
+  LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+  WHERE evidence.cutover_id = cutover.id
+  UNION ALL
+  SELECT 'WINDOW', evidence.id, evidence.communication_reference, evidence.created_at, review.status, review.reviewed_at,
+    evidence.revision
+  FROM erp_rollout_cutover_window evidence
+  LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
+  WHERE evidence.cutover_id = cutover.id
+  UNION ALL
+  SELECT 'EXCEPTION', evidence.id, evidence.evidence_reference, evidence.created_at, review.status, review.reviewed_at,
+    evidence.revision
+  FROM erp_rollout_exception evidence
+  LEFT JOIN erp_rollout_exception_review review ON review.exception_id = evidence.id
+  WHERE evidence.cutover_id = cutover.id
+), latest AS (
+  SELECT DISTINCT ON (type) type, jsonb_build_object('id', id, 'reference', reference,
+    'status', coalesce(status, 'PENDING'), 'createdAt', created_at, 'reviewedAt', reviewed_at) AS entry
+  FROM history ORDER BY type, revision DESC, created_at DESC, id DESC
+), totals AS (
+  SELECT type, count(*) FILTER (WHERE status IS NULL)::text AS pending,
+    count(*) FILTER (WHERE status = 'CONFIRMED')::text AS confirmed,
+    count(*) FILTER (WHERE status = 'RETURNED')::text AS returned
+  FROM history GROUP BY type
+)
+SELECT jsonb_agg(jsonb_build_object('type', expected.type, 'latest', latest.entry,
+  'pending', coalesce(totals.pending, '0'), 'confirmed', coalesce(totals.confirmed, '0'),
+  'returned', coalesce(totals.returned, '0')) ORDER BY expected.position)
+FROM (VALUES ('REHEARSAL', 1), ('WINDOW', 2), ('EXCEPTION', 3)) expected(type, position)
+LEFT JOIN latest USING (type) LEFT JOIN totals USING (type)`;
 
 export async function readCutoverControls(client, waveId, {
-  includeEvidence = false, severeLimit, severeCursor, severeSeverity, includeSupportSummary = false,
+  includeEvidence = false, severeLimit, severeCursor, severeSeverity, includeSupportSummary = false, includeEvidenceReview = false,
 } = {}) {
   const size = severeLimit ?? severePageSize;
   const { rows: [controls] } = await client.query(`SELECT
       cutover.id AS "cutoverId",
       issue_counts."openIssues", issue_counts."openSevereIssues",
+      CASE WHEN $7::boolean THEN (${evidenceReviewSummary}) END AS "evidenceReview",
       (SELECT jsonb_build_object('id', rehearsal.id, 'reference', rehearsal.reference,
           'reviewedAt', review.reviewed_at, 'reviewedBy', review.reviewed_by)
         FROM erp_rollout_cutover_rehearsal rehearsal
@@ -59,13 +93,15 @@ export async function readCutoverControls(client, waveId, {
             AND ($3::uuid IS NULL OR (priority, created_at, id) > (SELECT priority, created_at, id FROM anchor))
           ORDER BY priority, created_at, id LIMIT $4) AS "severeIssues"
       FROM active
-    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary, severeSeverity ?? null]);
+    ) issue_counts WHERE cutover.wave_id = $1`, [
+    waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary, severeSeverity ?? null, includeEvidenceReview,
+  ]);
   if (severeCursor !== undefined && !controls?.cursorFound) {
     fail(400, 'Use o cursor de uma ocorrência grave desta onda.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
   }
   if (!controls) return null;
   const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision,
-    severeIssues: candidates, supportSummary, severeFilteredCount } = controls;
+    severeIssues: candidates, supportSummary, severeFilteredCount, evidenceReview } = controls;
   const severeIssues = candidates.slice(0, size);
   const severeIssuesTruncated = candidates.length > size;
   const gaps = [];
@@ -76,6 +112,7 @@ export async function readCutoverControls(client, waveId, {
   return { summary: { openIssues, openSevereIssues, confirmedRehearsal: Boolean(rehearsal) }, gaps,
     ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated,
       ...(includeSupportSummary ? { supportSummary } : {}),
+      ...(includeEvidenceReview ? { evidenceReview } : {}),
       ...(severeSeverity !== undefined ? { severeSeverity, severeFilteredCount } : {}),
       ...(severeLimit !== undefined || severeCursor !== undefined || severeSeverity !== undefined
         ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };

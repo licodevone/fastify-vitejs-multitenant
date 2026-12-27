@@ -4435,6 +4435,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
   assert.deepEqual(matchingBankEntries.netByCurrency, [{ currency: 'BRL', netMinor: '-2000' }]);
+  const accountMovementQuery = 'accountCode=TES-01&reference=p-extrato&accountTotals=1';
+  const accountMovement = await get(`${bankUrl}?${accountMovementQuery}`, controller);
+  assert.deepEqual(accountMovement.movementsByAccount, [{ accountCode: 'TES-01', currency: 'BRL', entryCount: '1',
+    unmatchedCount: '1', creditMinor: '0', debitMinor: '2000', netMinor: '-2000' }]);
+  assert.deepEqual(await get(`${bankUrl}/export?${accountMovementQuery}`, controller), { schemaVersion: 1,
+    filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, accountTotals: '1' }, ...accountMovement });
   const exactBankFilters = 'currency=BRL&direction=DEBIT&amountMinor=2000&status=UNMATCHED';
   const byExactBankAmount = await get(`${bankUrl}?${exactBankFilters}`, controller);
   assert.ok(byExactBankAmount.entries.some(row => row.id === correctEntry.id));
@@ -5886,6 +5892,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closureWithSupport.evidence.supportSummary.reduce((sum, row) => sum + BigInt(row.count), 0n),
     BigInt(closureWithSupport.summary.openIssues));
   assert.deepEqual(await get(`${rolloutClosurePath}?supportSummary=1&download=1`, rolloutPlanner), closureWithSupport);
+  const closureWithReviews = await get(`${rolloutClosurePath}?evidenceReview=1`, rolloutPlanner);
+  assert.deepEqual(closureWithReviews.evidence.evidenceReview.map(row => row.type), ['REHEARSAL', 'WINDOW', 'EXCEPTION']);
+  assert.equal(closureWithReviews.evidence.evidenceReview.find(row => row.type === 'WINDOW').latest.status, 'CONFIRMED');
+  assert.deepEqual(await get(`${rolloutClosurePath}?evidenceReview=1&download=1`, rolloutPlanner), closureWithReviews);
   const reviewedAttestation = await post(rolloutApprover, `${attestationPath}/${attestationId}/review`, {
     decision: 'confirm', reason: 'O retrato registra corretamente as pendências à época da conferência',
   });
@@ -6315,6 +6325,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingReconciliationFile.headers['content-disposition'], 'attachment; filename="conferencia-abertura-contabil.json"');
   assert.equal(openingReconciliationFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(openingReconciliationFile.json(), openingReconciliation);
+  const accountingOpeningCoveragePath = `${accountingOpeningUrl}/coverage?periodFrom=2027-01&periodTo=2027-01&currency=BRL`;
+  await get(accountingOpeningCoveragePath, requester, 403);
+  const accountingOpeningCoverage = await get(accountingOpeningCoveragePath, localAccountingManager);
+  assert.equal(accountingOpeningCoverage.groups.length, 1);
+  assert.equal(accountingOpeningCoverage.groups[0].matched, '1');
+  assert.deepEqual(accountingOpeningCoverage.issues, []);
+  assert.deepEqual((await get(accountingOpeningCoveragePath, accountingManager)).groups, []);
+  const accountingCoverageFile = await app.inject({
+    url: `${accountingOpeningCoveragePath}&download=1`, headers: { cookie: controller },
+  });
+  assert.equal(accountingCoverageFile.statusCode, 200, accountingCoverageFile.payload);
+  assert.equal(accountingCoverageFile.headers['content-disposition'], 'attachment; filename="cobertura-abertura-contabil.json"');
+  assert.equal(accountingCoverageFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accountingCoverageFile.json(), accountingOpeningCoverage);
   const appliedOpeningBalances = await get(`${accountingOpeningUrl}?status=APPLIED`, controller);
   assert.ok(appliedOpeningBalances.batches.some(row => row.id === appliedOpening.json().batch.id));
   assert.ok(appliedOpeningBalances.batches.every(row => row.status === 'APPLIED'));

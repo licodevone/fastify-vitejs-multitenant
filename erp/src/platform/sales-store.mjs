@@ -104,6 +104,15 @@ export function createSalesStore(pool) {
       }
     }
     if (action === 'invoice') await applySalesRevenueRule(client, actor, order.journal.at(-1));
+    if (action === 'return') {
+      const { invoiceId } = order.returns.at(-1);
+      const invoiceEntry = previous.journal.find(entry => entry.kind === 'INVOICE' && entry.reference === invoiceId);
+      if (invoiceEntry?.returnAccount) {
+        const returnEntry = order.journal.at(-1);
+        returnEntry.lines.find(line => line.account === 'SALES_RETURNS').account = invoiceEntry.returnAccount;
+        returnEntry.revenueRuleId = invoiceEntry.revenueRuleId;
+      }
+    }
     await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
     await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
       previousEntries: previous?.journal, entries: order.journal });

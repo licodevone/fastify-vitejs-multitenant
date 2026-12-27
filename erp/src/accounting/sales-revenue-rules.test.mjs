@@ -26,19 +26,24 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     }
     await client.query(`INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B');
       INSERT INTO erp_branch VALUES ('a','sp','Matriz','BR-SP'), ('a','mg','Filial','BR-MG'), ('b','sp','Externa','BR-SP')`);
-    for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './194-sales-revenue-rules.sql']) await apply(file);
+    for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './194-sales-revenue-rules.sql',
+      './196-sales-return-accounts.sql']) await apply(file);
     await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
-      VALUES ('a','SALES-LOCAL','Receita local','REVENUE',true), ('a','SALES-WHOLESALE','Receita atacado','REVENUE',true)`);
+      VALUES ('a','SALES-LOCAL','Receita local','REVENUE',true), ('a','SALES-WHOLESALE','Receita atacado','REVENUE',true),
+        ('a','RETURNS-LOCAL','Devoluções locais','REVENUE',true), ('a','RETURNS-WHOLESALE','Devoluções atacado','REVENUE',true)`);
   });
   const sales = createSalesStore(db);
   const manager = { companyId: 'a', branchId: 'sp', id: 'manager', role: 'accounting_manager' };
   const controller = { ...manager, id: 'controller', role: 'controller' };
-  const propose = revenueAccount => transaction(db, client => createSalesRevenueRule(client, manager,
-    { currency: 'BRL', revenueAccount, reason: 'Configurar faturamento' }));
+  const propose = (revenueAccount, returnAccount) => transaction(db, client => createSalesRevenueRule(client, manager,
+    { currency: 'BRL', revenueAccount, returnAccount, reason: 'Configurar faturamento' }));
   const review = (id, decision, actor = controller) => transaction(db, client =>
     reviewSalesRevenueRule(client, actor, id, { decision, reason: 'Conferir classificação' }));
   await assert.rejects(propose('BANK'), { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
-  const first = await propose('sales-local');
+  await assert.rejects(propose('SALES', 'BANK'), { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
+  await assert.rejects(propose('SALES', ['RETURNS-LOCAL']), { code: 'SALES_REVENUE_RULE_INVALID_RETURN_ACCOUNT' });
+  const first = await propose('sales-local', 'returns-local');
+  assert.equal(first.returnAccount, 'RETURNS-LOCAL');
   await assert.rejects(propose('SALES-WHOLESALE'), { code: 'SALES_REVENUE_RULE_PENDING' });
   await assert.rejects(review(first.id, 'approve', { ...controller, id: manager.id }), { code: 'SALES_REVENUE_RULE_SEGREGATION' });
   await assert.rejects(review(first.id, 'approve', { ...controller, branchId: 'mg' }), { code: 'SALES_REVENUE_RULE_NOT_FOUND' });
@@ -46,7 +51,7 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   async function createOrder({ companyId, branchId, currency = 'BRL' }) {
     const id = randomUUID();
     const snapshot = { id, companyId, branchId, currency, status: 'SHIPPED', invoices: [], journal: [], timeline: [],
-      returns: [], receipts: [], stockEffects: [], shipments: [{ id: 'EXP', items: [{ sku: 'SKU', quantity: 5 }] }],
+      returns: [], receipts: [], refunds: [], stockEffects: [], shipments: [{ id: 'EXP', items: [{ sku: 'SKU', quantity: 5 }] }],
       items: [{ sku: 'SKU', unitPriceMinor: 950 }] };
     await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
       [id, companyId, branchId, snapshot]);
@@ -58,6 +63,13 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
       payload: { invoiceId, items: [{ shipmentId: 'EXP', sku: 'SKU', quantity: 1 }] },
     }));
   }
+  async function returnInvoice({ id, companyId, branchId }, invoiceId, returnId) {
+    return transaction(db, client => sales.mutateWithClient(client, {
+      actor: { companyId, branchId, id: 'warehouse', role: 'warehouse' }, id, action: 'return',
+      payload: { invoiceId, returnId, reason: 'Devolução conferida',
+        items: [{ shipmentId: 'EXP', sku: 'SKU', positionId: 'principal', quantity: 1 }] },
+    }));
+  }
   const order = await createOrder(manager);
   const defaultInvoice = (await invoice(order, 'FAT-1')).journal[0];
   assert.equal(defaultInvoice.lines[1].account, 'SALES');
@@ -65,6 +77,7 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   await review(first.id, 'approve');
   const configuredInvoice = (await invoice(order, 'FAT-2')).journal[1];
   assert.equal(configuredInvoice.revenueRuleId, first.id);
+  assert.equal(configuredInvoice.returnAccount, 'RETURNS-LOCAL');
   assert.deepEqual(configuredInvoice.lines, [
     { account: 'ACCOUNTS_RECEIVABLE', debitMinor: 950, creditMinor: 0 },
     { account: 'SALES-LOCAL', debitMinor: 0, creditMinor: 950 },
@@ -73,7 +86,7 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   const rejected = await propose('SALES-WHOLESALE');
   await review(rejected.id, 'reject');
   assert.equal((await invoice(order, 'FAT-3')).journal.at(-1).revenueRuleId, first.id);
-  const replacement = await propose('SALES-WHOLESALE');
+  const replacement = await propose('SALES-WHOLESALE', 'RETURNS-WHOLESALE');
   await review(replacement.id, 'approve');
   const replaced = await invoice(order, 'FAT-4');
   assert.deepEqual(replaced.journal.slice(0, 2), [defaultInvoice, configuredInvoice]);
@@ -85,6 +98,22 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     JOIN erp_ledger_entry entry ON entry.id = line.entry_id
     WHERE entry.document_id = $1 AND entry.source_reference = 'FAT-2' AND line.credit_minor > 0`, [order.id]);
   assert.deepEqual(posted, { account: 'SALES-LOCAL', credit_minor: '950' });
+  for (const [invoiceId, account, ruleId] of [
+    ['FAT-1', 'SALES_RETURNS', undefined],
+    ['FAT-2', 'RETURNS-LOCAL', first.id],
+    ['FAT-4', 'RETURNS-WHOLESALE', replacement.id],
+  ]) {
+    const returned = await returnInvoice(order, invoiceId, `DEV-${invoiceId}`);
+    assert.deepEqual(returned.journal.at(-1).lines, [
+      { account, debitMinor: 950, creditMinor: 0 },
+      { account: 'ACCOUNTS_RECEIVABLE', debitMinor: 0, creditMinor: 950 },
+    ]);
+    assert.equal(returned.journal.at(-1).revenueRuleId, ruleId);
+  }
+  const { rows: [postedReturn] } = await db.query(`SELECT line.account, line.debit_minor FROM erp_ledger_line line
+    JOIN erp_ledger_entry entry ON entry.id = line.entry_id
+    WHERE entry.document_id = $1 AND entry.source_reference = 'DEV-FAT-2' AND line.debit_minor > 0`, [order.id]);
+  assert.deepEqual(postedReturn, { account: 'RETURNS-LOCAL', debit_minor: '950' });
   for (const scope of [{ ...manager, branchId: 'mg' }, { ...manager, companyId: 'b' }, { ...manager, currency: 'USD' }]) {
     const fallback = await invoice(await createOrder(scope), `FAT-${randomUUID()}`);
     assert.equal(fallback.journal[0].lines[1].account, 'SALES');

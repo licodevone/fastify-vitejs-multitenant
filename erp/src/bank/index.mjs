@@ -61,10 +61,13 @@ function statementReferenceTerm(reference) {
 }
 
 async function statementRegistry(db, actor, {
-  accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit,
+  accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
+  if (accountTotals !== undefined && accountTotals !== '1') {
+    fail(400, 'Use accountTotals=1 para consultar a movimentação por conta.', 'INVALID_BANK_STATEMENT_ACCOUNT_TOTALS');
+  }
   const term = statementReferenceTerm(reference);
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
     fail(400, 'Informe uma situação válida da conciliação do extrato.', 'INVALID_BANK_STATEMENT_STATUS');
@@ -93,7 +96,7 @@ async function statementRegistry(db, actor, {
   }
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
-  const { rows: [{ entries, summary, netByCurrency }] } = await db.query(
+  const { rows: [{ entries, summary, netByCurrency, movementsByAccount }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
@@ -116,6 +119,13 @@ async function statementRegistry(db, actor, {
      ), net AS (
        SELECT currency, sum(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE -amount_minor END)::text AS "netMinor"
        FROM totals GROUP BY currency
+     ), account_movements AS (
+       SELECT account_code AS "accountCode", currency, count(*)::text AS "entryCount",
+         count(*) FILTER (WHERE status = 'UNMATCHED')::text AS "unmatchedCount",
+         coalesce(sum(amount_minor) FILTER (WHERE direction = 'CREDIT'), 0)::text AS "creditMinor",
+         coalesce(sum(amount_minor) FILTER (WHERE direction = 'DEBIT'), 0)::text AS "debitMinor",
+         sum(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE -amount_minor END)::text AS "netMinor"
+       FROM filtered WHERE $16::boolean GROUP BY account_code, currency
      ), page AS (
        SELECT * FROM filtered WHERE $9::date IS NULL OR (posted_on, id) < ($9::date, $10::uuid)
        ORDER BY posted_on DESC, id DESC LIMIT $8
@@ -123,9 +133,12 @@ async function statementRegistry(db, actor, {
      SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
        coalesce((SELECT jsonb_agg(jsonb_build_object('currency', currency, 'direction', direction, 'status', status,
          'count', count::text, 'amountMinor', amount_minor::text) ORDER BY currency, direction, status) FROM totals), '[]') AS summary,
-       coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency"`,
+       coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency",
+       coalesce((SELECT jsonb_agg(to_jsonb(account_movements) ORDER BY "accountCode", currency)
+         FROM account_movements), '[]') AS "movementsByAccount"`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
-      pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null, matchedDocumentType ?? null],
+      pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
+      matchedDocumentType ?? null, accountTotals === '1'],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -137,6 +150,7 @@ async function statementRegistry(db, actor, {
       ...(amountMinor === undefined ? {} : { amountMinor }),
       ...(matchedOrderId === undefined ? {} : { matchedOrderId: matchedOrderId.toLowerCase() }),
       ...(matchedDocumentType === undefined ? {} : { matchedDocumentType }),
+      ...(accountTotals === undefined ? {} : { accountTotals }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
       entries: page.map(entry => {
@@ -145,6 +159,7 @@ async function statementRegistry(db, actor, {
       }),
       summary,
       netByCurrency,
+      ...(accountTotals === '1' ? { movementsByAccount } : {}),
       truncated,
       nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },

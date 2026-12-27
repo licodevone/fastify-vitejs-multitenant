@@ -3,7 +3,7 @@ import { fail } from './errors.mjs';
 import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   readOpeningStockCoverage, readOpeningStockCurrentEvidence, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
-  listCorrectedOpeningSources, listOpeningBalancePage, reconcileOpeningBalance } from '../accounting-opening/index.mjs';
+  listCorrectedOpeningSources, listOpeningBalancePage, readOpeningBalanceCoverage, reconcileOpeningBalance } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
   readAccessReviewCoverage, readAccessReviewFollowUp } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
@@ -1481,6 +1481,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/opening-balances/corrected-sources', async request => listCorrectedOpeningSources(pool, requireActor(request)));
+  app.get('/api/accounting/opening-balances/coverage', async (request, reply) => {
+    const report = await readOpeningBalanceCoverage(pool, requireActor(request), request.query);
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="cobertura-abertura-contabil.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/opening-balances/:id/reconciliation', async (request, reply) => {
     const report = await reconcileOpeningBalance(pool, requireActor(request), request.params.id);
     if (request.query.download === '1') {

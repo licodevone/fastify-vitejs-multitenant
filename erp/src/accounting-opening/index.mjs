@@ -9,6 +9,10 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const pageSize = 100;
+const issueSampleSize = 25;
+const openingLedgerJoin = `LEFT JOIN erp_ledger_entry entry ON batch.status = 'APPLIED' AND entry.company_id = batch.company_id
+  AND entry.branch_id = batch.branch_id AND entry.module = 'opening_balance'
+  AND entry.document_id = batch.id AND entry.source_entry_id = batch.id::text`;
 
 function requireRole(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de abertura contábil.', 'ACCOUNTING_OPENING_ACCESS_DENIED');
@@ -47,6 +51,17 @@ function parseBatch({ reference, period, currency, lines }) {
   return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
 }
 
+function openingPeriodFilters(periodFrom, periodTo, currency) {
+  const invalidPeriod = value => value !== undefined && (typeof value !== 'string' || value.length !== 7 || !periodFormat.test(value));
+  if (invalidPeriod(periodFrom) || invalidPeriod(periodTo) || (periodFrom && periodTo && periodFrom > periodTo)) {
+    fail(400, 'Informe um intervalo válido de competências no formato AAAA-MM.', 'INVALID_ACCOUNTING_OPENING_PERIOD_WINDOW');
+  }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_OPENING_CURRENCY');
+  }
+  return [periodFrom ? `${periodFrom}-01` : null, periodTo ? `${periodTo}-01` : null, currency ?? null];
+}
+
 async function readOpeningBalances(db, actor, { status, q = '', periodFrom, periodTo, currency, account, origin, limit, cursor } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
@@ -56,13 +71,7 @@ async function readOpeningBalances(db, actor, { status, q = '', periodFrom, peri
   if (term === null || term.length > 120 || term.includes('\0')) {
     fail(400, 'Informe até 120 caracteres para buscar a referência.', 'INVALID_ACCOUNTING_OPENING_SEARCH');
   }
-  const invalidPeriod = value => value !== undefined && (typeof value !== 'string' || value.length !== 7 || !periodFormat.test(value));
-  if (invalidPeriod(periodFrom) || invalidPeriod(periodTo) || (periodFrom && periodTo && periodFrom > periodTo)) {
-    fail(400, 'Informe um intervalo válido de competências no formato AAAA-MM.', 'INVALID_ACCOUNTING_OPENING_PERIOD_WINDOW');
-  }
-  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
-    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_OPENING_CURRENCY');
-  }
+  const periodFilters = openingPeriodFilters(periodFrom, periodTo, currency);
   const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
   if (account !== undefined && !accountCode.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta do lote.', 'INVALID_ACCOUNTING_OPENING_ACCOUNT');
@@ -94,8 +103,7 @@ async function readOpeningBalances(db, actor, { status, q = '', periodFrom, peri
     ) SELECT page.*, counts.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
     LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
-    [actor.companyId, actor.branchId, status ?? null, term, periodFrom ? `${periodFrom}-01` : null,
-      periodTo ? `${periodTo}-01` : null, currency ?? null, cursor ?? null, paged ? size + 1 : size, paged, selectedAccount || null,
+    [actor.companyId, actor.branchId, status ?? null, term, ...periodFilters, cursor ?? null, paged ? size + 1 : size, paged, selectedAccount || null,
       origin === undefined ? null : origin === 'CORRECTED'],
   );
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de lote desta filial.', 'INVALID_ACCOUNTING_OPENING_CURSOR');
@@ -144,9 +152,7 @@ async function readOpeningBalanceDossier(db, actor, id, includeReconciliation) {
            AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id
        ) END AS reversal
      FROM erp_accounting_opening batch
-     LEFT JOIN erp_ledger_entry entry ON batch.status = 'APPLIED' AND entry.company_id = batch.company_id
-       AND entry.branch_id = batch.branch_id AND entry.module = 'opening_balance'
-       AND entry.document_id = batch.id AND entry.source_entry_id = batch.id::text
+     ${openingLedgerJoin}
      WHERE batch.company_id = $1 AND batch.branch_id = $2 AND batch.id = $3`,
     [actor.companyId, actor.branchId, id, includeReconciliation],
   );
@@ -199,6 +205,55 @@ export async function reconcileOpeningBalance(db, actor, id) {
   const status = batch.status !== 'APPLIED' ? 'NOT_APPLIED' : !ledgerEntry ? 'MISSING_ENTRY'
     : metadataDifferences.length || lines.some(line => line.status !== 'MATCHED') ? 'DIVERGENT' : 'MATCHED';
   return { ...dossier, status, metadataDifferences, lines };
+}
+
+export async function readOpeningBalanceCoverage(db, actor, { periodFrom, periodTo, currency } = {}) {
+  requireRole(actor, ['controller', 'accounting_manager']);
+  const periodFilters = openingPeriodFilters(periodFrom, periodTo, currency);
+  const { rows: [report] } = await db.query(`
+    WITH classified AS (
+      SELECT batch.id, batch.reference, batch.period, batch.currency, batch.created_at,
+        CASE
+          WHEN batch.status <> 'APPLIED' THEN batch.status
+          WHEN entry.id IS NULL THEN 'MISSING_ENTRY'
+          WHEN ROW(entry.source_reference, entry.period, entry.currency, date_trunc('milliseconds', entry.occurred_at))
+            IS DISTINCT FROM ROW(batch.reference, batch.period, batch.currency, date_trunc('milliseconds', batch.effective_at))
+            OR EXISTS (
+              SELECT 1 FROM jsonb_to_recordset(batch.lines) expected(account text, "debitMinor" bigint, "creditMinor" bigint)
+              FULL JOIN (
+                SELECT account, count(*) AS line_count, sum(debit_minor) AS debit, sum(credit_minor) AS credit
+                FROM erp_ledger_line WHERE entry_id = entry.id GROUP BY account
+              ) posted USING (account)
+              WHERE expected.account IS NULL OR posted.account IS NULL OR posted.line_count <> 1
+                OR ROW(posted.debit, posted.credit) IS DISTINCT FROM ROW(expected."debitMinor", expected."creditMinor")
+            ) THEN 'DIVERGENT'
+          ELSE 'MATCHED'
+        END AS status,
+        EXISTS (SELECT 1 FROM erp_accounting_correction correction
+          WHERE correction.entry_id = entry.id AND correction.status = 'APPROVED'
+            AND correction.company_id = batch.company_id AND correction.branch_id = batch.branch_id) AS reversed
+      FROM erp_accounting_opening batch ${openingLedgerJoin}
+      WHERE batch.company_id = $1 AND batch.branch_id = $2
+        AND ($3::date IS NULL OR batch.period >= $3) AND ($4::date IS NULL OR batch.period <= $4)
+        AND ($5::text IS NULL OR batch.currency = $5)
+    ), groups AS (
+      SELECT to_char(period, 'YYYY-MM') AS period, currency, count(*)::text AS total,
+        count(*) FILTER (WHERE status = 'DRAFT')::text AS pending,
+        count(*) FILTER (WHERE status = 'REJECTED')::text AS rejected,
+        count(*) FILTER (WHERE status = 'MATCHED')::text AS matched,
+        count(*) FILTER (WHERE status = 'DIVERGENT')::text AS divergent,
+        count(*) FILTER (WHERE status = 'MISSING_ENTRY')::text AS "missingEntry",
+        count(*) FILTER (WHERE reversed)::text AS reversed
+      FROM classified GROUP BY classified.period, currency
+    ), issues AS (
+      SELECT id, reference, to_char(period, 'YYYY-MM') AS period, currency, status, created_at
+      FROM classified WHERE status IN ('DIVERGENT', 'MISSING_ENTRY') ORDER BY created_at DESC, id DESC LIMIT $6
+    )
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(groups) ORDER BY period DESC, currency) FROM groups), '[]') AS groups,
+      coalesce((SELECT jsonb_agg(to_jsonb(issues) - 'created_at' ORDER BY created_at DESC, id DESC) FROM issues), '[]') AS issues`,
+  [actor.companyId, actor.branchId, ...periodFilters, issueSampleSize + 1]);
+  return { schemaVersion: 1, filters: { periodFrom: periodFrom ?? null, periodTo: periodTo ?? null, currency: currency ?? null },
+    groups: report.groups, issues: report.issues.slice(0, issueSampleSize), issuesTruncated: report.issues.length > issueSampleSize };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

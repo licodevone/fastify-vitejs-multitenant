@@ -114,13 +114,19 @@ export function renderBank(container, context) {
     params.set("cursor", cursor);
     void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, netByCurrency, truncated, nextCursor }, params = new URLSearchParams(), targetDocument) {
+  function show({ entries, summary, netByCurrency, movementsByAccount, truncated, nextCursor },
+    params = new URLSearchParams({ accountTotals: "1" }), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
       summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
         row.status === "MATCHED" ? "Conciliado" : "A conciliar", row.count, accountingMoney(row.amountMinor, row.currency)])));
     if (netByCurrency.length) output.append(makeTable(["Moeda", "Movimentação líquida do recorte"],
       netByCurrency.map(row => [row.currency, accountingMoney(row.netMinor, row.currency)])));
+    if (movementsByAccount?.length) output.append(element("h3", "Movimentação por conta bancária"),
+      makeTable(["Conta", "Moeda", "Lançamentos", "A conciliar", "Entradas", "Saídas", "Movimentação líquida"],
+        movementsByAccount.map(row => [row.accountCode, row.currency, row.entryCount, row.unmatchedCount,
+          accountingMoney(row.creditMinor, row.currency), accountingMoney(row.debitMinor, row.currency),
+          accountingMoney(row.netMinor, row.currency)])));
     output.append(entries.length
       ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"], entries.map(entry => entryRow(entry, targetDocument)))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
@@ -134,6 +140,7 @@ export function renderBank(container, context) {
     next.hidden = !cursor;
   }
   async function loadPage(params, targetDocument) {
+    params.set("accountTotals", "1");
     const version = ++requestVersion;
     submit.disabled = next.disabled = true;
     notice.textContent = "Consultando extratos…";

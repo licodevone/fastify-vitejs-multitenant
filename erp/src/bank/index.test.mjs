@@ -521,6 +521,21 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
     { currency: 'BRL', netMinor: String(-101n * BigInt(base.amountMinor)) },
     { currency: 'EUR', netMinor: '30' },
   ]);
+  const accountFilters = { limit: '1', accountTotals: '1' };
+  const accountRegistry = await readBankStatementRegistry(db, controller, accountFilters);
+  const debitTotal = String(101n * BigInt(base.amountMinor));
+  assert.deepEqual(accountRegistry.movementsByAccount, [
+    { accountCode: 'B01', currency: 'BRL', entryCount: '101', unmatchedCount: '100',
+      creditMinor: '0', debitMinor: debitTotal, netMinor: `-${debitTotal}` },
+    { accountCode: 'B01', currency: 'EUR', entryCount: '1', unmatchedCount: '1',
+      creditMinor: '30', debitMinor: '0', netMinor: '30' },
+    { accountCode: 'B02', currency: 'BRL', entryCount: '1', unmatchedCount: '1',
+      creditMinor: '0', debitMinor: String(base.amountMinor), netMinor: String(-base.amountMinor) },
+  ]);
+  const accountPage = await readBankStatementRegistry(db, controller, { ...accountFilters, cursor: accountRegistry.nextCursor });
+  assert.deepEqual(accountPage.movementsByAccount, accountRegistry.movementsByAccount);
+  await assert.rejects(readBankStatementRegistry(null, controller, { accountTotals: '0' }),
+    { code: 'INVALID_BANK_STATEMENT_ACCOUNT_TOTALS' });
   const exact = { accountCode: 'B01', currency: 'EUR', direction: 'CREDIT', amountMinor: '30', status: 'UNMATCHED', limit: 1 };
   const exactRegistry = await readBankStatementRegistry(db, controller, exact);
   assert.deepEqual(exactRegistry.entries.map(row => row.reference), ['C-EUR']);

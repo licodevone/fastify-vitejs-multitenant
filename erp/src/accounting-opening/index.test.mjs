@@ -7,7 +7,7 @@ import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { createAccountingCorrection, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances, listOpeningBalancePage,
-  listOpeningBalances, reconcileOpeningBalance } from './index.mjs';
+  listOpeningBalances, readOpeningBalanceCoverage, reconcileOpeningBalance } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -126,6 +126,16 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.ok(latestBatches.every(batch => batch.status === 'DRAFT'));
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'DRAFT' }), latestBatches);
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'APPLIED' }), [appliedBatch]);
+  const coverageFilters = { periodFrom: draft.period, periodTo: draft.period, currency: 'BRL' };
+  const coverage = filters => readOpeningBalanceCoverage(pool, manager, filters);
+  assert.deepEqual(await coverage(coverageFilters), { schemaVersion: 1, filters: coverageFilters,
+    groups: [{ period: draft.period, currency: 'BRL', total: '103', pending: '101', rejected: '1',
+      matched: '1', divergent: '0', missingEntry: '0', reversed: '0' }],
+    issues: [], issuesTruncated: false });
+  assert.deepEqual((await coverage({ ...coverageFilters, periodFrom: '2026-06', periodTo: undefined })).groups, []);
+  assert.deepEqual((await coverage({ ...coverageFilters, currency: 'XTS' })).groups, []);
+  assert.deepEqual((await readOpeningBalanceCoverage(pool, { ...manager, branchId: 'horizonte-mg' }, coverageFilters)).groups, []);
+  await assert.rejects(readOpeningBalanceCoverage(null, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
   const pageFilters = { status: 'DRAFT', q: 'NOVO-', periodFrom: draft.period, periodTo: draft.period, currency: draft.currency, limit: '2' };
   const firstPage = await listOpeningBalancePage(pool, manager, pageFilters);
   assert.equal(firstPage.total, '101');
@@ -179,6 +189,11 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
     await client.query("UPDATE erp_ledger_entry SET source_reference = 'REMAPPED' WHERE id = $1", [entries[0].id]);
     const mismatched = await reconcileOpeningBalance(client, manager, appliedBatch.id);
     assert.equal(mismatched.status, 'DIVERGENT');
+    const divergentCoverage = await readOpeningBalanceCoverage(client, manager, coverageFilters);
+    assert.equal(divergentCoverage.groups[0].divergent, '1');
+    assert.equal(divergentCoverage.groups[0].matched, '0');
+    assert.deepEqual(divergentCoverage.issues, [{ id: appliedBatch.id, reference: appliedBatch.reference,
+      period: draft.period, currency: draft.currency, status: 'DIVERGENT' }]);
     assert.deepEqual(mismatched.metadataDifferences, [
       { field: 'sourceReference', expected: appliedBatch.reference, posted: 'REMAPPED' },
     ]);
@@ -188,6 +203,9 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
     ]);
     await client.query("UPDATE erp_ledger_entry SET source_entry_id = 'WRONG-ID' WHERE id = $1", [entries[0].id]);
     assert.equal((await reconcileOpeningBalance(client, manager, appliedBatch.id)).status, 'MISSING_ENTRY');
+    const missingCoverage = await readOpeningBalanceCoverage(client, manager, coverageFilters);
+    assert.equal(missingCoverage.groups[0].missingEntry, '1');
+    assert.equal(missingCoverage.issues[0].status, 'MISSING_ENTRY');
   } finally {
     await client.query('ROLLBACK');
     client.release();
@@ -200,4 +218,5 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   const reversed = await reconcileOpeningBalance(pool, manager, appliedBatch.id);
   assert.equal(reversed.status, 'MATCHED');
   assert.deepEqual(reversed.reversal, { id: approved.id, ledgerEntryId: String(approved.postedEntryId), period: draft.period });
+  assert.equal((await coverage(coverageFilters)).groups[0].reversed, '1');
 });

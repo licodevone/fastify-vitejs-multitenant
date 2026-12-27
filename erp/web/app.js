@@ -386,7 +386,7 @@ async function loadView() {
     state.financialView = data;
     state.financialAssetLinks = assetLinks;
   } else if (view === "extratos") {
-    const [statementRegistry, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements"),
+    const [statementRegistry, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements?accountTotals=1"),
       state.actor.role === "controller" ? api("/api/purchases") : { purchases: [] },
       state.actor.role === "controller" ? api("/api/sales") : { orders: [] },
     ]);
@@ -4208,9 +4208,10 @@ function renderSalesRevenueRules() {
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
   if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
-    openOperationalForm("Propor conta de receita de vendas", path, [
+    openOperationalForm("Propor contas de vendas", path, [
       { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
-      { name: "revenueAccount", label: "Conta de receita", options: { maxLength: 40 } }, reason,
+      { name: "revenueAccount", label: "Conta de receita", options: { maxLength: 40 } },
+      { name: "returnAccount", label: "Conta de devoluções", options: { optional: true, maxLength: 40, placeholder: "SALES_RETURNS" } }, reason,
     ])));
   let loaded = false;
   async function load() {
@@ -4229,11 +4230,11 @@ function renderSalesRevenueRules() {
               `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
           }
         }
-        return [rule.currency, rule.revenueAccount, rule.current ? "Vigente" : labels[rule.status],
+        return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.current ? "Vigente" : labels[rule.status],
           `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
           rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
       });
-      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Situação", "Proposta", "Revisão", "Ações"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra neste recorte."));
       if (truncated) output.append(element("p", "Há mais regras no recorte. Refine os filtros."));
       query.set("download", "1");
@@ -4440,7 +4441,57 @@ function renderOpeningBalances(initial) {
     void load(params);
   });
   show(initial, firstPage);
-  section.append(header, filters, status, output, download);
+  section.append(header, renderOpeningBalanceCoverage(base), filters, status, output, download);
+  return section;
+}
+
+function renderOpeningBalanceCoverage(base) {
+  const path = `${base}/coverage`;
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cobertura", "secondary");
+  submit.type = "submit";
+  form.append(field("periodFrom", "Competência inicial", { optional: true, type: "month" }),
+    field("periodTo", "Competência final", { optional: true, type: "month" }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const result = element("div");
+  section.append(element("summary", "Cobertura da abertura no razão"), form, status, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    status.textContent = "Conferindo saldos de abertura…";
+    result.replaceChildren();
+    const params = new URLSearchParams();
+    for (const [name, input] of new FormData(form)) {
+      const value = input.trim().toUpperCase();
+      if (value) params.set(name, value);
+    }
+    try {
+      const { groups, issues, issuesTruncated } = await api(`${path}?${params}`);
+      if (groups.length) result.append(makeTable(["Competência", "Moeda", "Lotes", "Pendentes", "Rejeitados",
+        "Conferidos", "Divergentes", "Lançamento ausente", "Estornos aprovados"],
+        groups.map(row => [row.period, row.currency, row.total, row.pending, row.rejected,
+          row.matched, row.divergent, row.missingEntry, row.reversed])));
+      if (issues.length) {
+        result.append(element("h4", issuesTruncated ? "25 divergências mais recentes" : "Divergências no razão"),
+          makeTable(["Referência", "Competência", "Moeda", "Situação", "Evidência"], issues.map(issue => {
+            const link = element("a", "Baixar conferência do lote");
+            link.href = `${base}/${encodeURIComponent(issue.id)}/reconciliation?download=1`;
+            return [issue.reference, issue.period, issue.currency,
+              issue.status === "DIVERGENT" ? "Divergente" : "Lançamento ausente", link];
+          })));
+      }
+      params.set("download", "1");
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      download.href = `${path}?${params}`;
+      result.append(download);
+      status.textContent = groups.length ? "Cobertura atualizada." : "Nenhum lote neste recorte da filial.";
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
   return section;
 }
 
