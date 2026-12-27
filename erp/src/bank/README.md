@@ -144,6 +144,8 @@ Com `candidateCoverage=1`, a fila informa quantas linhas bancárias atualmente l
 
 Use `candidatePerspective=STATEMENT` para conferir, em cada linha bancária livre, quantos pagamentos de fornecedores, recebimentos ou reembolsos de clientes registrados na filial poderiam conciliá-la. A cobertura usa moeda, direção e valor exato, com documentos efetivos até `asOf` no fuso contábil da empresa. O recorte aceita filtros de linhas bancárias, como conta, referência e recibo de importação, além de `candidateState`. O resumo por disponibilidade considera as linhas antes do filtro de situação de candidatos e da paginação. Ao abrir a busca de documentos nesta perspectiva, o painel aplica o mesmo limite de data com `through` ao endpoint `GET /api/bank/statements/:id/match-candidates`.
 
+Em ambas as perspectivas, informe `candidateMaxDays` de 0 a 366 para conferir candidatos dentro de uma distância inclusiva entre a data local do documento e a data da linha de extrato. O zero exige a mesma data. O limite `asOf` permanece aplicável. O painel transporta a janela para o detalhe de extratos ou documentos, e a exportação registra o valor em `filters.candidateMaxDays`.
+
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
 ## Conferência de saldo do extrato

@@ -190,7 +190,8 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
   submit.type = "submit";
   const roles = [...new Set(grants.map(grant => grant.role))].map(role => [role, roleLabel(role)])
     .sort((left, right) => left[1].localeCompare(right[1], "pt-BR"));
-  form.append(field("minimumAge", "Idade mínima da decisão em dias completos", { type: "number", min: 0, max: 3650, value: 90 }),
+  form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
+    field("minimumAge", "Idade mínima da decisão em dias completos", { type: "number", min: 0, max: 3650, value: 90 }),
     field("minimumPendingAge", "Idade mínima da revisão pendente em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
     field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }),
     field("grantRole", "Papel vigente", { optional: true, choices: [["", "Todos"], ...roles] }),
@@ -221,6 +222,9 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     try {
       const { summary, entries, nextCursor, filters } = await api(`${path}?${params}`);
       notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
+      if (filters.asOf) {
+        notice.textContent += ` Eventos até ${filters.asOf} (UTC), para as concessões do cadastro atual. Os links abrem os dossiês atuais.`;
+      }
       const evidenceColumns = summary.removalSummary ? ["Evidência de retirada", "Dias decorridos", "Conferência"] : [];
       const showVerificationTime = filters.verificationDeadlineDays !== undefined;
       if (showVerificationTime) evidenceColumns.push("Dias para conferência", "Pontualidade");

@@ -63,7 +63,7 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvidence = false) {
+async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvidence = false, cutoff = null) {
   const { grants } = listAccessGrants(db, actor);
   const { rows } = await db.query(
     `SELECT subject.persona_id AS "personaId", completed.id AS "reviewId", completed.decision,
@@ -74,13 +74,18 @@ async function readCoverage(db, actor, includePendingOpenedAt, includeRemovalEvi
      LEFT JOIN LATERAL (
        SELECT id, decision, decided_at, grant_role, approval_limit_minor FROM erp_access_review
        WHERE company_id = $1 AND branch_id = $2 AND persona_id = subject.persona_id AND decision IS NOT NULL
+         AND ($4::timestamptz IS NULL OR decided_at < $4)
        ORDER BY decided_at DESC, id DESC LIMIT 1
      ) completed ON true
      LEFT JOIN erp_access_review pending ON pending.company_id = $1 AND pending.branch_id = $2
-       AND pending.persona_id = subject.persona_id AND pending.decision IS NULL
+       AND pending.persona_id = subject.persona_id
+       AND ($4::timestamptz IS NULL OR pending.created_at < $4)
+       AND (pending.decision IS NULL OR pending.decided_at >= $4)
      ${includeRemovalEvidence ? `LEFT JOIN erp_access_removal_evidence removal ON removal.review_id = completed.id
-       LEFT JOIN erp_access_removal_verification verification ON verification.review_id = removal.review_id` : ''}`,
-    [...scope(actor), grants.map(grant => grant.personaId)]);
+       AND ($4::timestamptz IS NULL OR removal.recorded_at < $4)
+       LEFT JOIN erp_access_removal_verification verification ON verification.review_id = removal.review_id
+       AND ($4::timestamptz IS NULL OR verification.verified_at < $4)` : ''}`,
+    [...scope(actor), grants.map(grant => grant.personaId), cutoff]);
   const byPersona = new Map(rows.map(row => [row.personaId, row]));
   const totals = { withoutDecision: 0, matchingDecision: 0, changedGrant: 0, pending: 0 };
   const coverage = grants.map(grant => {
@@ -112,9 +117,12 @@ function ageFilter(value, message, code) {
 
 export async function readAccessReviewFollowUp(db, actor, {
   minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, changedField,
-  latestRemovalEvidence, removalDeadlineDays, verificationDeadlineDays, limit, cursor,
+  latestRemovalEvidence, removalDeadlineDays, verificationDeadlineDays, asOf, limit, cursor,
 } = {}) {
   authorize(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_ACCESS_FOLLOW_UP_CUTOFF');
+  }
   const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
   const pendingAgeLimit = minimumPendingAge === undefined ? null : ageFilter(minimumPendingAge,
     'Informe uma idade de revisão pendente entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_PENDING_AGE');
@@ -149,9 +157,10 @@ export async function readAccessReviewFollowUp(db, actor, {
   }
   const cursorError = () => fail(400, 'Use um cursor de concessão do recorte atual.', 'INVALID_ACCESS_FOLLOW_UP_CURSOR');
   if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 160)) cursorError();
-  const observedAt = Date.now();
+  const cutoff = asOf === undefined ? null : new Date(Date.parse(`${asOf}T00:00:00Z`) + millisecondsPerDay);
+  const observedAt = cutoff?.getTime() ?? Date.now();
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
-  const { companyId, branchId, coverage } = await readCoverage(db, actor, true, removalFilter !== undefined);
+  const { companyId, branchId, coverage } = await readCoverage(db, actor, true, removalFilter !== undefined, cutoff);
   const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
   const byChangedField = Object.fromEntries(grantComparisonFields.map(field => [field, 0]));
   const pending = [];
@@ -226,6 +235,7 @@ export async function readAccessReviewFollowUp(db, actor, {
   const entries = paged ? matching.slice(anchor + 1, anchor + 1 + size) : matching;
   const nextCursor = paged && matching.length > anchor + 1 + size ? entries.at(-1).grant.personaId : null;
   return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }),
     ...(grantRole === undefined ? {} : { grantRole }), ...(latestDecision === undefined ? {} : { latestDecision }),
     ...(changedField === undefined ? {} : { changedField }),

@@ -282,24 +282,27 @@ export async function readIncomingNfeInternalTestValidity(db, actor, id) {
   return { ...report, status, latest, changedFields };
 }
 
-export async function readIncomingNfeInternalTestValidityPage(db, actor, { from, to, cursor, limit = 10 } = {}) {
+export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10 } = {}) {
   requireRole(actor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > 10) {
     fail(400, 'Informe um limite entre 1 e 10 pré-entradas por página.', 'INVALID_NFE_INTERNAL_TEST_VALIDITY_LIMIT');
   }
-  const { documents, pagination, filters } = await readIncomingNfe(db, actor, { from, to, cursor, limit: size }, registryColumns);
+  const { documents, pagination, filters } = await readIncomingNfe(db, actor, { purchaseId, from, to, cursor, limit: size }, registryColumns);
   const pageSummary = { NO_TEST: 0, CURRENT_PASSED: 0, CURRENT_FAILED: 0, OUTDATED: 0 };
+  const blockersByCheck = new Map();
   const entries = [];
-  for (const { id: documentId, purchaseId, importedAt } of documents) {
+  for (const { id: documentId, purchaseId: documentPurchaseId, importedAt } of documents) {
     const { current, latest, status, changedFields } = await readIncomingNfeInternalTestValidity(db, actor, documentId);
     pageSummary[status] += 1;
-    entries.push({ documentId, purchaseId, importedAt, status, changedFields, readinessStatus: current.status,
+    const blockers = current.checks.filter(check => !check.passed).map(check => check.code);
+    for (const code of blockers) blockersByCheck.set(code, (blockersByCheck.get(code) ?? 0) + 1);
+    entries.push({ documentId, purchaseId: documentPurchaseId, importedAt, status, changedFields, readinessStatus: current.status, blockers,
       latest: latest ? { outcome: latest.outcome, recordedAt: latest.recordedAt } : null });
   }
   const { filteredCount, nextCursor } = pagination;
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, verification: 'unverified',
-    filters, filteredCount, nextCursor, pageSummary, entries };
+    filters, filteredCount, nextCursor, pageSummary, blockersByCheck: Object.fromEntries(blockersByCheck), entries };
 }
 
 export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, outcome, cursor, limit } = {}) {

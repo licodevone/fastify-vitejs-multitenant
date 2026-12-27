@@ -6610,6 +6610,10 @@ const incomingNfeTestStatuses = { NO_TEST: "Sem ensaio registrado", CURRENT_PASS
   CURRENT_FAILED: "Último ensaio vigente e reprovado", OUTDATED: "Último ensaio desatualizado" };
 const incomingNfeTestFields = { purchaseRevision: "Revisão da compra", purchaseStatus: "Situação da compra",
   status: "Prontidão", checks: "Verificações", units: "Unidades comerciais" };
+const incomingNfeReadinessChecks = { TEST_ENVIRONMENT: "Ambiente de teste declarado", PURCHASE_APPROVED: "Compra aprovada",
+  PURCHASE_FIELDS: "Itens conferidos com a compra", ISSUER_MASTER: "Emitente confere com o fornecedor cadastrado",
+  RECIPIENT_DECLARATION: "Destinatário confere com a declaração registrada",
+  COMMERCIAL_UNITS: "Unidades comerciais conferem com o cadastro", DECLARED_PROTOCOL_NUMBER: "Número do protocolo declarado" };
 
 function incomingNfeInternalTestCoverage() {
   const details = element("details");
@@ -6676,7 +6680,8 @@ function incomingNfeInternalTestValidityPage() {
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Consultar vigência", "secondary");
   submit.type = "submit";
-  form.append(field("from", "Importadas a partir de (UTC)", { type: "date", optional: true }),
+  form.append(field("purchaseId", "ID do pedido", { maxLength: 36, optional: true }),
+    field("from", "Importadas a partir de (UTC)", { type: "date", optional: true }),
     field("to", "Importadas até (UTC)", { type: "date", optional: true }), submit);
   async function load(filters, cursor) {
     if (submit.disabled) return;
@@ -6685,7 +6690,7 @@ function incomingNfeInternalTestValidityPage() {
     if (cursor) query.set("cursor", cursor);
     output.textContent = "Conferindo a vigência dos ensaios…";
     try {
-      const { entries, pageSummary, filteredCount, nextCursor } = await api(`${endpoint}?${query}`);
+      const { entries, pageSummary, blockersByCheck, filteredCount, nextCursor } = await api(`${endpoint}?${query}`);
       const download = element("a", "Baixar vigência desta página em JSON", "secondary");
       query.set("download", "1");
       download.href = `${endpoint}?${query}`;
@@ -6693,14 +6698,19 @@ function incomingNfeInternalTestValidityPage() {
       if (entries.length) {
         output.append(makeTable(["Vigência", "Pré-entradas nesta página"],
           Object.entries(incomingNfeTestStatuses).map(([code, label]) => [label, pageSummary[code]])),
-        makeTable(["Pré-entrada", "Importação", "Vigência", "Prontidão atual", "Campos alterados"], entries.map(row => {
+        makeTable(["Pré-entrada", "Importação", "Vigência", "Prontidão atual", "Verificações pendentes", "Campos alterados"], entries.map(row => {
           const link = element("a", row.documentId);
           link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
           link.setAttribute("aria-label", `Baixar vigência da pré-entrada ${row.documentId}`);
           return [link, activityDate(row.importedAt), incomingNfeTestStatuses[row.status],
             row.readinessStatus === "READY_FOR_INTERNAL_TEST" ? "Pronta para ensaio" : "Revisão necessária",
+            row.blockers.map(code => incomingNfeReadinessChecks[code]).join(", ") || "—",
             row.changedFields.map(field => incomingNfeTestFields[field]).join(", ") || "—"];
         })));
+        if (Object.keys(blockersByCheck).length) {
+          output.append(makeTable(["Verificação pendente", "Pré-entradas nesta página"],
+            Object.entries(blockersByCheck).map(([code, count]) => [incomingNfeReadinessChecks[code], count])));
+        }
       }
       output.append(download);
       if (cursor) output.append(button("Primeira página", () => void load(filters)));
@@ -6710,7 +6720,7 @@ function incomingNfeInternalTestValidityPage() {
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void load([...new FormData(form)].filter(([, value]) => value));
+    void load([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
   });
   details.append(element("summary", "Vigência atual dos ensaios por filial"), form, output);
   return details;
@@ -6855,10 +6865,6 @@ function incomingNfeHomologationReadiness(id) {
   const output = element("div");
   const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
   const internalTestsPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/internal-tests`;
-  const checks = { TEST_ENVIRONMENT: "Ambiente de teste declarado", PURCHASE_APPROVED: "Compra aprovada",
-    PURCHASE_FIELDS: "Itens conferidos com a compra", ISSUER_MASTER: "Emitente confere com o fornecedor cadastrado",
-    RECIPIENT_DECLARATION: "Destinatário confere com a declaração registrada",
-    COMMERCIAL_UNITS: "Unidades comerciais conferem com o cadastro", DECLARED_PROTOCOL_NUMBER: "Número do protocolo declarado" };
   const unitStates = { UNMAPPED_PRODUCT_CODE: "Código sem SKU no pedido", PRODUCT_UNAVAILABLE: "SKU sem cadastro",
     PRODUCT_INACTIVE: "SKU inativo", UNIT_MISMATCH: "Unidade divergente", MATCHES_CATALOG: "Unidade correspondente" };
   output.setAttribute("aria-live", "polite");
@@ -6874,7 +6880,8 @@ function incomingNfeHomologationReadiness(id) {
       output.replaceChildren(
         element("p", report.status === "READY_FOR_INTERNAL_TEST" ? "Pronto para o ensaio interno com a compra vigente."
           : "Há pendências antes do ensaio interno com a compra vigente."),
-        makeTable(["Verificação interna", "Resultado"], report.checks.map(row => [checks[row.code], row.passed ? "Conferido" : "Pendente"])),
+        makeTable(["Verificação interna", "Resultado"],
+          report.checks.map(row => [incomingNfeReadinessChecks[row.code], row.passed ? "Conferido" : "Pendente"])),
         makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
           [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download);
       if (report.status === "READY_FOR_INTERNAL_TEST") {

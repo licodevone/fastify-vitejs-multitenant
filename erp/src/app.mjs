@@ -57,7 +57,7 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, inspectInventoryAdjustmentPostingEvidence,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
-  reviewInventoryAdjustmentPostingEvidence }
+  reviewInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts }
   from './inventory/adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentBasisWithdrawal, createInventoryAdjustmentValuationBasis, exportInventoryAdjustmentValuationBasis,
   listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentBasisWithdrawal, reviewInventoryAdjustmentValuationBasis }
@@ -969,6 +969,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="referencias-custo-ajuste.json"');
     }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/stock/inventory-adjustments/posting-drafts', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = request.query.validity === '1'
+      ? await transaction(pool, client => listInventoryPostingDrafts(client, actor, request.query), { consistentSnapshot: true })
+      : await listInventoryPostingDrafts(pool, actor, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="fila-minutas-inventario.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const postingEvidenceRecordsPath = '/api/stock/inventory-adjustments/:id/posting-evidence/records';

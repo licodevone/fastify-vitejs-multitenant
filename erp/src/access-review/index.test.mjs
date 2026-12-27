@@ -442,4 +442,38 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(afterNewWithdrawal.entries[0].latestDecision.reviewId, newWithdrawal.id);
   assert.deepEqual(afterNewWithdrawal.entries[0].removalFollowUp,
     { status: 'PENDING', recordedAt: null, elapsedDays: 0, overdue: true });
+
+  const historicReviewId = randomUUID();
+  const historicRetainId = randomUUID();
+  await db.query(`INSERT INTO erp_access_review
+    (id, company_id, branch_id, persona_id, grant_role, approval_limit_minor, reference, reason, created_by, created_at,
+      decision, decision_reason, decided_by, decided_at)
+    VALUES ($1, $2, $3, $4, 'approver', 10000000, 'CORTE-RETIRADA', 'Abertura histórica', $5, '2004-01-01T00:00Z',
+      'remove', 'Parecer histórico', $6, '2004-01-02T00:00Z'),
+      ($7, $2, $3, $4, 'approver', 10000000, 'CORTE-RETENCAO', 'Revisão posterior', $5, '2004-01-05T00:00Z',
+      'retain', 'Parecer posterior', $6, '2004-01-06T00:00Z')`,
+  [historicReviewId, requester.companyId, requester.branchId, input.personaId, requester.id, reviewer.id, historicRetainId]);
+  await db.query(`INSERT INTO erp_access_removal_evidence (review_id, reference, recorded_by, recorded_at)
+    VALUES ($1, 'IAM-CORTE', $2, '2004-01-03T00:00Z')`, [historicReviewId, requester.id]);
+  await db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by, verified_at)
+    VALUES ($1, 'Conferência histórica', $2, '2004-01-04T00:00Z')`, [historicReviewId, backup.id]);
+  const beforeDecision = await readAccessReviewFollowUp(db, reviewer, { asOf: '2004-01-01', reason: 'PENDING_REVIEW' });
+  assert.equal(beforeDecision.entries[0].pendingReviewId, historicReviewId);
+  assert.equal(beforeDecision.entries[0].latestDecision, null);
+  const historic = asOf => readAccessReviewFollowUp(db, reviewer, { asOf, latestRemovalEvidence: 'ALL',
+    grantRole: 'approver', verificationDeadlineDays: '1', removalDeadlineDays: '1' });
+  const beforeEvidence = await historic('2004-01-02');
+  assert.equal(beforeEvidence.entries[0].latestDecision.reviewId, historicReviewId);
+  assert.equal(beforeEvidence.entries[0].pendingReviewId, null);
+  assert.deepEqual(beforeEvidence.entries[0].removalFollowUp, { status: 'PENDING', recordedAt: null, elapsedDays: 1, overdue: true });
+  const beforeVerification = await historic('2004-01-03');
+  assert.equal(beforeVerification.entries[0].removalFollowUp.verificationStatus, 'AWAITING_VERIFICATION');
+  assert.equal(beforeVerification.summary.removalSummary.verificationOverdue, 1);
+  const afterVerification = await historic('2004-01-04');
+  assert.equal(afterVerification.entries[0].removalFollowUp.verificationTimeliness, 'VERIFIED_LATE');
+  assert.equal(afterVerification.summary.removalSummary.verificationOverdue, 0);
+  assert.equal(afterVerification.filters.asOf, '2004-01-04');
+  assert.deepEqual((await historic('2004-01-06')).entries, []);
+  assert.deepEqual((await readAccessReviewFollowUp(db, remote, { asOf: '2004-01-04', reason: 'REMOVAL_RECOMMENDED' })).entries, []);
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { asOf: '2004-02-30' }), { code: 'INVALID_ACCESS_FOLLOW_UP_CUTOFF' });
 });

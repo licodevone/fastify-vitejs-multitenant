@@ -59,7 +59,7 @@ function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postin
   } };
 }
 
-function requireAdjustmentAccess(actor) {
+export function requireAdjustmentAccess(actor) {
   if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conferência de ajustes.', 'INVENTORY_ADJUSTMENT_ACCESS_DENIED');
   }

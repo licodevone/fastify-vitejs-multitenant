@@ -77,6 +77,76 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const postingLinesTable = lines => makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
     lines.map(line => [line.account, line.debitMinor, line.creditMinor]));
 
+  function reviewPanel(record, recordEndpoint) {
+    const panel = element('div');
+    if (record.review) {
+      const { decision, reason, reviewedBy, reviewedAt } = record.review;
+      panel.append(element('p', decision === 'APPROVED' ? 'Minuta aprovada' : 'Minuta rejeitada'),
+        element('p', `${reviewedBy} · ${activityDate(reviewedAt)} · ${reason}`));
+    } else if (record.hasPostingDraft) {
+      panel.append(element('p', 'Aguardando parecer'));
+      if (actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
+        const choices = [['reject', 'Rejeitar']];
+        if (record.validity === 'CURRENT') choices.unshift(['approve', 'Aprovar']);
+        panel.append(button('Emitir parecer', () => openOperationalForm('Emitir parecer sobre a minuta',
+          `${recordEndpoint}/review`, [{ name: 'decision', label: 'Decisão', options: { choices } },
+            { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+          'O parecer registra a conferência interna da minuta.')));
+      }
+    } else panel.textContent = '—';
+    return panel;
+  }
+
+  function postingDraftQueue() {
+    const endpoint = `${path}/posting-drafts`;
+    const panel = element('details');
+    const form = element('form', undefined, 'filter');
+    const results = element('div');
+    results.setAttribute('aria-live', 'polite');
+    const search = element('button', 'Consultar minutas', 'secondary');
+    search.type = 'submit';
+    form.append(field('sku', 'SKU', { maxLength: 120, optional: true }),
+      field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
+        ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }), search);
+    async function load(params, cursor) {
+      if (search.disabled) return;
+      search.disabled = true;
+      const query = new URLSearchParams(params);
+      query.set('validity', '1');
+      if (cursor) query.set('cursor', cursor);
+      results.textContent = 'Conferindo minutas…';
+      try {
+        const report = await api(`${endpoint}?${query}`);
+        const { pending, approved, rejected } = report.summary;
+        const file = element('a', 'Baixar página em JSON', 'secondary');
+        file.href = `${endpoint}?${query}&download=1`;
+        results.replaceChildren(element('p', `${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) no recorte.`));
+        if (report.records.length) {
+          results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Parecer', 'Dossiê'],
+            report.records.map(record => {
+              const recordEndpoint = `${path}/${encodeURIComponent(record.countId)}/posting-evidence/records/${encodeURIComponent(record.id)}`;
+              const link = element('a', 'Baixar dossiê em JSON');
+              link.href = `${recordEndpoint}?download=1`;
+              return [record.sku, record.draft.period, `${record.draft.amountMinor} ${record.draft.currency}`,
+                activityDate(record.recordedAt), record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizada',
+                reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint), link];
+            })));
+        } else results.append(element('p', 'Nenhuma minuta corresponde aos filtros.'));
+        results.append(file);
+        if (cursor) results.append(button('Primeira página', () => void load(params)));
+        if (report.nextCursor) results.append(button('Próxima página', () => void load(params, report.nextCursor)));
+      } catch (error) { results.textContent = error.message; }
+      finally { search.disabled = false; }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const params = [...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value);
+      void load(params);
+    });
+    panel.append(element('summary', 'Fila de minutas e pareceres da filial'), form, results);
+    return panel;
+  }
+
   function postingScenario(countId) {
     const section = element('div');
     const result = element('div');
@@ -158,22 +228,6 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           recordDownload.href = `${recordEndpoint}?download=1`;
           const details = element('details');
           const output = element('div');
-          const reviewPanel = element('div');
-          if (record.review) {
-            const { decision, reason, reviewedBy, reviewedAt } = record.review;
-            reviewPanel.append(element('p', decision === 'APPROVED' ? 'Minuta aprovada' : 'Minuta rejeitada'),
-              element('p', `${reviewedBy} · ${activityDate(reviewedAt)} · ${reason}`));
-          } else if (record.hasPostingDraft) {
-            reviewPanel.append(element('p', 'Aguardando parecer'));
-            if (actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
-              const choices = [['reject', 'Rejeitar']];
-              if (record.validity === 'CURRENT') choices.unshift(['approve', 'Aprovar']);
-              reviewPanel.append(button('Emitir parecer', () => openOperationalForm('Emitir parecer sobre a minuta',
-                `${recordEndpoint}/review`, [{ name: 'decision', label: 'Decisão', options: { choices } },
-                  { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
-                'O parecer registra a conferência interna da minuta.')));
-            }
-          } else reviewPanel.textContent = '—';
           output.setAttribute('aria-live', 'polite');
           details.append(element('summary', 'Comparar com a documentação vigente'), output);
           details.addEventListener('toggle', async () => {
@@ -195,7 +249,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           });
           return [activityDate(record.recordedAt), record.recordedBy, record.reason,
             record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizado',
-            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', reviewPanel, recordDownload, details];
+            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', reviewPanel(record, recordEndpoint), recordDownload, details];
         });
         const { current, outdated } = report.validitySummary;
         const download = element('a', 'Baixar página do histórico em JSON', 'secondary');
@@ -297,7 +351,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   }
 
   form.addEventListener('submit', event => { event.preventDefault(); void loadFirstPage(); });
-  section.append(element('h3', 'Conferência de ajustes de inventário'), form, output, next);
+  section.append(element('h3', 'Conferência de ajustes de inventário'), postingDraftQueue(), form, output, next);
   void loadFirstPage();
   return section;
 }

@@ -106,27 +106,35 @@ WITH receipt_scope AS (
                  WHEN age_days <= 60 THEN 'DAYS_31_60'
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
-), candidates_by_amount AS (
-  SELECT entry.currency, entry.direction, entry.amount_minor::numeric AS amount, count(*) AS candidates
+), candidate_targets AS (
+  SELECT DISTINCT currency, direction, amount, CASE WHEN $28::integer IS NOT NULL THEN recorded_on END AS match_date
+  FROM pending
+  WHERE $24::boolean AND (source = 'STATEMENT') = $27::boolean
+), candidate_counts AS (
+  SELECT target.currency, target.direction, target.amount, target.match_date, count(*) AS candidates
   FROM erp_bank_statement_entry entry
+  JOIN candidate_targets target
+    ON (target.currency, target.direction, target.amount) = (entry.currency, entry.direction, entry.amount_minor)
+    AND (target.match_date IS NULL OR entry.posted_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
   WHERE $24::boolean AND NOT $27::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.posted_on <= $3::date
     AND entry.matched_purchase_id IS NULL AND entry.matched_sale_id IS NULL
-    AND EXISTS (SELECT 1 FROM pending
-      WHERE source <> 'STATEMENT' AND (currency, direction, amount) = (entry.currency, entry.direction, entry.amount_minor))
-  GROUP BY entry.currency, entry.direction, entry.amount_minor
+  GROUP BY target.currency, target.direction, target.amount, target.match_date
   UNION ALL
-  SELECT document.currency, document.direction, document.amount, count(*)
+  SELECT target.currency, target.direction, target.amount, target.match_date, count(*)
   FROM source_rows document
+  JOIN candidate_targets target
+    ON (target.currency, target.direction, target.amount) = (document.currency, document.direction, document.amount)
+    AND (target.match_date IS NULL OR document.recorded_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
   WHERE $27::boolean AND document.source <> 'STATEMENT' AND document.recorded_on <= $3::date
-    AND EXISTS (SELECT 1 FROM pending
-      WHERE (currency, direction, amount) = (document.currency, document.direction, document.amount))
-  GROUP BY document.currency, document.direction, document.amount
+  GROUP BY target.currency, target.direction, target.amount, target.match_date
 ), assessed AS (
   SELECT pending.*, CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean
       THEN coalesce(candidates, 0)::text END AS candidate_count,
     CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean THEN CASE coalesce(candidates, 0)
       WHEN 0 THEN 'NONE' WHEN 1 THEN 'UNIQUE' ELSE 'MULTIPLE' END END AS candidate_state
-  FROM pending LEFT JOIN candidates_by_amount USING (currency, direction, amount)
+  FROM pending LEFT JOIN candidate_counts ON
+    (pending.currency, pending.direction, pending.amount) = (candidate_counts.currency, candidate_counts.direction, candidate_counts.amount)
+    AND (candidate_counts.match_date IS NULL OR candidate_counts.match_date = pending.recorded_on)
 ), available AS (
   SELECT * FROM assessed WHERE $25::text IS NULL OR candidate_state = $25
 ), filtered AS (
@@ -178,7 +186,8 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
-  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
+  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
+  candidatePerspective, candidateMaxDays,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -217,7 +226,11 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Consulte os candidatos de extrato com filtros de linhas bancárias.', 'INVALID_BANK_WORKLIST_CANDIDATE_PERSPECTIVE');
   }
   const effectiveSource = statementPerspective ? 'STATEMENT' : source;
-  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective;
+  if (candidateMaxDays !== undefined
+    && (typeof candidateMaxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(candidateMaxDays) || Number(candidateMaxDays) > 366)) {
+    fail(400, 'Informe uma distância de 0 a 366 dias entre os candidatos.', 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
+  }
+  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective || candidateMaxDays !== undefined;
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -231,7 +244,7 @@ async function readBankReconciliationWorklist(db, actor, {
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, effectiveSource ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
-      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective]);
+      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective, candidateMaxDays ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -260,6 +273,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(candidateCoverage === undefined ? {} : { candidateCoverage }),
       ...(candidateState === undefined ? {} : { candidateState }),
       ...(candidatePerspective === undefined ? {} : { candidatePerspective }),
+      ...(candidateMaxDays === undefined ? {} : { candidateMaxDays: Number(candidateMaxDays) }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

@@ -353,10 +353,15 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const earlyCutoff = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2000-01-01' });
     assert.deepEqual(earlyCutoff, { ...emptyBranch, branchId: actor.branchId, asOf: '2000-01-01' });
     assert.deepEqual(changedValidity.changedFields, ['purchaseRevision', 'status', 'checks', 'units']);
-    const driftPage = await readIncomingNfeInternalTestValidityPage(db, actor, { limit: '1' });
+    const driftPage = await readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, limit: '1' });
+    const blockers = changedValidity.current.checks.filter(check => !check.passed).map(check => check.code);
     assert.deepEqual(driftPage.entries[0], { documentId: declared.id, purchaseId, importedAt: declared.provenance.importedAt,
-      status: 'OUTDATED', changedFields: changedValidity.changedFields, readinessStatus: 'REVIEW_REQUIRED',
+      status: 'OUTDATED', changedFields: changedValidity.changedFields, readinessStatus: 'REVIEW_REQUIRED', blockers,
       latest: { outcome: 'FAILED', recordedAt: failedRun.recordedAt } });
+    assert.equal(driftPage.filters.purchaseId, purchaseId);
+    assert.ok(blockers.includes('COMMERCIAL_UNITS'));
+    assert.deepEqual(driftPage.blockersByCheck, Object.fromEntries(blockers.map(code => [code, 1])));
+    assert.deepEqual((await readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId: randomUUID() })).entries, []);
     assert.equal((await readIncomingNfeInternalTestValidityPage(db, other)).filteredCount, '0');
     await assert.rejects(readIncomingNfeInternalTestValidityPage(db, other, { cursor: declared.id }),
       { code: 'INVALID_NFE_REGISTRY_CURSOR' });

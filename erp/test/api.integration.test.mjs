@@ -1014,8 +1014,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const nfeValidityPagePath = `${fiscalUrl}/internal-test-validity`;
   const nfeValidityPage = await get(nfeValidityPagePath, accounts);
   assert.deepEqual(nfeValidityPage.pageSummary, { NO_TEST: 1, CURRENT_PASSED: 0, CURRENT_FAILED: 0, OUTDATED: 0 });
+  const nfeReadinessBlockers = nfeHomologation.checks.filter(check => !check.passed).map(check => check.code);
   assert.deepEqual(nfeValidityPage.entries, [{ documentId: incoming.id, purchaseId: linkedPurchase.id,
-    importedAt: incoming.provenance.importedAt, status: 'NO_TEST', changedFields: [], readinessStatus: 'REVIEW_REQUIRED', latest: null }]);
+    importedAt: incoming.provenance.importedAt, status: 'NO_TEST', changedFields: [], readinessStatus: 'REVIEW_REQUIRED',
+    blockers: nfeReadinessBlockers, latest: null }]);
+  assert.deepEqual(nfeValidityPage.blockersByCheck, Object.fromEntries(nfeReadinessBlockers.map(code => [code, 1])));
+  assert.deepEqual(await get(`${nfeValidityPagePath}?purchaseId=${linkedPurchase.id}&download=1`, controller),
+    { ...nfeValidityPage, filters: { ...nfeValidityPage.filters, purchaseId: linkedPurchase.id } });
   assert.equal(nfeValidityPage.nextCursor, null);
   assert.deepEqual((await get(`${nfeValidityPagePath}?to=2000-01-01`, controller)).entries, []);
   assert.deepEqual((await get(nfeValidityPagePath, remoteController)).entries, []);
@@ -2789,6 +2794,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(validityAfterLast, { schemaVersion: 1, records: [], nextCursor: null, validitySummary: { current: 0, outdated: 0 } });
   const evidenceReviewPath = `${evidenceRecordPath}/review`;
   const evidenceReviewInput = { decision: 'approve', reason: 'Partidas e documentação conferidas' };
+  const inventoryPostingDraftQueue = '/api/stock/inventory-adjustments/posting-drafts';
+  const pendingDraftQuery = '?sku=CAIXA&decision=PENDING&validity=1';
+  const pendingDrafts = await get(`${inventoryPostingDraftQueue}${pendingDraftQuery}`, localAccountingManager);
+  assert.deepEqual(pendingDrafts.summary, { pending: '1', approved: '0', rejected: '0' });
+  assert.deepEqual(pendingDrafts.records.map(row => [row.id, row.decision, row.validity]),
+    [[postingEvidenceRecord.id, 'PENDING', 'CURRENT']]);
+  assert.equal(pendingDrafts.records[0].draft.amountMinor, documentedPostingEvidence.postingDraft.amountMinor);
+  assert.equal(pendingDrafts.records[0].report, undefined);
+  assert.deepEqual((await get(inventoryPostingDraftQueue, accountingManager)).records, []);
+  await get(inventoryPostingDraftQueue, warehouse, 403);
+  await get(`${inventoryPostingDraftQueue}?validity=1&limit=11`, controller, 400);
   assert.equal((await post(controller, evidenceReviewPath, evidenceReviewInput)).statusCode, 403);
   assert.equal((await post(accountingManager, evidenceReviewPath, evidenceReviewInput)).statusCode, 404);
   assert.equal((await post(localAccountingManager, evidenceReviewPath, { ...evidenceReviewInput, decision: 'post' })).statusCode, 400);
@@ -2810,6 +2826,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const outdatedValidity = await get(evidenceValidityPath, controller);
     assert.deepEqual(outdatedValidity.validitySummary, { current: 0, outdated: 2 });
     assert.ok(outdatedValidity.records.every(row => row.validity === 'OUTDATED'));
+    const outdatedDrafts = await get(`${inventoryPostingDraftQueue}${pendingDraftQuery}`, localAccountingManager);
+    assert.equal(outdatedDrafts.records[0].validity, 'OUTDATED');
     assert.deepEqual(await get(evidenceRecordPath, controller), postingEvidenceRecord);
     assert.equal((await post(localAccountingManager, evidenceReviewPath, evidenceReviewInput)).json().code,
       'INVENTORY_POSTING_EVIDENCE_OUTDATED');
@@ -2840,6 +2858,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { decision: 'reject', reason: 'A revisão requer documentação complementar' });
   assert.equal(rejectedEvidence.statusCode, 200, rejectedEvidence.payload);
   assert.equal(rejectedEvidence.json().review.decision, 'REJECTED');
+  const firstDraftPage = await get(`${inventoryPostingDraftQueue}?sku=CAIXA&limit=1`, controller);
+  assert.deepEqual(firstDraftPage.summary, { pending: '0', approved: '1', rejected: '1' });
+  assert.equal(firstDraftPage.records[0].decision, 'REJECTED');
+  assert.equal(firstDraftPage.nextCursor, secondEvidence.id);
+  const nextDraftPage = await get(`${inventoryPostingDraftQueue}?sku=CAIXA&limit=1&cursor=${firstDraftPage.nextCursor}`, controller);
+  assert.equal(nextDraftPage.records[0].id, postingEvidenceRecord.id);
+  assert.equal(nextDraftPage.nextCursor, null);
+  const approvedDraftPath = `${inventoryPostingDraftQueue}?decision=APPROVED&validity=1`;
+  const approvedDrafts = await get(approvedDraftPath, controller);
+  assert.deepEqual(approvedDrafts.summary, firstDraftPage.summary);
+  assert.deepEqual(approvedDrafts.records[0].review, reviewedEvidence.review);
+  assert.deepEqual(await get(`${approvedDraftPath}&download=1`, controller), approvedDrafts);
+  await get(`${approvedDraftPath}&cursor=${secondEvidence.id}`, controller, 404);
   assert.equal(await evidenceJournalTotal(), beforeEvidenceReview);
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_review WHERE evidence_id = $1',
     [postingEvidenceRecord.id]), { code: 'P0001' });
@@ -4926,6 +4957,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(coveredDocuments.candidates.some(row => row.reference === 'P-EXTRATO'));
   assert.equal(statementCoverageReport.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
     coveredDocuments.dateEvidence.candidateCount);
+  const exactStatementDate = await get(`/api/bank/reconciliation-worklist/export?${statementCoverageQuery}&candidateMaxDays=0`, treasury);
+  assert.equal(exactStatementDate.filters.candidateMaxDays, 0);
+  const exactDateDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31&maxDays=0`, controller);
+  assert.equal(exactStatementDate.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
+    exactDateDocuments.dateEvidence.candidateCount);
+  assert.equal((await get(`/api/bank/reconciliation-worklist?${statementCoverageQuery}&candidateMaxDays=367`, treasury, 400)).code,
+    'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
   const filteredCandidatesPath = `${matchCandidatesPath(correctEntry)}?${candidateFilters}`;
   assert.deepEqual((await get(filteredCandidatesPath, controller)).candidates.map(row => row.reference), ['P-EXTRATO']);
@@ -8187,6 +8225,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(accessDecisionReport.entries, accessFollowUp.entries);
   assert.equal(accessDecisionReport.filters.latestDecision, 'remove');
   assert.deepEqual(await get(`${accessFollowUpPath}${accessDecisionQuery}&download=1`, accessReviewer), accessDecisionReport);
+  const accessCutoffPath = `${accessFollowUpPath}&asOf=2004-01-04`;
+  const accessCutoff = await get(accessCutoffPath, accessReviewer);
+  assert.equal(accessCutoff.filters.asOf, '2004-01-04');
+  assert.equal(accessCutoff.summary.matching, 0);
+  assert.deepEqual(accessCutoff.entries, []);
+  assert.deepEqual(await get(`${accessCutoffPath}&download=1`, accessReviewer), accessCutoff);
+  assert.equal((await get(`${accessFollowUpPath}&asOf=2004-02-30`, accessReviewer, 400)).code, 'INVALID_ACCESS_FOLLOW_UP_CUTOFF');
   const accessChangedFieldPath = `${accessFollowUpPath}&changedField=approvalLimitMinor`;
   const accessChangedField = await get(accessChangedFieldPath, accessReviewer);
   assert.equal(accessChangedField.filters.changedField, 'approvalLimitMinor');

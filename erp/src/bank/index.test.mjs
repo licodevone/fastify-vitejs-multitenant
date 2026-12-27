@@ -1013,6 +1013,11 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     assert.deepEqual(multiple.candidateSummary, coverage.candidateSummary);
     const unique = await listBankReconciliationWorklist(client, treasury, { asOf, candidateState: 'UNIQUE' });
     assert.deepEqual(unique.lines.map(row => [row.reference, row.candidateCount]), [['C-ERP', '1']]);
+    const byDocumentDate = await exportBankReconciliationWorklist(client, treasury, { asOf, candidateMaxDays: '0' });
+    assert.deepEqual(byDocumentDate.candidateSummary, { none: '2', unique: '1', multiple: '0' });
+    assert.equal(byDocumentDate.filters.candidateMaxDays, 0);
+    assert.equal(byDocumentDate.lines.find(row => row.reference === 'P-MULTI').candidateCount, '0');
+    assert.equal(byDocumentDate.lines.find(row => row.reference === 'C-ERP').candidateCount, '1');
     assert.deepEqual((await listBankReconciliationWorklist(client, remote, { asOf, candidateState: 'MULTIPLE' })).lines, []);
 
     const statementSelection = { asOf, candidatePerspective: 'STATEMENT', receiptId: bankReceipt.id, limit: '1' };
@@ -1025,6 +1030,10 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const nextStatementPage = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, cursor: statementPage.nextCursor });
     assert.deepEqual(nextStatementPage.lines.map(row => [row.reference, row.candidateState]), [['D-01', 'UNIQUE']]);
     assert.deepEqual(nextStatementPage.candidateSummary, statementPage.candidateSummary);
+    const sameDay = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, limit: '5', candidateMaxDays: '0' });
+    assert.deepEqual(sameDay.candidateSummary, { none: '2', unique: '1', multiple: '0' });
+    assert.deepEqual(sameDay.lines.map(row => [row.reference, row.candidateCount]), [['C-01', '1'], ['D-01', '0'], ['D-02', '0']]);
     report.payments.push({ ...purchase.payments[0], id: 'P-FUTURO', amountMinor, occurredAt: '2026-12-20T03:00:00Z' });
     await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, report]);
     const followingDay = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, asOf: '2026-12-20', candidateState: 'MULTIPLE' });
@@ -1033,12 +1042,21 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const details = await listBankStatementMatchCandidates(client, controller, firstPending.id, { through: asOf });
     assert.deepEqual(details.candidates.map(row => row.reference), ['P-MULTI']);
     assert.equal(details.dateEvidence.through, asOf);
+    const oneDay = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, asOf: '2026-12-20', reference: 'D-01', candidateMaxDays: '1' });
+    const oneDayDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id, { through: '2026-12-20', maxDays: '1' });
+    assert.equal(oneDay.lines[0].candidateCount, oneDayDetails.dateEvidence.candidateCount);
+    assert.deepEqual(oneDayDetails.candidates.map(row => row.reference), ['P-MULTI']);
     const remoteStatementPage = await listBankReconciliationWorklist(client, remote, { asOf, candidatePerspective: 'STATEMENT', candidateState: 'NONE' });
     assert.deepEqual(remoteStatementPage.lines.map(row => [row.reference, row.candidateCount]), [['OUTRA-FILIAL', '0']]);
     await client.query('ROLLBACK TO SAVEPOINT bank_candidate_coverage');
   });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
+  for (const candidateMaxDays of ['367', '-1', '01', ['0']]) {
+    await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateMaxDays }),
+      { code: 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW' });
+  }
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidatePerspective: 'STATEMENT', source: 'SUPPLIER_PAYMENT' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_PERSPECTIVE' });
   const { summary, agingBuckets, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });

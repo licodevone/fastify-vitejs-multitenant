@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
-import { projectInventoryAdjustmentPosting, readInventoryAdjustment, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
+import { projectInventoryAdjustmentPosting, readInventoryAdjustment, requireAdjustmentAccess, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
 import { exportInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
 export async function inspectInventoryAdjustmentPostingEvidence(client, actor, countId) {
@@ -109,6 +109,74 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   if (!record) notFound();
   const { review, ...evidence } = record;
   return review ? { ...evidence, review } : evidence;
+}
+
+export async function listInventoryPostingDrafts(db, actor, { decision, sku, cursor, validity, limit } = {}) {
+  requireAdjustmentAccess(actor);
+  if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
+    fail(400, 'Informe uma situação válida do parecer.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
+  }
+  const code = typeof sku === 'string' ? sku.trim() : '';
+  if (sku !== undefined && (!code || code.length > 120 || code.includes('\0'))) {
+    fail(400, 'Informe um SKU válido.', 'INVALID_INVENTORY_POSTING_DRAFT_SKU');
+  }
+  if (validity !== undefined && validity !== '1') {
+    fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a fila de minutas.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
+  }
+  const maximum = validity ? 10 : 50;
+  const size = typeof limit === 'string' && /^[1-9][0-9]?$/.test(limit) ? Number(limit) : limit ?? maximum;
+  if (!Number.isInteger(size) || size < 1 || size > maximum) {
+    fail(400, `Informe um limite de 1 a ${maximum} registros.`, 'INVALID_INVENTORY_POSTING_DRAFT_LIMIT');
+  }
+  const { rows } = await db.query(`WITH scoped AS (
+      SELECT evidence.id, evidence.count_id, evidence.recorded_at,
+        count.sku, coalesce(review.decision, 'PENDING') AS decision
+      FROM erp_inventory_count count
+      JOIN erp_inventory_posting_evidence_record evidence ON evidence.count_id = count.id
+      LEFT JOIN erp_inventory_posting_evidence_review review ON review.evidence_id = evidence.id
+      WHERE count.company_id = $1 AND count.branch_id = $2 AND count.status = 'APPROVED'
+        AND ($3::text IS NULL OR count.sku = $3)
+        AND jsonb_typeof(evidence.report->'postingDraft') = 'object'
+    ), eligible AS (
+      SELECT * FROM scoped WHERE $4::text IS NULL OR decision = $4
+    ), anchor AS (
+      SELECT recorded_at, id FROM eligible WHERE id = $5::uuid
+    ), page AS (
+      SELECT * FROM eligible
+      WHERE $5::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor)
+      ORDER BY recorded_at DESC, id DESC LIMIT $6
+    ), summary AS (
+      SELECT count(*) FILTER (WHERE decision = 'PENDING')::text AS pending,
+        count(*) FILTER (WHERE decision = 'APPROVED')::text AS approved,
+        count(*) FILTER (WHERE decision = 'REJECTED')::text AS rejected FROM scoped
+    )
+    SELECT page.id, page.count_id AS "countId", page.sku, page.decision, page.recorded_at AS "recordedAt",
+      evidence.recorded_by AS "recordedBy", evidence.report->'postingDraft' AS draft, ${reviewProjection},
+      CASE WHEN $7::boolean THEN evidence.report END AS report, to_jsonb(summary) AS summary,
+      ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
+    ORDER BY page.recorded_at DESC, page.id DESC`,
+  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity)]);
+  if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
+  const records = [];
+  const snapshots = new Map();
+  for (const { cursorFound, summary, report, ...record } of rows.slice(0, size)) {
+    if (!record.id) break;
+    if (validity) {
+      if (!snapshots.has(record.countId)) {
+        const current = await inspectInventoryAdjustmentPostingEvidence(db, actor, record.countId);
+        snapshots.set(record.countId, JSON.parse(JSON.stringify(current)));
+      }
+      record.validity = changedEvidenceFields(report, snapshots.get(record.countId)).length ? 'OUTDATED' : 'CURRENT';
+    }
+    records.push(record);
+  }
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId,
+    filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size },
+    summary: rows[0].summary, records, nextCursor: rows.length > size ? records.at(-1).id : null };
 }
 
 export async function reviewInventoryAdjustmentPostingEvidence(client, actor, countId, evidenceId, { decision, reason } = {}) {
