@@ -623,7 +623,7 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies: summarizeFinancialPosition(selected, chart) };
 }
 
-export async function readFinancialPositionSeries(db, actor, { from, to, currency, account, originBreakdown } = {}) {
+export async function readFinancialPositionSeries(db, actor, { from, to, currency, account, originBreakdown, openingBreakdown } = {}) {
   requireRead(actor);
   validateFinancialPositionCurrency(currency);
   const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
@@ -632,6 +632,9 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
   }
   if (originBreakdown !== undefined && (originBreakdown !== '1' || !selectedAccount)) {
     fail(400, 'Use originBreakdown=1 com uma conta para detalhar os movimentos por origem.', 'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN');
+  }
+  if (openingBreakdown !== undefined && (openingBreakdown !== '1' || !selectedAccount)) {
+    fail(400, 'Use openingBreakdown=1 com uma conta para detalhar a composição da abertura.', 'INVALID_FINANCIAL_POSITION_OPENING_BREAKDOWN');
   }
   const start = periodDate(from);
   const end = periodDate(to);
@@ -645,12 +648,16 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     entry.currency, line.account, sum(line.debit_minor - line.credit_minor)::text AS "accumulatedMovementMinor",
     coalesce(sum(line.debit_minor - line.credit_minor) FILTER (
       WHERE line.account = $6 AND entry.period >= $3 AND entry.module <> 'opening_balance'
-    ), 0)::text AS "accountMovementMinor"
+    ), 0)::text AS "accountMovementMinor",
+    coalesce(sum(line.debit_minor - line.credit_minor) FILTER (
+      WHERE $7::boolean AND line.account = $6 AND entry.period >= $3 AND entry.module = 'opening_balance'
+    ), 0)::text AS "accountOpeningAdjustmentMinor"
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $4::date
       AND ($5::text IS NULL OR entry.currency = $5)
     GROUP BY 1, entry.currency, line.account
-    ORDER BY period, entry.currency, line.account`, [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null]);
+    ORDER BY period, entry.currency, line.account`,
+  [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null, openingBreakdown === '1']);
   const chart = await chartForBalances(db, actor, rows, selectedAccount);
   const accountCurrencies = [...new Set(rows.filter(row => row.account === selectedAccount).map(row => row.currency))].sort();
   const accountOrigins = new Map();
@@ -678,13 +685,15 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     const period = `${year}-${String(month % 12 + 1).padStart(2, '0')}`;
     const accountMovements = new Map();
     while (rows[index]?.period === period) {
-      const { currency, account, accumulatedMovementMinor, accountMovementMinor } = rows[index++];
+      const { currency, account, accumulatedMovementMinor, accountMovementMinor, accountOpeningAdjustmentMinor } = rows[index++];
       const key = JSON.stringify([currency, account]);
       const previous = balances.get(key)?.closingMinor ?? '0';
       const closingMinor = String(BigInt(previous) + BigInt(accumulatedMovementMinor));
       if (closingMinor === '0') balances.delete(key);
       else balances.set(key, { currency, account, closingMinor });
-      if (account === selectedAccount) accountMovements.set(currency, accountMovementMinor);
+      if (account === selectedAccount) {
+        accountMovements.set(currency, { movementMinor: accountMovementMinor, openingAdjustmentMinor: accountOpeningAdjustmentMinor });
+      }
     }
     const accumulated = [...balances.values()].sort((left, right) =>
       left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account));
@@ -693,14 +702,17 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     if (selectedAccount) {
       summary.accountBalances = accountCurrencies.map(code => {
         const closingMinor = balances.get(JSON.stringify([code, selectedAccount]))?.closingMinor ?? '0';
-        const movementMinor = accountMovements.get(code) ?? '0';
-        return { currency: code, openingMinor: String(BigInt(closingMinor) - BigInt(movementMinor)), movementMinor, closingMinor,
+        const { movementMinor = '0', openingAdjustmentMinor = '0' } = accountMovements.get(code) ?? {};
+        const opening = BigInt(closingMinor) - BigInt(movementMinor);
+        return { currency: code, openingMinor: String(opening), movementMinor, closingMinor,
+          ...(openingBreakdown ? { previousMinor: String(opening - BigInt(openingAdjustmentMinor)), openingAdjustmentMinor } : {}),
           ...(originBreakdown ? { origins: accountOrigins.get(JSON.stringify([period, code])) ?? [] } : {}) };
       });
     }
     months.push(summary);
   }
   return { schemaVersion: 1, from, to, currency: currency ?? null, months, ...(originBreakdown ? { originBreakdown } : {}),
+    ...(openingBreakdown ? { openingBreakdown } : {}),
     ...(selectedAccount ? { account: selectedAccount, accountType: classification?.type ?? null, accountActive: classification?.active ?? null } : {}) };
 }
 

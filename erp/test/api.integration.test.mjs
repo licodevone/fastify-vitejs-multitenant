@@ -1868,6 +1868,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pagedPurchaseReceipts, { ...purchaseReceipts, filteredCount: '0', nextCursor: null });
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&limit=1`, planner),
     { schemaVersion: 1, ...pagedPurchaseReceipts });
+  const supplierId = 'd1509fc5-24fc-4319-9a5e-699c3466be23';
+  const supplierReceiptQuery = `${purchaseReceiptsQuery}&supplierBreakdown=1&supplierId=${supplierId.toUpperCase()}`;
+  const supplierReceipts = await get(`${purchaseReceiptsPath}${supplierReceiptQuery}`, planner);
+  assert.deepEqual(supplierReceipts, { ...purchaseReceipts, supplierId,
+    supplierBreakdown: { supplierCount: 0, truncated: false, suppliers: [] } });
+  assert.deepEqual(await get(`${purchaseReceiptsPath}/export${supplierReceiptQuery}`, planner),
+    { schemaVersion: 1, ...supplierReceipts });
+  await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}&supplierBreakdown=0`, planner, 400);
+  await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}&supplierId=invalido`, planner, 400);
   const demandReceiptsPath = `${purchaseReceiptsPath}${purchaseReceiptsQuery}&demandQuantity=4`;
   const demandReceipts = await get(demandReceiptsPath, planner);
   assert.deepEqual(demandReceipts.coverage,
@@ -7739,6 +7748,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     new Date(completedWave.json().wave.history.find(event => event.action === 'conclude').occurredAt).toISOString());
   assert.equal(pendingAcceptanceReport.entries[0].pendingDays, 0);
   assert.deepEqual(await get(`${branchAcceptancesPath}/export${pendingAcceptanceQuery}`, rolloutApprover), pendingAcceptanceReport);
+  const conclusionDay = pendingAcceptanceReport.entries[0].concludedAt.slice(0, 10);
+  const priorConclusionDay = new Date(Date.parse(conclusionDay) - 86_400_000).toISOString().slice(0, 10);
+  const conclusionQuery = `?waveId=${wave.json().wave.id}&concludedFrom=${conclusionDay}&concludedTo=${conclusionDay}&limit=1`;
+  const conclusionReport = await get(`${branchAcceptancesPath}${conclusionQuery}`, rolloutPlanner);
+  assert.equal(conclusionReport.filteredCount, '1');
+  assert.equal(conclusionReport.entries[0].concludedAt, pendingAcceptanceReport.entries[0].concludedAt);
+  assert.equal(conclusionReport.entries[0].pendingDays, undefined);
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${conclusionQuery}`, rolloutApprover), conclusionReport);
+  assert.equal((await get(`${branchAcceptancesPath}?waveId=${wave.json().wave.id}&concludedTo=${priorConclusionDay}`, rolloutPlanner)).filteredCount, '0');
+  assert.equal((await get(`${branchAcceptancesPath}?concludedTo=2026-02-30`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_CONCLUSION_WINDOW');
   assert.deepEqual((await get(`${branchAcceptancesPath}?minimumPendingDays=1&waveId=${wave.json().wave.id}`, rolloutPlanner)).entries, []);
   const reacceptanceAgeQuery = `?waveId=${wave.json().wave.id}&minimumReacceptanceDays=0`;
   const reacceptanceAgeReport = await get(`${branchAcceptancesPath}${reacceptanceAgeQuery}`, rolloutPlanner);
@@ -8725,6 +8745,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inventoryMovementOrigins.reduce((total, row) => total + BigInt(row.netMinor), 0n), BigInt(januaryInventory.movementMinor));
   assert.equal(inventoryOriginsMonth.openingMinor, januaryInventory.openingMinor);
   assert.deepEqual(await get(`${inventoryOriginsPath}&download=1`, controller), inventoryOrigins);
+  assert.equal((await get(`${positionSeriesPath}&openingBreakdown=1`, controller, 400)).code,
+    'INVALID_FINANCIAL_POSITION_OPENING_BREAKDOWN');
+  assert.equal((await get(`${inventoryAccountSeriesPath}&openingBreakdown=0`, controller, 400)).code,
+    'INVALID_FINANCIAL_POSITION_OPENING_BREAKDOWN');
+  const inventoryOpeningPath = `${inventoryOriginsPath}&openingBreakdown=1`;
+  await get(inventoryOpeningPath, warehouse, 403);
+  const inventoryOpening = await get(inventoryOpeningPath, controller);
+  assert.equal(inventoryOpening.openingBreakdown, '1');
+  assert.deepEqual(inventoryOpening.months[1].accountBalances, [{ ...inventoryOriginsMonth,
+    previousMinor: januaryInventory.previousMinor, openingAdjustmentMinor: januaryInventory.openingAdjustmentMinor,
+  }]);
+  assert.deepEqual(await get(`${inventoryOpeningPath}&download=1`, controller), inventoryOpening);
   const equityMovementsPath = `/api/accounting/equity-movements?${incomeStatementQuery}`;
   await get(equityMovementsPath, warehouse, 403);
   const equityMovements = await get(equityMovementsPath, controller);
@@ -10315,6 +10347,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     loads: [], summary: [], contractTotals: [] });
   assert.deepEqual(await get(`${agedFreightCoveragePath}&download=1`, deliveryReceiver), agedFreightCoverage);
   await get(`${freightCoveragePath}&minUncontractedHours=-1`, deliveryReceiver, 400);
+  const historicalFreightCoveragePath = `${freightCoveragePath}&asOf=2000-01-01`;
+  const historicalFreightCoverage = await get(historicalFreightCoveragePath, deliveryReceiver);
+  assert.deepEqual(historicalFreightCoverage, { ...freightCoverage, filters: { ...freightCoverage.filters, asOf: '2000-01-01' },
+    loads: [], summary: [], contractTotals: [] });
+  assert.deepEqual(await get(`${historicalFreightCoveragePath}&download=1`, deliveryReceiver), historicalFreightCoverage);
+  assert.equal((await get(`${freightCoveragePath}&asOf=2026-02-30`, deliveryReceiver, 400)).code,
+    'INVALID_FREIGHT_COVERAGE_CUTOFF');
   const freightContractRegistry = await get(contractsPath, deliveryReceiver);
   const freightContractExportPath = `${contractsPath}/export`;
   await get(freightContractExportPath, requester, 403);

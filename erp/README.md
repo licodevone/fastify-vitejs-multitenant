@@ -173,6 +173,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/rollout/waves/:id/evidence-attestations/:attestationId/comparison` compara o dossiê conferido com o estado atual e indica mudanças, lacunas e seções cujo histórico é parcial.
 - `/api/rollout/evidence-attestation-worklist` lista, por filial, ondas sem conferência confirmada e conferências desatualizadas ou inconclusivas.
 - `/api/rollout/evidence-attestation-worklist/export` exporta uma página dessa fila em JSON versionado e aceita o mesmo cursor de consulta.
+- `/api/rollout/pilot-acceptances` e sua exportação JSON permitem filtrar a conclusão das ondas por datas inclusivas em UTC com `concludedFrom` e `concludedTo`. Cada limite é opcional. A data de conclusão vem do histórico da onda e o recorte é aplicado antes da contagem e da paginação.
 - `/api/crm/service-tickets/sla-queue` reúne chamados vencidos, próximos do vencimento, dentro do prazo, sem meta e resolvidos com atraso. O prazo vem da meta fixada na abertura de cada chamado.
 - `/api/crm/service-tickets/:id/escalations` registra um escalonamento interno por ciclo de chamado vencido, com evidência, prazo original e ciência independente da gerência.
 - `/api/crm/service-tickets/escalation-queue` reúne escalonamentos por situação da ciência e identificação do responsável. A fila mantém as pendências de chamados encerrados.

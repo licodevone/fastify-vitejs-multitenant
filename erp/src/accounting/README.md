@@ -144,6 +144,8 @@ Use `account` para detalhar uma conta exata sem alterar os totais patrimoniais. 
 
 Combine `account` com `originBreakdown=1` para incluir `accountBalances[].origins` na resposta e no arquivo JSON. O painel solicita esse detalhamento ao consultar uma conta. Cada origem traz o módulo do razão, os débitos, os créditos e o movimento devedor líquido na competência e moeda. A soma dos movimentos líquidos por origem corresponde a `movementMinor`. Ajustes de abertura entram no saldo inicial. Quando a conta tem apenas saldo anterior ou ajuste de abertura na competência, a lista de origens vem vazia.
 
+Com `account` e `openingBreakdown=1`, a série detalha o saldo anterior em `previousMinor` e os ajustes de abertura da própria competência em `openingAdjustmentMinor`. A soma desses valores forma `openingMinor`. O painel e o JSON usam a mesma composição, inclusive nas competências sem movimentos.
+
 `GET /api/accounting/financial-position/comparison?from=AAAA-MM&to=AAAA-MM` compara duas posições acumuladas da filial usando o plano atual. O relatório preserva a situação de conferência e as contas sem classificação em cada competência, destaca moedas sem saldo e calcula as variações exatas por componente. Aceita `currency` e exporta o mesmo relatório com `download=1`.
 
 Com `detail=1`, o painel e o JSON incluem as contas classificadas de cada moeda, com os dois saldos, a variação exata e o tipo e a situação no plano atual. A ausência de saldo em uma das bases entra como zero.

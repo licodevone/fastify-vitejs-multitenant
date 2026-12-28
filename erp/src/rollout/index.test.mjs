@@ -1016,6 +1016,19 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(waitingForAcceptance.filteredCount, '1');
       assert.equal(waitingForAcceptance.entries[0].pendingDays, 0);
       assert.equal(waitingForAcceptance.entries[0].concludedAt instanceof Date, true);
+      const conclusionDay = waitingForAcceptance.entries[0].concludedAt.toISOString().slice(0, 10);
+      const conclusionWindow = { waveId: id, concludedFrom: conclusionDay, concludedTo: conclusionDay };
+      const concludedOnDay = await listBranchPilotAcceptances(client, planner, conclusionWindow);
+      assert.deepEqual(concludedOnDay.filters, conclusionWindow);
+      assert.equal(concludedOnDay.filteredCount, '1');
+      assert.equal(concludedOnDay.entries[0].status, 'READY_FOR_ACCEPTANCE');
+      assert.equal(concludedOnDay.entries[0].concludedAt.toISOString().slice(0, 10), conclusionDay);
+      assert.equal(concludedOnDay.entries[0].pendingDays, undefined);
+      assert.deepEqual(await listBranchPilotAcceptances(client, planner, { ...conclusionWindow, minimumPendingDays: '0' }),
+        { ...waitingForAcceptance, filters: { ...conclusionWindow, minimumPendingDays: 0 } });
+      assert.equal((await listBranchPilotAcceptances(client, other, conclusionWindow)).filteredCount, '0');
+      await assert.rejects(listBranchPilotAcceptances(client, planner, { concludedFrom: conclusionDay, concludedTo: '2000-01-01' }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_CONCLUSION_WINDOW' });
       assert.deepEqual((await pendingBranch('1')).entries, []);
       assert.deepEqual((await pendingBranch('0', other)).entries, []);
       await assert.rejects(pendingBranch('3651'), { code: 'INVALID_PILOT_ACCEPTANCE_PENDING_AGE' });
@@ -1035,6 +1048,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         status: 'CURRENT', latestConfirmedId: candidate.id, blockers: [],
       });
       const consolidated = await branchOverview();
+      assert.equal((await listBranchPilotAcceptances(client, planner, conclusionWindow)).entries[0].status, 'CURRENT');
       assert.equal(consolidated.filteredCount, '1');
       assert.equal(consolidated.pageSummary.CURRENT, 1);
       assert.deepEqual(consolidated.entries.map(row => [row.waveId, row.acceptanceId, row.status]), [[id, accepted.id, 'CURRENT']]);
@@ -1087,6 +1101,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(reacceptanceQueue.entries.map(row => [row.waveId, row.acceptanceId, row.latestConfirmedId, row.reacceptanceDays]),
         [[id, accepted.id, replacement.id, 0]]);
       assert.ok(reacceptanceQueue.entries[0].confirmedAt instanceof Date);
+      const datedReacceptance = await listBranchPilotAcceptances(client, planner,
+        { ...conclusionWindow, minimumReacceptanceDays: '0' });
+      assert.deepEqual(datedReacceptance, { ...reacceptanceQueue,
+        filters: { ...conclusionWindow, minimumReacceptanceDays: 0 },
+        entries: reacceptanceQueue.entries.map(row => ({ ...row, concludedAt: concludedOnDay.entries[0].concludedAt })),
+      });
       assert.deepEqual((await reacceptanceBranch('1')).entries, []);
       assert.deepEqual((await reacceptanceBranch('0', other)).entries, []);
       await assert.rejects(listBranchPilotAcceptances(client, planner, { minimumReacceptanceDays: '0', minimumPendingDays: '0' }),

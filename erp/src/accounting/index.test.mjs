@@ -665,6 +665,17 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       ] },
     ]);
     const [brl, usd] = movements.currencies;
+    const equitySeries = await readFinancialPositionSeries(pool, actor, {
+      ...accountSeriesFilters, account: 'TEST_EQUITY', currency: 'BRL', openingBreakdown: '1',
+    });
+    assert.equal(equitySeries.openingBreakdown, '1');
+    assert.deepEqual(equitySeries.months.map(({ accountBalances: [{ previousMinor, openingAdjustmentMinor,
+      openingMinor, movementMinor, closingMinor }] }) => [
+      previousMinor, openingAdjustmentMinor, openingMinor, movementMinor, closingMinor,
+    ]), [
+      ['-9007199254740991', '-7', '-9007199254740998', '0', '-9007199254740998'],
+      ['-9007199254740998', '0', '-9007199254740998', '-99', '-9007199254741097'],
+    ]);
     assert.deepEqual(brl.totals, { previousMinor: '9007199254740991', openingAdjustmentMinor: '7',
       resultTransferMinor: '21', resultReversalMinor: '-21', otherMovementsMinor: '10', closingMinor: '9007199254741008' });
     assert.deepEqual(brl.accounts.map(row => [row.account, row.active, row.closingMinor]),

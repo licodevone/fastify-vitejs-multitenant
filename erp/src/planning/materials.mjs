@@ -29,7 +29,7 @@ function summarizePurchaseCoverage(demand, receipts) {
 }
 
 export async function listMaterialPurchaseReceipts(db, actor, {
-  sku, asOf, through, window, demandQuantity, timeline, requiredBy, limit, cursor,
+  sku, asOf, through, window, demandQuantity, timeline, requiredBy, limit, cursor, supplierId, supplierBreakdown,
 } = {}) {
   authorize(actor);
   const itemSku = typeof sku === 'string' ? sku.trim() : '';
@@ -57,11 +57,20 @@ export async function listMaterialPurchaseReceipts(db, actor, {
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para os recebimentos pendentes.', 'INVALID_MATERIAL_RECEIPT_CURSOR');
   }
+  if (supplierId !== undefined && (typeof supplierId !== 'string' || supplierId.length !== 36 || !uuid.test(supplierId))) {
+    fail(400, 'Informe o identificador do fornecedor vinculado.', 'INVALID_MATERIAL_RECEIPT_SUPPLIER');
+  }
+  if (supplierBreakdown !== undefined && supplierBreakdown !== '1') {
+    fail(400, 'Use supplierBreakdown=1 para agrupar os recebimentos por fornecedor.', 'INVALID_MATERIAL_RECEIPT_SUPPLIER_BREAKDOWN');
+  }
   const anchorId = cursor?.toLowerCase();
+  const linkedSupplierId = supplierId?.toLowerCase();
   const { rows: [report] } = await db.query(`
     WITH pending AS (
       SELECT purchase.id AS "purchaseId", (purchase.snapshot->>'revision')::integer AS "purchaseRevision",
         purchase.snapshot->>'deliveryDueDate' AS "dueDate",
+        purchase.snapshot->'supplierPartner'->>'id' AS "supplierId",
+        purchase.snapshot->>'supplier' AS "supplierName", purchase.updated_at,
         (line->>'quantity')::numeric AS ordered,
         coalesce(received.quantity, 0) AS received
       FROM erp_purchase purchase
@@ -76,6 +85,7 @@ export async function listMaterialPurchaseReceipts(db, actor, {
         AND purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
         AND line->>'sku' = $3
         AND (purchase.snapshot->>'deliveryDueDate' IS NULL OR purchase.snapshot->>'deliveryDueDate' <= $5)
+        AND ($13::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $13)
     ), classified AS (
       SELECT *, ordered - received AS remaining,
         CASE WHEN "dueDate" IS NULL THEN 'UNDATED' WHEN "dueDate" < $4 THEN 'OVERDUE' ELSE 'IN_HORIZON' END AS status
@@ -83,6 +93,21 @@ export async function listMaterialPurchaseReceipts(db, actor, {
     ), totals AS (
       SELECT status, count(*)::text AS "orderCount", sum(remaining)::text AS "remainingQuantity"
       FROM classified GROUP BY status
+    ), supplier_totals AS (
+      SELECT "supplierId", count(*)::text AS "orderCount",
+        coalesce(sum(remaining) FILTER (WHERE status = 'IN_HORIZON'), 0) AS "inHorizon",
+        coalesce(sum(remaining) FILTER (WHERE status = 'OVERDUE'), 0)::text AS "overdueQuantity",
+        coalesce(sum(remaining) FILTER (WHERE status = 'UNDATED'), 0)::text AS "undatedQuantity"
+      FROM classified WHERE $14::boolean GROUP BY "supplierId"
+    ), supplier_names AS (
+      SELECT DISTINCT ON ("supplierId") "supplierId", "supplierName"
+      FROM classified WHERE $14::boolean AND "supplierId" IS NOT NULL
+      ORDER BY "supplierId", updated_at DESC, "purchaseId"
+    ), supplier_page AS (
+      SELECT supplier_totals."supplierId", supplier_names."supplierName", "orderCount",
+        "inHorizon"::text AS "inHorizonQuantity", "overdueQuantity", "undatedQuantity", "inHorizon"
+      FROM supplier_totals LEFT JOIN supplier_names USING ("supplierId")
+      ORDER BY "inHorizon" DESC, supplier_totals."supplierId" NULLS LAST LIMIT 100
     ), daily_receipts AS (
       SELECT "dueDate", sum(remaining) AS quantity
       FROM classified WHERE status = 'IN_HORIZON' AND $7::numeric IS NOT NULL
@@ -121,9 +146,14 @@ export async function listMaterialPurchaseReceipts(db, actor, {
         'dateCount', count(*), 'truncated', count(*) > 100,
         'dates', coalesce((SELECT jsonb_agg(to_jsonb(timeline_page) ORDER BY date) FROM timeline_page), '[]')
       ) FROM cumulative_receipts) END AS "coverageTimeline",
+      CASE WHEN $14::boolean THEN (SELECT jsonb_build_object(
+        'supplierCount', count(*), 'truncated', count(*) > 100,
+        'suppliers', coalesce((SELECT jsonb_agg(to_jsonb(supplier_page) - 'inHorizon'
+          ORDER BY "inHorizon" DESC, "supplierId" NULLS LAST) FROM supplier_page), '[]')
+      ) FROM supplier_totals) END AS "supplierBreakdown",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
   [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1', requiredBy ?? null,
-    anchorId ?? null, size + 1, paged]);
+    anchorId ?? null, size + 1, paged, linkedSupplierId ?? null, supplierBreakdown === '1']);
   if (!report.cursorFound) {
     fail(400, 'Use um cursor do recorte de recebimentos consultado.', 'INVALID_MATERIAL_RECEIPT_CURSOR');
   }
@@ -141,11 +171,13 @@ export async function listMaterialPurchaseReceipts(db, actor, {
     }
   }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
+    ...(linkedSupplierId && { supplierId: linkedSupplierId }),
     summary: report.summary, orders, truncated, ...(paged ? { filteredCount: report.filteredCount,
       nextCursor: truncated ? orders.at(-1).purchaseId : null } : {}),
     ...(coverage && { coverage, coverageDate: report.coverageDate }),
     ...(coverageByRequiredDate && { coverageByRequiredDate }),
-    ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}) };
+    ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}),
+    ...(supplierBreakdown === '1' ? { supplierBreakdown: report.supplierBreakdown } : {}) };
 }
 
 async function loadMaterialInputs(client, actor, scenario, bomAsOf) {

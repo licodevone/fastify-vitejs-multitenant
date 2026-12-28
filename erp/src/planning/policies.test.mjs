@@ -690,7 +690,10 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     const through = '2026-12-26';
     const sku = 'COMPRA-PLANEJADA';
     const scope = { sku, asOf, through };
+    const supplierA = randomUUID();
+    const supplierB = randomUUID();
     const scheduled = { status: 'PARTIALLY_RECEIVED', revision: 2, deliveryDueDate: through,
+      supplier: 'Fornecedor Alfa', supplierPartner: { id: supplierA },
       items: [{ sku, quantity: 12 }], receipts: [
         { status: 'RECORDED', items: [{ sku, quantity: 5 }] },
         { status: 'REVERSED', items: [{ sku, quantity: 3 }] },
@@ -702,8 +705,9 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       return id;
     }
     const id = await insert(scheduled);
-    await insert({ ...scheduled, deliveryDueDate: '2026-12-19' });
-    await insert({ ...scheduled, deliveryDueDate: null });
+    const supplierBFields = { supplier: 'Fornecedor Beta', supplierPartner: { id: supplierB } };
+    await insert({ ...scheduled, ...supplierBFields, deliveryDueDate: '2026-12-19' });
+    await insert({ ...scheduled, deliveryDueDate: null, supplierPartner: undefined });
     await insert({ ...scheduled, deliveryDueDate: '2026-12-27' });
     await insert({ ...scheduled, status: 'SUBMITTED' });
     await insert(scheduled, 'horizonte-mg');
@@ -711,7 +715,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
       SELECT gen_random_uuid(), $1, $2, $3 FROM generate_series(1, 101)`,
     [planner.companyId, planner.branchId,
-      { ...scheduled, deliveryDueDate: asOf, status: 'APPROVED', items: [{ sku, quantity: limit }], receipts: [] }]);
+      { ...scheduled, ...supplierBFields, deliveryDueDate: asOf, status: 'APPROVED', items: [{ sku, quantity: limit }], receipts: [] }]);
     const result = await listMaterialPurchaseReceipts(pool, manager, scope);
     assert.equal(result.truncated, true);
     assert.equal(result.orders.length, 100);
@@ -721,6 +725,30 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       { status: 'OVERDUE', orderCount: '1', remainingQuantity: '7' },
       { status: 'UNDATED', orderCount: '1', remainingQuantity: '7' },
     ]);
+    const supplierPage = await listMaterialPurchaseReceipts(pool, planner, {
+      ...scope, window: 'OVERDUE', supplierBreakdown: '1', limit: '1',
+    });
+    assert.equal(supplierPage.orders.length, 1);
+    assert.deepEqual(supplierPage.supplierBreakdown, { supplierCount: 3, truncated: false, suppliers: [
+      { supplierId: supplierB, supplierName: 'Fornecedor Beta', orderCount: '102',
+        inHorizonQuantity: String(101n * BigInt(limit)), overdueQuantity: '7', undatedQuantity: '0' },
+      { supplierId: supplierA, supplierName: 'Fornecedor Alfa', orderCount: '1',
+        inHorizonQuantity: '7', overdueQuantity: '0', undatedQuantity: '0' },
+      { supplierId: null, supplierName: null, orderCount: '1',
+        inHorizonQuantity: '0', overdueQuantity: '0', undatedQuantity: '7' },
+    ] });
+    const supplierReport = await listMaterialPurchaseReceipts(pool, manager, {
+      ...scope, supplierId: supplierA.toUpperCase(), demandQuantity: '8', timeline: '1', requiredBy: asOf, limit: '1',
+    });
+    assert.equal(supplierReport.supplierId, supplierA);
+    assert.equal(supplierReport.filteredCount, '1');
+    assert.deepEqual(supplierReport.orders.map(row => row.purchaseId), [id]);
+    assert.deepEqual(supplierReport.coverage, { demandQuantity: '8', inHorizonQuantity: '7',
+      uncoveredQuantity: '1', status: 'PARTIAL' });
+    assert.equal(supplierReport.coverageByRequiredDate.quantityThroughDate, '0');
+    assert.deepEqual(supplierReport.coverageTimeline.dates.map(row => row.date), [through]);
+    await assert.rejects(listMaterialPurchaseReceipts(pool, manager, { ...scope, supplierId: supplierB, cursor: id }),
+      { code: 'INVALID_MATERIAL_RECEIPT_CURSOR' });
     const firstPage = await listMaterialPurchaseReceipts(pool, manager, { ...scope, limit: '100' });
     assert.deepEqual(firstPage.orders, result.orders);
     assert.equal(firstPage.filteredCount, '104');
@@ -787,6 +815,20 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.deepEqual(noPurchases.coverage, { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
     assert.equal(noPurchases.coverageDate, null);
     assert.deepEqual(noPurchases.coverageTimeline, { dateCount: 0, truncated: false, dates: [] });
+    const capacitySku = 'COMPRA-POR-FORNECEDOR';
+    await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+      SELECT gen_random_uuid(), $1, $2, jsonb_build_object('status', 'APPROVED', 'revision', 1, 'deliveryDueDate', $3::text,
+        'supplierPartner', jsonb_build_object('id', gen_random_uuid()), 'supplier', 'Fornecedor ' || supplier,
+        'items', jsonb_build_array(jsonb_build_object('sku', $4::text, 'quantity', supplier)), 'receipts', '[]'::jsonb)
+      FROM generate_series(1, 101) AS supplier`, [planner.companyId, planner.branchId, asOf, capacitySku]);
+    const capacity = await listMaterialPurchaseReceipts(pool, planner, { ...scope, sku: capacitySku, supplierBreakdown: '1', limit: '1' });
+    assert.equal(capacity.filteredCount, '101');
+    assert.equal(capacity.supplierBreakdown.supplierCount, 101);
+    assert.equal(capacity.supplierBreakdown.truncated, true);
+    assert.equal(capacity.supplierBreakdown.suppliers.length, 100);
+    assert.equal(capacity.supplierBreakdown.suppliers[0].inHorizonQuantity, '101');
+    assert.equal(capacity.supplierBreakdown.suppliers.at(-1).inHorizonQuantity, '2');
+    assert.deepEqual(capacity.summary, [{ status: 'IN_HORIZON', orderCount: '101', remainingQuantity: '5151' }]);
     await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, timeline: '1' }),
       { code: 'INVALID_MATERIAL_RECEIPT_TIMELINE' });
     await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, requiredBy: asOf }),

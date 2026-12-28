@@ -788,9 +788,12 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
   submit.type = "submit";
   const outcome = element("div");
   outcome.setAttribute("aria-live", "polite");
+  const supplierField = field("supplierId", "ID do fornecedor vinculado", { optional: true });
+  const supplierInput = supplierField.querySelector("input");
   form.append(field("through", "Fim do horizonte", { type: "date", min: asOf, value: dueDate }),
     field("requiredBy", "Data de necessidade", { type: "date", min: asOf, value: dueDate, optional: true }),
-    field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }), submit);
+    field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }),
+    supplierField, submit);
   async function loadPage(selection) {
     if (submit.disabled) return;
     outcome.textContent = "Consultando recebimentos…";
@@ -829,6 +832,23 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
         next.set("cursor", report.nextCursor);
         outcome.append(button("Próxima página de pedidos", () => loadPage(next)));
       }
+      const { suppliers, supplierCount, truncated } = report.supplierBreakdown;
+      if (suppliers.length) {
+        const breakdown = element("details");
+        breakdown.append(element("summary", "Quantidades pendentes por fornecedor"), makeTable(
+          ["Fornecedor", "Pedidos", "No horizonte", "Anterior à data-base", "Sem previsão"],
+          suppliers.map(row => {
+            const name = row.supplierName || row.supplierId || "Sem fornecedor vinculado";
+            const supplier = row.supplierId && !report.supplierId ? button(`Filtrar por ${name}`, () => {
+              supplierInput.value = row.supplierId;
+              supplierInput.focus();
+              form.requestSubmit();
+            }) : name;
+            return [supplier, row.orderCount, row.inHorizonQuantity, row.overdueQuantity, row.undatedQuantity];
+          })));
+        if (truncated) breakdown.append(element("p", `Exibindo 100 de ${supplierCount} grupos de fornecedor.`));
+        outcome.append(breakdown);
+      }
       if (report.coverageTimeline.dates.length) {
         const timeline = element("details");
         timeline.append(element("summary", "Cobertura por data prevista"),
@@ -842,10 +862,11 @@ function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const { through, requiredBy, window } = Object.fromEntries(new FormData(form));
-    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1", limit: "50" });
+    const { through, requiredBy, window, supplierId } = Object.fromEntries(new FormData(form));
+    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1", limit: "50", supplierBreakdown: "1" });
     if (requiredBy) selection.set("requiredBy", requiredBy);
     if (window) selection.set("window", window);
+    if (supplierId.trim()) selection.set("supplierId", supplierId.trim());
     void loadPage(selection);
   });
   details.append(element("summary", `Conferir compras em aberto de ${sku}`),
@@ -4059,6 +4080,7 @@ function renderFinancialPositionSeries(path, month, statuses) {
     if (account) {
       params.set("account", account);
       params.set("originBreakdown", "1");
+      params.set("openingBreakdown", "1");
     }
     submit.disabled = true;
     output.textContent = "Consultando a série patrimonial…";
@@ -4076,10 +4098,10 @@ function renderFinancialPositionSeries(path, month, statuses) {
         makeTable(["Competência", "Moeda", "Conta", "Saldo devedor líquido"], issues));
       if (account) {
         const accountRows = months.flatMap(({ period, accountBalances }) => accountBalances.map(row =>
-          [period, row.currency, ...[row.openingMinor, row.movementMinor, row.closingMinor]
+          [period, row.currency, ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.movementMinor, row.closingMinor]
             .map(value => accountingMoney(value, row.currency))]));
         output.append(element("h4", `Saldos devedores líquidos da conta ${account}`), accountRows.length
-          ? makeTable(["Competência", "Moeda", "Abertura", "Movimento", "Fechamento"], accountRows)
+          ? makeTable(["Competência", "Moeda", "Saldo anterior", "Ajuste de abertura", "Abertura", "Movimento", "Fechamento"], accountRows)
           : element("p", "Sem lançamentos para a conta no recorte."));
         if (accountRows.length) {
           const originRows = months.flatMap(({ period, accountBalances }) => accountBalances.flatMap(({ currency, origins }) =>

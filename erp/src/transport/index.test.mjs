@@ -320,6 +320,35 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       const afterCutoff = await listFreightContracts(db, receiver, load.id, { ...cutoff, asOf: '2099-01-02', status: 'CANCELLED' });
       assert.equal(afterCutoff.contracts[0].history.at(-1).action, 'cancel');
       assert.equal(afterCutoff.activeContract, false);
+      const historicalCoverage = await readFreightContractCoverage(db, receiver, {
+        asOf: cutoff.asOf, carrierId: load.carrierId, coverage: 'CONFIRMED',
+      });
+      assert.equal(historicalCoverage.filters.asOf, cutoff.asOf);
+      assert.equal(historicalCoverage.loads.find(row => row.loadId === load.id).contractId, datedContractId);
+      assert.deepEqual(historicalCoverage.contractTotals, [{
+        status: 'CONFIRMED', currency: 'BRL', contractCount: '1', totalMinor: contract.totalMinor,
+      }]);
+      const coverageAfterCancel = await readFreightContractCoverage(db, receiver, {
+        asOf: '2099-01-02', carrierId: load.carrierId, coverage: 'APPROVED_ESTIMATE',
+      });
+      assert.equal(coverageAfterCancel.loads.find(row => row.loadId === load.id).contractId, null);
+      const cancelledLoadId = randomUUID();
+      await db.query(`INSERT INTO erp_transport_load
+        (id, company_id, branch_id, carrier_id, carrier_name, reference, status, created_by,
+          decided_by, decided_at, decision_reason)
+        SELECT $2, company_id, branch_id, carrier_id, carrier_name, 'CARGA-CANCELADA', 'CANCELLED',
+          created_by, decided_by, '2099-01-02T00:00:00Z', 'Cancelamento datado' FROM erp_transport_load WHERE id = $1`,
+      [load.id, cancelledLoadId]);
+      await db.query(`INSERT INTO erp_transport_load_event (load_id, action, actor_id, reason, occurred_at) VALUES
+        ($1, 'create', 'dispatcher', 'Criação datada', '2098-12-31T21:00:00Z'),
+        ($1, 'release', 'dispatcher', 'Liberação datada', '2098-12-31T23:59:59.999999Z'),
+        ($1, 'cancel', 'dispatcher', 'Cancelamento datado', '2099-01-02T00:00:00Z')`, [cancelledLoadId]);
+      const historicalAge = { carrierId: load.carrierId, coverage: 'NO_ESTIMATE', minUncontractedHours: '24' };
+      const beforeLoadCancel = await readFreightContractCoverage(db, receiver, { ...historicalAge, asOf: cutoff.asOf });
+      assert.equal(beforeLoadCancel.loads.find(row => row.loadId === cancelledLoadId).uncontractedHours, '24');
+      const afterLoadCancel = await readFreightContractCoverage(db, receiver, { ...historicalAge, asOf: '2099-01-02' });
+      assert.ok(afterLoadCancel.loads.every(row => row.loadId !== cancelledLoadId));
+      assert.deepEqual((await readFreightContractCoverage(db, other, { asOf: cutoff.asOf })).loads, []);
       await assert.rejects(listFreightContracts(db, receiver, load.id, { ...cutoff, asOf: '2098-12-31', cursor: datedContractId }),
         { code: 'INVALID_FREIGHT_CONTRACT_CURSOR' });
     });

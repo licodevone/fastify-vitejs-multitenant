@@ -290,6 +290,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O histórico de aceites filtra pelo cumprimento da meta e totaliza cada situação em todo o intervalo consultado.
 - Produção. A fila de etapas encerradas de ordens liberadas filtra a duração entre os eventos de início e fim, em minutos completos.
 
+- Contabilidade. A série patrimonial detalha saldos anteriores e ajustes de abertura por conta, moeda e competência.
+- Planejamento. A consulta de necessidades filtra recebimentos em aberto por fornecedor e consolida as quantidades por fornecedor.
+- Implantação. A fila de aceite da filial filtra pelo intervalo UTC de conclusão das ondas.
+- Fretes. A cobertura de contratação reconstitui cargas liberadas, estimativas e contratos ativos ao fim de uma data UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -334,6 +334,7 @@ function renderFreightContractCoverage({ api, element, field, button, makeTable,
   output.setAttribute("aria-live", "polite");
   form.append(field("from", "Liberação a partir de (UTC)", { type: "date", optional: true }),
     field("to", "Liberação até (UTC)", { type: "date", optional: true }),
+    field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("carrierId", "UUID da transportadora", { optional: true, maxLength: 36 }),
     field("coverage", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("minUncontractedHours", "Mínimo de horas desde a liberação (cargas sem contrato ativo)", { type: "number", min: 0, max: 87600, optional: true }), submit);
@@ -345,6 +346,7 @@ function renderFreightContractCoverage({ api, element, field, button, makeTable,
       const report = await api(params.size ? `${path}?${params}` : path);
       output.replaceChildren(report.summary.length ? makeTable(["Situação", "Cargas no recorte"],
         report.summary.map(row => [labels[row.coverage], row.loadCount])) : element("p", "Nenhuma carga liberada neste recorte."));
+      if (report.filters.asOf) output.prepend(element("p", `Situação ao fim de ${report.filters.asOf} em UTC.`));
       if (report.contractTotals.length) output.append(makeTable(["Situação", "Moeda", "Contratações", "Valor contratado"],
         report.contractTotals.map(row => [labels[row.status], row.currency, row.contractCount, accountingMoney(row.totalMinor, row.currency)])));
       const showAge = report.filters.minUncontractedHours !== undefined;
