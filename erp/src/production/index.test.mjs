@@ -701,9 +701,23 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       });
       assert.deepEqual(await listRouteExecutionWorklist(client, planner, { ...waitFilter, minReadyMinutes: '76' }), emptyTimingPage);
       assert.deepEqual(await listRouteExecutionWorklist(client, other, waitFilter), emptyTimingPage);
+      await client.query(`INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
+        VALUES ($1, 1, 'start', $2, $3, statement_timestamp() - interval '25 minutes 15 seconds')`, [order.id, operator.id, reason]);
+      const runFilter = { orderId: order.id, minRunningMinutes: '25', limit: '1' };
+      const running = await listRouteExecutionWorklist(client, planner, runFilter);
+      assert.deepEqual(running.steps.map(step => [step.stepSequence, step.lifecycleStatus, step.runningMinutes]), [[1, 'IN_PROGRESS', '25']]);
+      assert.ok(running.steps[0].startedAt);
+      assert.deepEqual(running.timingSummary, [noTime('20')]);
+      assert.deepEqual(await exportRouteExecutionWorklist(client, planner, runFilter), {
+        schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null,
+          orderId: order.id, minRunningMinutes: 25, limit: 1 }, ...running,
+      });
+      assert.deepEqual(await listRouteExecutionWorklist(client, planner, { ...runFilter, minRunningMinutes: '26' }), emptyTimingPage);
+      assert.deepEqual(await listRouteExecutionWorklist(client, other, runFilter), emptyTimingPage);
       throw rollbackReadyFixture;
     }), error => error === rollbackReadyFixture);
     await assert.rejects(worklist({ minReadyMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_READY_MINUTES' });
+    await assert.rejects(worklist({ minRunningMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_RUNNING_MINUTES' });
     assert.deepEqual(await worklist(waiting), waitingPage);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, waiting), {
       schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...waiting }, ...waitingPage,
@@ -782,6 +796,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const finished = await stepAction(operator, 1, 'finish');
     assert.equal(finished.lifecycleStatus, 'FINISHED');
     assert.equal(finished.startedAt, started.startedAt);
+    assert.deepEqual(await worklist({ orderId: order.id, minRunningMinutes: '0' }), emptyTimingPage);
     assert.ok(finished.finishedAt >= finished.startedAt);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
     assert.equal((await worklist({ orderId: order.id, stepSequence: 2 })).steps[0].canStart, true);

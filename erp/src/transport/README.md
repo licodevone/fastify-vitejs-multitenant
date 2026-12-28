@@ -14,6 +14,8 @@ A consulta e o JSON aceitam `carrierId` e `saleId` como UUIDs exatos da transpor
 
 Use `promisedFrom` e `promisedTo` para filtrar a data civil registrada como promessa de entrega. Cada limite é inclusivo, opcional e usa o formato AAAA-MM-DD. O filtro `promiseStatus` seleciona registros com prazo (`WITH_PROMISE`) ou sem prazo (`NO_PROMISE`). As datas excluem registros sem prazo e só podem ser combinadas com `WITH_PROMISE` ou com a situação do prazo em branco. A listagem, os totais e a exportação aplicam o mesmo recorte.
 
+Use `asOf=AAAA-MM-DD` no cadastro, na exportação ou no histórico de um transporte para consultar a posição ao fim da data em UTC. O corte usa a data de registro do transporte, e o estado considera despacho e entrega ocorridos antes da meia-noite seguinte. A consulta omite autores, datas e eventos posteriores ao corte. A ordenação considera a última atualização visível, incluindo ocorrências. Na consulta histórica, filtros, totais e cursor usam essa mesma posição, e o painel exibe o histórico com o corte selecionado.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte

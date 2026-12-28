@@ -22,6 +22,8 @@ Use `completionStatus=ALL|ON_TIME|LATE|NO_DEADLINE` para consultar ordens conclu
 
 `GET /api/maintenance/downtime` apresenta o histórico de indisponibilidade da filial para planejamento e manutenção. `from` e `to` definem dias inclusivos em UTC e `assetCode` restringe o recorte a um equipamento. O relatório soma apenas a parte dos intervalos que coincide com o recorte, incluindo ordens abertas e canceladas após iniciarem uma indisponibilidade. Cada duração e o total são expressos como texto decimal em segundos. O total abrange o recorte completo antes da paginação e soma os tempos dos equipamentos quando mais de um está selecionado. A resposta informa `filters.observedAt`, que pode ser reenviado junto a `cursor` e aos demais filtros para manter o instante de apuração. Use `download=1` para obter a página em JSON versionado.
 
+Use `status=IN_PROGRESS|COMPLETED|CANCELLED` para selecionar a situação no instante da apuração. `minDurationMinutes` aceita de 0 a 5.256.000 minutos completos e compara com a duração efetiva dentro da janela UTC, incluindo o limite exato. Os filtros do painel e do JSON são combináveis e entram no cálculo dos totais antes da paginação.
+
 O painel permite baixar a página consultada em `GET /api/maintenance/orders/worklist/export`. O JSON com `schemaVersion: 1` aplica as mesmas permissões, filtros, ordenação e limite de página. O arquivo reflete os dados da fila no momento do download e inclui `nextCursor` quando há mais ordens.
 
 `requestedFrom` e `requestedTo` filtram pela data de solicitação em UTC, no formato `AAAA-MM-DD`, com limites inclusivos. Cada limite pode ser usado separadamente. A janela afeta a fila e seus totais antes do cursor e aparece em `filters` no JSON quando informada.

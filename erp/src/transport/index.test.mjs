@@ -750,4 +750,46 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(exportTransportLoadRegistry(db, receiver, { status: 'READY' }), { code: 'INVALID_TRANSPORT_LOAD_STATUS' });
     await assert.rejects(exportTransportLoadRegistry(db, actor('warehouse')), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
   });
+
+  await t.test('reconstitui o transporte e a paginação antes da meia-noite UTC', async () => {
+    const [historical, ready, future] = Array.from({ length: 3 }, () => randomUUID());
+    await db.query(`INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id, shipped_at,
+      carrier_id, carrier_name, carrier_version, status, created_by, created_at, updated_at, dispatched_by, dispatched_at,
+      delivered_by, delivered_at, promised_delivery_on)
+      VALUES ($1, 'co', 'main', $4, 'HIST-ENTREGA', '2000-01-01Z', $5, 'Cargas Piloto', 1, 'DELIVERED', 'desk',
+        '2000-01-01T06:00:00Z', '2000-01-02T00:00:00Z', 'desk', '2000-01-01T12:00:00Z', 'receiver', '2000-01-02T00:00:00Z', '2000-01-04'),
+      ($2, 'co', 'main', $4, 'HIST-PRONTO', '2000-01-01Z', $5, 'Cargas Piloto', 1, 'READY', 'desk',
+        '2000-01-01T20:00:00Z', '2000-01-01T20:00:00Z', NULL, NULL, NULL, NULL, NULL),
+      ($3, 'co', 'main', $4, 'HIST-DEPOIS', '2000-01-01Z', $5, 'Cargas Piloto', 1, 'READY', 'desk',
+        '2000-01-02T00:00:00Z', '2000-01-02T00:00:00Z', NULL, NULL, NULL, NULL, NULL)`, [historical, ready, future, first.id, carrier]);
+    await db.query(`INSERT INTO erp_transport_event (transport_record_id, action, actor_id, previous_status, next_status, reason, occurrence_type, occurred_at)
+      VALUES ($1, 'create', 'desk', NULL, 'READY', NULL, NULL, '2000-01-01T06:00:00Z'),
+        ($1, 'dispatch', 'desk', 'READY', 'DISPATCHED', 'Saída conferida', NULL, '2000-01-01T12:00:00Z'),
+        ($1, 'occurrence', 'receiver', 'DISPATCHED', 'DISPATCHED', 'Tentativa no endereço', 'DELIVERY_ATTEMPT', '2000-01-01T23:59:59.999999Z'),
+        ($1, 'deliver', 'receiver', 'DISPATCHED', 'DELIVERED', 'Entrega conferida', NULL, '2000-01-02T00:00:00Z')`, [historical]);
+    const cutoff = { asOf: '2000-01-01', limit: '1', saleId: first.id };
+    const page = await listTransportRecordPage(db, receiver, cutoff);
+    assert.equal(page.asOf, cutoff.asOf);
+    assert.equal(page.total, '2');
+    assert.equal(page.records[0].id, historical);
+    assert.equal(page.records[0].status, 'DISPATCHED');
+    assert.equal(page.records[0].deliveredAt, null);
+    assert.equal(page.records[0].deliveredBy, null);
+    assert.equal(page.records[0].updatedAt.toISOString(), '2000-01-01T23:59:59.999Z');
+    const next = { ...cutoff, cursor: page.nextCursor };
+    const second = await listTransportRecordPage(db, receiver, next);
+    assert.deepEqual(second.records.map(row => row.id), [ready]);
+    assert.equal(second.total, '2');
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver, next),
+      { schemaVersion: 1, filters: { ...next, status: null, limit: 1 }, ...second });
+    assert.equal((await listTransportRecordPage(db, receiver, { ...cutoff, status: 'DELIVERED' })).total, '0');
+    const details = await getTransportRecord(db, receiver, historical, cutoff);
+    assert.deepEqual(details.history.map(event => event.action), ['create', 'dispatch', 'occurrence']);
+    assert.equal(details.asOf, cutoff.asOf);
+    assert.equal((await getTransportRecord(db, receiver, historical, { asOf: '2000-01-02' })).status, 'DELIVERED');
+    await assert.rejects(getTransportRecord(db, receiver, future, cutoff), { code: 'TRANSPORT_RECORD_NOT_FOUND' });
+    await assert.rejects(getTransportRecord(db, other, historical, cutoff), { code: 'TRANSPORT_RECORD_NOT_FOUND' });
+    await assert.rejects(listTransportRecordPage(db, receiver, { ...cutoff, cursor: future }), { code: 'INVALID_TRANSPORT_RECORD_CURSOR' });
+    await assert.rejects(listTransportRecordPage(null, receiver, { asOf: '2000-02-30' }), { code: 'INVALID_TRANSPORT_CUTOFF' });
+  });
 });

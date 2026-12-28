@@ -215,6 +215,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Qualidade. As inspeções podem ser filtradas pela faixa inclusiva da taxa exata de defeitos, em pontos-base, antes dos totais e da paginação.
 - Manufatura. O cadastro de roteiros reconstitui a vigência e as decisões até a data de corte em UTC, usando a mesma regra das estruturas de materiais.
 
+- Planejamento. A prévia de materiais pode usar estruturas vigentes na data de corte em UTC e registra as revisões selecionadas no painel e no JSON.
+- Produção. A fila de execução filtra etapas em andamento pelos minutos completos desde o início e mostra o instante do início.
+- Manutenção. O histórico de indisponibilidade filtra por situação na apuração e duração mínima efetiva dentro do período.
+- Transporte. A consulta de transportes individuais e o dossiê reconstituem situação e ocorrências até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

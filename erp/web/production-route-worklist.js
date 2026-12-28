@@ -17,7 +17,8 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
     field('lifecycleStatus', 'Situação da etapa', { choices: [['', 'Todas'], ...Object.entries(lifecycleLabels)], optional: true }),
     field('readiness', 'Prontidão para início', { choices: [['', 'Todas'], ...Object.entries(readinessLabels)], optional: true }),
     field('timingStatus', 'Desvio de tempo', { choices: [['', 'Todos'], ...Object.entries(timingLabels)], optional: true }),
-    field('minReadyMinutes', 'Espera mínima para iniciar (min)', { type: 'number', optional: true, min: 0, max: 5256000 }), submit);
+    field('minReadyMinutes', 'Espera mínima para iniciar (min)', { type: 'number', optional: true, min: 0, max: 5256000 }),
+    field('minRunningMinutes', 'Tempo mínimo em execução (min)', { type: 'number', optional: true, min: 0, max: 5256000 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   output.tabIndex = -1;
@@ -53,19 +54,22 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
       const query = params.size ? `?${params}` : '';
       const { steps, nextCursor, timingSummary } = await api(`${path}${query}`);
       const showWait = params.has('minReadyMinutes');
+      const showRun = params.has('minRunningMinutes');
       output.replaceChildren();
       if (timingSummary.length) output.append(makeTable([
         'Desvio de tempo', 'Etapas no recorte', 'Minutos previstos', 'Minutos apontados', 'Minutos acima do previsto',
       ], timingSummary.map(group => [timingLabels[group.timingStatus], group.stepCount, group.plannedMinutes, group.actualMinutes, group.excessMinutes])));
       output.append(steps.length ? makeTable([
         'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação da etapa', 'Desvio de tempo',
-        ...(showWait ? ['Pronta desde (UTC)', 'Minutos em espera'] : []), 'Ação',
+        ...(showWait ? ['Pronta desde (UTC)', 'Minutos em espera'] : []),
+        ...(showRun ? ['Iniciada em (UTC)', 'Minutos em execução'] : []), 'Ação',
       ], steps.map(step => [orderReference(step.orderId), step.sku, step.routingRevision,
         `${step.stepSequence} · ${step.description}`, step.plannedMinutes, step.actualMinutes, step.entryCount,
         step.lifecycleStatus === 'NOT_STARTED'
           ? readinessLabels[step.canStart ? 'READY_TO_START' : 'WAITING_FOR_PREDECESSOR'] : lifecycleLabels[step.lifecycleStatus],
         step.varianceMinutes === null ? timingLabels[step.timingStatus] : `${timingLabels[step.timingStatus]} · ${step.varianceMinutes} min`,
-        ...(showWait ? [new Date(step.readySince).toLocaleString('pt-BR', { timeZone: 'UTC' }), step.readyMinutes] : []), stepAction(step)]))
+        ...(showWait ? [new Date(step.readySince).toLocaleString('pt-BR', { timeZone: 'UTC' }), step.readyMinutes] : []),
+        ...(showRun ? [new Date(step.startedAt).toLocaleString('pt-BR', { timeZone: 'UTC' }), step.runningMinutes] : []), stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar esta página de etapas em JSON', 'secondary');

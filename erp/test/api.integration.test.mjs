@@ -1761,6 +1761,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(materialDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(materialDownload.json(), { schemaVersion: 1,
     scenario: { ...materialScenario, policies: [], scheduledReceipts: [] }, plan: materialPlan.json().plan });
+  const historicalMaterialScenario = { ...materialScenario, bomAsOf: billCutoff };
+  const historicalMaterial = await post(planner, '/api/planning/materials', historicalMaterialScenario);
+  assert.equal(historicalMaterial.statusCode, 200, historicalMaterial.payload);
+  const { bomBasis, ...historicalPlan } = historicalMaterial.json().plan;
+  assert.deepEqual(historicalPlan, materialPlan.json().plan);
+  assert.deepEqual(bomBasis, { asOf: billCutoff, revisions: [{ sku: 'KIT', id: materialStructure.id, revision: materialStructure.revision }] });
+  const historicalMaterialDownload = await post(planner, materialExportPath, historicalMaterialScenario);
+  assert.deepEqual(historicalMaterialDownload.json(), { schemaVersion: 1,
+    scenario: { ...historicalMaterialScenario, policies: [], scheduledReceipts: [] }, plan: historicalMaterial.json().plan });
+  const beforeBom = await post(planner, '/api/planning/materials', { ...materialScenario, bomAsOf: '2000-01-01' });
+  assert.equal(beforeBom.statusCode, 200, beforeBom.payload);
+  assert.deepEqual(beforeBom.json().plan.bomBasis.revisions, []);
+  assert.deepEqual(beforeBom.json().plan.suggestions.map(row => [row.sku, row.action]), [['KIT', 'PURCHASE']]);
   const purchaseReceiptsPath = '/api/planning/materials/purchase-receipts';
   const purchaseReceiptsQuery = '?sku=SEM-COMPRA&asOf=2026-12-20&through=2026-12-25&window=IN_HORIZON';
   await get(`${purchaseReceiptsPath}${purchaseReceiptsQuery}`, warehouse, 403);
@@ -2304,6 +2317,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(stepStarted.statusCode, 200, stepStarted.payload);
   assert.equal(stepStarted.json().step.lifecycleStatus, 'IN_PROGRESS');
   assert.deepEqual((await post(operator, `${stepActions}/start`, stepReason, stepStartKey)).json(), stepStarted.json());
+  const runningRouteQuery = `sku=KIT&orderId=${production.id}&minRunningMinutes=0`;
+  const runningRoute = await get(`/api/production/route-execution/worklist?${runningRouteQuery}`, planner);
+  assert.deepEqual(runningRoute.steps.map(row => [row.stepSequence, row.lifecycleStatus]), [[1, 'IN_PROGRESS']]);
+  assert.equal(new Date(runningRoute.steps[0].startedAt).toISOString(), stepStarted.json().step.startedAt);
+  const runningRouteFile = await get(`/api/production/route-execution/worklist/export?${runningRouteQuery}`, planner);
+  assert.equal(runningRouteFile.filters.minRunningMinutes, 0);
+  assert.equal(runningRouteFile.steps[0].startedAt, runningRoute.steps[0].startedAt);
   const stepFinished = await post(operator, `${stepActions}/finish`, stepReason);
   assert.equal(stepFinished.statusCode, 200, stepFinished.payload);
   assert.equal(stepFinished.json().step.lifecycleStatus, 'FINISHED');
@@ -2778,6 +2798,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(downtimeDownload.headers['content-disposition'], 'attachment; filename="indisponibilidade-manutencao.json"');
   assert.equal(downtimeDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(downtimeDownload.json(), { schemaVersion: 1, ...downtime });
+  const filteredDowntimePath = `${downtimePath}&status=COMPLETED&minDurationMinutes=60`;
+  const filteredDowntime = await get(filteredDowntimePath, technician);
+  assert.deepEqual(filteredDowntime, { ...downtime, filters: { ...downtime.filters, status: 'COMPLETED', minDurationMinutes: 60 } });
+  assert.deepEqual(await get(`${filteredDowntimePath}&download=1`, technician), { schemaVersion: 1, ...filteredDowntime });
   assert.ok(activeMaintenanceWorklist.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
   const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistExportPath, requester, 403);
@@ -9785,6 +9809,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${transportListPath}/export?${promisedQuery}`, deliveryReceiver), {
     schemaVersion: 1, filters: { ...promisedFilters, limit: 1 }, ...promisedPage,
   });
+  const transportCurrent = delivered.json().record;
+  const transportAsOf = transportCurrent.history.at(-1).occurredAt.slice(0, 10);
+  const transportHistoricalQuery = new URLSearchParams({ ...promisedFilters, limit: '1', asOf: transportAsOf });
+  const transportHistorical = await get(`${transportListPath}?${transportHistoricalQuery}`, deliveryReceiver);
+  assert.deepEqual(transportHistorical, { ...promisedPage, asOf: transportAsOf });
+  assert.deepEqual(await get(`${transportListPath}/export?${transportHistoricalQuery}`, deliveryReceiver), {
+    schemaVersion: 1, filters: { ...promisedFilters, limit: 1, asOf: transportAsOf }, ...transportHistorical,
+  });
+  assert.deepEqual(await get(`${transportListPath}/${transportCurrent.id}?asOf=${transportAsOf}`, deliveryReceiver),
+    { record: { ...transportCurrent, asOf: transportAsOf } });
   const loadDeadlinesPath = '/api/transport/load-deadlines';
   await get(loadDeadlinesPath, requester, 403);
   await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);

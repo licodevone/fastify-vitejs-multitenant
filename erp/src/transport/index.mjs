@@ -35,6 +35,37 @@ function scoped(actor) {
   return [actor.companyId, actor.branchId];
 }
 
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte do transporte no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_CUTOFF');
+  }
+}
+
+function transportSnapshot(cutoffParameter) {
+  return `bounds AS (SELECT ((${cutoffParameter}::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at),
+    snapshot AS NOT MATERIALIZED (
+      SELECT t.id, t.company_id, t.branch_id, t.sale_id, t.shipment_id, t.shipped_at, t.promised_delivery_on,
+        t.carrier_id, t.carrier_name, t.carrier_version, t.created_by, t.created_at,
+        CASE WHEN ends_at IS NULL THEN t.status WHEN visibility.delivered THEN 'DELIVERED'
+          WHEN visibility.dispatched THEN 'DISPATCHED' ELSE 'READY' END AS status,
+        CASE WHEN visibility.dispatched THEN t.dispatched_by END AS dispatched_by,
+        CASE WHEN visibility.dispatched THEN t.dispatched_at END AS dispatched_at,
+        CASE WHEN visibility.delivered THEN t.delivered_by END AS delivered_by,
+        CASE WHEN visibility.delivered THEN t.delivered_at END AS delivered_at,
+        CASE WHEN ends_at IS NULL OR t.updated_at < ends_at THEN t.updated_at ELSE
+          greatest(t.created_at, occurrence.last_at, CASE WHEN visibility.dispatched THEN t.dispatched_at END,
+            CASE WHEN visibility.delivered THEN t.delivered_at END) END AS updated_at
+      FROM erp_transport_record t CROSS JOIN bounds
+      CROSS JOIN LATERAL (SELECT ends_at IS NULL OR t.dispatched_at < ends_at AS dispatched,
+        ends_at IS NULL OR t.delivered_at < ends_at AS delivered) visibility
+      LEFT JOIN LATERAL (
+        SELECT max(e.occurred_at) AS last_at FROM erp_transport_event e
+        WHERE e.transport_record_id = t.id AND e.action = 'occurrence' AND e.occurred_at < ends_at
+      ) occurrence ON t.updated_at >= ends_at
+      WHERE t.company_id = $1 AND t.branch_id = $2 AND (ends_at IS NULL OR t.created_at < ends_at)
+    )`;
+}
+
 function record(row) {
   return {
     id: row.id, companyId: row.company_id, branchId: row.branch_id, saleId: row.sale_id, shipmentId: row.shipment_id,
@@ -92,9 +123,10 @@ export async function listEligibleShipments(db, actor) {
 }
 
 async function readTransportRecordRegistry(db, actor, {
-  status, carrierId, saleId, limit, cursor, promisedFrom, promisedTo, promiseStatus,
+  status, carrierId, saleId, limit, cursor, promisedFrom, promisedTo, promiseStatus, asOf,
 } = {}) {
   authorize(actor);
+  validateCutoff(asOf);
   if (status !== undefined && !recordStatuses.has(status)) {
     fail(400, 'Informe uma situação de transporte válida.', 'INVALID_TRANSPORT_RECORD_STATUS');
   }
@@ -116,15 +148,14 @@ async function readTransportRecordRegistry(db, actor, {
     fail(400, 'Informe um limite de 1 a 100 transportes.', 'INVALID_TRANSPORT_RECORD_LIMIT');
   }
   const after = cursor === undefined ? undefined : identifier(cursor, 'um cursor de transporte').toLowerCase();
-  const paged = limit !== undefined || cursor !== undefined;
-  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
-      SELECT * FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
-        AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const { rows } = await db.query(`WITH ${transportSnapshot('$12')}, filtered AS NOT MATERIALIZED (
+      SELECT * FROM snapshot WHERE ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
         AND ($5::uuid IS NULL OR sale_id = $5)
         AND ($9::date IS NULL OR promised_delivery_on >= $9) AND ($10::date IS NULL OR promised_delivery_on <= $10)
         AND ($11::boolean IS NULL OR (promised_delivery_on IS NOT NULL) = $11)
     ), anchor AS (
-      SELECT updated_at, id FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
+      SELECT updated_at, id FROM snapshot WHERE id = $7::uuid
     ), page AS (
       SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day FROM filtered
       WHERE $7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor)
@@ -133,15 +164,16 @@ async function readTransportRecordRegistry(db, actor, {
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
     LEFT JOIN page ON true ORDER BY updated_at DESC, id DESC`,
   [...scoped(actor), status ?? null, carrier ?? null, sale ?? null, size + 1, after ?? null, paged,
-    promisedFrom ?? null, promisedTo ?? null, promiseStatus === undefined ? null : promiseStatus === 'WITH_PROMISE']);
+    promisedFrom ?? null, promisedTo ?? null, promiseStatus === undefined ? null : promiseStatus === 'WITH_PROMISE', asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de transporte desta filial.', 'INVALID_TRANSPORT_RECORD_CURSOR');
   const records = rows[0].id ? rows.slice(0, size).map(record) : [];
   const truncated = rows.length > size;
   const filters = { status: status ?? null, ...(carrier === undefined ? {} : { carrierId: carrier }),
     ...(sale === undefined ? {} : { saleId: sale }), ...(limit === undefined ? {} : { limit: size }),
     ...(after === undefined ? {} : { cursor: after }), ...(promisedFrom === undefined ? {} : { promisedFrom }),
-    ...(promisedTo === undefined ? {} : { promisedTo }), ...(promiseStatus === undefined ? {} : { promiseStatus }) };
-  return { filters, report: { records, truncated, ...(paged ? { total: rows[0].total,
+    ...(promisedTo === undefined ? {} : { promisedTo }), ...(promiseStatus === undefined ? {} : { promiseStatus }),
+    ...(asOf === undefined ? {} : { asOf }) };
+  return { filters, report: { records, truncated, ...(asOf === undefined ? {} : { asOf }), ...(paged ? { total: rows[0].total,
     nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }
 
@@ -159,19 +191,20 @@ export async function exportTransportRecordRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function getTransportRecord(db, actor, id) {
+export async function getTransportRecord(db, actor, id, { asOf } = {}) {
   authorize(actor);
+  validateCutoff(asOf);
   const { rows: [row] } = await db.query(
-    `SELECT t.*, to_char(t.promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day,
+    `WITH ${transportSnapshot('$4')} SELECT t.*, to_char(t.promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day,
      coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
       'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
       'occurrenceType', e.occurrence_type, 'occurredAt', e.occurred_at) ORDER BY e.id)
-      FROM erp_transport_event e WHERE e.transport_record_id = t.id), '[]'::jsonb) AS history
-     FROM erp_transport_record t WHERE t.company_id = $1 AND t.branch_id = $2 AND t.id = $3`,
-    [...scoped(actor), identifier(id, 'um transporte')],
+      FROM erp_transport_event e WHERE e.transport_record_id = t.id AND (ends_at IS NULL OR e.occurred_at < ends_at)), '[]'::jsonb) AS history
+     FROM snapshot t CROSS JOIN bounds WHERE t.id = $3`,
+    [...scoped(actor), identifier(id, 'um transporte'), asOf ?? null],
   );
   if (!row) fail(404, 'Transporte não encontrado nesta filial.', 'TRANSPORT_RECORD_NOT_FOUND');
-  return { ...record(row), history: row.history };
+  return { ...record(row), history: row.history, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function createTransportRecord(client, actor, { saleId, shipmentId, carrierId, promisedDeliveryOn = null }) {

@@ -80,7 +80,9 @@ export function renderMaintenanceDowntime({ api, element, field, makeTable }) {
   const submit = element('button', 'Consultar indisponibilidade', 'secondary');
   submit.type = 'submit';
   form.append(field('from', 'Data inicial (UTC)', { type: 'date' }), field('to', 'Data final (UTC)', { type: 'date' }),
-    field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }), submit);
+    field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
+    field('status', 'Situação na apuração', { optional: true, choices: [['', 'Todas'], ...Object.entries(downtimeStates)] }),
+    field('minDurationMinutes', 'Duração mínima no recorte (minutos)', { optional: true, type: 'number', min: 0, max: 5256000 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
 

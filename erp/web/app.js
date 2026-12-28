@@ -725,7 +725,8 @@ function renderMaterialsPlanning() {
   const result = element("div");
   result.setAttribute("aria-live", "polite");
   form.append(field("sku", "SKU da demanda"), field("quantity", "Quantidade", { type: "number", min: 1 }),
-    field("asOf", "Data de referência", { type: "date", value: today }), field("dueDate", "Data necessária", { type: "date" }), submit);
+    field("asOf", "Data de referência", { type: "date", value: today }), field("dueDate", "Data necessária", { type: "date" }),
+    field("bomAsOf", "Data de corte das estruturas em UTC", { type: "date", optional: true }), submit);
   section.append(element("h3", "Planejamento de materiais"),
     element("p", "Informe demanda ainda sem reserva. O cenário considera o saldo disponível da filial e as estruturas ativas."), form, result);
   form.addEventListener("submit", async event => {
@@ -735,13 +736,19 @@ function renderMaterialsPlanning() {
     submit.disabled = true;
     result.textContent = "Calculando…";
     try {
-      const scenario = { asOf: fields.get("asOf"), demands: [{
+      const bomAsOf = fields.get("bomAsOf");
+      const scenario = { asOf: fields.get("asOf"), ...(bomAsOf ? { bomAsOf } : {}), demands: [{
         sku: fields.get("sku").trim(), quantity: Number(fields.get("quantity")), dueDate: fields.get("dueDate"),
       }] };
       const { plan } = await api("/api/planning/materials", scenario);
       result.replaceChildren(plan.suggestions.length ? makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Prazo"],
         plan.suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity,
           row.dueDate, row.releaseDate, row.late ? "Em atraso" : "No prazo"])) : element("p", "A demanda informada está coberta pelo cenário."));
+      if (plan.bomBasis) {
+        result.append(element("p", `Estruturas em ${plan.bomBasis.asOf} (UTC), com estoque atual da filial. Cenário para consulta.`));
+        if (plan.bomBasis.revisions.length) result.append(makeTable(["Produto", "Revisão da estrutura"],
+          plan.bomBasis.revisions.map(row => [row.sku, row.revision])));
+      }
       if (plan.policyVersions.length) result.append(makeTable(["SKU", "Versão da política", "Vigência", "Situação"],
         plan.policyVersions.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.active ? "Ativa" : "Desativada"])));
       const download = button("Baixar planejamento em JSON", async () => {
@@ -756,8 +763,8 @@ function renderMaterialsPlanning() {
       result.append(download);
       const [{ sku, dueDate, quantity }] = scenario.demands;
       if (dueDate >= scenario.asOf) result.append(renderMaterialPurchaseReceipts(sku, scenario.asOf, dueDate, quantity));
-      result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
-      if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
+      if (!bomAsOf) result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
+      if (!bomAsOf && plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
           [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
           "O sistema recalcula o cenário com os dados atuais e grava as sugestões para a revisão.", scenario)));

@@ -10,6 +10,7 @@ const planner = 'maintenance_planner';
 const technician = 'maintenance_technician';
 const pageSize = 100;
 const workOrderStatuses = ['REQUESTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
+const downtimeStatuses = new Set(['IN_PROGRESS', 'COMPLETED', 'CANCELLED']);
 const workOrderPriorities = ['ACTIVE_DOWNTIME', 'IN_PROGRESS', 'REQUESTED'];
 const workOrderDeadlineStatuses = new Set(['OVERDUE', 'SCHEDULED', 'NO_DEADLINE']);
 const assets = 'code, name, description, created_by AS "createdBy", created_at AS "createdAt"';
@@ -150,7 +151,9 @@ export async function exportMaintenanceOrders(db, actor, selection) {
   return { schemaVersion: 1, filters, ...page };
 }
 
-export async function listMaintenanceDowntime(db, actor, { from, to, assetCode, observedAt, cursor, limit = pageSize } = {}) {
+export async function listMaintenanceDowntime(db, actor, {
+  from, to, assetCode, observedAt, status, minDurationMinutes, cursor, limit = pageSize,
+} = {}) {
   requireRole(actor, planner, technician);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to) {
     fail(400, 'Informe as datas UTC de início e fim do recorte de indisponibilidade.', 'INVALID_MAINTENANCE_DOWNTIME_RANGE');
@@ -159,8 +162,17 @@ export async function listMaintenanceDowntime(db, actor, { from, to, assetCode, 
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 intervalos.', 'INVALID_MAINTENANCE_DOWNTIME_LIMIT');
   }
+  if (status !== undefined && !downtimeStatuses.has(status)) {
+    fail(400, 'Selecione uma situação válida para a indisponibilidade.', 'INVALID_MAINTENANCE_DOWNTIME_STATUS');
+  }
+  const minimum = typeof minDurationMinutes === 'string' && /^(?:0|[1-9][0-9]{0,6})$/.test(minDurationMinutes)
+    && minDurationMinutes === minDurationMinutes.trim() ? Number(minDurationMinutes) : minDurationMinutes;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 5256000)) {
+    fail(400, 'Informe de 0 a 5256000 minutos completos de indisponibilidade.', 'INVALID_MAINTENANCE_DOWNTIME_DURATION');
+  }
   const filters = { from, to, assetCode: assetCode === undefined ? null : code(assetCode),
-    cursor: cursor === undefined ? null : orderId(cursor, 400).toLowerCase(), limit: size };
+    cursor: cursor === undefined ? null : orderId(cursor, 400).toLowerCase(), limit: size,
+    ...(status === undefined ? {} : { status }), ...(minimum === undefined ? {} : { minDurationMinutes: minimum }) };
   const { rows } = await db.query(`WITH bounds AS (
       SELECT $3::date::timestamp AT TIME ZONE 'UTC' AS starts_at,
         ($4::date + 1)::timestamp AT TIME ZONE 'UTC' AS ends_at,
@@ -175,16 +187,20 @@ export async function listMaintenanceDowntime(db, actor, { from, to, assetCode, 
       WHERE company_id = $1 AND branch_id = $2 AND downtime
         AND ($6::text IS NULL OR asset_code = $6)
         AND started_at < least(ends_at, observed_at) AND (finished_at IS NULL OR finished_at > starts_at)
-    ), filtered AS (
+    ), durations AS (
       SELECT *, extract(epoch FROM "coveredTo" - "coveredFrom") AS seconds
       FROM clipped_intervals WHERE "coveredTo" > "coveredFrom"
+    ), filtered AS (
+      SELECT * FROM durations WHERE ($9::text IS NULL OR status = $9)
+        AND ($10::int IS NULL OR seconds >= $10 * 60)
     ), page AS (
       SELECT * FROM filtered WHERE $7::uuid IS NULL OR id > $7 ORDER BY id LIMIT $8
     ), summary AS (
       SELECT count(*)::text AS total, trim_scale(coalesce(sum(seconds), 0))::text AS "totalSeconds" FROM filtered
     ) SELECT page.*, trim_scale(page.seconds)::text AS "durationSeconds", summary.*, bounds.observed_at AS "observedAt"
       FROM summary CROSS JOIN bounds LEFT JOIN page ON true ORDER BY page.id`,
-  [actor.companyId, actor.branchId, from, to, scheduledDate(observedAt), filters.assetCode, filters.cursor, size + 1]);
+  [actor.companyId, actor.branchId, from, to, scheduledDate(observedAt), filters.assetCode, filters.cursor, size + 1,
+    status ?? null, minimum ?? null]);
   const first = rows[0];
   const { total, totalSeconds } = first;
   const intervals = rows.filter(row => row.id).slice(0, size)

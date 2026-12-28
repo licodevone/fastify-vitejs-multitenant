@@ -116,6 +116,8 @@ test('estrutura versionada separa empresas e funções e bloqueia ciclos increme
     assert.equal(dayOneActive.total, '1');
     assert.deepEqual(dayOneActive.bills.map(row => [row.id, row.status, row.activatedBy, row.retiredAt, row.retirementReason]),
       [[first.id, 'ACTIVE', manager.id, null, null]]);
+    assert.deepEqual((await listActiveBillsOfMaterials(db, planner, { asOf: selection.asOf })).find(row => row.sku === 'A'),
+      dayOneActive.bills[0]);
     const next = await listBillOfMaterialsPage(db, planner, { ...selection, cursor: page.nextCursor });
     assert.equal(next.bills[0].id, earlierDraft.id);
     assert.deepEqual(await exportBillOfMaterialsRegistry(db, planner, { ...selection, cursor: page.nextCursor }), {

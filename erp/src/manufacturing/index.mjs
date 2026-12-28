@@ -144,12 +144,20 @@ export async function exportBillOfMaterialsRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function listActiveBillsOfMaterials(db, actor) {
+export async function listActiveBillsOfMaterials(db, actor, { asOf } = {}) {
   authorize(actor, readers);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da estrutura no formato AAAA-MM-DD.', 'INVALID_BOM_CUTOFF');
+  }
   const { rows } = await db.query(
-    `${withComponents} WHERE bill.company_id = $1 AND bill.status = 'ACTIVE' ORDER BY bill.sku`, [actor.companyId],
+    `WITH cutoff AS (SELECT (($2::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+     ${withComponents} CROSS JOIN cutoff WHERE bill.company_id = $1 AND (
+       (ends_at IS NULL AND bill.status = 'ACTIVE') OR (bill.created_at < ends_at AND bill.activated_at < ends_at
+         AND (bill.retired_at IS NULL OR bill.retired_at >= ends_at))) ORDER BY bill.sku`, [actor.companyId, asOf ?? null],
   );
-  return rows.map(expose);
+  return rows.map(row => expose(asOf === undefined ? row : {
+    ...row, status: 'ACTIVE', retired_at: null, retired_by: null, retirement_reason: null,
+  }));
 }
 
 export async function createBillOfMaterials(client, actor, { sku, components: rawComponents }) {

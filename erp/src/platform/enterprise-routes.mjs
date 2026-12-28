@@ -109,7 +109,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/transport/records/:id', async request => ({ record: await getTransportRecord(pool, requireActor(request), request.params.id) }));
+  app.get('/api/transport/records/:id', async request => ({
+    record: await getTransportRecord(pool, requireActor(request), request.params.id, request.query),
+  }));
   app.post('/api/transport/records', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

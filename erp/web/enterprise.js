@@ -145,22 +145,24 @@ export function renderTransport(container, { data, actor, api, element, field, b
   const base = "/api/transport/records";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Transporte da filial"));
+  let register;
   if (actor.role === "transport_dispatcher" && data.shipments.length && data.carriers.length) {
-    heading.append(button("Registrar transporte", () => openOperationalForm("Registrar transporte", base, [
+    register = button("Registrar transporte", () => openOperationalForm("Registrar transporte", base, [
       { name: "shipment", unpack: true, label: "Expedição da filial", options: { choices: data.shipments.map(shipment => [
         JSON.stringify({ saleId: shipment.saleId, shipmentId: shipment.shipmentId }), `${shipment.shipmentId} · pedido ${shipment.saleId.slice(0, 8)}`,
       ]) } },
       { name: "carrierId", label: "Transportadora cadastrada", options: { choices: data.carriers.map(carrier => [carrier.id, carrier.name]) } },
       { name: "promisedDeliveryOn", label: "Data prometida de entrega", options: { type: "date", optional: true } },
-    ])));
+    ]));
+    heading.append(register);
   }
   const states = { READY: "Aguardando despacho", DISPATCHED: "Em trânsito", DELIVERED: "Entregue" };
   const labels = { dispatch: "Despachar", deliver: "Registrar entrega", occurrence: "Registrar ocorrência" };
   const occurrences = { DELAY: "Atraso", DAMAGE: "Avaria", DELIVERY_ATTEMPT: "Tentativa de entrega", OTHER: "Outra ocorrência" };
-  const toRow = record => {
+  const toRow = (record, asOf) => {
     const path = `${base}/${encodeURIComponent(record.id)}`;
     const tools = element("div", undefined, "filter");
-    tools.append(historyControl(element, api, path, "record", value => {
+    tools.append(historyControl(element, api, asOf ? `${path}?${new URLSearchParams({ asOf })}` : path, "record", value => {
       const detail = element("div");
       detail.append(element("p", `Entrega prometida: ${value.promisedDeliveryOn ?? "Sem prazo informado"}`),
         makeTable(["Evento", "Data", "Registro"], value.history.map(event => [
@@ -168,7 +170,7 @@ export function renderTransport(container, { data, actor, api, element, field, b
         ])));
       return detail;
     }));
-    const allowed = actor.role === "transport_dispatcher" && record.status === "READY" ? ["dispatch"] :
+    const allowed = asOf ? [] : actor.role === "transport_dispatcher" && record.status === "READY" ? ["dispatch"] :
       actor.role === "transport_receiver" && record.status === "DISPATCHED" ? ["occurrence", "deliver"] : [];
     for (const action of allowed) {
       const fields = [{ name: "reason", label: "Registro da operação", options: { maxLength: 400 } }];
@@ -187,15 +189,18 @@ export function renderTransport(container, { data, actor, api, element, field, b
       ["", "Todos"], ["WITH_PROMISE", "Prazo informado"], ["NO_PROMISE", "Sem prazo informado"],
     ] }),
     field("promisedFrom", "Entrega prometida a partir de", { type: "date", optional: true }),
-    field("promisedTo", "Entrega prometida até", { type: "date", optional: true }), submit);
+    field("promisedTo", "Entrega prometida até", { type: "date", optional: true }),
+    field("asOf", "Situação até (UTC)", { type: "date", optional: true }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
-  function show({ records, total, nextCursor }, params) {
+  function show({ records, total, nextCursor, asOf }, params) {
+    if (register) register.hidden = Boolean(asOf);
     const download = element("a", "Baixar registros de transporte em JSON", "secondary");
     download.href = `${base}/export?${params}`;
-    output.replaceChildren(records.length
-      ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], records.map(toRow))
+    output.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []), records.length
+      ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", asOf ? "Histórico" : "Ações"],
+        records.map(record => toRow(record, asOf)))
       : element("p", "Nenhum transporte neste recorte da filial.", "empty"), download);
     status.textContent = `${total} transportes no recorte.`;
     const visit = cursor => {

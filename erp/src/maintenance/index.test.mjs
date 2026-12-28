@@ -138,6 +138,28 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(endOfDay.totalSeconds, '54000');
     assert.equal(endOfDay.intervals[1].coveredTo.toISOString(), '2025-04-21T00:00:00.000Z');
     assert.equal((await listMaintenanceDowntime(db, local, { ...selection, assetCode: undefined })).total, '3');
+    const criteria = { ...selection, assetCode: undefined, status: 'IN_PROGRESS', minDurationMinutes: '60' };
+    const filtered = await listMaintenanceDowntime(db, local, criteria);
+    assert.equal(filtered.filters.status, 'IN_PROGRESS');
+    assert.equal(filtered.filters.minDurationMinutes, 60);
+    assert.equal(filtered.total, '2');
+    assert.equal(filtered.totalSeconds, '10800');
+    assert.equal(filtered.intervals[0].id, openAtCutoff.id);
+    const filteredNext = await listMaintenanceDowntime(db, local, { ...criteria, cursor: filtered.nextCursor });
+    assert.equal(filteredNext.total, filtered.total);
+    assert.equal(filteredNext.totalSeconds, filtered.totalSeconds);
+    assert.equal(filteredNext.intervals[0].durationSeconds, '3600');
+    assert.equal(filteredNext.nextCursor, null);
+    const tooShort = await listMaintenanceDowntime(db, local, { ...selection, status: 'CANCELLED', minDurationMinutes: '61' });
+    assert.deepEqual(tooShort.intervals, []);
+    assert.equal(tooShort.totalSeconds, '0');
+    const afterCompletion = await listMaintenanceDowntime(db, local, { ...selection, status: 'COMPLETED',
+      observedAt: endOfDay.filters.observedAt, minDurationMinutes: '840' });
+    assert.equal(afterCompletion.totalSeconds, '50400');
+    await assert.rejects(listMaintenanceDowntime(null, local, { ...selection, status: 'REQUESTED' }),
+      { code: 'INVALID_MAINTENANCE_DOWNTIME_STATUS' });
+    await assert.rejects(listMaintenanceDowntime(null, local, { ...selection, minDurationMinutes: '1\n' }),
+      { code: 'INVALID_MAINTENANCE_DOWNTIME_DURATION' });
     assert.equal((await listMaintenanceDowntime(db, { ...local, branchId: 'sp' }, selection)).totalSeconds, '0');
     assert.equal((await listMaintenanceDowntime(db, { ...local, companyId: 'b' }, selection)).total, '0');
   });

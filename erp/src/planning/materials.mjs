@@ -148,12 +148,12 @@ export async function listMaterialPurchaseReceipts(db, actor, {
     ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}) };
 }
 
-async function loadMaterialInputs(client, actor, scenario) {
+async function loadMaterialInputs(client, actor, scenario, bomAsOf) {
   const { asOf, demands, policies, scheduledReceipts } = scenario;
   const combined = [demands, policies, scheduledReceipts].flatMap(group => Array.isArray(group) ? group : []);
   if (combined.length > 1000) fail(400, 'O cenário aceita até 1.000 linhas de entrada.', 'PLANNING_INPUT_LIMIT');
   const requested = [...new Set(combined.filter(row => typeof row?.sku === 'string').map(row => row.sku.trim()))];
-  const active = new Map((await listActiveBillsOfMaterials(client, actor)).map(bill => [bill.sku, bill]));
+  const active = new Map((await listActiveBillsOfMaterials(client, actor, { asOf: bomAsOf })).map(bill => [bill.sku, bill]));
   const relevant = new Set(requested);
   const boms = [];
   // Iteration also covers components inserted into the set during the walk.
@@ -170,15 +170,17 @@ async function loadMaterialInputs(client, actor, scenario) {
   }
   const stock = (await listStock(client, actor, { includeLotStock: true })).filter(position => relevant.has(position.sku))
     .map(({ sku, onHand, reserved, lotTracked = 0 }) => ({ sku, onHand: onHand - lotTracked, reserved }));
-  return { asOf, boms, demands, scheduledReceipts, stock, skus: [...relevant] };
+  const bomBasis = bomAsOf === undefined ? undefined : { asOf: bomAsOf,
+    revisions: boms.map(({ sku }) => ({ sku, id: active.get(sku).id, revision: active.get(sku).revision })) };
+  return { asOf, boms, demands, scheduledReceipts, stock, skus: [...relevant], bomBasis };
 }
 
 export async function calculateMaterialPlan(client, actor, scenario) {
   authorize(actor);
-  const { skus, ...inputs } = await loadMaterialInputs(client, actor, scenario);
+  const { skus, bomBasis, ...inputs } = await loadMaterialInputs(client, actor, scenario, scenario.bomAsOf);
   const resolved = await resolveMaterialPolicies(client, actor, { asOf: inputs.asOf, skus, policies: scenario.policies });
   const plan = planMaterialRequirements({ ...inputs, policies: resolved.policies });
-  return { ...plan, policyVersions: resolved.policyVersions };
+  return { ...plan, policyVersions: resolved.policyVersions, ...(bomBasis === undefined ? {} : { bomBasis }) };
 }
 
 function displayPolicy({ sku, safetyStock, leadTimeDays }) {
@@ -347,11 +349,12 @@ export async function generateMaterialPolicyCandidates(client, actor, scenario) 
 
 export async function exportMaterialPlan(client, actor, input) {
   const plan = await calculateMaterialPlan(client, actor, input);
-  const { asOf, demands, policies = [], scheduledReceipts = [] } = input;
+  const { asOf, bomAsOf, demands, policies = [], scheduledReceipts = [] } = input;
   return {
     schemaVersion: 1,
     scenario: {
       asOf,
+      ...(bomAsOf === undefined ? {} : { bomAsOf }),
       demands: datedRows(demands),
       policies: policies.map(displayPolicy),
       scheduledReceipts: datedRows(scheduledReceipts),
