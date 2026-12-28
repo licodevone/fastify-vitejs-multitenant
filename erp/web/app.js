@@ -3372,7 +3372,7 @@ function renderOperationalMetricsHistory() {
     field("throughDate", "Último dia completo (UTC)", { optional: true, type: "date" }),
     field("httpAlertStatus", "Situação do alerta automático 5xx", {
       optional: true, choices: [["", "Todas"], ...Object.entries(alertStatuses)],
-    }), submit);
+    }), field("capacityLimit", "Limite de respostas por 5 minutos", { optional: true, inputMode: "numeric", maxLength: 30 }), submit);
   section.append(element("h3", "Histórico de respostas HTTP da filial"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -3384,7 +3384,8 @@ function renderOperationalMetricsHistory() {
       query.set("hourly", "1");
       if (!query.get("httpAlertStatus")) query.delete("httpAlertStatus");
       if (!query.get("throughDate")) query.delete("throughDate");
-      const { asOf, throughDate, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
+      if (!query.get("capacityLimit")) query.delete("capacityLimit");
+      const { asOf, throughDate, buckets, maxHours, completeTotals, coverage, capacity, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
         await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
@@ -3405,6 +3406,20 @@ function renderOperationalMetricsHistory() {
         makeTable(["Início (UTC)", "Término exclusivo (UTC)", "Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com amostra", "Intervalos sem amostra"],
           hourly.map(row => [row.startAt, row.endBefore, row.requestCount, row.clientErrorCount, row.serverErrorCount, row.observedIntervals, row.missingIntervals])));
       output.append(hours);
+      if (capacity) {
+        const { limit, p95, withinCount, exceededCount, recent, truncated } = capacity;
+        const capacityDetails = element("details");
+        capacityDetails.append(element("summary", `Capacidade observada (${exceededCount} intervalos acima do limite)`),
+          makeTable(["Limite de respostas", "Percentil 95", "Intervalos no limite ou abaixo", "Intervalos acima do limite"],
+            [[limit, p95 ?? "Sem amostras completas", withinCount, exceededCount]]));
+        if (recent.length) {
+          if (truncated) capacityDetails.append(element("p", `Exibindo os ${recent.length} intervalos mais recentes acima do limite.`));
+          capacityDetails.append(makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], recent.map(row => [
+            activityDate(row.windowStart), row.requestCount, row.clientErrorCount, row.serverErrorCount,
+          ])));
+        }
+        output.append(capacityDetails);
+      }
       const { eligibleCount, recordedCount, missingCount, recent, truncated, status, filteredCount } = httpAlertCoverage;
       const alertCoverage = element("details");
       alertCoverage.append(element("summary", `Cobertura dos alertas automáticos 5xx (${recordedCount} de ${eligibleCount})`),
@@ -7230,6 +7245,8 @@ function incomingNfeInternalTestTrail() {
   const reviews = { UNREVIEWED: "Sem parecer", CONFIRMED: "Confirmado", REJECTED: "Rejeitado" };
   form.append(field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
     field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
+    field("reviewedFrom", "Com parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Com parecer até (UTC)", { type: "date", optional: true }),
     field("asOf", "Reconstruir até (UTC)", { type: "date", optional: true }),
     field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }),
     field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }),

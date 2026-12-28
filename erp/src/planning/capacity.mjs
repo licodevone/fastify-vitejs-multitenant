@@ -97,6 +97,10 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso à simulação de capacidade.', 'CAPACITY_ACCESS_DENIED');
   }
+  const { priority } = input ?? {};
+  if (priority !== undefined && !['REQUEST_ORDER', 'EARLIEST_DEADLINE'].includes(priority)) {
+    fail(400, 'Escolha a ordem informada ou os prazos mais próximos.', 'INVALID_CAPACITY_PRIORITY');
+  }
   const { identifiers, days, includeReservations, windows } = parseScenario(input ?? {});
   const { rows } = await db.query(ordersWithExecution, [actor.companyId, actor.branchId, identifiers]);
   if (rows.length !== identifiers.length) {
@@ -106,7 +110,15 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
     fail(409, 'A simulação aceita apenas ordens em rascunho ou liberadas.', 'CAPACITY_ORDER_NOT_ACTIVE');
   }
 
-  const orders = rows.map(row => {
+  const prioritized = priority === 'EARLIEST_DEADLINE' ? rows.toSorted((first, second) => {
+    const left = windows.get(first.id)?.latestDate;
+    const right = windows.get(second.id)?.latestDate;
+    if (left === right) return 0;
+    if (!left) return 1;
+    if (!right) return -1;
+    return left.localeCompare(right);
+  }) : rows;
+  const orders = prioritized.map(row => {
     const window = windows.get(row.id) ?? {};
     const { earliestDate, latestDate } = window;
     const demand = { ...calculateDemand(row), ...window };
@@ -137,5 +149,5 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
       ordersMissingDeadline: orders.filter(order => order.latestDate && order.unscheduledMinutes > 0).length,
     } : {}),
   };
-  return { orders, shifts: days, total };
+  return { orders, shifts: days, total, ...(priority === undefined ? {} : { priority }) };
 }

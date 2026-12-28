@@ -110,6 +110,9 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   });
   const outsideHistory = await listOperationalMetricsHistory(db, outside);
   assert.deepEqual(outsideHistory.buckets, []);
+  assert.equal(outsideHistory.capacity, undefined);
+  assert.deepEqual((await listOperationalMetricsHistory(db, outside, { capacityLimit: '5' })).capacity,
+    { limit: '5', p95: null, withinCount: 0, exceededCount: 0, recent: [], truncated: false });
   assert.deepEqual(outsideHistory.httpAlertCoverage, { eligibleCount: 0, recordedCount: 0, missingCount: 0, recent: [], truncated: false });
   assert.deepEqual(outsideHistory.failureStreaks, { count: 0, truncated: false, recent: [] });
   assert.deepEqual(outsideHistory.completeTotals, { requestCount: '0', clientErrorCount: '0', serverErrorCount: '0', intervalsWithServerErrors: 0 });
@@ -125,6 +128,10 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   await assert.rejects(listOperationalMetricsHistory(db, controller, { hours: '169' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });
   await assert.rejects(listOperationalMetricsHistory(null, controller, { httpAlertStatus: 'CLOSED' }),
     { code: 'INVALID_OPERATIONAL_METRICS_HTTP_ALERT_STATUS' });
+  for (const capacityLimit of ['0', '-1', '1e3', '5\n', '1'.repeat(31), ['1', '2']]) {
+    await assert.rejects(listOperationalMetricsHistory(null, controller, { capacityLimit }),
+      { code: 'INVALID_OPERATIONAL_METRICS_CAPACITY_LIMIT' });
+  }
 
   await t.test('agrupa janelas completas consecutivas e interrompe a sequência quando falta uma amostra', async () => {
     const client = await db.connect();
@@ -139,6 +146,16 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
           UNION ALL SELECT generate_series(10,52,2)) fixture`, [start, randomUUID()]);
       const at = offset => new Date(start.getTime() - offset * 300000).toISOString();
       const report = await listOperationalMetricsHistory(client, outside, { hours: 5 });
+      const capacity = (await listOperationalMetricsHistory(client, outside, { hours: 5, capacityLimit: '90071992547409914' })).capacity;
+      assert.equal(capacity.p95, '90071992547409915');
+      assert.equal(capacity.withinCount, 0);
+      assert.equal(capacity.exceededCount, report.coverage.observedIntervals);
+      assert.equal(capacity.truncated, true);
+      assert.equal(capacity.recent.length, 20);
+      assert.equal(Date.parse(capacity.recent[0].windowStart), Date.parse(at(1)));
+      const atLimit = (await listOperationalMetricsHistory(client, outside, { hours: 5, capacityLimit: '90071992547409915' })).capacity;
+      assert.equal(atLimit.withinCount, report.coverage.observedIntervals);
+      assert.equal(atLimit.exceededCount, 0);
       const hourlyReport = await listOperationalMetricsHistory(client, outside, { hours: 5, hourly: '1' });
       assert.equal(hourlyReport.hourly[0].startAt, at(60));
       assert.equal(hourlyReport.hourly.at(-1).endBefore, at(0));
@@ -186,6 +203,15 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
       assert.equal(Date.parse(highestServerErrorRate.windowStart), Date.parse(at(3)));
       assert.equal(highestServerErrorRate.requestCount, '3');
       assert.equal(highestServerErrorRate.serverErrorCount, '1');
+      const underPartialPeak = (await listOperationalMetricsHistory(client, outside, { hours: 1, capacityLimit: '90071992547409916' })).capacity;
+      assert.equal(underPartialPeak.p95, busiest.requestCount);
+      assert.equal(underPartialPeak.exceededCount, 0);
+      await client.query("INSERT INTO erp_operational_metric_sample VALUES ('outside','main',$1,$2,500000000000000000,0,0)",
+        [at(9), randomUUID()]);
+      const withSpike = await listOperationalMetricsHistory(client, outside, { hours: 5, capacityLimit: busiest.requestCount });
+      assert.equal(withSpike.capacity.p95, busiest.requestCount);
+      assert.equal(withSpike.capacity.exceededCount, 1);
+      assert.equal(withSpike.capacity.recent[0].requestCount, withSpike.trafficPeaks.busiest.requestCount);
     } finally {
       await client.query('ROLLBACK');
       client.release();

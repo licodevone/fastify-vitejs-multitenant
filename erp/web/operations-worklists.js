@@ -1955,7 +1955,7 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     if (shifts.children.length) row.append(button("Remover dia", () => row.remove()));
     shifts.append(row);
   }
-  const choice = field("orderIds", "Ordens em sequência de prioridade", { checklist: eligible.map(order => [
+  const choice = field("orderIds", "Ordens de produção", { checklist: eligible.map(order => [
     order.id, `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${order.routing ? `roteiro ${order.routing.revision}` : "sem roteiro"}`,
   ]) });
   const availabilityFields = new Map();
@@ -1980,8 +1980,10 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
   }
   const calculate = element("button", "Simular capacidade", "secondary");
   calculate.type = "submit";
+  const priorities = [["REQUEST_ORDER", "Ordem da lista"], ["EARLIEST_DEADLINE", "Prazo mais próximo"]];
   addShift(day);
-  form.append(choice, shifts, button("Adicionar dia", () => addShift()), calculate);
+  form.append(choice, field("priority", "Prioridade da alocação", { choices: priorities }),
+    shifts, button("Adicionar dia", () => addShift()), calculate);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const data = new FormData(form);
@@ -1997,7 +1999,7 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
         return earliestDate || latestDate
           ? [{ orderId, ...(earliestDate && { earliestDate }), ...(latestDate && { latestDate }) }] : [];
       });
-      const scenario = { orderIds, ...(availability.length > 0 && { availability }), shifts: data.getAll("shiftDate").map((date, index) => ({
+      const scenario = { orderIds, priority: data.get("priority"), ...(availability.length > 0 && { availability }), shifts: data.getAll("shiftDate").map((date, index) => ({
         date, minutes: Number(minutes[index]), ...(reserved[index] === "" ? {} : { reservedMinutes: Number(reserved[index]) }),
       })) };
       const { simulation } = await api("/api/planning/capacity", scenario);
@@ -2015,7 +2017,7 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     } catch (error) { output.textContent = error.message; }
     finally { calculate.disabled = false; }
   });
-  section.append(element("p", "Informe a capacidade total e, se houver, os minutos já comprometidos por dia. A simulação usa a ordem da lista e os tempos do roteiro de cada ordem."),
+  section.append(element("p", "Informe a capacidade total e os minutos já comprometidos por dia. Na prioridade por prazo, ordens sem prazo vêm depois e empates seguem a ordem da lista."),
     form, output);
   return section;
 }

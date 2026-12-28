@@ -393,12 +393,16 @@ export async function compareIncomingNfeInternalTests(db, actor, id, { from, to 
 }
 
 export async function listBranchIncomingNfeInternalTests(db, actor, {
-  recordedFrom, recordedTo, outcome, asOf, reviewStatus, minPendingReviewHours, cursor, limit = 25,
+  recordedFrom, recordedTo, reviewedFrom, reviewedTo, outcome, asOf, reviewStatus, minPendingReviewHours, cursor, limit = 25,
 } = {}) {
   requireRole(actor);
   if ((recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
     || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
     fail(400, 'Informe um intervalo válido de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
+  }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de parecer em UTC.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_DATE_FILTER');
   }
   if (outcome !== undefined && !['PASSED', 'FAILED'].includes(outcome)) {
     fail(400, 'Selecione o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST_OUTCOME_FILTER');
@@ -414,7 +418,8 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
   if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600)) {
     fail(400, 'Informe um mínimo entre zero e 87600 horas completas de espera.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT');
   }
-  const selectedReviewStatus = reviewStatus ?? (asOf === undefined && minimumHours === undefined ? null : 'ALL');
+  const includeReviews = [asOf, minimumHours, reviewedFrom, reviewedTo].some(value => value !== undefined);
+  const selectedReviewStatus = reviewStatus ?? (includeReviews ? 'ALL' : null);
   if (cursor !== undefined) checkId(cursor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > internalTestLimit) {
@@ -437,6 +442,8 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
       WHERE document.company_id = $1 AND document.branch_id = $2
         AND ($3::date IS NULL OR test.recorded_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
         AND ($4::date IS NULL OR test.recorded_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND (ends_at IS NULL OR test.recorded_at < ends_at)
     ), filtered AS (
       SELECT * FROM scoped WHERE ($5::text IS NULL OR outcome = $5)
@@ -464,7 +471,7 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
       ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM totals LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
   [actor.companyId, actor.branchId, recordedFrom ?? null, recordedTo ?? null, outcome ?? null, cursor ?? null, size + 1,
-    selectedReviewStatus, asOf ?? null, minimumHours ?? null]);
+    selectedReviewStatus, asOf ?? null, minimumHours ?? null, reviewedFrom ?? null, reviewedTo ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio interno da filial e do recorte consultado.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
   const entries = rows[0].id ? rows.slice(0, size).map(({
     summary, reviewSummary, cursorFound, filteredPendingReviewCount, reviewStatus: status, reviewedAt, pendingReviewHours, ...entry
@@ -474,6 +481,7 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
   })) : [];
   return { schemaVersion: 1, branchId: actor.branchId, companyId: actor.companyId, verification: 'unverified',
     filters: { recordedFrom: recordedFrom ?? null, recordedTo: recordedTo ?? null, outcome: outcome ?? null, limit: size,
+      ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(asOf === undefined ? {} : { asOf }), ...(selectedReviewStatus === null ? {} : { reviewStatus: selectedReviewStatus }),
       ...(minimumHours === undefined ? {} : { minPendingReviewHours: minimumHours }) },
     summary: rows[0].summary, ...(selectedReviewStatus === null ? {} : { reviewSummary: rows[0].reviewSummary }),

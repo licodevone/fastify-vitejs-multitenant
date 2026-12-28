@@ -54,6 +54,8 @@ O painel também mostra o status e a data do parecer independente. Use `reviewSt
 
 Use `minPendingReviewHours` de 0 a 87600 para selecionar ensaios sem parecer há pelo menos esse número de horas completas. O início da espera é o registro de cada ensaio. Com `asOf`, a idade é calculada até o fim da data escolhida em UTC. O painel e o JSON mostram `pendingReviewHours` por ensaio e `filteredPendingReviewCount` para todo o recorte antes do cursor. Os resumos de resultados e pareceres continuam abrangendo o período.
 
+Use `reviewedFrom` e `reviewedTo` para selecionar ensaios com parecer independente em um intervalo inclusivo em UTC. Cada limite é opcional. Esse recorte se aplica à lista e aos resumos antes da paginação e pode ser combinado com o período de registro e a data de corte.
+
 O registro `GET /api/fiscal/nfe/incoming` e o JSON em `/export` aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. A fila avança pela data da importação e pelo UUID, conserva os filtros de compra, situação e datas, e inclui `filteredCount` de todo o recorte. O download da fila contém os metadados da página, no escopo da filial e da compra consultadas.
 
 O Context7 retornou erro de cota. A API estrita, namespaces, eventos e limites foram conferidos na documentação do pacote instalado. [sax-js](https://github.com/isaacs/sax-js) · [Manual de Orientação ao Contribuinte da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [Nota técnica do CNPJ alfanumérico](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=5ZkvIZt10mQ%3D)

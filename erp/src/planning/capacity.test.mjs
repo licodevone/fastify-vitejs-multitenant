@@ -12,6 +12,9 @@ const scenario = { orderIds: [randomUUID()], shifts: [{ date: '2026-12-21', minu
 test('simulação de capacidade valida autorização, ordens e datas antes de consultar o banco', async () => {
   const db = { query: () => assert.fail('consulta inesperada') };
   await assert.rejects(simulateManufacturingCapacity(db, { ...planner, role: 'warehouse' }, scenario), { statusCode: 403 });
+  for (const priority of ['deadline', null]) {
+    await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, priority }), { code: 'INVALID_CAPACITY_PRIORITY' });
+  }
   await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, orderIds: [
     scenario.orderIds[0], scenario.orderIds[0].toUpperCase(),
   ] }), { code: 'DUPLICATE_CAPACITY_ORDER' });
@@ -118,6 +121,23 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   assert.equal(bounded.orders[0].unscheduledMinutes, 30);
   assert.deepEqual(bounded.orders[1].allocations, [{ date: '2026-12-22', minutes: 10 }]);
   assert.equal(bounded.total.ordersMissingDeadline, 1);
+  const withDeadlines = { ...request, availability: [
+    { orderId: draft, latestDate: '2026-12-21' }, { orderId: released, latestDate: '2026-12-22' },
+  ] };
+  const requestPriority = await simulateManufacturingCapacity(db, planner, { ...withDeadlines, priority: 'REQUEST_ORDER' });
+  assert.deepEqual(requestPriority, { ...await simulateManufacturingCapacity(db, planner, withDeadlines), priority: 'REQUEST_ORDER' });
+  assert.deepEqual(requestPriority.orders.map(row => row.id), [released, legacy, draft]);
+  assert.equal(requestPriority.orders[2].scheduledMinutes, 10);
+  const deadlinePriority = await simulateManufacturingCapacity(db, planner, { ...withDeadlines, priority: 'EARLIEST_DEADLINE' });
+  assert.equal(deadlinePriority.priority, 'EARLIEST_DEADLINE');
+  assert.deepEqual(deadlinePriority.orders.map(row => [row.id, row.allocations]), [
+    [draft, [{ date: '2026-12-21', minutes: 20 }]],
+    [released, [{ date: '2026-12-22', minutes: 10 }]],
+    [legacy, []],
+  ]);
+  const tied = await simulateManufacturingCapacity(db, planner, { ...withDeadlines, priority: 'EARLIEST_DEADLINE',
+    availability: [...withDeadlines.availability, { orderId: legacy, latestDate: '2026-12-21' }] });
+  assert.deepEqual(tied.orders.map(row => row.id), [legacy, draft, released]);
   const deadlineBeforeHorizon = await simulateManufacturingCapacity(db, planner, { ...request,
     availability: [{ orderId: released, latestDate: '2026-12-20' }] });
   assert.deepEqual(deadlineBeforeHorizon.orders[0].allocations, []);

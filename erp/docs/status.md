@@ -305,6 +305,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. O histórico mostra separadamente aumentos e reduções de estoque físico, reservado e disponível em todo o recorte.
 - Implantação. A prontidão para o aceite interno detalha as mudanças entre as evidências atuais e o dossiê confirmado.
 
+- Banco. A fila de extratos distingue pendências desde a importação, reabertas após desconciliação e com trilha divergente.
+- Planejamento. A simulação de capacidade pode priorizar ordens pelo prazo mais próximo, com desempate pela sequência informada.
+- Operação técnica. O histórico HTTP compara intervalos completos de cinco minutos com um limite informado e calcula o p95 de volume.
+- Fiscal. A trilha de ensaios internos de pré-entrada de NF-e filtra pela data UTC do parecer, inclusive com corte histórico.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

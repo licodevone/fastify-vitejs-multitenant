@@ -312,7 +312,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const metricHistoryPath = '/api/ops/metrics/history';
   const metricHistory = request => operationalMetricsHistory.list(alertActor(request), {
     hours: request.query.hours, hourly: request.query.hourly, httpAlertStatus: request.query.httpAlertStatus,
-    throughDate: request.query.throughDate,
+    throughDate: request.query.throughDate, capacityLimit: request.query.capacityLimit,
   });
   app.get(metricHistoryPath, async (request, reply) => {
     const history = await metricHistory(request);

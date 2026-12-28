@@ -475,6 +475,15 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(beforeMidnight.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '0' });
     assert.deepEqual(beforeMidnight.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]), [[historicalTestId, 'UNREVIEWED', null]]);
     assert.equal(beforeMidnight.nextCursor, null);
+    const reviewDates = { reviewedFrom: '2001-01-02', reviewedTo: '2001-01-02' };
+    const reviewedInWindow = await listBranchIncomingNfeInternalTests(db, actor, reviewDates);
+    assert.deepEqual(reviewedInWindow.entries.map(row => [row.id, row.reviewStatus]), [[historicalTestId, 'CONFIRMED']]);
+    assert.deepEqual(reviewedInWindow.reviewSummary, { unreviewed: '0', confirmed: '1', rejected: '0' });
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { ...reviewDates, asOf: '2001-01-01' })).entries, []);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { reviewedTo: '2001-01-01' })).entries, []);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other, reviewDates)).entries, []);
+    await assert.rejects(listBranchIncomingNfeInternalTests(db, actor, { ...reviewDates, cursor: nextDayTestId }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
     const justRecorded = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-01', minPendingReviewHours: '0' });
     assert.deepEqual(justRecorded.entries.map(row => [row.id, row.pendingReviewHours]), [[historicalTestId, '0']]);
     const timing = { asOf: '2001-01-03', minPendingReviewHours: '23' };

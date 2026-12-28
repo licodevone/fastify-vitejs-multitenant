@@ -140,6 +140,8 @@ O filtro `minimumFirstMatchMinutes` seleciona apenas as primeiras conciliações
 
 Use `pendingAge=1` para incluir no extrato e na exportação o início da pendência e sua duração em horas completas. O prazo começa na importação ou na desconciliação mais recente, quando esta é a última ação da trilha. `minimumPendingHours` aceita de 0 a 87600 horas e aplica o mínimo inclusivo antes dos totais e da paginação. Esse filtro considera apenas linhas ainda pendentes com cronologia válida.
 
+Use `pendingOrigin=ALL|IMPORTED|REOPENED|DIVERGENT` para triar linhas atualmente sem conciliação. `IMPORTED` identifica linhas sem evento na trilha, `REOPENED` identifica linhas cujo último evento foi uma desconciliação e `DIVERGENT` identifica linhas cujo último evento ainda registra vínculo. O resumo `pendingOriginSummary` informa a contagem e o valor por origem, moeda e direção antes do filtro de origem e da paginação, respeitando os demais filtros. A linha também exibe o tempo em aberto.
+
 ## Conferência da partida no razão
 
 A controladoria pode usar `auditLedger=1` no dossiê de uma linha conciliada para comparar moeda e valor com a partida original de pagamento, recebimento ou reembolso. O relatório mostra o lado financeiro da partida, com contas, competência, valor exato e ocorrência de estorno. Partidas ausentes, ambíguas ou divergentes têm estados próprios. A conferência usa a mesma empresa e filial da linha e pode ser exportada pelo painel.

@@ -65,7 +65,7 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
-  linkStatus, nearDate, maxDays, datePosition, pendingAge, minimumPendingHours, ledgerStatus,
+  linkStatus, nearDate, maxDays, datePosition, pendingAge, minimumPendingHours, pendingOrigin, ledgerStatus,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -114,7 +114,10 @@ async function statementRegistry(db, actor, {
     || (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600))) {
     fail(400, 'Use pendingAge=1 ou informe um mínimo de 0 a 87600 horas pendentes.', 'INVALID_BANK_STATEMENT_PENDING_AGE');
   }
-  const includePendingAge = pendingAge === '1' || minimumHours !== undefined;
+  if (pendingOrigin !== undefined && !['ALL', 'IMPORTED', 'REOPENED', 'DIVERGENT'].includes(pendingOrigin)) {
+    fail(400, 'Informe uma origem válida para a pendência de conciliação.', 'INVALID_BANK_STATEMENT_PENDING_ORIGIN');
+  }
+  const includePendingAge = pendingAge === '1' || minimumHours !== undefined || pendingOrigin !== undefined;
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 47 || cursor[10] !== ':'
       || !isBusinessDate(cursor.slice(0, 10)) || !uuid.test(cursor.slice(11)))) {
     fail(400, 'Informe um cursor válido para a consulta do extrato.', 'INVALID_BANK_STATEMENT_CURSOR');
@@ -125,7 +128,7 @@ async function statementRegistry(db, actor, {
   }
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
-  const { rows: [{ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary }] } = await db.query(
+  const { rows: [{ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary, pendingOriginSummary }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
@@ -149,6 +152,9 @@ async function statementRegistry(db, actor, {
        SELECT current.*, latest.id::text AS latest_event_id,
          CASE WHEN $20::boolean AND current.status = 'UNMATCHED' THEN greatest(current.imported_at,
            CASE WHEN latest.action = 'UNMATCHED' THEN latest.occurred_at END) END AS pending_since,
+         CASE WHEN $23::text IS NOT NULL AND current.status = 'UNMATCHED' THEN
+           CASE WHEN latest.id IS NULL THEN 'IMPORTED' WHEN latest.action = 'UNMATCHED' THEN 'REOPENED' ELSE 'DIVERGENT' END
+         END AS pending_origin,
          CASE WHEN $17::text IS NULL THEN NULL
            WHEN latest.id IS NULL THEN 'NO_HISTORY'
            WHEN ROW(
@@ -178,9 +184,15 @@ async function statementRegistry(db, actor, {
          CASE WHEN cardinality(candidates.entries) = 1 THEN candidates.entries[1]->>'id' END AS ledger_entry_id` : ''}
        FROM aged target ${includeLedger ? ledgerAuditJoin : ''}
        WHERE $21::integer IS NULL OR pending_hours >= $21
-     ), filtered AS (
+     ), audit_filtered AS (
        SELECT * FROM ledger_scope WHERE ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
-         ${includeLedger ? "AND ($23::text = 'ALL' OR ledger_status = $23)" : ''}
+         ${includeLedger ? "AND ($24::text = 'ALL' OR ledger_status = $24)" : ''}
+     ), filtered AS (
+       SELECT * FROM audit_filtered
+       WHERE $23::text IS NULL OR ($23 = 'ALL' AND pending_origin IS NOT NULL) OR pending_origin = $23
+     ), pending_origin_totals AS (
+       SELECT pending_origin AS origin, currency, direction, count(*)::text AS count, sum(amount_minor)::text AS "amountMinor"
+       FROM audit_filtered WHERE pending_origin IS NOT NULL GROUP BY pending_origin, currency, direction
      ), totals AS (
        SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
@@ -205,22 +217,27 @@ async function statementRegistry(db, actor, {
        coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency",
        coalesce((SELECT jsonb_agg(to_jsonb(account_movements) ORDER BY "accountCode", currency)
          FROM account_movements), '[]') AS "movementsByAccount",
+       CASE WHEN $23::text IS NOT NULL THEN coalesce((SELECT jsonb_agg(to_jsonb(pending_origin_totals)
+         ORDER BY currency, direction, origin) FROM pending_origin_totals), '[]') END AS "pendingOriginSummary",
        CASE WHEN $17::text IS NOT NULL THEN (SELECT jsonb_build_object(
          'consistent', count(*) FILTER (WHERE link_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE link_status = 'DIVERGENT')::text,
          'noHistory', count(*) FILTER (WHERE link_status = 'NO_HISTORY')::text
-       ) FROM ledger_scope ${includeLedger ? "WHERE $23::text = 'ALL' OR ledger_status = $23" : ''}) END AS "linkAuditSummary"
+       ) FROM ledger_scope
+       WHERE ($23::text IS NULL OR ($23 = 'ALL' AND pending_origin IS NOT NULL) OR pending_origin = $23)
+         ${includeLedger ? "AND ($24::text = 'ALL' OR ledger_status = $24)" : ''}) END AS "linkAuditSummary"
        ${includeLedger ? `, (SELECT jsonb_build_object(
          'consistent', count(*) FILTER (WHERE ledger_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE ledger_status = 'DIVERGENT')::text,
          'missingEntry', count(*) FILTER (WHERE ledger_status = 'MISSING_ENTRY')::text,
          'ambiguous', count(*) FILTER (WHERE ledger_status = 'AMBIGUOUS')::text,
          'unmatched', count(*) FILTER (WHERE ledger_status = 'UNMATCHED')::text
-       ) FROM ledger_scope WHERE $17::text IS NULL OR $17 = 'ALL' OR link_status = $17) AS "ledgerAuditSummary"` : ''}`,
+       ) FROM ledger_scope WHERE ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
+         AND ($23::text IS NULL OR ($23 = 'ALL' AND pending_origin IS NOT NULL) OR pending_origin = $23)) AS "ledgerAuditSummary"` : ''}`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
       matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null,
-      includePendingAge, minimumHours ?? null, datePosition ?? null, ...(includeLedger ? [ledgerStatus] : [])],
+      includePendingAge, minimumHours ?? null, datePosition ?? null, pendingOrigin ?? null, ...(includeLedger ? [ledgerStatus] : [])],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -238,6 +255,7 @@ async function statementRegistry(db, actor, {
       ...(nearDate === undefined ? {} : { nearDate }), ...(maxDays === undefined ? {} : { maxDays: Number(maxDays) }),
       ...(datePosition === undefined ? {} : { datePosition }),
       ...(pendingAge === undefined ? {} : { pendingAge }),
+      ...(pendingOrigin === undefined ? {} : { pendingOrigin }),
       ...(minimumHours === undefined ? {} : { minimumPendingHours: minimumHours }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
@@ -247,6 +265,7 @@ async function statementRegistry(db, actor, {
           ...(nearDate === undefined ? {} : { daysFromReference: entry.days_from_reference }),
           ...(includePendingAge ? { pendingSince: entry.pending_since === null ? null : new Date(entry.pending_since).toISOString(),
             pendingHours: entry.pending_hours === null ? null : String(entry.pending_hours) } : {}),
+          ...(pendingOrigin === undefined ? {} : { pendingOrigin: entry.pending_origin }),
           ...(includeLedger ? { ledgerAudit: { status: entry.ledger_status, entryId: entry.ledger_entry_id } } : {}),
           ...(linkStatus === undefined ? {} : { linkAudit: { status: entry.link_status, latestEventId: entry.latest_event_id } }) };
       }),
@@ -255,6 +274,7 @@ async function statementRegistry(db, actor, {
       ...(accountTotals === '1' ? { movementsByAccount } : {}),
       ...(linkStatus === undefined ? {} : { linkAuditSummary }),
       ...(includeLedger ? { ledgerAuditSummary } : {}),
+      ...(pendingOrigin === undefined ? {} : { pendingOriginSummary }),
       truncated,
       nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },

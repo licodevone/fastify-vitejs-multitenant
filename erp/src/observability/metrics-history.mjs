@@ -14,6 +14,7 @@ const maxRetentionDays = 30;
 const failureStreakLimit = 20;
 const coverageGapLimit = 20;
 const httpAlertCoverageLimit = 20;
+const capacityDetailLimit = 20;
 
 export function createOperationalMetricsHistory(pool, { now = Date.now, retentionDays = defaultRetentionDays } = {}) {
   if (typeof retentionDays === 'string' && /^[1-9]\d?$/.test(retentionDays)) retentionDays = Number(retentionDays);
@@ -184,7 +185,26 @@ function summarizeHours(buckets, partialStart, requestedIntervals) {
     requestCount: String(row.requestCount), clientErrorCount: String(row.clientErrorCount), serverErrorCount: String(row.serverErrorCount) }));
 }
 
-export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly, httpAlertStatus, throughDate } = {}, maxHours = defaultRetentionDays * 24) {
+function summarizeCapacity(buckets, partialStart, limit) {
+  const threshold = BigInt(limit);
+  const volumes = [];
+  const exceeded = [];
+  for (const bucket of buckets) {
+    if (Date.parse(bucket.windowStart) >= partialStart.getTime()) break;
+    const volume = BigInt(bucket.requestCount);
+    volumes.push(volume);
+    if (volume > threshold) exceeded.push(bucket);
+  }
+  volumes.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+  const rank = Math.ceil(volumes.length * 95 / 100);
+  return {
+    limit, p95: rank ? volumes[rank - 1].toString() : null,
+    withinCount: volumes.length - exceeded.length, exceededCount: exceeded.length,
+    recent: exceeded.slice(-capacityDetailLimit).reverse(), truncated: exceeded.length > capacityDetailLimit,
+  };
+}
+
+export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly, httpAlertStatus, throughDate, capacityLimit } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
   }
@@ -200,6 +220,10 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
   }
   if (throughDate !== undefined && !isBusinessDate(throughDate)) {
     fail(400, 'Informe uma data final em UTC no formato AAAA-MM-DD.', 'INVALID_OPERATIONAL_METRICS_HISTORY_CUTOFF');
+  }
+  if (capacityLimit !== undefined && (typeof capacityLimit !== 'string'
+    || capacityLimit !== capacityLimit.trim() || !/^[1-9][0-9]{0,29}$/.test(capacityLimit))) {
+    fail(400, 'Informe um limite de respostas por intervalo em algarismos, com até 30 dígitos.', 'INVALID_OPERATIONAL_METRICS_CAPACITY_LIMIT');
   }
   const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
   const { rows: [report] } = await db.query(`WITH current_window AS (
@@ -257,6 +281,7 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
   };
   return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage: selectedCoverage,
     ...(throughDate === undefined ? {} : { throughDate, endBefore: partialStart.toISOString() }),
+    ...(capacityLimit === undefined ? {} : { capacity: summarizeCapacity(buckets, partialStart, capacityLimit) }),
     failureStreaks: summarizeFailureStreaks(buckets, partialStart),
     ...(hourly === '1' ? { hourly: summarizeHours(buckets, partialStart, requestedIntervals) } : {}),
     trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),

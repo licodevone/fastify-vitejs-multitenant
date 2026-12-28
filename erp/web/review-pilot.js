@@ -121,6 +121,8 @@ export function renderBank(container, context) {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar extratos", "secondary");
   submit.type = "submit";
+  const pendingOriginLabels = { IMPORTED: "Desde a importação", REOPENED: "Reaberta após desconciliação",
+    DIVERGENT: "Divergente da trilha" };
   form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("from", "Lançamentos a partir de", { type: "date", optional: true }),
@@ -129,6 +131,8 @@ export function renderBank(container, context) {
     field("maxDays", "Distância máxima da data em dias", { type: "number", min: 0, max: 366, optional: true }),
     field("datePosition", "Posição da data de referência em relação ao extrato", { optional: true, choices: bankCandidateDateChoices }),
     field("minimumPendingHours", "Mínimo de horas sem conciliação", { type: "number", min: 0, max: 87600, optional: true }),
+    field("pendingOrigin", "Origem da pendência", { optional: true,
+      choices: [["", "Qualquer lançamento"], ["ALL", "Todas as pendências"], ...Object.entries(pendingOriginLabels)] }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("amountMinor", "Valor exato em unidades mínimas (ex. centavos)", { optional: true, inputMode: "numeric", maxLength: 16 }),
@@ -155,7 +159,8 @@ export function renderBank(container, context) {
     params.set("cursor", cursor);
     void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary, truncated, nextCursor },
+  function show({ entries, summary, netByCurrency, movementsByAccount, linkAuditSummary, ledgerAuditSummary, pendingOriginSummary,
+    truncated, nextCursor },
     params = new URLSearchParams({ accountTotals: "1" }), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
@@ -171,8 +176,14 @@ export function renderBank(container, context) {
     const columns = ["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"];
     const nearDate = params.get("nearDate");
     if (nearDate) columns.splice(2, 0, `Dias em relação a ${nearDate}`);
-    const showingPendingAge = params.has("minimumPendingHours") || params.has("pendingAge");
+    const showingPendingAge = params.has("minimumPendingHours") || params.has("pendingAge") || params.has("pendingOrigin");
     if (showingPendingAge) columns.push("Pendente desde", "Horas pendentes");
+    if (pendingOriginSummary) {
+      columns.push("Origem da pendência");
+      if (pendingOriginSummary.length) output.append(makeTable(["Origem da pendência", "Moeda", "Direção", "Linhas", "Valor"],
+        pendingOriginSummary.map(row => [pendingOriginLabels[row.origin], row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
+          row.count, accountingMoney(row.amountMinor, row.currency)])));
+    }
     const linkLabels = { CONSISTENT: "Consistente", DIVERGENT: "Divergente", NO_HISTORY: "Sem histórico" };
     if (linkAuditSummary) {
       columns.push("Trilha");
@@ -194,6 +205,7 @@ export function renderBank(container, context) {
         if (nearDate) row.splice(2, 0, entry.daysFromReference);
         if (showingPendingAge) row.push(entry.pendingSince ? context.activityDate(entry.pendingSince) : "—",
           entry.pendingHours ?? "—");
+        if (pendingOriginSummary) row.push(pendingOriginLabels[entry.pendingOrigin]);
         if (linkAuditSummary) row.push(linkLabels[entry.linkAudit.status]);
         if (ledgerAuditSummary) row.push(ledgerLabels[entry.ledgerAudit.status]);
         return row;

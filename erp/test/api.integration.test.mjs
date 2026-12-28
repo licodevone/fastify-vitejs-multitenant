@@ -2487,6 +2487,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(deadlineCapacity.statusCode, 200, deadlineCapacity.payload);
   assert.deepEqual(deadlineCapacity.json().simulation.orders[0].allocations, [{ date: '2026-12-20', minutes: 2 }]);
   assert.equal(deadlineCapacity.json().simulation.total.ordersMissingDeadline, 1);
+  const capacityByPriority = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 3 }],
+    priority: 'EARLIEST_DEADLINE', availability: [{ orderId: production.id, latestDate: '2026-12-20' }],
+  });
+  assert.equal(capacityByPriority.statusCode, 200, capacityByPriority.payload);
+  assert.equal(capacityByPriority.json().simulation.priority, 'EARLIEST_DEADLINE');
+  assert.equal(capacityByPriority.json().simulation.total.ordersMissingDeadline, 0);
+  const invalidCapacityPriority = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 3 }], priority: 'INVALID',
+  });
+  assert.equal(invalidCapacityPriority.statusCode, 400, invalidCapacityPriority.payload);
+  assert.equal(invalidCapacityPriority.json().code, 'INVALID_CAPACITY_PRIORITY');
   const forecastPath = '/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&months=2';
   assert.equal((await app.inject({ url: forecastPath, headers: { cookie: warehouse } })).statusCode, 403);
   const { forecast } = await get(forecastPath, planner);
@@ -6048,6 +6060,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bankUrl}/export?${agedBankQuery}`, controller), {
     schemaVersion: 1, filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, minimumPendingHours: 0 }, ...agedBank,
   });
+  const pendingOriginBankQuery = 'accountCode=TES-01&reference=p-extrato&pendingOrigin=';
+  const importedBank = await get(`${bankUrl}?${pendingOriginBankQuery}IMPORTED`, controller);
+  assert.deepEqual(importedBank.entries.map(row => [row.id, row.pendingOrigin]), [[correctEntry.id, 'IMPORTED']]);
+  assert.deepEqual(importedBank.pendingOriginSummary,
+    [{ origin: 'IMPORTED', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: '2000' }]);
+  assert.deepEqual(await get(`${bankUrl}/export?${pendingOriginBankQuery}IMPORTED`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', reference: 'p-extrato', status: null, pendingOrigin: 'IMPORTED' }, ...importedBank,
+  });
+  assert.equal((await get(`${bankUrl}?pendingOrigin=INVALID`, controller, 400)).code, 'INVALID_BANK_STATEMENT_PENDING_ORIGIN');
   const nearestBankQuery = new URLSearchParams({ accountCode: 'TES-01', reference: 'p-extrato',
     nearDate: correctEntry.postedOn, maxDays: '0' });
   const nearestBankEntries = await get(`${bankUrl}?${nearestBankQuery}`, controller);
@@ -6211,6 +6232,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const unlinkedPayment = reopenedPayment.payments.find(payment => payment.id === debitUndo.paymentId);
   assert.equal(unlinkedPayment.status, 'RECORDED');
   assert.equal(unlinkedPayment.reconciliationHistory[0].unmatchReason, debitUndo.reason);
+  const reopenedBank = await get(`${bankUrl}?${pendingOriginBankQuery}REOPENED`, controller);
+  assert.deepEqual(reopenedBank.entries.map(row => [row.id, row.pendingOrigin]), [[correctEntry.id, 'REOPENED']]);
+  assert.deepEqual(reopenedBank.pendingOriginSummary,
+    [{ origin: 'REOPENED', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: '2000' }]);
+  assert.deepEqual((await get(`${bankUrl}?${pendingOriginBankQuery}IMPORTED`, controller)).pendingOriginSummary,
+    reopenedBank.pendingOriginSummary);
   assert.deepEqual(reopenedPayment.journal, bankMatched.journal);
   const relinkedPayment = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
   assert.equal(relinkedPayment.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation.version, debitUndo.version + 1);
@@ -11599,6 +11626,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeReviewTrail.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '1' });
   assert.deepEqual(nfeReviewTrail.entries.map(row => [row.id, row.reviewStatus]), [[passedInternalNfe.id, 'REJECTED']]);
   assert.ok(nfeReviewTrail.entries[0].reviewedAt);
+  const nfeReviewDay = nfeReviewTrail.entries[0].reviewedAt.slice(0, 10);
+  const nfeReviewWindowPath = `${nfeReviewTrailPath}&reviewedFrom=${nfeReviewDay}&reviewedTo=${nfeReviewDay}`;
+  const nfeReviewWindow = await get(nfeReviewWindowPath, accounts);
+  assert.deepEqual(nfeReviewWindow.entries, nfeReviewTrail.entries);
+  assert.deepEqual(nfeReviewWindow.reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '1' });
+  assert.deepEqual(await get(`${nfeReviewWindowPath}&download=1`, controller), nfeReviewWindow);
+  assert.equal((await get(`${nfeReviewTrailPath}&reviewedFrom=2026-02-30`, accounts, 400)).code,
+    'INVALID_NFE_INTERNAL_TEST_REVIEW_DATE_FILTER');
   assert.doesNotMatch(JSON.stringify(nfeReviewTrail), /Retrato do ensaio exige nova conferência|reviewedBy|accessKey/);
   const nfeReviewedCoveragePath = `${internalNfeCoveragePath}?reviewStatus=REJECTED`;
   const nfeReviewedCoverage = await get(nfeReviewedCoveragePath, accounts);
@@ -11786,15 +11821,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partialStart, Math.floor(Date.parse(metricsHistory.asOf) / 300_000) * 300_000);
   assert.equal(coverage.partialInterval.observed, metricsHistory.buckets.some(row => Date.parse(row.windowStart) === partialStart));
   const metricsHistoryExportPath = '/api/ops/metrics/history/export?hours=1';
-  const closedMetricsQuery = '&throughDate=2000-01-01&hourly=1';
+  const closedMetricsQuery = '&throughDate=2000-01-01&hourly=1&capacityLimit=100';
   const { asOf: metricsReadAt, ...closedMetrics } = await get(`${metricsHistoryPath}${closedMetricsQuery}`, technicalActor);
   assert.equal(closedMetrics.throughDate, '2000-01-01');
   assert.equal(closedMetrics.endBefore, '2000-01-02T00:00:00.000Z');
   assert.equal(closedMetrics.coverage.partialInterval, null);
   assert.equal(closedMetrics.hourly[0].endBefore, closedMetrics.endBefore);
+  assert.deepEqual(closedMetrics.capacity, { limit: '100', p95: null, withinCount: 0, exceededCount: 0, recent: [], truncated: false });
   const { asOf: metricsDownloadAt, ...closedMetricsFile } = await get(`${metricsHistoryExportPath}${closedMetricsQuery}`, technicalActor);
   assert.deepEqual(closedMetricsFile, { schemaVersion: 1, ...closedMetrics });
   await get(`${metricsHistoryPath}&throughDate=2001-02-29`, technicalActor, 400);
+  assert.equal((await get(`${metricsHistoryPath}&capacityLimit=0`, technicalActor, 400)).code,
+    'INVALID_OPERATIONAL_METRICS_CAPACITY_LIMIT');
   const historyDownload = await app.inject({ url: metricsHistoryExportPath, headers: { cookie: technicalActor } });
   assert.equal(historyDownload.statusCode, 200, historyDownload.payload);
   assert.equal(historyDownload.headers['content-disposition'], 'attachment; filename="historico-respostas-http.json"');

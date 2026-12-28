@@ -540,10 +540,32 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     assert.deepEqual(aged.entries.map(row => row.id), [first.entries[1].id]);
     assert.deepEqual(aged.linkAuditSummary, { consistent: '0', divergent: '0', noHistory: '1' });
     assert.equal(aged.filters.minimumPendingHours, 24);
+    const pending = await readBankStatementRegistry(client, controller, { accountCode: account.accountCode, pendingOrigin: 'ALL', limit: 1 });
+    assert.deepEqual(pending.pendingOriginSummary, [
+      { origin: 'IMPORTED', currency: 'BRL', direction: 'DEBIT', count: '2', amountMinor: String(BigInt(base.amountMinor) * 2n) },
+      { origin: 'REOPENED', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: String(base.amountMinor) },
+    ]);
+    assert.ok(pending.nextCursor);
+    const reopened = await exportBankStatementRegistry(client, controller, { accountCode: account.accountCode, pendingOrigin: 'REOPENED' });
+    assert.deepEqual(reopened.entries.map(row => [row.id, row.pendingOrigin]), [[statementEntryId, 'REOPENED']]);
+    assert.equal(reopened.filters.pendingOrigin, 'REOPENED');
+    assert.deepEqual(reopened.pendingOriginSummary, pending.pendingOriginSummary);
+    await client.query(`INSERT INTO erp_bank_statement_reconciliation_event
+      (statement_entry_id, action, document_type, order_id, document_id, actor_id)
+      VALUES ($1, 'MATCHED', 'PURCHASE_PAYMENT', $2, 'PAY-TEST', $3)`,
+    [first.entries[1].id, purchase.id, controller.id]);
+    const mismatched = await readBankStatementRegistry(client, controller, { accountCode: account.accountCode,
+      pendingOrigin: 'DIVERGENT', linkStatus: 'DIVERGENT', ledgerStatus: 'UNMATCHED' });
+    assert.deepEqual(mismatched.entries.map(row => [row.id, row.pendingOrigin]), [[first.entries[1].id, 'DIVERGENT']]);
+    assert.deepEqual(mismatched.pendingOriginSummary, [
+      { origin: 'DIVERGENT', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: String(base.amountMinor) },
+    ]);
     await client.query('ROLLBACK TO SAVEPOINT pending_age_fixture');
   });
   await assert.rejects(readBankStatementRegistry(null, controller, { minimumPendingHours: '87601' }),
     { code: 'INVALID_BANK_STATEMENT_PENDING_AGE' });
+  await assert.rejects(readBankStatementRegistry(null, controller, { pendingOrigin: 'INVALID' }),
+    { code: 'INVALID_BANK_STATEMENT_PENDING_ORIGIN' });
   assert.deepEqual(releasedDossier.reconciliationHistory.map(auditEvent), [
     { ...paymentEvidence, action: 'UNMATCHED' }, { ...paymentEvidence, action: 'MATCHED' },
   ]);
