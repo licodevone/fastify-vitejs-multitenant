@@ -4026,6 +4026,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const hrRegistryEmptyPage = await get(`${hrRegistryPagePath}&cursor=${hire.json().collaborator.id}`, hrReader);
   assert.equal(hrRegistryEmptyPage.total, '1');
   assert.deepEqual(hrRegistryEmptyPage.collaborators, []);
+  const hrHistoricalDate = '2026-12-18';
+  const hrHistorical = await get(`${hrRegistryPagePath}&assignmentStatus=ASSIGNED&asOf=${hrHistoricalDate}`, hrReader);
+  assert.equal(hrHistorical.asOf, hrHistoricalDate);
+  assert.equal(hrHistorical.total, '1');
+  assert.equal(hrHistorical.collaborators[0].assignments.find(row => row.status === 'ACTIVE').positionId, supervised.json().position.id);
+  assert.deepEqual(await get(`${hr}/collaborators/${hire.json().collaborator.id}/export?asOf=${hrHistoricalDate}`, hrReader),
+    { schemaVersion: 1, asOf: hrHistoricalDate, collaborator: hrHistorical.collaborators[0] });
   const staffingMovementsPath = `${hr}/staffing-movements?from=2026-12-01&to=2026-12-19&teamId=${teamId}`;
   await get(staffingMovementsPath, controller, 403);
   const staffingMovements = await get(staffingMovementsPath, hrReader);
@@ -4453,6 +4460,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const controlQueuePath = '/api/governance/control-check-queue?period=2026-12';
   await get(controlQueuePath, requester, 403);
   assert.ok((await get(controlQueuePath, riskReviewer)).checks.some(row => row.id === checkDraft.json().check.id && row.status === 'PENDING'));
+  const historicalControlQueue = await get(`${controlQueuePath}&asOf=2000-01-01`, riskReviewer);
+  assert.equal(historicalControlQueue.asOf, '2000-01-01');
+  assert.equal(historicalControlQueue.summary.total, '0');
+  assert.deepEqual(await get('/api/governance/control-check-queue/export?period=2026-12&asOf=2000-01-01', riskReviewer),
+    { schemaVersion: 1, ...historicalControlQueue });
+  await get(`${controlQueuePath}&asOf=2000-02-30`, riskReviewer, 400);
   const checkReview = await post(riskReviewer, `${controlChecksPath}/${checkDraft.json().check.id}/review`, {
     decision: 'approve', note: 'Conferidos os resultados e a exceção registrada',
   });
@@ -5703,6 +5716,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(commercialLedgerMismatch.entries, []);
   assert.equal(commercialLedgerMismatch.filteredCount, 0);
   assert.deepEqual(await get(`${commercialLedgerPath}${commercialLedgerFilter}&download=1`, controller), commercialLedgerMismatch);
+  const commercialLedgerBasis = commercialLedgerDetail.entries[0].expected;
+  const commercialLedgerAccount = commercialLedgerBasis.lines[0].account;
+  const commercialLedgerScope = new URLSearchParams({ period: commercialLedgerBasis.period, account: commercialLedgerAccount });
+  const commercialScopedLedger = await get(`${commercialLedgerPath}?${commercialLedgerScope}`, controller);
+  assert.ok(commercialScopedLedger.entries.some(row => row.sourceEntryId === commercialLedgerDetail.entries[0].sourceEntryId));
+  assert.deepEqual(commercialScopedLedger.summary, commercialLedgerDetail.summary);
+  assert.equal(commercialScopedLedger.filters.account, commercialLedgerAccount);
+  assert.deepEqual(await get(`${commercialLedgerPath}?${commercialLedgerScope}&download=1`, controller), commercialScopedLedger);
   const invoiceBankCoveragePath = commercialInvoicePath.replace(/\/export$/, '/bank-coverage');
   await get(invoiceBankCoveragePath, warehouse, 403);
   const invoiceBankCoverage = await get(invoiceBankCoveragePath, treasury);
@@ -6051,6 +6072,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${fxCoveragePath}&gapsOnly=1&download=1`, fxChecker), fxGapCoverage);
   const fxComparisonGaps = await get(`${sourceComparisonPath}&gapsOnly=1`, fxChecker);
   assert.deepEqual(fxComparisonGaps, { ...fxSourceComparison, filters: { ...fxSourceComparison.filters, gapsOnly: '1' } });
+  const fxDifferenceFilter = `${sourceComparisonPath}&minAbsoluteDifference=0.010`;
+  const fxDifferences = await get(fxDifferenceFilter, fxChecker);
+  assert.deepEqual(fxDifferences, { ...fxSourceComparison, filters: { ...fxSourceComparison.filters, minAbsoluteDifference: '0.01' },
+    summary: { ...fxSourceComparison.summary, atOrAboveMinimum: 0 }, days: [] });
+  assert.deepEqual(await get(`${fxDifferenceFilter}&download=1`, fxChecker), fxDifferences);
+  await get(`${fxCoveragePath}&minAbsoluteDifference=0.01`, fxChecker, 400);
   const historicalFxCoveragePath = `${fxCoveragePath}&asOf=2000-01-01`;
   const historicalFxCoverage = await get(historicalFxCoveragePath, fxChecker);
   assert.equal(historicalFxCoverage.filters.asOf, '2000-01-01');

@@ -14,6 +14,7 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     field('controlCode', 'Código completo do controle', { maxLength: 60, optional: true }),
     field('evidenceReference', 'Trecho da referência de evidência', { maxLength: 160, optional: true }),
     field('minFailedSamples', 'Mínimo de itens da amostra com falha', { type: 'number', min: 0, max: 1000000, optional: true }),
+    field('asOf', 'Data de corte em UTC', { type: 'date', optional: true }),
     submit);
   let loaded = false;
 
@@ -22,9 +23,9 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     const params = new URLSearchParams(filters ?? [...new FormData(form)].filter(([, value]) => value.trim()));
     params.set('limit', '100');
     submit.disabled = true;
-    output.textContent = 'Consultando revisões vigentes…';
+    output.textContent = 'Consultando revisões…';
     try {
-      const { checks, summary, nextCursor } = await api(`${path}?${params}`);
+      const { checks, summary, nextCursor, asOf } = await api(`${path}?${params}`);
       const totals = makeTable(['Verificações', 'Conformes', 'Com falhas', 'Com falhas e revisão aprovada', 'Itens da amostra com falha'],
         [[summary.total, summary.effective, summary.ineffective, summary.approvedIneffective, summary.failedSamples]]);
       const rows = checks.map(check => {
@@ -32,10 +33,10 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
         evidence.append(element('summary', check.evidenceReference), element('p', check.method));
         const actions = element('div', undefined, 'filter');
         const checkPath = `/api/governance/risks/${encodeURIComponent(check.riskId)}/control-checks/${encodeURIComponent(check.id)}`;
-        const dossier = element('a', 'Baixar dossiê da revisão', 'secondary');
+        const dossier = element('a', asOf ? 'Baixar dossiê atual da revisão' : 'Baixar dossiê da revisão', 'secondary');
         dossier.href = `${checkPath}/export`;
         actions.append(dossier);
-        if (actor.role === 'risk_reviewer' && actor.id === check.reviewerId && actor.id !== check.createdBy && check.status === 'PENDING') {
+        if (!asOf && actor.role === 'risk_reviewer' && actor.id === check.reviewerId && actor.id !== check.createdBy && check.status === 'PENDING') {
           for (const [decision, label] of [['approve', 'Aprovar teste'], ['changes_requested', 'Solicitar ajustes']]) {
             actions.append(button(label, () => openOperationalForm(label, `${checkPath}/review`,
               [{ name: 'note', label: 'Parecer', options: { maxLength: 800 } }], '', { decision })));
@@ -47,6 +48,7 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
       output.replaceChildren(totals, rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Revisão', 'Resultado', 'Conformes / avaliados',
         'Evidência', 'Registrado em', 'Situação da revisão', 'Parecer', 'Ações'], rows)
         : element('p', 'Nenhuma verificação registrada para os filtros selecionados.'));
+      if (asOf) output.prepend(element('p', `Registros até o fim de ${asOf} em UTC.`));
       const download = element('a', 'Baixar fila de verificações em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       const navigation = element('div', undefined, 'filter');
@@ -75,6 +77,6 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
   }));
   panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
   panel.append(element('summary', 'Fila de testes de eficácia'),
-    element('p', 'A fila reúne a revisão mais recente dos controles já testados em cada competência.'), form, output);
+    element('p', 'A fila reúne a revisão mais recente de cada controle e competência no recorte consultado.'), form, output);
   return panel;
 }

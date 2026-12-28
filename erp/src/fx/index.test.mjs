@@ -213,6 +213,20 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource, gapsOnly: 'true' }), { code: 'INVALID_FX_COVERAGE_GAPS' });
   const inverse = await compareFxCoverage(db, checker, { ...selection, source: compareSource, compareSource: selection.source });
   assert.equal(inverse.days[0].difference, '-999999999999.999999999998');
+  const exactMinimum = '999999999999.999999999998';
+  const filteredDifferences = await compareFxCoverage(db, checker, { ...selection, compareSource, minAbsoluteDifference: exactMinimum });
+  assert.deepEqual(filteredDifferences.days, sourceComparison.days.slice(0, 1));
+  assert.deepEqual(filteredDifferences.summary, { ...sourceComparison.summary, atOrAboveMinimum: 1 });
+  const negativeDifference = await compareFxCoverage(db, checker,
+    { ...selection, source: compareSource, compareSource: selection.source, minAbsoluteDifference: exactMinimum });
+  assert.deepEqual(negativeDifference.days, inverse.days.slice(0, 1));
+  const aboveDifference = await compareFxCoverage(db, checker, { ...selection, compareSource, minAbsoluteDifference: '999999999999.999999999999' });
+  assert.deepEqual(aboveDifference.days, []);
+  assert.deepEqual(aboveDifference.summary, { ...sourceComparison.summary, atOrAboveMinimum: 0 });
+  await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource, gapsOnly: '1', minAbsoluteDifference: '0.2' }),
+    { code: 'INVALID_FX_DIFFERENCE_FILTER' });
+  await assert.rejects(readFxCoverage(null, checker, { ...selection, minAbsoluteDifference: '0.2' }), { code: 'INVALID_FX_DIFFERENCE_FILTER' });
+  await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource, minAbsoluteDifference: '1e-12' }), { code: 'INVALID_FX_RATE' });
   await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource: quoteInput.source }), { code: 'INVALID_FX_COMPARISON_SOURCE' });
   assert.equal((await compareFxCoverage(db, { ...checker, companyId: 'b' }, { ...selection, compareSource })).summary.neither, 4);
   await review(checker, replacement.id, 'reject');

@@ -26,4 +26,6 @@ O resultado inclui o identificador, a versão, a taxa e os dados de revisão. Pa
 
 Use `gapsOnly=1` para exibir somente dias sem aprovação utilizável. Na comparação, o dia aparece se faltar aprovação em pelo menos uma das fontes. O resumo continua considerando todo o intervalo e o JSON da consulta ou do download inclui `filters.gapsOnly` e as datas do recorte.
 
+Na comparação de duas fontes, `minAbsoluteDifference` seleciona dias com aprovação nas duas fontes e diferença absoluta igual ou superior ao valor. Informe um decimal positivo com ponto e até 12 casas decimais. O cálculo é exato e preserva o sinal da diferença exibida. `atOrAboveMinimum` indica quantos dias atingiram o valor, e os demais totais cobrem o intervalo completo. Selecione esse filtro ou `gapsOnly` por consulta.
+
 Use `asOf=AAAA-MM-DD` na cobertura ou na comparação para consultar as versões e os pareceres registrados até o fim desse dia em UTC. Versões registradas depois do corte ficam fora do recorte. Se o parecer ocorrer depois do corte, a versão aparece como pendente e a última aprovação disponível naquela data continua utilizável. A data de corte vale para as duas fontes e consta no JSON. Os links do painel abrem os dossiês atuais.

@@ -602,6 +602,40 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   assert.equal((await listRisks(db, outsider, historicalSelection)).total, '0');
   await assert.rejects(listRisks(null, reviewer, { asOf: '2001-02-29' }), { code: 'INVALID_RISK_REGISTRY_CUTOFF' });
 
+  await t.test('recompõe revisões, pareceres e riscos até o corte inclusivo em UTC', async () => {
+    const previous = randomUUID();
+    await transaction(db, async client => {
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      await client.query(`INSERT INTO erp_control_check (id, company_id, branch_id, risk_id, control_code, period,
+        revision, sample_count, passed_count, method, evidence_reference, created_by, created_at)
+        VALUES ($1, 'a', 'sp', $2, 'CORTE', '2001-01-01', 1, 2, 1, 'Amostra', 'EVID-ANTERIOR', 'owner', '2001-01-01T23:59:59.999999Z'),
+        (gen_random_uuid(), 'a', 'sp', $2, 'CORTE', '2001-01-01', 2, 2, 2, 'Amostra', 'EVID-NOVA', 'owner', '2001-01-03T00:00:00Z'),
+        (gen_random_uuid(), 'a', 'sp', $2, 'CORTE-EXTRA', '2001-01-01', 1, 1, 1, 'Amostra', 'EVID-EXTRA', 'owner', '2001-01-01T23:59:59Z')`,
+      [previous, lastHistoricalId]);
+      await client.query(`INSERT INTO erp_control_check_review (check_id, created_by, decision, note, reviewed_by, reviewed_at)
+        VALUES ($1, 'owner', 'changes_requested', 'Parecer posterior ao corte', 'reviewer', '2001-01-02T00:00:00Z')`, [previous]);
+      const selection = { asOf: '2001-01-01', period: '2001-01', limit: '1' };
+      const page = await listControlCheckQueue(client, reviewer, selection);
+      assert.equal(page.summary.total, '2');
+      assert.equal(page.summary.failedSamples, '1');
+      assert.equal(page.checks[0].controlCode, 'CORTE-EXTRA');
+      const next = { ...selection, cursor: page.nextCursor };
+      const exported = await exportControlCheckQueue(client, reviewer, next);
+      assert.equal(exported.asOf, selection.asOf);
+      assert.deepEqual(exported.summary, page.summary);
+      assert.deepEqual(exported.checks.map(row => [row.id, row.revision, row.status, row.reviewNote, row.riskTitle, row.riskStatus]),
+        [[previous, 1, 'PENDING', null, 'Risco de corte', 'OPEN']]);
+      const reviewed = await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2001-01-02', status: 'CHANGES_REQUESTED' });
+      assert.deepEqual(reviewed.checks.map(row => [row.id, row.reviewNote, row.riskStatus]),
+        [[previous, 'Parecer posterior ao corte', 'MITIGATING']]);
+      const revised = await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2001-01-03', controlCode: 'CORTE' });
+      assert.deepEqual(revised.checks.map(row => [row.revision, row.status, row.outcome]), [[2, 'PENDING', 'EFFECTIVE']]);
+      assert.equal((await listControlCheckQueue(client, outsider, selection)).summary.total, '0');
+      assert.equal((await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2000-12-31' })).summary.total, '0');
+    });
+    await assert.rejects(listControlCheckQueue(null, reviewer, { asOf: '2001-02-29' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_CUTOFF' });
+  });
+
   await t.test('filtra programações vencidas pelo risco no escopo antes do limite', async () => {
     const otherRisk = await transaction(db, client => createRisk(client, owner, { ...draft, title: 'Outro risco em atraso' }, { people: [reviewer] }));
     const olderSchedule = await transaction(db, client => createControlTestSchedule(client, owner, otherRisk.id, {

@@ -115,6 +115,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Patrimônio. O cadastro filtra pela janela de aquisição com totais de quantidade, custo e valor residual por moeda.
 - Privacidade. A fila e o JSON resumem solicitações abertas por etapa, com contagem em atraso e estatísticas de idade no recorte completo.
 
+- Câmbio. A comparação entre fontes filtra pela diferença absoluta mínima entre taxas aprovadas e preserva a precisão decimal e o resumo do intervalo.
+- RH. O cadastro e o dossiê individual classificam as lotações na data de referência, com os mesmos filtros no painel e no download.
+- Governança. A fila de testes de eficácia reconstitui as revisões, os pareceres e a situação do risco até o fim da data de corte em UTC.
+- Vendas. A conferência dos lançamentos da fatura aceita filtros por competência e conta contábil e preserva o diagnóstico integral.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

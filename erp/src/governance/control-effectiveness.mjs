@@ -83,12 +83,15 @@ export async function listControlChecks(db, actor, riskId, { period, status } = 
 }
 
 export async function listControlCheckQueue(db, actor, {
-  period, status = 'OPEN', outcome, controlCode, evidenceReference, minFailedSamples, limit, cursor,
+  period, status = 'OPEN', outcome, controlCode, evidenceReference, minFailedSamples, asOf, limit, cursor,
 } = {}) {
   const scope = branchScope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_STATUS');
   if (outcome !== undefined && !outcomes.has(outcome)) fail(400, 'Informe um resultado válido para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_OUTCOME');
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'CONTROL_CHECK_INVALID_QUEUE_CUTOFF');
+  }
   const code = typeof controlCode === 'string' ? controlCode.trim().toUpperCase() : '';
   if (controlCode !== undefined && !codePattern.test(code)) {
     fail(400, 'Informe o código completo do controle.', 'CONTROL_CHECK_INVALID_QUEUE_CODE');
@@ -110,15 +113,22 @@ export async function listControlCheckQueue(db, actor, {
     || !isBusinessDate(afterTime.slice(0, 10)) || !uuid.test(afterId))) {
     fail(400, 'Informe um cursor válido para a fila de verificações.', 'CONTROL_CHECK_INVALID_QUEUE_CURSOR');
   }
-  const { rows: [report] } = await db.query(`WITH latest AS (
+  const { rows: [report] } = await db.query(`WITH cutoff AS (
+      SELECT (($14::date + 1)::timestamp AT TIME ZONE 'UTC') AS until
+    ), latest AS (
       SELECT DISTINCT ON (item.risk_id, item.control_code, item.period) item.*
-      FROM erp_control_check item
+      FROM erp_control_check item CROSS JOIN cutoff
       WHERE item.company_id = $1 AND item.branch_id = $2 AND ($3::date IS NULL OR item.period = $3)
         AND ($6::text IS NULL OR item.control_code = $6)
+        AND (cutoff.until IS NULL OR item.created_at < cutoff.until)
       ORDER BY item.risk_id, item.control_code, item.period, item.revision DESC
     ), queue AS (
-      SELECT item.id, item.risk_id AS "riskId", risk.title AS "riskTitle", risk.status AS "riskStatus",
-        risk.owner_id AS "ownerId", risk.reviewer_id AS "reviewerId", item.control_code AS "controlCode",
+      SELECT item.id, item.risk_id AS "riskId",
+        CASE WHEN cutoff.until IS NULL THEN risk.title ELSE state.snapshot->>'title' END AS "riskTitle",
+        CASE WHEN cutoff.until IS NULL THEN risk.status ELSE state.snapshot->>'status' END AS "riskStatus",
+        CASE WHEN cutoff.until IS NULL THEN risk.owner_id ELSE state.snapshot->>'ownerId' END AS "ownerId",
+        CASE WHEN cutoff.until IS NULL THEN risk.reviewer_id ELSE state.snapshot->>'reviewerId' END AS "reviewerId",
+        item.control_code AS "controlCode",
         to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
         CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
         item.method, item.evidence_reference AS "evidenceReference", item.created_by AS "createdBy", item.created_at AS "createdAt",
@@ -126,7 +136,16 @@ export async function listControlCheckQueue(db, actor, {
         review.note AS "reviewNote"
       FROM latest item
       JOIN erp_risk_register risk ON risk.company_id = item.company_id AND risk.branch_id = item.branch_id AND risk.id = item.risk_id
+      CROSS JOIN cutoff
+      LEFT JOIN LATERAL (
+        SELECT event.after_snapshot AS snapshot FROM erp_risk_event event
+        WHERE cutoff.until IS NOT NULL AND event.company_id = risk.company_id AND event.branch_id = risk.branch_id
+          AND event.risk_id = risk.id AND event.occurred_at < cutoff.until
+        ORDER BY event.version DESC LIMIT 1
+      ) state ON true
       LEFT JOIN erp_control_check_review review ON review.check_id = item.id
+        AND (cutoff.until IS NULL OR review.reviewed_at < cutoff.until)
+      WHERE cutoff.until IS NULL OR state.snapshot IS NOT NULL
     ), filtered AS (
       SELECT *, CASE status WHEN 'PENDING' THEN 1 WHEN 'CHANGES_REQUESTED' THEN 2 ELSE 3 END AS review_priority
       FROM queue
@@ -148,14 +167,14 @@ export async function listControlCheckQueue(db, actor, {
     ) AS summary,
     ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, review_priority, "createdAt", id) AS checks
     FROM filtered`, [...scope, date, status, size + 1, code || null, outcome ?? null, evidence ?? null,
-    afterPeriod ?? null, afterPriority ?? null, afterTime ?? null, afterId ?? null, minimum ?? null]);
+    afterPeriod ?? null, afterPriority ?? null, afterTime ?? null, afterId ?? null, minimum ?? null, asOf ?? null]);
   const rows = report.checks.slice(0, size);
   const checks = rows.map(({ review_priority, cursor_time, ...check }) => ({ ...check, createdAt: new Date(check.createdAt) }));
   const truncated = report.checks.length > size;
   const last = rows.at(-1);
   return { period: period ?? null, status, ...(outcome === undefined ? {} : { outcome }),
     ...(code ? { controlCode: code } : {}), ...(evidence === undefined ? {} : { evidenceReference: evidence }),
-    ...(minimum === undefined ? {} : { minFailedSamples: minimum }),
+    ...(minimum === undefined ? {} : { minFailedSamples: minimum }), ...(asOf === undefined ? {} : { asOf }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }),
     summary: report.summary, checks, truncated,
     ...(limit !== undefined || cursor !== undefined || truncated

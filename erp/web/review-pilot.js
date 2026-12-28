@@ -1147,6 +1147,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     field("rateFrom", "Data inicial da cobertura", { type: "date" }), field("rateTo", "Data final da cobertura", { type: "date" }),
     field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("gapsOnly", "Dias exibidos", { optional: true, choices: [["", "Todos"], ["1", "Sem aprovação em pelo menos uma fonte"]] }),
+    field("minAbsoluteDifference", "Diferença mínima entre fontes", { optional: true, maxLength: 25, inputMode: "decimal" }),
     coverageSubmit);
   function coverageQuote(quote, caption) {
     if (!quote) return "—";
@@ -1178,11 +1179,12 @@ export function renderFx(container, { data, actor, api, element, button, field, 
         const counts = [["Taxas iguais", summary.equalRates], ["Taxas diferentes", summary.differentRates],
           [`Aprovação só em ${filters.source}`, summary.primaryOnly], [`Aprovação só em ${filters.compareSource}`, summary.secondaryOnly],
           ["Nenhuma aprovação disponível", summary.neither]];
+        if (filters.minAbsoluteDifference) counts.push([`Diferença absoluta de pelo menos ${filters.minAbsoluteDifference}`, summary.atOrAboveMinimum]);
         const quoteCell = row => row.approvedQuote ? coverageQuote(row.approvedQuote, row.approvedQuote.rate) : coverageStates[row.status];
         coverageResult.replaceChildren(...cutoffNote, makeTable(["Situação", "Dias"], counts),
           days.length ? makeTable(["Data", filters.source, filters.compareSource, "Segunda taxa menos a primeira"], days.map(row => [
             row.rateDate, quoteCell(row.primary), quoteCell(row.secondary), row.difference ?? "—",
-          ])) : empty(), download);
+          ])) : filters.minAbsoluteDifference ? element("p", "Nenhuma data atingiu a diferença mínima.") : empty(), download);
         return;
       }
       const counts = Object.entries(coverageStates).map(([status, label]) => [label, summary.counts[status]]);

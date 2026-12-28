@@ -239,6 +239,9 @@ function onlyCoverageGaps(value) {
 
 export async function readFxCoverage(db, actor, input = {}) {
   readPermission(actor);
+  if (input.minAbsoluteDifference !== undefined) {
+    fail(400, 'Informe uma segunda fonte para filtrar pela diferença de taxas.', 'INVALID_FX_DIFFERENCE_FILTER');
+  }
   const gapsOnly = onlyCoverageGaps(input.gapsOnly);
   const { asOf } = input;
   if (asOf !== undefined && !isBusinessDate(asOf)) {
@@ -290,43 +293,61 @@ export async function readFxCoverage(db, actor, input = {}) {
     ...(gapsOnly ? { gapsOnly: '1' } : {}) }, summary: { days: days.length, counts, pendingReplacements }, days: selected };
 }
 
-function rateDifference(before, after) {
-  const factor = 10n ** 12n;
-  const toScaled = rate => {
-    const { coefficient, scale } = rateDecimal(rate);
-    return coefficient * 10n ** BigInt(12 - scale);
-  };
-  const difference = toScaled(after) - toScaled(before);
-  const absolute = difference < 0n ? -difference : difference;
-  const decimals = String(absolute % factor).padStart(12, '0').replace(/0+$/, '');
-  return `${difference < 0n ? '-' : ''}${absolute / factor}${decimals ? `.${decimals}` : ''}`;
+const rateFactor = 10n ** 12n;
+
+function scaledRate(rate) {
+  const { coefficient, scale } = rateDecimal(rate);
+  return coefficient * 10n ** BigInt(12 - scale);
 }
 
-export async function compareFxCoverage(db, actor, { gapsOnly: selection, ...input } = {}) {
+function formatRateDifference(difference) {
+  const absolute = difference < 0n ? -difference : difference;
+  const decimals = String(absolute % rateFactor).padStart(12, '0').replace(/0+$/, '');
+  return `${difference < 0n ? '-' : ''}${absolute / rateFactor}${decimals ? `.${decimals}` : ''}`;
+}
+
+function rateDifference(before, after) {
+  return formatRateDifference(scaledRate(after) - scaledRate(before));
+}
+
+export async function compareFxCoverage(db, actor, { gapsOnly: selection, minAbsoluteDifference, ...input } = {}) {
   readPermission(actor);
   const gapsOnly = onlyCoverageGaps(selection);
+  if (minAbsoluteDifference !== undefined && gapsOnly) {
+    fail(400, 'Escolha o filtro de lacunas ou a diferença mínima entre taxas aprovadas.', 'INVALID_FX_DIFFERENCE_FILTER');
+  }
+  const minimum = minAbsoluteDifference === undefined ? null : scaledRate(minAbsoluteDifference);
   const source = label(input.source, 'a fonte de referência', 120);
   const compareSource = label(input.compareSource, 'a fonte comparada', 120);
   if (source === compareSource) fail(400, 'Selecione fontes de cotação distintas.', 'INVALID_FX_COMPARISON_SOURCE');
   const primary = await readFxCoverage(db, actor, { ...input, source });
   const secondary = await readFxCoverage(db, actor, { ...input, source: compareSource });
   const summary = { comparable: 0, equalRates: 0, differentRates: 0, primaryOnly: 0, secondaryOnly: 0, neither: 0 };
-  const days = primary.days.map((day, index) => {
+  const days = primary.days.flatMap((day, index) => {
     const compared = secondary.days[index];
     const { rateDate, ...primaryDay } = day;
     const { approvedQuote, latestVersion, status } = compared;
     let difference = null;
+    let matches = minimum === null;
     if (day.approvedQuote && approvedQuote) {
+      const delta = scaledRate(approvedQuote.rate) - scaledRate(day.approvedQuote.rate);
       summary.comparable += 1;
-      difference = rateDifference(day.approvedQuote.rate, approvedQuote.rate);
-      summary[difference === '0' ? 'equalRates' : 'differentRates'] += 1;
+      difference = formatRateDifference(delta);
+      summary[delta === 0n ? 'equalRates' : 'differentRates'] += 1;
+      matches = minimum === null || delta >= minimum || delta <= -minimum;
     } else if (day.approvedQuote) summary.primaryOnly += 1;
     else if (approvedQuote) summary.secondaryOnly += 1;
     else summary.neither += 1;
-    return { rateDate, primary: primaryDay, secondary: { approvedQuote, latestVersion, status }, difference };
+    return matches ? [{ rateDate, primary: primaryDay, secondary: { approvedQuote, latestVersion, status }, difference }] : [];
   });
   const selected = gapsOnly ? days.filter(day => !day.primary.approvedQuote || !day.secondary.approvedQuote) : days;
-  return { schemaVersion: 1, filters: { ...primary.filters, compareSource, ...(gapsOnly ? { gapsOnly: '1' } : {}) }, summary, days: selected };
+  return {
+    schemaVersion: 1,
+    filters: { ...primary.filters, compareSource, ...(gapsOnly ? { gapsOnly: '1' } : {}),
+      ...(minimum === null ? {} : { minAbsoluteDifference: formatRateDifference(minimum) }) },
+    summary: minimum === null ? summary : { ...summary, atOrAboveMinimum: selected.length },
+    days: selected,
+  };
 }
 
 export async function convertFx(db, actor, input) {

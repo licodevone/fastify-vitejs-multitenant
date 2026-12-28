@@ -6414,12 +6414,14 @@ function renderInvoiceLedgerReview(path) {
   form.append(field("entryStatus", "Situação no razão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ["INVOICE", "Fatura"],
       ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }),
+    field("period", "Competência contábil", { optional: true, type: "month" }),
+    field("account", "Código completo da conta contábil", { optional: true, maxLength: 120 }),
     field("mismatchField", "Campo divergente", { optional: true, choices: [["", "Todos"], ...Object.entries(mismatchLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Conferir partidas no razão"), form, output);
   function selection() {
-    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     query.set("limit", "50");
     query.set("detail", "1");
     return query;

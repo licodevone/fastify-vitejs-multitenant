@@ -84,6 +84,30 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   const currencyDrift = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'currency' });
   assert.deepEqual(currencyDrift.entries, []);
   assert.equal(currencyDrift.filteredCount, 0);
+  const firstAccount = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { period: '2026-04', account: ' ar ', limit: '1' });
+  assert.equal(firstAccount.filteredCount, 4);
+  assert.equal(firstAccount.nextCursor, 'J-1');
+  assert.deepEqual(firstAccount.summary, report.summary);
+  assert.deepEqual(firstAccount.filters, { entryStatus: null, kind: null, cursor: null, limit: 1, period: '2026-04', account: 'AR' });
+  const nextAccount = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...firstAccount.filters, cursor: firstAccount.nextCursor,
+    entryStatus: undefined, kind: undefined });
+  assert.deepEqual(nextAccount.entries, [report.entries[1]]);
+  assert.equal(nextAccount.filteredCount, firstAccount.filteredCount);
+  const splitEntry = journalEntry('J-20', 'INVOICE', 'FAT-1', 100);
+  const splitOrder = { ...order, id: randomUUID(), journal: [splitEntry] };
+  await transaction(db, client => postJournalDelta(client, actor, { module: 'sales', documentId: splitOrder.id,
+    entries: [{ ...splitEntry, occurredAt: '2026-05-01T04:00:00.000Z',
+      lines: [{ ...splitEntry.lines[0], account: 'CLEARING' }, splitEntry.lines[1]] }] }));
+  for (const [period, account, count] of [['2026-04', 'AR', 1], ['2026-05', 'CLEARING', 1], ['2026-04', 'CLEARING', 0]]) {
+    const selection = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { period, account, detail: '1' });
+    assert.equal(selection.filteredCount, count);
+    assert.equal(selection.summary.mismatched, 1);
+    if (count) assert.deepEqual(selection.entries[0].mismatchFields, ['period', 'occurredAt', 'lines']);
+  }
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { period: '2026-13' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_PERIOD' });
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { account: 'AR\0' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_ACCOUNT' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'unknown' }),
     { code: 'INVALID_SALES_INVOICE_LEDGER_MISMATCH_FIELD' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { detail: '0' }), { code: 'INVALID_SALES_INVOICE_LEDGER_DETAIL' });

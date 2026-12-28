@@ -20,7 +20,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request), request.query));
   app.get('/api/hr/collaborators/:id/export', async (request, reply) => {
-    const report = await exportHrCollaborator(pool, requireActor(request), request.params.id);
+    const report = await exportHrCollaborator(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-atribuicoes-rh.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

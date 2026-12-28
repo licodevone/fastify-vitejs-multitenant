@@ -59,6 +59,14 @@ const reconciliationQuery = `WITH policy AS (
 ), filtered AS (
   SELECT * FROM numbered WHERE ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR kind = $7)
     AND ($10::text IS NULL OR $10 = ANY("mismatchFields"))
+    AND (($12::text IS NULL AND $13::text IS NULL) OR EXISTS (
+      SELECT 1 FROM (VALUES (expected), (ledger)) AS book(entry)
+      WHERE ($12::text IS NULL OR book.entry->>'period' = $12)
+        AND ($13::text IS NULL OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(book.entry->'lines') AS line(value)
+          WHERE line.value->>'account' = $13
+        ))
+    ))
 ), page AS (
   SELECT * FROM filtered WHERE ($8::text IS NULL OR position > (SELECT position FROM anchor)) ORDER BY position LIMIT $9
 )
@@ -71,7 +79,9 @@ SELECT EXISTS (SELECT 1 FROM policy) AS configured,
 FROM compared
 `;
 
-export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { entryStatus, kind, mismatchField, detail, cursor, limit } = {}) {
+export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
+  entryStatus, kind, mismatchField, detail, period, account, cursor, limit,
+} = {}) {
   requireInvoiceLedgerReader(actor);
   if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
     fail(400, 'Informe a situação e o tipo de registro da fatura.', 'INVALID_SALES_INVOICE_LEDGER_FILTER');
@@ -82,6 +92,13 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
   if (detail !== undefined && detail !== '1') {
     fail(400, 'Use detail=1 para incluir os campos divergentes.', 'INVALID_SALES_INVOICE_LEDGER_DETAIL');
   }
+  if (period !== undefined && (typeof period !== 'string' || !/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(period) || period.length !== 7)) {
+    fail(400, 'Informe uma competência válida no formato AAAA-MM.', 'INVALID_SALES_INVOICE_LEDGER_PERIOD');
+  }
+  const accountCode = typeof account === 'string' ? account.trim().toUpperCase() : null;
+  if (account !== undefined && (!accountCode || accountCode.length > 120 || /[\u0000-\u001f\u007f]/.test(accountCode))) {
+    fail(400, 'Informe o código completo da conta contábil.', 'INVALID_SALES_INVOICE_LEDGER_ACCOUNT');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 lançamentos.', 'INVALID_SALES_INVOICE_LEDGER_LIMIT');
@@ -89,7 +106,8 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
   if (cursor !== undefined && (typeof cursor !== 'string' || !cursor.trim() || cursor.length > 200 || cursor.includes('\0'))) {
     fail(400, 'Informe um cursor válido para a conferência da fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   }
-  const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined || mismatchField !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined
+    || mismatchField !== undefined || period !== undefined || account !== undefined;
   const { invoice, receipts, returns, refunds, journal } = exportSalesInvoiceDossier(order, invoiceId);
   const origins = [
     { kind: 'INVOICE', reference: invoice.id },
@@ -99,7 +117,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
   ];
   const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount }] } = await db.query(reconciliationQuery,
     [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins), entryStatus ?? null, kind ?? null,
-      cursor ?? null, paged ? size + 1 : null, mismatchField ?? null, supportedMismatchFields]);
+      cursor ?? null, paged ? size + 1 : null, mismatchField ?? null, supportedMismatchFields, period ?? null, accountCode]);
   if (!configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   if (!cursorFound) fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   const originKeys = new Set(journal.map(row => JSON.stringify([row.kind, row.reference])));
@@ -111,5 +129,6 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { e
     summary, unmappedOrigins, entries: detailed ? entries : entries.map(({ mismatchFields, ...entry }) => entry), ...(paged ? { filteredCount,
       nextCursor: candidates.length > size ? entries.at(-1).sourceEntryId : null,
       filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size,
+        ...(period === undefined ? {} : { period }), ...(account === undefined ? {} : { account: accountCode }),
         ...(mismatchField === undefined ? {} : { mismatchField }), ...(detail === undefined ? {} : { detail }) } } : {}) };
 }

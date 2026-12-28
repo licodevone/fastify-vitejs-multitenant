@@ -8,7 +8,9 @@ O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhist
 
 `GET /api/hr/registry` aceita os filtros combináveis `code` (código interno completo) e `name` (trecho literal do nome profissional), sem distinção de maiúsculas. O filtro `assignmentStatus` aceita `ASSIGNED` para colaboradores com atribuição vigente e `UNASSIGNED` para colaboradores sem atribuição vigente. O filtro `teamId` seleciona os colaboradores com atribuição vigente em uma equipe por UUID. A vigência usa a data civil de São Paulo, com início inclusivo e fim exclusivo. Uma equipe inexistente ou fora da filial retorna uma lista de colaboradores vazia. O recorte da equipe também fica vazio quando combinado com `UNASSIGNED`. Situação ou identificador inválido retorna 400.
 
-O painel oferece os quatro filtros e exibe a posição vigente de cada colaborador em páginas de 50. A consulta aplica os filtros antes da paginação e mantém o histórico completo de cada colaborador selecionado e a estrutura de equipes e posições da filial.
+O filtro opcional `asOf=AAAA-MM-DD` usa a data indicada para avaliar a vigência e classificar as atribuições no cadastro e no dossiê individual. Os filtros de equipe e de situação usam essa mesma data. O painel apresenta a posição vigente no dia selecionado, com ações de alteração disponíveis na consulta sem data de referência explícita. As atribuições e a estrutura correspondem aos registros disponíveis no momento da consulta.
+
+O painel exibe a posição vigente de cada colaborador em páginas de 50. A consulta aplica os filtros antes da paginação e mantém o histórico completo de cada colaborador selecionado e a estrutura de equipes e posições da filial.
 
 Envie `limit` de 1 a 100 para obter `total`, a contagem exata dos colaboradores filtrados antes da paginação em texto decimal. Quando houver outra página, `nextCursor` contém o UUID do último colaborador exibido. Reenvie esse valor em `cursor` com os mesmos filtros para continuar em ordem de código. O cursor deve pertencer à filial. Sem `limit` e `cursor`, a resposta preserva o formato anterior e retorna até 100 colaboradores.
 

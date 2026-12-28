@@ -59,11 +59,12 @@ export function renderHr(container, { data, actor, api, element, field, button, 
   else container.append(element("p", "Nenhuma equipe cadastrada nesta filial.", "empty"));
   const section = element("section", undefined, "accounting-section");
   section.append(element("h2", "Colaboradores e atribuições"));
-  const collaboratorRow = collaborator => {
+  const assignmentStatuses = { ACTIVE: "Vigente", ENDED: "Encerrada", SCHEDULED: "Agendada" };
+  const collaboratorRow = (collaborator, referenceDate) => {
     const activeAssignment = collaborator.assignments.find(assignment => assignment.status === "ACTIVE");
     const openAssignment = collaborator.assignments.find(assignment => assignment.endsOn == null);
     const actions = element("div", undefined, "filter");
-    if (manager && openAssignment) {
+    if (manager && openAssignment && !referenceDate) {
       for (const [action, title] of [["transfer", "Transferir posição"], ["end", "Encerrar atribuição"]]) {
         const choices = positionChoices.filter(([id]) => id !== openAssignment.positionId);
         if (action === "transfer" && !choices.length) continue;
@@ -73,19 +74,23 @@ export function renderHr(container, { data, actor, api, element, field, button, 
       }
     }
     const detail = element("details");
-    detail.append(element("summary", "Atribuições"), makeTable(["Posição", "Desde", "Até", "Motivo"], collaborator.assignments.map(item => [
-      positions.find(position => position.id === item.positionId)?.title ?? "—", item.startsOn, item.endsOn ?? "Em aberto", item.endReason ?? "—",
+    detail.append(element("summary", "Atribuições"), makeTable(["Posição", "Desde", "Até", "Situação", "Motivo"], collaborator.assignments.map(item => [
+      positions.find(position => position.id === item.positionId)?.title ?? "—", item.startsOn, item.endsOn ?? "Em aberto",
+      assignmentStatuses[item.status], item.endReason ?? "—",
     ])));
     const dossier = element("a", `Baixar dossiê de ${collaborator.code} em JSON`);
-    dossier.href = `${base}/collaborators/${encodeURIComponent(collaborator.id)}/export`;
+    const dossierQuery = referenceDate ? `?${new URLSearchParams({ asOf: referenceDate })}` : "";
+    dossier.href = `${base}/collaborators/${encodeURIComponent(collaborator.id)}/export${dossierQuery}`;
     detail.append(dossier);
-    return [collaborator.code, collaborator.name, positions.find(position => position.id === activeAssignment?.positionId)?.title ?? "—", detail, actions];
+    return [collaborator.code, collaborator.name, positions.find(position => position.id === activeAssignment?.positionId)?.title ?? "—",
+      detail, ...(manager && !referenceDate ? [actions] : [])];
   };
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar colaboradores", "secondary");
   search.type = "submit";
   filters.append(field("code", "Código interno exato", { optional: true, maxLength: 32 }),
     field("name", "Trecho do nome profissional", { optional: true, maxLength: 160 }),
+    field("asOf", "Data de referência da lotação", { optional: true, type: "date" }),
     field("teamId", "Equipe da atribuição vigente", { choices: [["", "Todas"], ...teamChoices], optional: true }),
     field("assignmentStatus", "Situação da atribuição", { choices: [["", "Todas"],
       ["ASSIGNED", "Com atribuição vigente"], ["UNASSIGNED", "Sem atribuição vigente"]], optional: true }), search);
@@ -94,9 +99,13 @@ export function renderHr(container, { data, actor, api, element, field, button, 
   const records = element("div");
   const pageSize = "50";
   const firstPage = new URLSearchParams({ limit: pageSize });
-  function showCollaborators({ collaborators: matches, total, nextCursor }, params) {
-    records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Posição vigente", "Histórico", "Ações"],
-      matches.map(collaboratorRow)) : element("p", "Nenhum colaborador no recorte desta filial.", "empty"));
+  function showCollaborators({ collaborators: matches, total, nextCursor, asOf }, params) {
+    const referenceDate = params.has("asOf") ? asOf : null;
+    records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Posição vigente", "Histórico",
+      ...(manager && !referenceDate ? ["Ações"] : [])],
+      matches.map(collaborator => collaboratorRow(collaborator, referenceDate)))
+      : element("p", "Nenhum colaborador no recorte desta filial.", "empty"));
+    if (referenceDate) records.prepend(element("p", `Vigência em ${referenceDate}, conforme as atribuições registradas atualmente.`));
     notice.textContent = total === undefined ? `Colaboradores exibidos: ${matches.length}.`
       : `${total} colaboradores no recorte. ${matches.length} nesta página.`;
     const navigation = element("div", undefined, "filter");

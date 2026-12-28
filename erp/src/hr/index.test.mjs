@@ -109,6 +109,21 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.deepEqual(await exportHrCollaborator(db, reader, person.id), { schemaVersion: 1, asOf: registry.asOf, collaborator: ended });
   const found = await listHrRegistry(db, reader, { code: ' op-1 ', name: 'colaboradora' });
   assert.deepEqual(found, { ...registry, collaborators: [ended] });
+  const atDate = { code: 'OP-1', assignmentStatus: 'ASSIGNED', teamId: operations.id, limit: '1' };
+  const beforeTransfer = await listHrRegistry(db, reader, { ...atDate, asOf: '2000-02-29' });
+  assert.equal(beforeTransfer.asOf, '2000-02-29');
+  assert.equal(beforeTransfer.total, '1');
+  assert.deepEqual(beforeTransfer.collaborators[0].assignments.map(row => [row.positionId, row.status]),
+    [[otherPosition.id, 'SCHEDULED'], [assistant.id, 'ACTIVE']]);
+  const onTransfer = await listHrRegistry(db, reader, { ...atDate, asOf: '2000-03-01' });
+  assert.deepEqual(onTransfer.collaborators[0].assignments.map(row => [row.positionId, row.status]),
+    [[otherPosition.id, 'ACTIVE'], [assistant.id, 'ENDED']]);
+  assert.equal((await listHrRegistry(db, reader, { ...atDate, asOf: '2000-07-01' })).total, '0');
+  assert.equal((await listHrRegistry(db, remote, { ...atDate, asOf: '2000-03-01' })).total, '0');
+  assert.deepEqual(await exportHrCollaborator(db, reader, person.id, { asOf: beforeTransfer.asOf }),
+    { schemaVersion: 1, asOf: beforeTransfer.asOf, collaborator: beforeTransfer.collaborators[0] });
+  await assert.rejects(listHrRegistry(db, reader, { asOf: '2000-02-30' }), { code: 'INVALID_HR_DATE' });
+  await assert.rejects(exportHrCollaborator(db, reader, person.id, { asOf: '' }), { code: 'INVALID_HR_DATE' });
   assert.deepEqual((await listHrRegistry(db, reader, { name: '%' })).collaborators, []);
   assert.deepEqual((await listHrRegistry(db, external, { code: 'OP-1' })).collaborators, []);
   await assert.rejects(listHrRegistry(db, reader, { code: 'OP 1' }), { code: 'INVALID_HR_CODE' });

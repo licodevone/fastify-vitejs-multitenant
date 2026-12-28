@@ -106,7 +106,7 @@ const lists = `WITH anchor AS (
     CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
     ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`;
 
-export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId, limit, cursor } = {}) {
+export async function listHrRegistry(db, actor, { code, name, assignmentStatus, teamId, asOf: referenceDate, limit, cursor } = {}) {
   authorize(actor);
   const selectedCode = code === undefined ? null : label(code, 32, 'o código interno').toUpperCase();
   if (selectedCode !== null && !codeFormat.test(selectedCode)) fail(400, 'Informe um código interno válido.', 'INVALID_HR_CODE');
@@ -125,7 +125,7 @@ export async function listHrRegistry(db, actor, { code, name, assignmentStatus, 
     fail(400, 'Use um cursor de colaborador desta filial.', 'INVALID_HR_REGISTRY_CURSOR');
   }
   const paged = limit !== undefined || cursor !== undefined;
-  const asOf = today();
+  const asOf = referenceDate === undefined ? today() : requiredDate(referenceDate);
   const { rows: [result] } = await db.query(lists, [
     actor.companyId, actor.branchId, selectedCode, selectedName, asOf, assignmentStatus ?? null, teamId ?? null,
     paged ? size + 1 : size, cursor ?? null, paged,
@@ -137,9 +137,9 @@ export async function listHrRegistry(db, actor, { code, name, assignmentStatus, 
     collaborators, ...(paged ? { total: result.total, nextCursor } : {}) };
 }
 
-export async function exportHrCollaborator(db, actor, collaboratorId) {
+export async function exportHrCollaborator(db, actor, collaboratorId, { asOf: referenceDate } = {}) {
   authorize(actor);
-  const asOf = today();
+  const asOf = referenceDate === undefined ? today() : requiredDate(referenceDate);
   const { rows: [record] } = await db.query(`SELECT collaborator.*, ${collaboratorAssignments} AS assignments
     FROM erp_hr_collaborator collaborator WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
   [actor.companyId, actor.branchId, id(collaboratorId)]);
