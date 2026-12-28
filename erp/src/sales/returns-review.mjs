@@ -5,6 +5,8 @@ const roles = new Set(['controller', 'sales_manager', 'treasury']);
 const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING', 'CEILING_UNKNOWN']);
 const refundProgressStates = new Set(['NO_REFUND', 'PARTIAL', 'FULL']);
 const refundReconciliationStates = new Set(['NO_REFUND', 'PENDING', 'PARTIAL', 'RECONCILED']);
+const bankEvidenceIssues = new Set(['NO_RECORDED_LINK', 'STATEMENT_ENTRY_UNAVAILABLE', 'REFUND_LINK_MISMATCH',
+  'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH', 'AMOUNT_MISMATCH']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
@@ -168,8 +170,18 @@ const query = `${reviewedQuery('$12::text', {
     AND ($18::text IS NULL OR progress = $18)
     AND ($19::text IS NULL OR reconciliation_status = $19) AS included
   FROM classified
+), issue_scope AS (
+  SELECT *, included AND ($23::text IS NULL OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(scoped.rows) refund WHERE (refund->'bankEvidence'->'issues') ? $23
+    )) AS selected
+  FROM scoped
 ), filtered AS (
-  SELECT * FROM scoped WHERE included
+  SELECT * FROM issue_scope WHERE selected
+), bank_issue_summary AS (
+  SELECT issue.code, count(*)::text AS "refundCount", sum((refund->>'amountMinor')::numeric)::text AS "amountMinor"
+  FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.rows) refund
+  CROSS JOIN LATERAL jsonb_array_elements_text(refund->'bankEvidence'->'issues') issue(code)
+  WHERE $22::boolean AND included GROUP BY issue.code
 ), summary AS (
   SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
     sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
@@ -187,9 +199,9 @@ const query = `${reviewedQuery('$12::text', {
   FROM scoped WHERE $12::text IS NOT NULL
 ), invoice_refunds AS (
   SELECT refund->>'status' AS status, count(*) AS total_count, sum((refund->>'amountMinor')::numeric) AS total_amount,
-    count(*) FILTER (WHERE included) AS filtered_count,
-    sum((refund->>'amountMinor')::numeric) FILTER (WHERE included) AS filtered_amount
-  FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.rows) refund
+    count(*) FILTER (WHERE selected) AS filtered_count,
+    sum((refund->>'amountMinor')::numeric) FILTER (WHERE selected) AS filtered_amount
+  FROM issue_scope CROSS JOIN LATERAL jsonb_array_elements(issue_scope.rows) refund
   WHERE $12::text IS NOT NULL GROUP BY refund->>'status'
 ), invoice_refund_summary AS (
   SELECT jsonb_agg(jsonb_build_object('status', kind.status, 'refundCount', coalesce(total_count, 0)::text,
@@ -253,6 +265,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   (SELECT to_jsonb(invoice_summary) FROM invoice_summary) AS "invoiceSummary",
   (SELECT all_rows FROM invoice_refund_summary) AS "invoiceRefundSummaryByStatus",
   (SELECT filtered_rows FROM invoice_refund_summary) AS "refundSummaryByStatus",
+  CASE WHEN $22::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(bank_issue_summary) ORDER BY code) FROM bank_issue_summary), '[]') END AS "bankIssueSummary",
   CASE WHEN $13::date IS NOT NULL OR $14::date IS NOT NULL THEN (
     SELECT coalesce(sum(allocation.allocated), 0)::text FROM filtered
     JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
@@ -398,7 +411,7 @@ export async function listSalesReturnsReview(db, actor, {
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
-    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false]);
+    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -478,7 +491,7 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
 }
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
-  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, limit = 50,
+  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -490,13 +503,15 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || (bankEvidence !== undefined && bankEvidence !== '1')
+    || (bankIssue !== undefined && !bankEvidenceIssues.has(bankIssue))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId.toLowerCase();
   const dateWindow = hasPeriod ? `${from}/${to}` : before;
-  const windowKey = refundProgress === undefined && refundReconciliationStatus === undefined
-    ? dateWindow : JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus]);
+  const windowKey = bankIssue !== undefined ? JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus, bankIssue])
+    : refundProgress === undefined && refundReconciliationStatus === undefined
+      ? dateWindow : JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus]);
   const position = readCursor(cursor, invoiceId, exception, windowKey);
   if (position[1] !== null && position[1] !== normalizedOrderId) {
     fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -504,7 +519,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1']);
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
@@ -524,6 +539,8 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(bankEvidence === undefined ? {} : { bankEvidence }),
+    ...(bankIssue === undefined ? {} : { bankIssue }),
+    ...(report.bankIssueSummary === null ? {} : { bankIssueSummary: report.bankIssueSummary }),
     ...(before === undefined ? {} : { before }),
     ...(hasPeriod ? { from, to } : {}),
     ...(dateWindow === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),

@@ -193,14 +193,14 @@ export async function exportCompanyPeriodClosing(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function compareCompanyPeriodClosing(db, actor, { from, to } = {}) {
+export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerModuleCoverage } = {}) {
   requireCompanyClosingPeriod(actor, from);
   requireCompanyClosingPeriod(actor, to);
   if (from >= to) {
     fail(400, 'Selecione duas competências distintas em ordem cronológica.', 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE');
   }
-  const previous = await inspectCompanyPeriodClosing(db, actor, { period: from });
-  const current = await inspectCompanyPeriodClosing(db, actor, { period: to });
+  const previous = await inspectCompanyPeriodClosing(db, actor, { period: from, ledgerModuleCoverage });
+  const current = await inspectCompanyPeriodClosing(db, actor, { period: to, ledgerModuleCoverage });
   const previousByBranch = new Map(previous.branches.map(branch => [branch.branchId, branch.blockers]));
   const byBlocker = Object.fromEntries(closingBlockers.map(code => [code, { added: 0, resolved: 0, retained: 0 }]));
   const branches = current.branches.map(({ branchId, branchName, blockers }) => {
@@ -215,7 +215,19 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to } = {}) 
   });
   const periodSummary = ({ period, periodStatus, ready, branches }) =>
     ({ period, periodStatus, ready, blockedBranches: branches.filter(branch => branch.blockers.length).length });
-  return { schemaVersion: 1, from: periodSummary(previous), to: periodSummary(current), byBlocker, branches };
+  const report = { schemaVersion: 1, from: periodSummary(previous), to: periodSummary(current), byBlocker, branches };
+  if (ledgerModuleCoverage === '1') {
+    const beforeModules = new Map(previous.ledgerModuleSummary.map(({ module, ...counts }) => [module, counts]));
+    const afterModules = new Map(current.ledgerModuleSummary.map(({ module, ...counts }) => [module, counts]));
+    const zero = { branches: 0, missing: 0, extra: 0, mismatched: 0 };
+    report.ledgerModuleComparison = [...new Set([...beforeModules.keys(), ...afterModules.keys()])].sort().map(module => {
+      const from = beforeModules.get(module) ?? zero;
+      const to = afterModules.get(module) ?? zero;
+      const delta = Object.fromEntries(Object.keys(zero).map(key => [key, to[key] - from[key]]));
+      return { module, from, to, delta };
+    });
+  }
+  return report;
 }
 
 export async function inspectBranchClosingReconciliation(db, actor,

@@ -133,6 +133,16 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const dailyWithDetail = await getIntegrationAlertCoverage(db, actor, { ...dailySelection, detailStatus: 'MATERIALIZED', limit: '1' });
   assert.deepEqual(dailyWithDetail.daily, dailyCoverage.daily);
   assert.deepEqual(dailyWithDetail.detail.entries, []);
+  const dailyBySource = await getIntegrationAlertCoverage(db, actor, { from: dailySelection.from, to: dailySelection.to,
+    dailySource: 'OPENING_STOCK_RECONCILIATION', detailSource: 'NFE_PREVIEW', detailTimingSummary: '1' });
+  assert.equal(dailyBySource.dailySource, 'OPENING_STOCK_RECONCILIATION');
+  assert.deepEqual(dailyBySource.sources, dailyCoverage.sources);
+  assert.ok(dailyBySource.daily.every(row => row.eligible === '0'));
+  assert.equal(dailyBySource.detail.entries.length, 3);
+  const matchingDailySource = await getIntegrationAlertCoverage(db, actor, { ...dailySelection, dailySource: 'NFE_PREVIEW' });
+  assert.deepEqual(matchingDailySource.daily, dailyCoverage.daily);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { dailySource: 'NFE_PREVIEW' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DAILY_SOURCE' });
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { daily: '1' }), { code: 'INVALID_INTEGRATION_COVERAGE_DAILY' });
   const detailSelection = { detailSource: 'NFE_PREVIEW', detailStatus: 'PENDING' };
   const detailReport = await getIntegrationAlertCoverage(db, actor, detailSelection);

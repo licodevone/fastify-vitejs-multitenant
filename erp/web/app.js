@@ -3067,15 +3067,22 @@ function renderIntegrationAlertCoverage() {
   async function loadCoverage(query = currentQuery) {
     output.textContent = "Consultando cobertura…";
     download.hidden = true;
-    const { from, to, calendar, sources, detail, daily } = await api(`${path}${query}`);
+    const { from, to, calendar, sources, detail, daily, dailySource } = await api(`${path}${query}`);
     const range = calendar ? `${calendar.from} a ${calendar.to} · ${calendar.timeZone}`
       : `${activityDate(from)} a ${activityDate(to)}`;
     output.replaceChildren(element("p", range),
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
     if (daily) {
-      output.append(makeTable(["Dia da evidência", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
-        daily.map(row => [row.day, row.eligible, row.materialized, row.pending])));
+      output.append(element("h4", dailySource ? `Cobertura diária · ${labels[dailySource]}` : "Cobertura diária da filial"),
+        makeTable(["Dia da evidência", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta", "Evidências"],
+          daily.map(row => {
+            const dayQuery = new URLSearchParams({ from: row.day, to: row.day, detailLifecycle: "1" });
+            if (dailySource) dayQuery.set("detailSource", dailySource);
+            const details = row.eligible === "0" ? "—" : button("Consultar dia", () => void consultCoverage(dayQuery));
+            if (row.eligible !== "0") details.setAttribute("aria-label", `Consultar evidências de ${row.day}`);
+            return [row.day, row.eligible, row.materialized, row.pending, details];
+          })));
     }
     if (detail) {
       if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
@@ -3132,6 +3139,7 @@ function renderIntegrationAlertCoverage() {
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
     field("to", "Data final", { type: "date", optional: true }),
     field("daily", "Cobertura por dia do período", { optional: true, choices: [["", "Sem série diária"], ["1", "Incluir série diária"]] }),
+    field("dailySource", "Fonte na série diária", { optional: true, choices: [["", "Todas as fontes"], ...Object.entries(labels)] }),
     field("detailSource", "Detalhar fonte", { optional: true, choices: [["", "Sem filtro de fonte"], ...Object.entries(labels)] }),
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
@@ -4386,6 +4394,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     compare.disabled = true;
     comparisonOutput.textContent = "Comparando as competências…";
     const query = new URLSearchParams(new FormData(comparisonForm));
+    query.set("ledgerModuleCoverage", "1");
     const endpoint = `${path}/comparison?${query}`;
     try {
       const report = await api(endpoint);
@@ -4398,7 +4407,16 @@ function renderCompanyPeriodClosingReadiness(month) {
       makeTable(["Impedimento", "Novos", "Resolvidos", "Mantidos"],
         Object.entries(report.byBlocker).map(([code, row]) => [blockerLabels[code], row.added, row.resolved, row.retained])),
       makeTable(["Filial", "Novos", "Resolvidos", "Mantidos"], report.branches.map(row =>
-        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)])), file);
+        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)])));
+      if (report.ledgerModuleComparison.length) {
+        const change = (row, field) => {
+          const delta = row.delta[field];
+          return `${row.from[field]} → ${row.to[field]} (${delta > 0 ? "+" : ""}${delta})`;
+        };
+        comparisonOutput.append(makeTable(["Módulo de origem", "Filiais afetadas", "Ausentes", "Sem origem", "Divergentes"],
+          report.ledgerModuleComparison.map(row => [row.module, ...["branches", "missing", "extra", "mismatched"].map(field => change(row, field))])));
+      }
+      comparisonOutput.append(file);
     } catch (error) {
       comparisonOutput.textContent = error.message;
     } finally {

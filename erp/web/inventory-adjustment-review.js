@@ -192,6 +192,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     const result = element('div');
     result.setAttribute('aria-live', 'polite');
     const url = `${path}/${encodeURIComponent(countId)}/posting-evidence`;
+    const names = { ...postingBlockers, DOCUMENTARY_BASIS_REQUIRED: 'Base documental aprovada pendente',
+      VALUATION_RECONCILIATION_REQUIRED: 'Conferência da declaração pendente',
+      ZERO_DOCUMENTED_AMOUNT: 'Base documental com valor zero',
+      RECEIPT_SOURCE_UNCONFIRMED: 'Recebimento de origem sem confirmação atual', BASIS_WITHDRAWAL_PENDING: 'Retirada da base aguardando parecer' };
     const inspect = button('Consultar prontidão documental do ajuste', async () => {
       inspect.disabled = true;
       result.textContent = 'Conferindo a documentação…';
@@ -199,10 +203,6 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         const report = await api(url);
         const states = { NOT_REQUIRED: 'Sem ajuste a preparar', DOCUMENTARY_READY: 'Documentação interna conferida',
           BLOCKED: 'Documentação interna com pendências' };
-        const names = { ...postingBlockers, DOCUMENTARY_BASIS_REQUIRED: 'Base documental aprovada pendente',
-          VALUATION_RECONCILIATION_REQUIRED: 'Conferência da declaração pendente',
-          ZERO_DOCUMENTED_AMOUNT: 'Base documental com valor zero',
-          RECEIPT_SOURCE_UNCONFIRMED: 'Recebimento de origem sem confirmação atual', BASIS_WITHDRAWAL_PENDING: 'Retirada da base aguardando parecer' };
         const download = element('a', 'Baixar prontidão documental em JSON', 'secondary');
         download.href = `${url}?download=1`;
         result.replaceChildren(element('p', states[report.status]));
@@ -239,6 +239,21 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     let baseline;
     let comparisonVersion = 0;
     const comparisonButtons = new Map();
+    function accountChangesTable(changes, beforeLabel, afterLabel) {
+      const amounts = line => line ? `${line.debitMinor} / ${line.creditMinor}` : '—';
+      return makeTable(['Conta', beforeLabel, afterLabel, 'Variação (débito / crédito)'], changes.map(row => [
+        row.account, amounts(row.from), amounts(row.to),
+        row.debitDeltaMinor === null ? '—' : `${row.debitDeltaMinor} / ${row.creditDeltaMinor}`,
+      ]));
+    }
+    function evidenceValue(value) {
+      if (value === null) return '—';
+      if (typeof value !== 'object') return String(value);
+      const detail = element('details');
+      detail.append(element('summary', value.id ? String(value.id) : 'Ver evidência'),
+        element('pre', JSON.stringify(value, null, 2)));
+      return detail;
+    }
     function updateComparisonButtons() {
       for (const [id, control] of comparisonButtons) control.disabled = !baseline || baseline.id === id;
     }
@@ -264,12 +279,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               : 'As duas minutas têm a mesma documentação.'),
             makeTable(['Referência em unidades mínimas', 'Comparada em unidades mínimas', 'Variação'],
               [[value(from), value(to), amountDeltaMinor ?? 'Moedas distintas']]));
-          const amounts = line => line ? `${line.debitMinor} / ${line.creditMinor}` : '—';
-          if (accountChanges.length) historicalComparison.append(makeTable(['Conta', 'Referência (débito / crédito)',
-            'Comparada (débito / crédito)', 'Variação (débito / crédito)'], accountChanges.map(row => [
-            row.account, amounts(row.from), amounts(row.to),
-            row.debitDeltaMinor === null ? '—' : `${row.debitDeltaMinor} / ${row.creditDeltaMinor}`,
-          ])));
+          if (accountChanges.length) historicalComparison.append(accountChangesTable(accountChanges,
+            'Referência (débito / crédito)', 'Comparada (débito / crédito)'));
           const evidence = record => [record.report.rule?.id ?? '—', record.report.basis?.id ?? '—',
             record.report.reconciliation?.id ?? '—'];
           historicalComparison.append(makeTable(['Registro', 'Regra', 'Base documental', 'Conferência de valoração'], [
@@ -317,7 +328,25 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               const download = element('a', 'Baixar comparação em JSON', 'secondary');
               download.href = `${endpoint}?download=1`;
               output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
-                : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`), download);
+                : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`));
+              if (comparison.documentChanges.length) output.append(makeTable(['Evidência alterada', 'Registrada', 'Atual'],
+                comparison.documentChanges.map(({ field, recorded, current }) =>
+                  [labels[field] ?? field, evidenceValue(recorded), evidenceValue(current)])));
+              const { added, removed } = comparison.blockerChanges;
+              if (added.length || removed.length) output.append(makeTable(['Novos bloqueios', 'Bloqueios resolvidos'],
+                [[added.map(code => names[code] ?? code).join(', ') || '—', removed.map(code => names[code] ?? code).join(', ') || '—']]));
+              const draft = comparison.draftComparison;
+              if (draft.recordedAvailable && !draft.currentAvailable) output.append(element('p', 'Minuta atual indisponível.'));
+              if (draft.recordedAvailable && draft.currentAvailable && comparison.changedFields.includes('postingDraft')) {
+                const before = comparison.recorded.report.postingDraft;
+                const current = comparison.current.postingDraft;
+                output.append(makeTable(['Valor registrado em unidades mínimas', 'Valor atual em unidades mínimas', 'Variação'],
+                  [[`${before.amountMinor} ${before.currency}`, `${current.amountMinor} ${current.currency}`,
+                    draft.amountDeltaMinor ?? 'Moedas distintas']]));
+              }
+              if (draft.accountChanges.length) output.append(accountChangesTable(draft.accountChanges,
+                'Registro (débito / crédito)', 'Atual (débito / crédito)'));
+              output.append(download);
             } catch (error) { output.textContent = error.message; }
             finally { delete details.dataset.loading; }
           });

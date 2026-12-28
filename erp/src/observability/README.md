@@ -52,6 +52,8 @@ Use `detailTimingSummary=1` ou selecione **Mostrar distribuição** para agrupar
 
 Use `daily=1` com `from` e `to` para obter a série diária no fuso da filial, inclusive em dias sem evidência. A série agrupa pelo dia em que a evidência surgiu e mostra quantas já têm alerta e quantas aguardam registro no momento da consulta. O quadro diário conserva toda a janela da filial, mesmo quando há filtros ou paginação no detalhe. O painel e a exportação JSON usam a mesma série.
 
+Com as datas inicial e final, envie `dailySource` com o código de uma fonte para consultar a série diária dessa integração. O campo `sources` continua com os totais de todas as fontes da filial. No painel, **Consultar dia** abre as evidências da data local escolhida e mantém a fonte selecionada na série.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

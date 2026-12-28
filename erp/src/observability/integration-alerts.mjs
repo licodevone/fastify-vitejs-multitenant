@@ -123,7 +123,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours, detailTimingSummary, daily,
+  detailTiming, detailMinHours, detailTimingSummary, daily, dailySource,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -136,6 +136,10 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (daily !== undefined && (daily !== '1' || !calendar)) {
     fail(400, 'Use daily=1 com as datas inicial e final para consultar a cobertura diária.', 'INVALID_INTEGRATION_COVERAGE_DAILY');
   }
+  if (dailySource !== undefined && (!calendar || !sources.includes(dailySource))) {
+    fail(400, 'Selecione uma fonte de integração e informe o intervalo da cobertura diária.', 'INVALID_INTEGRATION_COVERAGE_DAILY_SOURCE');
+  }
+  const includeDaily = daily === '1' || dailySource !== undefined;
   if ((detailSource !== undefined && !sources.includes(detailSource))
       || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))
       || (detailAlertStatus !== undefined && !alertStatuses.includes(detailAlertStatus))) {
@@ -213,13 +217,19 @@ export async function getIntegrationAlertCoverage(db, actor, {
         'from72', (count(*) FILTER (WHERE hours >= 72))::text)
       FROM filtered_details GROUP BY source, materialized ORDER BY source, materialized DESC
     ) AS "timingSummary"` : ''}` : '';
-  const dailyQuery = daily ? `,
+  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1,
+    detailAlertStatus ?? null);
+  if (timing) params.push(minimumHours ?? null);
+  const dailySourceParameter = params.length + 1;
+  if (dailySource !== undefined) params.push(dailySource);
+  const dailyQuery = includeDaily ? `,
   daily_counts AS (
     SELECT (observed_at AT TIME ZONE bounds.zone)::date AS day, count(*) AS eligible,
       count(*) FILTER (WHERE materialized) AS materialized, count(*) FILTER (WHERE NOT materialized) AS pending
-    FROM coverage CROSS JOIN bounds GROUP BY 1
+    FROM coverage CROSS JOIN bounds
+    ${dailySource === undefined ? '' : `WHERE source = $${dailySourceParameter}`} GROUP BY 1
   )` : '';
-  const dailyColumn = daily ? `, ARRAY(
+  const dailyColumn = includeDaily ? `, ARRAY(
     SELECT jsonb_build_object('day', to_char($3::date + offset_days, 'YYYY-MM-DD'),
       'eligible', coalesce(daily_counts.eligible, 0)::text,
       'materialized', coalesce(daily_counts.materialized, 0)::text,
@@ -228,9 +238,6 @@ export async function getIntegrationAlertCoverage(db, actor, {
     LEFT JOIN daily_counts ON daily_counts.day = $3::date + offset_days
     ORDER BY offset_days
   ) AS daily` : '';
-  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1,
-    detailAlertStatus ?? null);
-  if (timing) params.push(minimumHours ?? null);
   const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
@@ -249,7 +256,8 @@ export async function getIntegrationAlertCoverage(db, actor, {
     from: report.from.toISOString(), to: report.to.toISOString(),
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
-    ...(daily ? { daily: report.daily } : {}),
+    ...(includeDaily ? { daily: report.daily } : {}),
+    ...(dailySource === undefined ? {} : { dailySource }),
     ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}),
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),

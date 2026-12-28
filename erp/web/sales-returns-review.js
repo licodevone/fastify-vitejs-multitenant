@@ -227,6 +227,14 @@ function renderSalesInvoiceRefundWorklist(context) {
 }
 
 function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }, period) {
+  const issueLabels = {
+    NO_RECORDED_LINK: 'Sem vínculo bancário registrado',
+    STATEMENT_ENTRY_UNAVAILABLE: 'Lançamento indisponível na filial',
+    REFUND_LINK_MISMATCH: 'Vínculo com o reembolso divergente',
+    CURRENCY_MISMATCH: 'Moeda divergente',
+    DIRECTION_MISMATCH: 'Direção divergente',
+    AMOUNT_MISMATCH: 'Valor divergente',
+  };
   const path = `/api/sales/${encodeURIComponent(row.orderId)}/returns-review/invoices/${encodeURIComponent(row.invoiceId)}`;
   const details = element('details');
   const result = element('div');
@@ -238,6 +246,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   submit.type = 'submit';
   filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }),
     ...refundStatusFields(field),
+    field('bankIssue', 'Ocorrência na evidência bancária', { choices: [['', 'Todas'], ...Object.entries(issueLabels)], optional: true }),
     field('window', 'Recorte de devoluções', { choices: [
       ['', 'Fatura inteira'], ['PERIOD', `De ${period.from} a ${period.to}`], ['BEFORE', `Anteriores a ${period.from}`],
     ], optional: true }), submit);
@@ -260,7 +269,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       params.set('from', period.from);
       params.set('to', period.to);
     }
-    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus']) {
+    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus', 'bankIssue']) {
       const value = data.get(key);
       if (value) params.set(key, value);
     }
@@ -294,14 +303,8 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
         amount(record.eligibleRefundMinor), amount(record.allocatedRefundMinor),
         record.lotStockEvidence.length ? lotStockTable(record.lotStockEvidence, makeTable) : '—',
       ])));
-      const issueLabels = {
-        NO_RECORDED_LINK: 'Sem vínculo bancário registrado',
-        STATEMENT_ENTRY_UNAVAILABLE: 'Lançamento indisponível na filial',
-        REFUND_LINK_MISMATCH: 'Vínculo com o reembolso divergente',
-        CURRENCY_MISMATCH: 'Moeda divergente',
-        DIRECTION_MISMATCH: 'Direção divergente',
-        AMOUNT_MISMATCH: 'Valor divergente',
-      };
+      if (report.bankIssueSummary.length) result.append(makeTable(['Ocorrência antes do filtro bancário', 'Reembolsos', 'Valor'],
+        report.bankIssueSummary.map(group => [issueLabels[group.code], group.refundCount, amount(group.amountMinor)])));
       const bankRows = returns.flatMap(record => record.refunds.map(refund => [
         record.returnId, refund.refundId, amount(refund.amountMinor), statuses[refund.status],
         refund.bankEvidence.recordedStatementEntryId ?? '—',

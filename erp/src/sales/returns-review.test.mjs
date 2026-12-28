@@ -161,6 +161,18 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(divergentAudit.summary, audit.summary);
   assert.deepEqual(divergentAudit.returns[0].refunds.find(row => row.refundId === 'REEMB-3').bankEvidence.issues,
     ['REFUND_LINK_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH', 'AMOUNT_MISMATCH']);
+  assert.deepEqual(divergentAudit.bankIssueSummary.find(row => row.code === 'NO_RECORDED_LINK'),
+    { code: 'NO_RECORDED_LINK', refundCount: '2', amountMinor: '95' });
+  const amountMismatch = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { bankIssue: 'AMOUNT_MISMATCH', limit: 1 });
+  assert.equal(amountMismatch.bankIssue, 'AMOUNT_MISMATCH');
+  assert.deepEqual(amountMismatch.bankIssueSummary, divergentAudit.bankIssueSummary);
+  assert.deepEqual(amountMismatch.bankIssueSummary.find(row => row.code === 'AMOUNT_MISMATCH'),
+    { code: 'AMOUNT_MISMATCH', refundCount: '1', amountMinor: '50' });
+  assert.equal(amountMismatch.summary.returnCount, '1');
+  assert.equal(amountMismatch.invoiceSummary.returnCount, '2');
+  assert.deepEqual(amountMismatch.returns.map(row => row.returnId), [document.id]);
+  assert.equal(amountMismatch.nextCursor, null);
   await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, originalOrder, document.invoiceId, auditOptions),
     { code: 'SALES_RETURN_INVOICE_NOT_FOUND' });
   assert.equal(invoiceWithRefunds.returns[0].refunds[0].bankEvidence, undefined);

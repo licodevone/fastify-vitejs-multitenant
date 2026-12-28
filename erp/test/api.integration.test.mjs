@@ -2782,6 +2782,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const evidenceRecordComparison = await get(evidenceRecordComparisonPath, controller);
   assert.deepEqual(evidenceRecordComparison.changedFields, []);
   assert.equal(evidenceRecordComparison.status, 'CURRENT');
+  assert.deepEqual(evidenceRecordComparison.documentChanges, []);
+  assert.deepEqual(evidenceRecordComparison.blockerChanges, { added: [], removed: [] });
+  assert.deepEqual(evidenceRecordComparison.draftComparison, {
+    recordedAvailable: true, currentAvailable: true, amountDeltaMinor: '0', accountChanges: [],
+  });
   assert.deepEqual(await get(`${evidenceRecordComparisonPath}?download=1`, controller), evidenceRecordComparison);
   await get(evidenceRecordComparisonPath, remoteController, 404);
   const historicalEvidenceId = randomUUID();
@@ -2793,6 +2798,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(historicalEvidence.status, 'CURRENT');
   assert.equal(historicalEvidence.recorded.report.postingDraft, undefined);
   assert.deepEqual(historicalEvidence.current.postingDraft, documentedPostingEvidence.postingDraft);
+  assert.deepEqual(historicalEvidence.draftComparison, {
+    recordedAvailable: false, currentAvailable: true, amountDeltaMinor: null, accountChanges: [],
+  });
   const evidenceValidity = await get(evidenceValidityPath, controller);
   assert.deepEqual(evidenceValidity.validitySummary, { current: 2, outdated: 0 });
   assert.deepEqual(evidenceValidity.records.find(row => row.id === postingEvidenceRecord.id),
@@ -2847,6 +2855,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.ok(outdated.changedFields.includes('periodStatus'));
     assert.ok(outdated.changedFields.includes('postingDraft'));
     assert.equal(outdated.current.postingDraft, undefined);
+    assert.deepEqual(outdated.documentChanges.find(change => change.field === 'periodStatus'),
+      { field: 'periodStatus', recorded: 'OPEN', current: 'CLOSED' });
+    assert.deepEqual(outdated.blockerChanges, { added: outdated.current.blockers, removed: [] });
+    assert.ok(outdated.blockerChanges.added.includes('ACCOUNTING_PERIOD_CLOSED'));
+    assert.deepEqual(outdated.draftComparison, {
+      recordedAvailable: true, currentAvailable: false, amountDeltaMinor: null, accountChanges: [],
+    });
     assert.equal((await get(historicalEvidencePath, controller)).status, 'OUTDATED');
     const outdatedValidity = await get(evidenceValidityPath, controller);
     assert.deepEqual(outdatedValidity.validitySummary, { current: 0, outdated: 2 });
@@ -2964,6 +2979,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(amendedDraft.accountChanges.some(row => row.debitDeltaMinor === String(exactDelta)));
   assert.ok(amendedDraft.accountChanges.some(row => row.from === null && row.creditDeltaMinor === adjustedAmount));
   assert.ok(amendedDraft.accountChanges.some(row => row.to === null && row.creditDeltaMinor === `-${originalDraft.amountMinor}`));
+  const amendedVsCurrent = await get(`${postingEvidenceRecordsPath}/${amendedDraftId}/comparison`, controller);
+  assert.equal(amendedVsCurrent.draftComparison.amountDeltaMinor, String(-exactDelta));
+  assert.equal(amendedVsCurrent.draftComparison.accountChanges.length, 3);
   const foreignDraftId = await insertComparableDraft('USD');
   const foreignDraft = await get(`${historicalDraftPath}?from=${postingEvidenceRecord.id}&to=${foreignDraftId}`, controller);
   assert.equal(foreignDraft.amountDeltaMinor, null);
@@ -5606,6 +5624,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { recordedStatementEntryId: relinkedRefund.refunds[0].reconciliation.statementEntryId, issues: [] });
   assert.deepEqual(refundEvidence.invoiceSummary, invoiceReturns.invoiceSummary);
   assert.deepEqual(await get(`${invoiceReturnsPath}/export?bankEvidence=1`, treasury), refundEvidence);
+  const unconfirmedAmountDossier = await get(`${invoiceReturnsPath}?bankIssue=AMOUNT_MISMATCH`, treasury);
+  assert.equal(unconfirmedAmountDossier.bankIssue, 'AMOUNT_MISMATCH');
+  assert.deepEqual(unconfirmedAmountDossier.bankIssueSummary, refundEvidence.bankIssueSummary);
+  assert.deepEqual(unconfirmedAmountDossier.returns, []);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export?bankIssue=AMOUNT_MISMATCH`, controller), unconfirmedAmountDossier);
+  await get(`${invoiceReturnsPath}?bankIssue=UNKNOWN`, treasury, 400);
   await get(`${invoiceReturnsPath}?bankEvidence=0`, treasury, 400);
   const invoiceDossierFile = await app.inject({ url: `${invoiceReturnsPath}/export`, headers: { cookie: treasury } });
   assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);
@@ -7719,6 +7743,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(periodComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-fechamento.json"');
   assert.equal(periodComparisonFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(periodComparisonFile.json(), periodComparison);
+  const periodModuleComparisonPath = `${periodComparisonPath}&ledgerModuleCoverage=1`;
+  const periodModuleComparison = await get(periodModuleComparisonPath, localAccountingManager);
+  assert.deepEqual(periodModuleComparison, { ...periodComparison, ledgerModuleComparison: [] });
+  assert.deepEqual(await get(`${periodModuleComparisonPath}&download=1`, localAccountingManager), periodModuleComparison);
+  assert.equal((await get(`${periodComparisonPath}&ledgerModuleCoverage=0`, localAccountingManager, 400)).code,
+    'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE');
   const unpostedCoverageQuery = 'period=2027-01&resultCoverage=1';
   const unpostedCoverage = await get(`${companyClosingPath}?${unpostedCoverageQuery}`, localAccountingManager);
   assert.equal(unpostedCoverage.resultCoverageSummary.withoutPosting,
@@ -9872,6 +9902,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     materialized: sumCoverage('materialized'), pending: sumCoverage('pending') }]);
   assert.deepEqual(await get(`${integrationCoveragePath}/export${dailyCoverageQuery}`, technicalActor),
     { schemaVersion: 1, ...dailyCoverage });
+  const dailyPreviewPath = `${coverageDates}&dailySource=NFE_PREVIEW`;
+  const dailyPreviewCoverage = await get(`${integrationCoveragePath}${dailyPreviewPath}`, technicalActor);
+  const historicalPreview = historicalCoverage.sources.find(row => row.source === 'NFE_PREVIEW');
+  assert.equal(dailyPreviewCoverage.dailySource, 'NFE_PREVIEW');
+  assert.deepEqual(dailyPreviewCoverage.sources, historicalCoverage.sources);
+  assert.deepEqual(dailyPreviewCoverage.daily, [{ day: '2020-03-29', eligible: historicalPreview.eligible,
+    materialized: historicalPreview.materialized, pending: historicalPreview.pending }]);
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${dailyPreviewPath}`, technicalActor),
+    { schemaVersion: 1, ...dailyPreviewCoverage });
   const detailCoverageQuery = `${coverageDates}&detailSource=NFE_PREVIEW&detailStatus=PENDING`;
   const detailCoverage = await get(`${integrationCoveragePath}${detailCoverageQuery}`, technicalActor);
   assert.deepEqual(detailCoverage.detail, { filters: { source: 'NFE_PREVIEW', status: 'PENDING' }, entries: [], truncated: false });

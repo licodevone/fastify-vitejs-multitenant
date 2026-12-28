@@ -119,6 +119,18 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   const later = await compare(period, '2035-03');
   assert.deepEqual(later.byBlocker[blocker], { added: 0, resolved: 1, retained: 0 });
   assert.deepEqual(later.branches[0].resolved, [blocker]);
+  const compareModules = (from, to) => transaction(db, client =>
+    compareCompanyPeriodClosing(client, manager, { from, to, ledgerModuleCoverage: '1' }), { consistentSnapshot: true });
+  const zeroModuleCounts = { branches: 0, missing: 0, extra: 0, mismatched: 0 };
+  const missingModuleCounts = { ...zeroModuleCounts, branches: 1, missing: 1 };
+  const addedModules = await compareModules('2035-01', period);
+  const resolvedModules = await compareModules(period, '2035-03');
+  assert.deepEqual(addedModules, { ...added, ledgerModuleComparison: [
+    { module: 'purchase', from: zeroModuleCounts, to: missingModuleCounts, delta: missingModuleCounts },
+  ] });
+  assert.deepEqual(resolvedModules, { ...later, ledgerModuleComparison: [
+    { module: 'purchase', from: missingModuleCounts, to: zeroModuleCounts, delta: { ...zeroModuleCounts, branches: -1, missing: -1 } },
+  ] });
 
   await db.query("INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES ($1, 'B', 'Receita sintética', 'REVENUE', true)", [manager.companyId]);
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));

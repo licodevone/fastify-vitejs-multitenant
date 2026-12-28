@@ -266,8 +266,25 @@ export async function reviewInventoryAdjustmentPostingEvidence(client, actor, co
 export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
   const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, current.countId, evidenceId);
-  const changedFields = changedEvidenceFields(record.report, JSON.parse(JSON.stringify(current)));
-  return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields, recorded: record, current };
+  const before = record.report;
+  const after = JSON.parse(JSON.stringify(current));
+  const changedFields = changedEvidenceFields(before, after);
+  const documentChanges = changedFields.filter(field => field !== 'blockers' && field !== 'postingDraft')
+    .map(field => ({ field, recorded: before[field] ?? null, current: after[field] ?? null }));
+  const recordedBlockers = before.blockers ?? [];
+  const currentBlockers = after.blockers ?? [];
+  const blockerChanges = {
+    added: currentBlockers.filter(code => !recordedBlockers.includes(code)),
+    removed: recordedBlockers.filter(code => !currentBlockers.includes(code)),
+  };
+  const recordedDraft = before.postingDraft ?? null;
+  const currentDraft = after.postingDraft ?? null;
+  const draftComparison = {
+    recordedAvailable: recordedDraft !== null, currentAvailable: currentDraft !== null,
+    ...(recordedDraft && currentDraft ? comparePostingDraftValues(recordedDraft, currentDraft) : { amountDeltaMinor: null, accountChanges: [] }),
+  };
+  return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields,
+    documentChanges, blockerChanges, draftComparison, recorded: record, current };
 }
 
 export async function compareInventoryPostingDraftRecords(db, actor, countId, { from, to } = {}) {
@@ -292,6 +309,11 @@ export async function compareInventoryPostingDraftRecords(db, actor, countId, { 
   if (!beforeDraft || !afterDraft) {
     fail(409, 'Os dois registros precisam conter minutas.', 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED');
   }
+  return { schemaVersion: 1, countId: before.countId, from: before, to: after,
+    changedFields: changedEvidenceFields(before.report, after.report), ...comparePostingDraftValues(beforeDraft, afterDraft) };
+}
+
+function comparePostingDraftValues(beforeDraft, afterDraft) {
   const sameCurrency = beforeDraft.currency === afterDraft.currency;
   const beforeLines = new Map(beforeDraft.lines.map(line => [line.account, line]));
   const afterLines = new Map(afterDraft.lines.map(line => [line.account, line]));
@@ -303,9 +325,7 @@ export async function compareInventoryPostingDraftRecords(db, actor, countId, { 
       debitDeltaMinor: sameCurrency ? differenceMinor(from?.debitMinor, to?.debitMinor) : null,
       creditDeltaMinor: sameCurrency ? differenceMinor(from?.creditMinor, to?.creditMinor) : null }];
   });
-  return { schemaVersion: 1, countId: before.countId, from: before, to: after,
-    changedFields: changedEvidenceFields(before.report, after.report),
-    amountDeltaMinor: sameCurrency ? differenceMinor(beforeDraft.amountMinor, afterDraft.amountMinor) : null, accountChanges };
+  return { amountDeltaMinor: sameCurrency ? differenceMinor(beforeDraft.amountMinor, afterDraft.amountMinor) : null, accountChanges };
 }
 
 function differenceMinor(from = '0', to = '0') {
