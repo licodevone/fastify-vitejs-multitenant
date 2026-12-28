@@ -2746,6 +2746,7 @@ function renderCrm(container) {
       openOperationalForm(states[action], `${path}/actions/${action}`, fields);
     }));
     return [opportunity.title, opportunity.partnerName, statuses[opportunity.status],
+      ...(opportunity.stageDays === undefined ? [] : [opportunity.stageDays]),
       opportunity.estimatedAmountMinor == null ? "—" : accountingMoney(opportunity.estimatedAmountMinor, opportunity.currency),
       opportunity.salesOrderId ? purchaseNumber({ id: opportunity.salesOrderId }) : "—", actions];
   };
@@ -2754,7 +2755,8 @@ function renderCrm(container) {
   submit.type = "submit";
   filter.append(field("status", "Etapa comercial", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("partnerId", "UUID do cliente", { optional: true, maxLength: 36 }), submit);
+    field("partnerId", "UUID do cliente", { optional: true, maxLength: 36 }),
+    field("minStageDays", "Mínimo de dias na etapa aberta", { optional: true, type: "number", min: 0, max: 3650 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
@@ -2762,11 +2764,13 @@ function renderCrm(container) {
     const download = element("a", "Baixar esta página e o resumo em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     results.replaceChildren();
-    if (summary.length) results.append(makeTable(["Etapa", "Moeda", "Oportunidades no recorte", "Estimativas somadas", "Sem estimativa", "Com venda vinculada"],
+    const showStageAge = params.has("minStageDays");
+    if (summary.length) results.append(makeTable(["Etapa", "Moeda", "Oportunidades no recorte", "Estimativas somadas", "Sem estimativa", "Com venda vinculada",
+      ...(showStageAge ? ["Maior idade da etapa (dias)"] : [])],
       summary.map(row => [statuses[row.status], row.currency, row.opportunityCount, accountingMoney(row.estimatedTotalMinor, row.currency),
-        row.missingEstimateCount, row.linkedSaleCount])));
+        row.missingEstimateCount, row.linkedSaleCount, ...(showStageAge ? [row.maxStageDays] : [])])));
     results.append(opportunities.length
-      ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
+      ? makeTable(["Oportunidade", "Cliente", "Etapa", ...(showStageAge ? ["Dias na etapa"] : []), "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
       : element("p", "Nenhuma oportunidade neste recorte.", "empty"), download);
     if (params.has("cursor") || nextCursor) {
       const navigation = element("div", undefined, "filter");

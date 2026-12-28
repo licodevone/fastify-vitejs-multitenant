@@ -72,7 +72,7 @@ async function insertEvent(client, opportunityId, action, actor, previous, next,
   );
 }
 
-async function queryOpportunityRegistry(db, actor, { status, currency, partnerId, cursor, limit } = {}) {
+async function queryOpportunityRegistry(db, actor, { status, currency, partnerId, minStageDays, cursor, limit } = {}) {
   authorize(actor);
   if (status !== undefined && !opportunityStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as oportunidades.', 'INVALID_CRM_OPPORTUNITY_STATUS');
@@ -81,6 +81,10 @@ async function queryOpportunityRegistry(db, actor, { status, currency, partnerId
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_CRM_CURRENCY');
   }
   const selectedPartner = partnerId === undefined ? undefined : identifier(partnerId, 'um parceiro').toLowerCase();
+  const minimum = typeof minStageDays === 'string' && /^(0|[1-9]\d{0,3})$/.test(minStageDays) ? Number(minStageDays) : minStageDays;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3650)) {
+    fail(400, 'Informe um mínimo entre zero e 3650 dias completos na etapa.', 'INVALID_CRM_OPPORTUNITY_STAGE_AGE');
+  }
   const anchor = cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase();
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? opportunityLimit : limit;
   if (!Number.isInteger(size) || size < 1 || size > opportunityLimit) {
@@ -88,35 +92,50 @@ async function queryOpportunityRegistry(db, actor, { status, currency, partnerId
   }
   const { rows } = await db.query(
     `WITH selected AS (
-       SELECT id, status, currency, estimated_amount_minor, sales_order_id, updated_at
-       FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
-       AND ($3::text IS NULL OR status = $3)
-       AND ($5::text IS NULL OR currency = $5) AND ($6::uuid IS NULL OR partner_id = $6)
+       SELECT opp.id, opp.status, opp.currency, opp.estimated_amount_minor, opp.sales_order_id, opp.updated_at,
+         stage.entered_at, duration.days
+       FROM erp_crm_opportunity opp
+       LEFT JOIN LATERAL (
+         SELECT occurred_at FROM erp_crm_opportunity_event
+         WHERE $8::integer IS NOT NULL AND opp.status IN ('OPEN', 'QUALIFIED', 'PROPOSAL')
+           AND opportunity_id = opp.id AND next_status = opp.status AND previous_status IS DISTINCT FROM next_status
+         ORDER BY id DESC LIMIT 1
+       ) transition ON true
+       CROSS JOIN LATERAL (SELECT coalesce(transition.occurred_at, CASE WHEN opp.status = 'OPEN' THEN opp.created_at END) AS entered_at) stage
+       CROSS JOIN LATERAL (SELECT floor(extract(epoch FROM statement_timestamp() - stage.entered_at) / 86400)::integer AS days) duration
+       WHERE opp.company_id = $1 AND opp.branch_id = $2
+       AND ($3::text IS NULL OR opp.status = $3)
+       AND ($5::text IS NULL OR opp.currency = $5) AND ($6::uuid IS NULL OR opp.partner_id = $6)
+       AND ($8::integer IS NULL OR duration.days >= $8)
      ), anchor AS (
        SELECT updated_at, id FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2 AND id = $7
      ), page AS (
-       SELECT opportunity.* FROM (
-         SELECT id FROM selected WHERE ($7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor))
+       SELECT opportunity.*, candidates.entered_at, candidates.days FROM (
+         SELECT id, entered_at, days FROM selected WHERE ($7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor))
          ORDER BY updated_at DESC, id DESC LIMIT $4
-       ) ids
+       ) candidates
        JOIN erp_crm_opportunity opportunity USING (id)
      ), pipeline AS (
        SELECT status, currency, count(*)::text AS "opportunityCount",
          count(*) FILTER (WHERE estimated_amount_minor IS NULL)::text AS "missingEstimateCount",
          count(sales_order_id)::text AS "linkedSaleCount",
-         coalesce(sum(estimated_amount_minor), 0)::text AS "estimatedTotalMinor"
+         coalesce(sum(estimated_amount_minor), 0)::text AS "estimatedTotalMinor", max(days)::text AS "maxStageDays"
        FROM selected GROUP BY status, currency
      )
      SELECT page.*, totals.summary, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found FROM (
-       SELECT coalesce(jsonb_agg(to_jsonb(pipeline) ORDER BY status, currency), '[]') AS summary FROM pipeline
+       SELECT coalesce(jsonb_agg(CASE WHEN $8::integer IS NULL THEN to_jsonb(pipeline) - 'maxStageDays' ELSE to_jsonb(pipeline) END
+         ORDER BY status, currency), '[]') AS summary FROM pipeline
      ) totals LEFT JOIN page ON true ORDER BY page.updated_at DESC, page.id DESC`,
-    [...scope(actor), status ?? null, size + 1, currency ?? null, selectedPartner ?? null, anchor],
+    [...scope(actor), status ?? null, size + 1, currency ?? null, selectedPartner ?? null, anchor, minimum ?? null],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor desta filial.', 'INVALID_CRM_OPPORTUNITY_CURSOR');
-  const opportunities = rows[0].id ? rows.slice(0, size).map(opportunity) : [];
+  const opportunities = rows[0].id ? rows.slice(0, size).map(row => ({ ...opportunity(row),
+    ...(minimum === undefined ? {} : { stageEnteredAt: row.entered_at, stageDays: row.days }),
+  })) : [];
   const truncated = rows.length > size;
   return { filters: { status: status ?? null, ...(currency === undefined ? {} : { currency }),
     ...(selectedPartner === undefined ? {} : { partnerId: selectedPartner }),
+    ...(minimum === undefined ? {} : { minStageDays: minimum }),
     ...(cursor === undefined ? {} : { cursor: anchor }), ...(limit === undefined ? {} : { limit: size }) },
     registry: { opportunities, truncated, summary: rows[0].summary,
       ...(truncated && (limit !== undefined || cursor !== undefined) ? { nextCursor: opportunities.at(-1).id } : {}) } };

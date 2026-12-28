@@ -22,10 +22,10 @@ const queueFields = `record.id, record.batch_id AS "batchId",
 const detailFields = `${queueFields}, record.reference, record.rows, record.rows_truncated AS "rowsTruncated",
   record.evidence_reference AS "evidenceReference", record.reason, record.created_by AS "createdBy",
   review.reviewed_by AS "reviewedBy", review.review_reason AS "reviewReason"`;
-const scopedRecords = `
-  FROM erp_opening_stock_reconciliation record
-  LEFT JOIN erp_opening_stock_reconciliation_review review ON review.reconciliation_id = record.id
-  WHERE record.company_id = $1 AND record.branch_id = $2`;
+const recordsWithReview = `FROM erp_opening_stock_reconciliation record
+  LEFT JOIN erp_opening_stock_reconciliation_review review ON review.reconciliation_id = record.id`;
+const recordScope = 'WHERE record.company_id = $1 AND record.branch_id = $2';
+const scopedRecords = `${recordsWithReview} ${recordScope}`;
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -196,7 +196,7 @@ export async function compareOpeningStockReconciliation(db, actor, batchId, id) 
 }
 
 async function readOpeningStockReconciliations(db, actor, batchId, {
-  status, batchId: selectedBatch, differences, cutoffFrom, cutoffTo, limit, cursor,
+  status, batchId: selectedBatch, differences, cutoffFrom, cutoffTo, asOf, limit, cursor,
 } = {}, columns) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
@@ -210,6 +210,9 @@ async function readOpeningStockReconciliations(db, actor, batchId, {
       || (cutoffFrom && cutoffTo && cutoffFrom > cutoffTo)) {
     fail(400, 'Informe um intervalo válido de datas de corte.', 'INVALID_OPENING_STOCK_RECONCILIATION_CUTOFF');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de referência válida em UTC.', 'INVALID_OPENING_STOCK_RECONCILIATION_AS_OF');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? reconciliationPageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > reconciliationPageSize) {
     fail(400, 'Informe um limite de 1 a 100 conferências.', 'INVALID_OPENING_STOCK_RECONCILIATION_LIMIT');
@@ -220,13 +223,19 @@ async function readOpeningStockReconciliations(db, actor, batchId, {
   const paged = limit !== undefined || cursor !== undefined;
   const selectedId = selectedBatch === undefined ? undefined : identifier(selectedBatch).toLowerCase();
   const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
-  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
-      SELECT ${columns} ${scopedRecords} AND ($3::uuid IS NULL OR record.batch_id = $3)
+  const { rows } = await db.query(`WITH boundary AS (
+      SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS end_at
+    ), filtered AS NOT MATERIALIZED (
+      SELECT ${columns} ${recordsWithReview}
+        AND ($11::date IS NULL OR review.reviewed_at < (SELECT end_at FROM boundary))
+      ${recordScope} AND ($3::uuid IS NULL OR record.batch_id = $3)
+        AND ($11::date IS NULL OR record.created_at < (SELECT end_at FROM boundary))
         AND ($4::text IS NULL OR coalesce(review.status, 'PENDING') = $4)
         AND ($5::boolean IS NULL OR (record.difference_count > 0) = $5)
         AND ($6::date IS NULL OR record.cutoff_date >= $6) AND ($7::date IS NULL OR record.cutoff_date <= $7)
     ), anchor AS (
       SELECT id, created_at FROM erp_opening_stock_reconciliation WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+        AND ($11::date IS NULL OR created_at < (SELECT end_at FROM boundary))
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY (NOT $10::boolean AND status = 'PENDING') DESC, "createdAt" DESC, id DESC LIMIT $8
@@ -234,11 +243,11 @@ async function readOpeningStockReconciliations(db, actor, batchId, {
       FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta LEFT JOIN page ON true
       ORDER BY (NOT $10::boolean AND status = 'PENDING') DESC, "createdAt" DESC, id DESC`,
   [...params, batchId ?? selectedId ?? null, batchId === undefined ? status ?? null : null, hasDifferences,
-    cutoffFrom ?? null, cutoffTo ?? null, size + 1, cursor ?? null, paged]);
+    cutoffFrom ?? null, cutoffTo ?? null, size + 1, cursor ?? null, paged, asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de conferência desta filial.', 'INVALID_OPENING_STOCK_RECONCILIATION_CURSOR');
   const reconciliations = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
   const truncated = rows.length > size;
-  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ batchId: selectedId, differences, cutoffFrom, cutoffTo,
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ batchId: selectedId, differences, cutoffFrom, cutoffTo, asOf,
     limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() })
     .filter(([, value]) => value !== undefined)) };
   return { filters, report: { reconciliations, truncated, ...(paged ? { total: rows[0].total,

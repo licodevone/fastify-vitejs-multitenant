@@ -2188,6 +2188,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     filters: { sku: 'KIT', orderId: production.id, stepSequence: 1, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 50 }, ...scopedRoute });
   assert.deepEqual(scopedRoute.steps.map(row => [row.orderId, row.stepSequence]), [[production.id, 1]]);
   assert.deepEqual(await get(`${routeWorklist}&orderId=${production.id}&stepSequence=1&status=NO_RECORDED_TIME&readiness=READY_TO_START`, planner), scopedRoute);
+  const routeWaitingQuery = `sku=KIT&orderId=${production.id}&stepSequence=1&minReadyMinutes=0`;
+  const readyRouteAge = await get(`/api/production/route-execution/worklist?${routeWaitingQuery}`, planner);
+  assert.deepEqual(readyRouteAge.steps.map(row => [row.stepSequence, row.canStart]), [[1, true]]);
+  assert.ok(readyRouteAge.steps[0].readySince);
+  assert.match(readyRouteAge.steps[0].readyMinutes, /^\d+$/);
+  const readyRouteAgeFile = await get(`/api/production/route-execution/worklist/export?${routeWaitingQuery}`, planner);
+  assert.equal(readyRouteAgeFile.filters.minReadyMinutes, 0);
+  assert.deepEqual(readyRouteAgeFile.timingSummary, readyRouteAge.timingSummary);
+  assert.equal(readyRouteAgeFile.steps[0].readySince, readyRouteAge.steps[0].readySince);
+  await get(`${routeWorklist}&minReadyMinutes=-1`, planner, 400);
   assert.deepEqual(await get(`${executionQueueExport}&readiness=READY_TO_START`, planner), {
     ...executionQueueFile.json(), filters: { ...executionQueueFile.json().filters, readiness: 'READY_TO_START' },
   });
@@ -4062,6 +4072,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(crmLimited.summary, crmSelected.summary);
   assert.deepEqual(await get(`${crmBase}/export?${crmLimitedQuery}`, crmAgent),
     { schemaVersion: 1, filters: { ...crmSelectedFilters, limit: 1 }, ...crmLimited });
+  const crmStageAgeQuery = 'status=WON&limit=1&minStageDays=0';
+  const crmStageAge = await get(`${crmBase}?${crmStageAgeQuery}`, crmAgent);
+  assert.deepEqual(crmStageAge, { opportunities: [], truncated: false, summary: [] });
+  assert.deepEqual(await get(`${crmBase}/export?${crmStageAgeQuery}`, crmAgent),
+    { schemaVersion: 1, filters: { status: 'WON', limit: 1, minStageDays: 0 }, ...crmStageAge });
 
   const analyticsUrl = '/api/analytics/operations';
   const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
@@ -6148,6 +6163,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/fx/quotes/export?${historicalFx}`, fxChecker), {
     schemaVersion: 1, ...historicalFxPage, filters: { ...quoteKey, cursor: null, limit: 100, approvalUse: 'HISTORICAL' },
   });
+  const historicalFxCutQuery = `${fxQuotesQuery}&asOf=2000-01-01&limit=1`;
+  const historicalFxCut = await get(`/api/fx/quotes?${historicalFxCutQuery}`, fxChecker);
+  assert.deepEqual(historicalFxCut, { quotes: [], nextCursor: null, total: '0' });
+  assert.deepEqual(await get(`/api/fx/quotes/export?${historicalFxCutQuery}`, fxChecker), {
+    schemaVersion: 1, ...historicalFxCut, filters: { ...quoteKey, cursor: null, limit: 1, asOf: '2000-01-01' },
+  });
+  assert.equal((await get(`/api/fx/quotes?${fxQuotesQuery}&asOf=2026-02-30`, fxChecker, 400)).code, 'INVALID_FX_REGISTRY_CUTOFF');
   const fxCoverageQuery = new URLSearchParams({ baseCurrency: quoteKey.baseCurrency, quoteCurrency: quoteKey.quoteCurrency,
     source: quoteKey.source, rateFrom: quoteKey.rateDate, rateTo: quoteKey.rateDate });
   const fxCoveragePath = `/api/fx/coverage?${fxCoverageQuery}`;
@@ -7563,6 +7585,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(cutoffQueueFile.filters, { ...openingQueueFilters, cutoffFrom: cutoffDate, cutoffTo: cutoffDate, limit: 1 });
   assert.deepEqual(cutoffQueueFile.reconciliations.map(row => row.id), [openingEvidenceId]);
   assert.equal(cutoffQueueFile.total, cutoffQueuePage.total);
+  const historicalOpeningQueue = `${cutoffQueueQuery}&asOf=2000-01-01`;
+  const emptyHistoricalOpeningQueue = await get(`${openingReviewQueue}?${historicalOpeningQueue}`, localAccountingManager);
+  assert.deepEqual(emptyHistoricalOpeningQueue, { reconciliations: [], truncated: false, total: '0', nextCursor: null });
+  assert.deepEqual(await get(`${openingReviewQueue}/export?${historicalOpeningQueue}`, localAccountingManager), {
+    schemaVersion: 1, filters: { ...cutoffQueueFile.filters, asOf: '2000-01-01' }, ...emptyHistoricalOpeningQueue,
+  });
+  await get(`${openingReviewQueue}?asOf=2000-02-30`, localAccountingManager, 400);
   const openingExportPath = `${stockReconciliationPath}/export`;
   await get(openingExportPath, requester, 403);
   const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);

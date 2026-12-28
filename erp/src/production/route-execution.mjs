@@ -93,11 +93,16 @@ export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) 
 }
 
 async function readRouteExecutionWorklist(db, actor, {
-  sku, orderId, stepSequence, status, lifecycleStatus, readiness, timingStatus, limit = pageSize, cursor,
+  sku, orderId, stepSequence, status, lifecycleStatus, readiness, timingStatus, minReadyMinutes, limit = pageSize, cursor,
 } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  const minimumWait = typeof minReadyMinutes === 'string' && /^(0|[1-9]\d{0,7})$/.test(minReadyMinutes)
+    ? Number(minReadyMinutes) : minReadyMinutes;
+  if (minimumWait !== undefined && (!Number.isInteger(minimumWait) || minimumWait < 0 || minimumWait > 5256000)) {
+    fail(400, 'Informe de zero a 5256000 minutos completos de espera para início.', 'INVALID_ROUTE_EXECUTION_READY_MINUTES');
+  }
   const position = typeof cursor === 'string' && cursor.trim() === cursor ? cursor.split('/') : [];
   const [cursorOrder, cursorStep] = position;
   if (cursor !== undefined && (position.length !== 2 || !uuid.test(cursorOrder)
@@ -136,7 +141,8 @@ async function readRouteExecutionWorklist(db, actor, {
         CASE WHEN totals.entries IS NULL THEN 'NO_RECORDED_TIME' ELSE 'WITH_RECORDED_TIME' END AS status,
         CASE WHEN finished.order_id IS NOT NULL THEN 'FINISHED' WHEN started.order_id IS NOT NULL THEN 'IN_PROGRESS' ELSE 'NOT_STARTED' END AS "lifecycleStatus",
         (started.order_id IS NULL AND finished.order_id IS NULL
-          AND (released.predecessor IS NULL OR previous.order_id IS NOT NULL)) AS "canStart"
+          AND (released.predecessor IS NULL OR previous.order_id IS NOT NULL)) AS "canStart",
+        coalesce(previous.occurred_at, released.released_at) AS "readySince"
       FROM frozen_steps released
       LEFT JOIN totals ON totals.order_id = released.id AND totals.step_sequence = released.sequence
       LEFT JOIN erp_production_route_step_event started ON started.order_id = released.id AND started.step_sequence = released.sequence AND started.action = 'start'
@@ -148,18 +154,22 @@ async function readRouteExecutionWorklist(db, actor, {
         WHEN "actualMinutes" > "plannedMinutes" THEN 'OVER_PLAN'
         WHEN "lifecycleStatus" <> 'FINISHED' THEN 'UNFINISHED'
         WHEN "actualMinutes" = "plannedMinutes" THEN 'AT_PLAN'
-        ELSE 'UNDER_PLAN' END AS "timingStatus"
+        ELSE 'UNDER_PLAN' END AS "timingStatus",
+        CASE WHEN $13::integer IS NOT NULL AND "canStart"
+          THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - "readySince") / 60)) END AS "readyMinutes"
       FROM candidates WHERE ($5::int IS NULL OR "stepSequence" = $5)
         AND ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR "lifecycleStatus" = $7)
         AND ($9::boolean IS NULL OR ("lifecycleStatus" = 'NOT_STARTED' AND "canStart" = $9))
     ), selected AS (
       SELECT * FROM classified WHERE ($10::text IS NULL OR "timingStatus" = $10)
+        AND ($13::integer IS NULL OR "readyMinutes" >= $13)
     ), anchor AS (
       SELECT id, released_at FROM erp_production_order
       WHERE company_id = $1 AND branch_id = $2 AND id = $11::uuid AND released_at IS NOT NULL
     ), page AS (
       SELECT released_at, "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes",
         "actualMinutes"::text AS "actualMinutes", "entryCount", status, "lifecycleStatus", "canStart", "timingStatus",
+        "readySince", "readyMinutes"::text AS "readyMinutes",
         CASE WHEN "timingStatus" IN ('OVER_PLAN', 'AT_PLAN', 'UNDER_PLAN')
           THEN ("actualMinutes" - "plannedMinutes")::text END AS "varianceMinutes"
       FROM selected
@@ -172,11 +182,14 @@ async function readRouteExecutionWorklist(db, actor, {
         sum(greatest("actualMinutes" - "plannedMinutes", 0))::text AS "excessMinutes"
       FROM selected GROUP BY "timingStatus"
     )
-    SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) - 'released_at' ORDER BY released_at, "orderId", "stepSequence") FROM page), '[]') AS steps,
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) - CASE WHEN $13::integer IS NULL
+      THEN ARRAY['released_at', 'readySince', 'readyMinutes'] ELSE ARRAY['released_at'] END
+      ORDER BY released_at, "orderId", "stepSequence") FROM page), '[]') AS steps,
       coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "timingStatus") FROM summary), '[]') AS "timingSummary",
       ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
   [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1,
-    readiness === undefined ? null : readiness === 'READY_TO_START', timingStatus ?? null, cursorOrder ?? null, cursorStep ?? null]);
+    readiness === undefined ? null : readiness === 'READY_TO_START', timingStatus ?? null, cursorOrder ?? null, cursorStep ?? null,
+    minimumWait ?? null]);
   if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR');
   const truncated = steps.length > size;
   const last = steps[size - 1];
@@ -184,6 +197,7 @@ async function readRouteExecutionWorklist(db, actor, {
     filters: { sku: sku ?? null, orderId: orderId?.toLowerCase() ?? null, stepSequence: sequence ?? null,
       status: status ?? null, lifecycleStatus: lifecycleStatus ?? null, limit: size,
       ...(readiness === undefined ? {} : { readiness }), ...(timingStatus === undefined ? {} : { timingStatus }),
+      ...(minimumWait === undefined ? {} : { minReadyMinutes: minimumWait }),
       ...(cursor === undefined ? {} : { cursor: `${cursorOrder.toLowerCase()}/${cursorStep}` }) },
     steps: steps.slice(0, size), truncated, timingSummary,
     ...(truncated || cursor !== undefined ? { nextCursor: truncated ? `${last.orderId}/${last.stepSequence}` : null } : {}),

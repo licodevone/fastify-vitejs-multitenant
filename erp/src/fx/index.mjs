@@ -12,9 +12,10 @@ const ratePattern = /^(0|[1-9]\d{0,11})(?:\.\d{1,12})?$/;
 const moneyPattern = /^(?:0|-?[1-9]\d{0,29})$/;
 const pageSize = 100;
 
-const fields = `id, base_currency AS "baseCurrency", quote_currency AS "quoteCurrency",
-  to_char(rate_date, 'YYYY-MM-DD') AS "rateDate", source, trim_scale(rate)::text AS rate, version, status,
-  created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
+const quoteFields = `id, base_currency AS "baseCurrency", quote_currency AS "quoteCurrency",
+  to_char(rate_date, 'YYYY-MM-DD') AS "rateDate", source, trim_scale(rate)::text AS rate, version,
+  created_by AS "createdBy", created_at AS "createdAt"`;
+const fields = `${quoteFields}, status, reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
   review_reason AS "reviewReason"`;
 
 function readPermission(actor) {
@@ -126,7 +127,7 @@ export async function reviewFxQuote(client, actor, id, input) {
 
 async function queryFxQuotes(db, actor, {
   baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
-  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, limit,
+  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, asOf, limit,
 } = {}) {
   readPermission(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
@@ -139,6 +140,9 @@ async function queryFxQuotes(db, actor, {
   }
   if (approvalUse !== undefined && !['CURRENT', 'HISTORICAL'].includes(approvalUse)) {
     fail(400, 'Selecione a aprovação utilizável ou as aprovações históricas.', 'INVALID_FX_APPROVAL_USE');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FX_REGISTRY_CUTOFF');
   }
   const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
   const to = rateTo === undefined ? undefined : validateDate(rateTo);
@@ -158,27 +162,40 @@ async function queryFxQuotes(db, actor, {
     ...(from === undefined ? {} : { rateFrom: from }), ...(to === undefined ? {} : { rateTo: to }),
     ...(reviewFrom === undefined ? {} : { reviewedFrom: reviewFrom }), ...(reviewTo === undefined ? {} : { reviewedTo: reviewTo }),
     ...(approvalUse === undefined ? {} : { approvalUse }),
+    ...(asOf === undefined ? {} : { asOf }),
   };
   const { rows } = await db.query(
-    `WITH scoped AS NOT MATERIALIZED (SELECT ${fields}, usage.approval_use AS "approvalUse"
-    FROM erp_fx_quote quote
+    `WITH cutoff AS (
+      SELECT (($15::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), scoped AS NOT MATERIALIZED (
+    SELECT ${quoteFields}, decision.effective_status AS status,
+      CASE WHEN decision.visible THEN quote.reviewed_by END AS "reviewedBy",
+      CASE WHEN decision.visible THEN quote.reviewed_at END AS "reviewedAt",
+      CASE WHEN decision.visible THEN quote.review_reason END AS "reviewReason", usage.approval_use AS "approvalUse"
+    FROM erp_fx_quote quote CROSS JOIN cutoff
     CROSS JOIN LATERAL (
-      SELECT CASE WHEN quote.status <> 'APPROVED' THEN NULL
+      SELECT cutoff.ends_at IS NULL OR quote.reviewed_at < cutoff.ends_at AS visible,
+        CASE WHEN quote.reviewed_at >= cutoff.ends_at THEN 'PENDING' ELSE quote.status END AS effective_status
+    ) decision
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN decision.effective_status <> 'APPROVED' THEN NULL
         WHEN EXISTS (
           SELECT 1 FROM erp_fx_quote later
           WHERE later.company_id = quote.company_id AND later.base_currency = quote.base_currency
             AND later.quote_currency = quote.quote_currency AND later.rate_date = quote.rate_date
             AND later.source = quote.source AND later.status = 'APPROVED' AND later.version > quote.version
+            AND (cutoff.ends_at IS NULL OR (later.created_at < cutoff.ends_at AND later.reviewed_at < cutoff.ends_at))
         ) THEN 'HISTORICAL' ELSE 'CURRENT' END AS approval_use
     ) usage
     WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
      AND ($5::text IS NULL OR source = $5)
-     AND ($7::text IS NULL OR status = $7) AND ($9::date IS NULL OR rate_date >= $9)
+     AND (cutoff.ends_at IS NULL OR quote.created_at < cutoff.ends_at)
+     AND ($7::text IS NULL OR decision.effective_status = $7) AND ($9::date IS NULL OR rate_date >= $9)
      AND ($10::date IS NULL OR rate_date <= $10)
      AND ($11::text IS NULL OR usage.approval_use = $11)
-     AND ($13::date IS NULL OR reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
-     AND ($14::date IS NULL OR reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     AND ($13::date IS NULL OR (decision.visible AND quote.reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC')))
+     AND ($14::date IS NULL OR (decision.visible AND quote.reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC')))
     ), page AS (
       SELECT * FROM scoped WHERE ($6::uuid IS NULL OR id > $6) ORDER BY id LIMIT $8
     ) SELECT page.*, summary.total FROM (
@@ -186,7 +203,7 @@ async function queryFxQuotes(db, actor, {
     ) summary LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
       filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined,
-      reviewFrom ?? null, reviewTo ?? null],
+      reviewFrom ?? null, reviewTo ?? null, asOf ?? null],
   );
   const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, ...quote }) => quote);
   const nextCursor = rows.length > size ? quotes.at(-1).id : null;

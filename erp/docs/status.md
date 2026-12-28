@@ -155,6 +155,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. O cadastro de transferências filtra entradas e saídas da filial e pagina o recorte com total e visibilidade de rascunhos.
 - Folha. A prévia mensal verifica uma meta interna de revisão por categoria e conta movimentos decididos ou pendentes fora do prazo.
 
+- CRM. O funil filtra oportunidades pelo mínimo de dias completos na etapa aberta e mantém a maior idade por etapa e moeda antes da paginação.
+- Câmbio. O cadastro e o JSON reconstituem versões, pareceres e aprovações utilizáveis ao fim da data de corte em UTC.
+- Produção. A fila de execução filtra etapas prontas por minutos completos desde a liberação ou o encerramento da etapa anterior.
+- Migração. A conferência do estoque inicial reconstitui capturas e pareceres disponíveis até a data de corte em UTC, no painel e no JSON.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

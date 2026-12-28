@@ -180,5 +180,27 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
       estimatedTotalMinor: '18014398509481982', missingEstimateCount: '0' }]);
     assert.deepEqual(await exportOpportunityRegistry(db, agent, selection),
       { schemaVersion: 1, filters: { ...selection, partnerId: differentCustomer }, ...filtered });
+
+    const stageIds = [randomUUID(), randomUUID()];
+    await db.query(`INSERT INTO erp_crm_opportunity (id, company_id, branch_id, partner_id, partner_name,
+      partner_version, title, currency, status, created_by, created_at, updated_at)
+      SELECT id, 'co', 'main', $2, 'Outro cliente', 1, 'Qualificação', 'USD', 'QUALIFIED', 'agent',
+        statement_timestamp() - interval '10 days', statement_timestamp() + number * interval '1 second'
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS seed(id, number)`, [stageIds, differentCustomer]);
+    await db.query(`INSERT INTO erp_crm_opportunity_event (opportunity_id, action, previous_status, next_status, actor_id, occurred_at)
+      SELECT id, 'qualify', 'OPEN', 'QUALIFIED', 'agent', statement_timestamp() - number * interval '2 days' - interval '1 minute'
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS seed(id, number)`, [stageIds]);
+    const aging = { status: 'QUALIFIED', minStageDays: '2', limit: '1' };
+    const agedFirst = await readOpportunityRegistry(db, agent, aging);
+    assert.deepEqual(agedFirst.opportunities.map(row => [row.id, row.stageDays]), [[stageIds[1], 4]]);
+    assert.equal(agedFirst.summary[0].maxStageDays, '4');
+    const agedNext = await exportOpportunityRegistry(db, agent, { ...aging, cursor: agedFirst.nextCursor });
+    assert.deepEqual(agedNext.opportunities.map(row => [row.id, row.stageDays]), [[stageIds[0], 2]]);
+    assert.deepEqual(agedNext.summary, agedFirst.summary);
+    assert.equal(agedNext.filters.minStageDays, 2);
+    assert.deepEqual((await readOpportunityRegistry(db, agent, { ...aging, minStageDays: '3' })).opportunities.map(row => row.id), [stageIds[1]]);
+    assert.deepEqual((await readOpportunityRegistry(db, agent, { status: 'WON', minStageDays: 0 })).opportunities, []);
+    assert.deepEqual((await readOpportunityRegistry(db, other, aging)).opportunities, []);
+    await assert.rejects(readOpportunityRegistry(null, agent, { minStageDays: '-1' }), { code: 'INVALID_CRM_OPPORTUNITY_STAGE_AGE' });
   });
 });

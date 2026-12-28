@@ -260,6 +260,24 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
       ['AVAILABLE', 'PENDING', '5.01'], ['MISSING', undefined, undefined], ['REJECTED', 'REJECTED', undefined],
     ]);
     assert.equal(historical.summary.pendingReplacements, 1);
+    const historicalRegistry = await listFxQuotes(db, checker, { ...range, asOf, limit: '2' });
+    assert.equal(historicalRegistry.total, '3');
+    assert.ok(historicalRegistry.nextCursor);
+    const historicalRegistryFile = await exportFxQuotes(db, checker, { ...range, asOf, limit: '2', cursor: historicalRegistry.nextCursor });
+    assert.equal(historicalRegistryFile.filters.asOf, asOf);
+    assert.equal(historicalRegistryFile.total, '3');
+    assert.equal(historicalRegistryFile.nextCursor, null);
+    const registryRows = [...historicalRegistry.quotes, ...historicalRegistryFile.quotes];
+    assert.deepEqual(registryRows.sort((a, b) => a.rate.localeCompare(b.rate)).map(row => [row.rate, row.status, row.approvalUse]), [
+      ['5.01', 'APPROVED', 'CURRENT'], ['5.02', 'PENDING', null], ['5.04', 'REJECTED', null],
+    ]);
+    const pendingRegistry = await listFxQuotes(db, checker, { ...range, asOf, status: 'PENDING' });
+    assert.deepEqual(pendingRegistry.quotes.map(row => [row.rate, row.reviewedAt, row.reviewedBy, row.reviewReason]), [['5.02', null, null, null]]);
+    assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf, reviewedFrom: '2026-05-02' })).quotes, []);
+    assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf, approvalUse: 'HISTORICAL' })).quotes, []);
+    assert.deepEqual((await listFxQuotes(db, checker, { ...range, asOf: '2026-05-02', approvalUse: 'HISTORICAL' })).quotes.map(row => row.rate), ['5.01']);
+    assert.deepEqual((await listFxQuotes(db, { ...checker, companyId: 'b' }, { ...range, asOf })).quotes, []);
+    await assert.rejects(listFxQuotes(null, checker, { asOf: '2026-02-30' }), { code: 'INVALID_FX_REGISTRY_CUTOFF' });
     const compared = await compareFxCoverage(db, checker, { ...range, compareSource, asOf });
     assert.equal(compared.filters.asOf, asOf);
     assert.equal(compared.days[0].secondary.status, 'PENDING');

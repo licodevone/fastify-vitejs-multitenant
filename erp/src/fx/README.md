@@ -8,6 +8,8 @@ O histórico e o JSON aceitam `rateFrom` e `rateTo` para filtrar por intervalo i
 
 Use `reviewedFrom` e `reviewedTo` para limitar o histórico a cotações revisadas no intervalo inclusivo em UTC. Os limites podem ser informados separadamente e aplicam-se antes da contagem e da paginação. Cotações pendentes ficam fora desse recorte.
 
+Use `asOf=AAAA-MM-DD` para ver o cadastro e baixar o JSON com o estado ao fim da data em UTC. O recorte exclui versões registradas depois do corte. Pareceres posteriores ficam pendentes com data, autoria e motivo nulos. O uso das aprovações, os filtros de revisão e os totais são calculados no corte, antes da paginação. O painel histórico oferece consulta e download, com link identificado para o dossiê atual.
+
 Com `limit` de 1 a 100, a consulta e a exportação informam `total`, a contagem exata das cotações filtradas antes do cursor. Mantenha os filtros e o limite ao enviar `nextCursor` como `cursor`. O painel exibe 50 cotações por página e preserva o recorte no JSON.
 
 `GET /api/fx/quotes/:id/comparison` compara a versão selecionada com a última aprovação de número inferior na mesma empresa, par, data e fonte. A diferença decimal em texto é a taxa selecionada menos a anterior. Sem aprovação anterior, `previousApproval` e `difference` são nulos. O painel oferece a consulta e o JSON por `download=1`.

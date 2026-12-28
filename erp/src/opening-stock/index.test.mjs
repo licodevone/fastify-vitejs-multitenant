@@ -490,5 +490,42 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
       { cause: 'MISSING_MOVEMENT', direction: 'SHORTAGE' });
     assert.deepEqual(missing.rows.map(row => [row.sku, row.result, row.quantityDelta, row.causes]),
       [['C', 'MISSING', '-6', ['MISSING_MOVEMENT']]]);
+
+    const [oldest, latest, future] = Array.from({ length: 3 }, () => randomUUID());
+    await transaction(db, async client => {
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      await client.query(`INSERT INTO erp_opening_stock_reconciliation
+        (id, company_id, branch_id, batch_id, reference, cutoff_date, rows, difference_count,
+          rows_truncated, evidence_reference, reason, created_by, created_at)
+        SELECT fixture.id, 'co', 'main', $4, 'RECORTE', '2000-01-01', $5, 0,
+          false, 'CONTAGEM-RECORTE', 'Conferência registrada', 'warehouse', fixture.created_at
+        FROM (VALUES ($1::uuid, TIMESTAMPTZ '2000-01-01 00:00:00+00'),
+          ($2::uuid, TIMESTAMPTZ '2000-01-01 23:59:59.999999+00'),
+          ($3::uuid, TIMESTAMPTZ '2000-01-02 00:00:00+00')) fixture(id, created_at)`,
+      [oldest, latest, future, applied.id, JSON.stringify(captured.rows)]);
+      await client.query(`INSERT INTO erp_opening_stock_reconciliation_review
+        (reconciliation_id, created_by, status, review_reason, reviewed_by, reviewed_at)
+        VALUES ($1, 'warehouse', 'APPROVED', 'Parecer posterior ao corte', 'checker', '2000-01-02T00:00:00Z')`, [latest]);
+
+      const selection = { asOf: '2000-01-01', status: 'PENDING', limit: '1' };
+      const first = await listOpeningStockReconciliations(client, checker, undefined, selection);
+      assert.equal(first.total, '2');
+      assert.deepEqual(first.reconciliations.map(item => [item.id, item.status, item.reviewedAt, item.reviewedBy, item.reviewReason]),
+        [[latest, 'PENDING', null, null, null]]);
+      const second = await exportOpeningStockReconciliationQueue(client, checker, { ...selection, cursor: first.nextCursor });
+      assert.deepEqual(second.filters, { ...selection, limit: 1, cursor: latest });
+      assert.equal(second.total, '2');
+      assert.deepEqual(second.reconciliations.map(item => item.id), [oldest]);
+      assert.equal(second.nextCursor, null);
+      const approvedAtCut = await listOpeningStockReconciliations(client, checker, undefined,
+        { ...selection, asOf: '2000-01-02', status: 'APPROVED' });
+      assert.equal(approvedAtCut.total, '1');
+      assert.equal(approvedAtCut.reconciliations[0].reviewReason, 'Parecer posterior ao corte');
+      await assert.rejects(listOpeningStockReconciliations(client, checker, undefined, { ...selection, cursor: future }),
+        { code: 'INVALID_OPENING_STOCK_RECONCILIATION_CURSOR' });
+      assert.equal((await listOpeningStockReconciliations(client, { ...checker, branchId: 'other' }, undefined, selection)).total, '0');
+      await assert.rejects(listOpeningStockReconciliations(client, checker, undefined, { asOf: '2000-02-30' }),
+        { code: 'INVALID_OPENING_STOCK_RECONCILIATION_AS_OF' });
+    });
   });
 });

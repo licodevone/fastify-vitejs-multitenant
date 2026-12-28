@@ -16,6 +16,8 @@ O pipeline permite filtrar as oportunidades por situação antes de aplicar o li
 
 Envie `limit` de 1 a 100 para navegar por páginas. Quando houver mais linhas, use `nextCursor` como `cursor` com os mesmos filtros. A ordem usa a última atualização e o UUID em ordem decrescente. Alterações durante a navegação podem mover oportunidades entre páginas. O painel e a exportação mantêm o resumo de todo o recorte em cada página.
 
+Use `minStageDays` de 0 a 3650 para localizar oportunidades em aberto, qualificadas ou em proposta há pelo menos esse número de dias completos. A idade começa na última entrada na etapa atual. Para uma oportunidade aberta sem evento, usa a data de criação. O painel e o JSON mostram os dias por oportunidade e a maior idade por etapa e moeda, calculada antes do cursor.
+
 ## Contatos comerciais
 
 Os perfis de CRM consultam contatos da filial e podem filtrar a lista pelo cliente cadastrado. O agente registra nome profissional, função opcional e e-mail profissional opcional. Use dados sintéticos na demonstração, como endereços de exemplo. A vinculação exige um cliente ativo da empresa.

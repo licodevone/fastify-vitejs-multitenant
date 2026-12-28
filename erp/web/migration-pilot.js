@@ -313,7 +313,9 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     try {
       const query = params.size ? `?${params}` : '';
       const { reconciliations, truncated, total, nextCursor } = await api(path + query);
+      const asOf = params.get('asOf');
       output.replaceChildren();
+      if (asOf) output.append(element('p', `Conferências e pareceres registrados até ${asOf} (UTC).`));
       if (batch) output.append(showCurrentEvidence(batch.id), downloadReport(batch));
       else {
         const download = element('a', 'Baixar resumo deste recorte em JSON', 'secondary');
@@ -330,11 +332,11 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
         const controls = element('div', undefined, 'filter');
         const recordPath = `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}`;
         controls.append(showComparison(recordPath));
-        if (!batch && !linkedBatches.has(record.batchId)) {
+        if (!asOf && !batch && !linkedBatches.has(record.batchId)) {
           controls.append(showCurrentEvidence(record.batchId), downloadReport({ id: record.batchId, reference: record.reference }));
           linkedBatches.add(record.batchId);
         }
-        if (actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {
+        if (!asOf && actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {
           const decisions = record.differenceCount === 0 && !record.rowsTruncated
             ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']] : [['reject', 'Rejeitar']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`,
@@ -372,6 +374,7 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       field('batchId', 'UUID do lote', { optional: true, maxLength: 36 }),
       field('cutoffFrom', 'Data de corte inicial', { optional: true, type: 'date' }),
       field('cutoffTo', 'Data de corte final', { optional: true, type: 'date' }),
+      field('asOf', 'Situação até (UTC)', { optional: true, type: 'date' }),
       field('differences', 'Resultado do confronto', { optional: true, choices: [
         ['', 'Todos'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
       ] }), submit);
