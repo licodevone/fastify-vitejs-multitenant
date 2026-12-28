@@ -1223,6 +1223,8 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     field("maxAmountMinor", "Valor máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("minPendingHours", "Horas completas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }),
+    field("decidedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
+    field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
     field("evidenceReference", "Trecho da referência de evidência", { optional: true, maxLength: 240 }),
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);
   details.append(element("summary", "Conciliações entre empresas"), form, output);
@@ -1253,7 +1255,8 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
             () => openOperationalForm(`${action} conciliação`, `${recordPath}/review`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
         }
-        return [record.id, activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];
+        return [record.id, activityDate(record.createdAt), labels[record.status], documents, record.reason,
+          record.decision ? `${activityDate(record.decision.at)} · ${record.decision.reason}` : "—", controls];
       });
       output.replaceChildren(
         ...(asOf ? [element("p", `Registros e pareceres até ${asOf} (UTC).`)] : []),

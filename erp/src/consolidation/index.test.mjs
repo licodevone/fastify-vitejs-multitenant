@@ -574,6 +574,19 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       assert.equal(nextHistorical.filters.asOf, historicalSelection.asOf);
       assert.deepEqual(nextHistorical.records.map(({ id, status }) => [id, status]), [[beforeCutoff, 'APPROVED']]);
       assert.deepEqual(nextHistorical.summary, historical.summary);
+      const decisionDay = { ...historicalSelection, decidedFrom: '2000-01-01', decidedTo: '2000-01-01' };
+      const decided = await listIntercompanyReconciliations(db, reviewer, decisionDay);
+      assert.deepEqual(decided.records.map(row => row.id), [beforeCutoff]);
+      assert.deepEqual(decided.summary, [historical.summary[0]]);
+      assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, decisionDay), {
+        schemaVersion: 1, filters: { period: april.period, status: null, asOf: decisionDay.asOf, currency: 'USD',
+          decidedFrom: decisionDay.decidedFrom, decidedTo: decisionDay.decidedTo, limit: 1 }, ...decided,
+      });
+      assert.deepEqual((await listIntercompanyReconciliations(db, reviewer, { ...historicalSelection, decidedFrom: '2000-01-02' })).records, []);
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...decisionDay, cursor: onCutoff }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR' });
+      await assert.rejects(listIntercompanyReconciliations(null, reviewer, { ...decisionDay, decidedTo: '1999-12-31' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_DECISION_RANGE' });
       const historicalDossier = await exportIntercompanyReconciliation(db, reviewer, { ...april, asOf: '2000-01-01', id: onCutoff });
       assert.deepEqual(historicalDossier, { schemaVersion: 1, asOf: '2000-01-01', record: historical.records[0] });
       assert.equal((await dossier(onCutoff)).record.decision.reason, 'Parecer posterior ao corte');

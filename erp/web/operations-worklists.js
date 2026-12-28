@@ -1250,6 +1250,10 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     field("direction", "Sentido na filial", { optional: true, choices: [["", "Entrada e saída"], ["INBOUND", "Entrada"], ["OUTBOUND", "Saída"]] }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("minTransitHours", "Mínimo de horas em trânsito", { optional: true, type: "number", min: 0, max: 87600 }),
+    field("eventAction", "Ocorrência", { optional: true, choices: [["", "Todas"], ["dispatch", "Expedição"],
+      ["receive", "Recebimento"], ["cancel", "Cancelamento"]] }),
+    field("eventFrom", "Ocorrência a partir de (UTC)", { optional: true, type: "date" }),
+    field("eventTo", "Ocorrência até (UTC)", { optional: true, type: "date" }),
     field("sku", "SKU do item", { optional: true, maxLength: 80 }),
     field("lotCode", "Código do lote", { optional: true, maxLength: 80 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), search);
@@ -2369,7 +2373,8 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
     field("shipmentId", "Identificador completo da expedição", { optional: true, maxLength: 120 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("sku", "SKU completo", { optional: true, maxLength: 120 }),
-    field("lotCode", "Código completo do lote", { optional: true, maxLength: 80 }), consult);
+    field("lotCode", "Código completo do lote", { optional: true, maxLength: 80 }),
+    field("asOf", "Situação até o fim da data UTC", { type: "date", optional: true }), consult);
   details.append(element("summary", "Conferência antes da expedição"), filters, output);
   const warehouse = actor.role === "warehouse";
   let activeQuery = new URLSearchParams({ limit: "100" });
@@ -2380,9 +2385,11 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
     output.textContent = "Consultando conferências…";
     try {
       const { plans, filteredCount, nextCursor } = await api(`${path}?${query}`);
+      const historical = query.has("asOf");
+      const canEdit = !historical && warehouse && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status);
       const rows = plans.map(plan => {
         const controls = element("div", undefined, "filter");
-        if (warehouse && plan.status === "VERIFIED" && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) {
+        if (canEdit && plan.status === "VERIFIED") {
           const items = plan.items.map(({ allocationId, sku, positionId, quantity }) => ({ allocationId, sku, positionId, quantity }));
           controls.append(button("Expedir itens conferidos", () => openOperationalForm("Expedir itens conferidos", `${salePath}/actions/ship`, [],
             `Confirme a expedição ${plan.shipmentId} com a conferência ${plan.reference}.`, { shipmentId: plan.shipmentId, items })),
@@ -2393,7 +2400,8 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
           `${[sku, lotCode].filter(Boolean).join(" · ")} × ${quantity}`).join(" / "), activityDate(plan.createdAt), plan.cancelReason ?? plan.reason, controls];
       });
       output.replaceChildren();
-      if (warehouse && lines.length && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) output.append(renderForm());
+      if (historical) output.append(element("p", `Situação ao fim de ${query.get("asOf")} (UTC).`));
+      if (canEdit && lines.length) output.append(renderForm());
       output.append(rows.length ? makeTable(["Expedição", "Referência", "Situação", "Itens", "Conferida em", "Justificativa", "Ações"], rows)
         : element("p", "Nenhuma conferência neste recorte do pedido."));
       output.append(element("p", `${filteredCount} conferência(s) no recorte inteiro.`));

@@ -20,7 +20,7 @@ const visible = `(bounds.ends_at IS NULL OR transfer.created_at < bounds.ends_at
       AND (bounds.ends_at IS NULL OR sent.occurred_at < bounds.ends_at))))`;
 const transferStatus = `CASE WHEN events.dispatched THEN CASE WHEN jsonb_array_length(balance.remaining) = 0 THEN 'RECEIVED' ELSE 'IN_TRANSIT' END
   WHEN events.cancelled THEN 'CANCELLED' ELSE 'DRAFT' END`;
-const projection = `SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", origin.name AS "originBranchName",
+const projection = ({ filterEvents = false } = {}) => `SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", origin.name AS "originBranchName",
     transfer.destination_branch_id AS "destinationBranchId", destination.name AS "destinationBranchName",
     transfer.reference, transfer.reason, transfer.items, transfer.created_by AS "createdBy", transfer.created_at AS "createdAt",
     ${transferStatus} AS status,
@@ -35,6 +35,9 @@ const projection = `SELECT transfer.id, transfer.origin_branch_id AS "originBran
       jsonb_agg(jsonb_build_object('action', action, 'reason', reason, 'actorId', actor_id, 'occurredAt', occurred_at)
         || CASE WHEN action = 'receive' THEN jsonb_build_object('receiptReference', reference, 'items', items) ELSE '{}'::jsonb END
         ORDER BY sequence) AS history
+      ${filterEvents ? `, bool_or(($13::text IS NULL OR action = $13)
+        AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE 'UTC'))) AS event_matched` : ''}
     FROM (
       SELECT action, reason, actor_id, occurred_at, NULL::text AS reference,
         CASE WHEN action = 'receive' THEN transfer.items END AS items,
@@ -76,7 +79,7 @@ function requiredText(value, field, max) {
 
 async function getTransfer(db, params, id, asOf = null) {
   const { rows: [transfer] } = await db.query(`WITH bounds AS (${cutoff('$4')})
-    ${projection} WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $3`, [...params, id, asOf]);
+    ${projection()} WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $3`, [...params, id, asOf]);
   if (!transfer) fail(404, 'Transferência não encontrada nesta filial.', 'STOCK_TRANSFER_NOT_FOUND');
   return transfer;
 }
@@ -93,7 +96,9 @@ function validateCutoff(asOf) {
   }
 }
 
-async function readStockTransfers(db, actor, { status, sku, lotCode, reference, direction, cursor, limit, minTransitHours, asOf } = {}) {
+async function readStockTransfers(db, actor, {
+  status, sku, lotCode, reference, direction, cursor, limit, minTransitHours, asOf, eventAction, eventFrom, eventTo,
+} = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   validateCutoff(asOf);
   if (status !== undefined && !transferStatuses.has(status)) {
@@ -101,6 +106,13 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
   }
   if (direction !== undefined && !['INBOUND', 'OUTBOUND'].includes(direction)) {
     fail(400, 'Selecione transferências de entrada ou saída da filial.', 'INVALID_STOCK_TRANSFER_DIRECTION');
+  }
+  if (eventAction !== undefined && !transitions.has(eventAction)) {
+    fail(400, 'Selecione uma ocorrência válida da transferência.', 'INVALID_STOCK_TRANSFER_EVENT_ACTION');
+  }
+  if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
+    || (eventFrom && eventTo && eventFrom > eventTo)) {
+    fail(400, 'Informe um intervalo válido de ocorrências em UTC.', 'INVALID_STOCK_TRANSFER_EVENT_RANGE');
   }
   const minimumHours = minTransitHours === undefined ? undefined : Number(minTransitHours);
   if (minimumHours !== undefined && (String(minimumHours) !== minTransitHours || !Number.isInteger(minimumHours)
@@ -115,7 +127,8 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
     fail(400, 'Informe um cursor de transferência válido.', 'INVALID_STOCK_TRANSFER_CURSOR');
   }
   const anchor = cursor?.toLowerCase();
-  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const filterEvents = [eventAction, eventFrom, eventTo].some(value => value !== undefined);
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined || filterEvents;
   const itemSku = sku === undefined ? undefined : transferSearchCode(sku, 'o SKU');
   const itemLot = lotCode === undefined ? undefined : transferSearchCode(lotCode, 'o código do lote');
   const term = reference === undefined ? undefined : requiredText(reference, 'um trecho da referência', 120);
@@ -125,7 +138,7 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
       SELECT transfer.created_at, transfer.id FROM erp_stock_transfer transfer CROSS JOIN bounds
       WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $9
     ), filtered AS NOT MATERIALIZED (
-      ${projection} WHERE transfer.company_id = $1 AND ${visible}
+      ${projection({ filterEvents })} WHERE transfer.company_id = $1 AND ${visible}
       AND ($3::text IS NULL OR ${transferStatus} = $3)
       AND (($5::text IS NULL AND $6::text IS NULL) OR EXISTS (
         SELECT 1 FROM jsonb_array_elements(transfer.items) AS item
@@ -135,6 +148,7 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
         OR ($8 = 'OUTBOUND' AND transfer.origin_branch_id = $2))
       AND ($11::int IS NULL OR (events.dispatched AND jsonb_array_length(balance.remaining) > 0
         AND events.dispatched_at <= coalesce(bounds.ends_at - interval '1 microsecond', statement_timestamp()) - $11::int * interval '1 hour'))
+      ${filterEvents ? 'AND events.event_matched' : ''}
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $4
@@ -143,13 +157,13 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
         CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
       LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
     [...params, status ?? null, size + 1, itemSku ?? null, itemLot ?? null, term ?? null, direction ?? null, anchor ?? null, paged,
-      minimumHours ?? null, asOf ?? null]),
+      minimumHours ?? null, asOf ?? null, ...(filterEvents ? [eventAction ?? null, eventFrom ?? null, eventTo ?? null] : [])]),
   ]);
   if (!records.rows[0].cursorFound) fail(400, 'Use um cursor de transferência visível nesta filial.', 'INVALID_STOCK_TRANSFER_CURSOR');
   const transfers = records.rows[0].id ? records.rows.slice(0, size).map(({ cursorFound, total, ...transfer }) => transfer) : [];
   const truncated = records.rows.length > size;
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term,
-    direction, cursor: anchor, limit: limit === undefined ? undefined : size, minTransitHours: minimumHours, asOf })
+    direction, cursor: anchor, limit: limit === undefined ? undefined : size, minTransitHours: minimumHours, asOf, eventAction, eventFrom, eventTo })
     .filter(([, value]) => value !== undefined)) };
   return { filters, registry: { branches: destinations.rows, transfers, truncated,
     ...(asOf === undefined ? {} : { asOf }),

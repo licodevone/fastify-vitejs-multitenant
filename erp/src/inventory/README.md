@@ -52,6 +52,8 @@ O dossiê individual da transferência está disponível no painel e em `GET /ap
 
 Use `asOf=AAAA-MM-DD` na consulta e nos dois downloads de transferências para reconstituir a posição no fim da data em UTC. O recorte inclui somente transferências criadas até o corte e aplica as expedições, os cancelamentos e os recebimentos já registrados, inclusive parciais e legados. O destino ainda não vê uma transferência expedida depois da data de corte. O filtro `minTransitHours` mede a espera até o corte. No painel, as ações da transferência ficam disponíveis na consulta atual.
 
+Use `eventAction=dispatch|receive|cancel` e `eventFrom` ou `eventTo` no formato `AAAA-MM-DD` para buscar uma ocorrência de transferência, com datas inclusivas em UTC. Quando combinados, tipo e datas devem corresponder à mesma ocorrência, que também precisa estar visível no corte `asOf`, quando informado. A consulta preserva a situação e o histórico integral visível de cada transferência e aplica os filtros antes da contagem e da paginação. Os recebimentos parciais e legados também entram na busca. O download registra o mesmo recorte do painel.
+
 O estoque em trânsito permanece identificado pelo saldo a receber. Quando o saldo chega a zero, a transferência fica recebida. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. Documentos fiscais e devoluções de trânsito seguem processos próprios.
 
 O recebimento aceita `items` com SKU e quantidade e exige uma `receiptReference` única na transferência quando os itens são informados. Sem `items`, o comando recebe todo o saldo pendente e aceita a referência como campo opcional. O histórico preserva as quantidades de cada etapa e a referência informada.

@@ -114,6 +114,8 @@ O painel solicita `returnReconciliation=1` para conferir faturamento e devoluç�
 
 A consulta e o download de conferências de pré-despacho aceitam filtros por situação (`status=VERIFIED|CANCELLED|SHIPPED`), identificador exato da expedição (`shipmentId`) e trecho literal da referência (`reference`), sem distinção de maiúsculas na referência. `sku` e `lotCode` selecionam pelos códigos completos de um mesmo item, e o retorno conserva todos os itens da conferência selecionada. Os filtros são aplicados juntos antes do limite e ficam registrados no JSON exportado.
 
+Use `asOf=AAAA-MM-DD` para conferir a situação ao fim do dia UTC, combinando a data com os outros filtros. O recorte usa as conferências registradas e os cancelamentos e expedições com data de ocorrência até o corte. Cancelamentos posteriores ficam fora da trilha exibida. O painel oferece consulta e download nessa visão, e o JSON preserva a data e a página consultada.
+
 Informe `limit` de 1 a 100 para receber `filteredCount` e `nextCursor`. O total cobre o recorte inteiro e cada página segue data de registro e UUID, do mais recente ao mais antigo. Envie o cursor como `cursor` para avançar com os mesmos filtros. A contagem e as situações refletem a venda no momento de cada consulta ou download.
 ## Conferência bancária por fatura
 

@@ -1458,6 +1458,26 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(earlier.lines.map(line => line.reference).sort(), ['C-01', 'C-ERP', 'D-01', 'D-02']);
   assert.ok(earlier.lines.every(line => line.recordedOn === postedOn && line.ageDays === 1));
   assert.deepEqual(earlier.summary, [summary[0], summary[2], summary[3]]);
+  const exactAge = { asOf, source: 'STATEMENT', minAgeDays: '1', maxAgeDays: '1', limit: 1 };
+  const firstAgePage = await listBankReconciliationWorklist(db, treasury, exactAge);
+  assert.equal(firstAgePage.truncated, true);
+  assert.equal(firstAgePage.lines[0].ageDays, 1);
+  assert.deepEqual(firstAgePage.summary, [summary[0], summary[3]]);
+  assert.deepEqual(firstAgePage.agingBuckets, [agingBuckets[0], agingBuckets[3]]);
+  const nextAgeSelection = { ...exactAge, cursor: firstAgePage.nextCursor };
+  const nextAgePage = await listBankReconciliationWorklist(db, treasury, nextAgeSelection);
+  assert.equal(nextAgePage.lines[0].ageDays, 1);
+  assert.notEqual(nextAgePage.lines[0].statementEntryId, firstAgePage.lines[0].statementEntryId);
+  assert.deepEqual(nextAgePage.summary, firstAgePage.summary);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, nextAgeSelection), {
+    schemaVersion: 1, ...nextAgePage, filters: { ...nextAgeSelection, minAgeDays: 1, maxAgeDays: 1,
+      currency: null, direction: null, accountCode: null, ageBucket: null },
+  });
+  assert.deepEqual(await listBankReconciliationWorklist(db, treasury, { asOf, maxAgeDays: '0' }), singleDay);
+  for (const filters of [{ minAgeDays: '2', maxAgeDays: '1' }, { maxAgeDays: '1.5' }, { minAgeDays: ['1', '2'] }]) {
+    await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, ...filters }),
+      { code: 'INVALID_BANK_WORKLIST_AGE_RANGE' });
+  }
   assert.deepEqual(earlier.agingBuckets, [agingBuckets[0], agingBuckets[2], agingBuckets[3]]);
   assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, earlierDay), {
     schemaVersion: 1, ...earlier,

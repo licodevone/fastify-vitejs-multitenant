@@ -138,6 +138,8 @@ O filtro `minimumFirstMatchMinutes` seleciona apenas as primeiras conciliações
 
 ## Idade das pendências de conciliação
 
+A fila de conciliação aceita `minAgeDays` e `maxAgeDays` para selecionar uma faixa inclusiva de idade. A idade em dias é a diferença entre a data de referência e a data da linha do extrato ou do documento no fuso já usado pela fila. A seleção limita as pendências antes dos totais, da análise de candidatos e da paginação, e os limites constam no JSON exportado.
+
 Use `pendingAge=1` para incluir no extrato e na exportação o início da pendência e sua duração em horas completas. O prazo começa na importação ou na desconciliação mais recente, quando esta é a última ação da trilha. `minimumPendingHours` aceita de 0 a 87600 horas e aplica o mínimo inclusivo antes dos totais e da paginação. Esse filtro considera apenas linhas ainda pendentes com cronologia válida.
 
 Use `pendingOrigin=ALL|IMPORTED|REOPENED|DIVERGENT` para triar linhas atualmente sem conciliação. `IMPORTED` identifica linhas sem evento na trilha, `REOPENED` identifica linhas cujo último evento foi uma desconciliação e `DIVERGENT` identifica linhas cujo último evento ainda registra vínculo. O resumo `pendingOriginSummary` informa a contagem e o valor por origem, moeda e direção antes do filtro de origem e da paginação, respeitando os demais filtros. A linha também exibe o tempo em aberto.

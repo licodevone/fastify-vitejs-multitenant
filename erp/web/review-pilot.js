@@ -976,7 +976,9 @@ function renderBankWorklist(context) {
       choices: [["", "—"], ["1", "Calcular valores por moeda e direção"]] }),
     field("candidateGap", "Motivo da ausência de candidatos na janela", { optional: true,
       choices: [["", "—"], ["ALL", "Todos os motivos"], ...Object.entries(candidateGapLabels)] }),
-    field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
+    field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }),
+    field("minAgeDays", "Idade mínima em dias", { optional: true, type: "number", min: 0, max: 3652058 }),
+    field("maxAgeDays", "Idade máxima em dias", { optional: true, type: "number", min: 0, max: 3652058 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";

@@ -379,6 +379,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Qualidade. O histórico e o dossiê de amostras de quarentena reconstituem o estado da retenção e os pareceres até a data de corte UTC.
 - Importação cadastral. O registro de manifestos filtra pela data UTC do parecer e combina o intervalo com o corte histórico.
 
+- Consolidação. A fila de conciliações entre empresas filtra pela data UTC do parecer, preservando o corte histórico, o resumo e a página no JSON.
+- Estoque. A consulta de transferências aceita tipo e intervalo UTC aplicados à mesma ocorrência de expedição, recebimento ou cancelamento.
+- Vendas. A conferência de embalagem pré-despacho reconstitui a situação do registro em uma data de corte UTC.
+- Tesouraria. A fila de conciliação bancária filtra pela faixa de idade em dias, antes dos totais, dos candidatos e da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

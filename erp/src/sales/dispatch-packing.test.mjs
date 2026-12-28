@@ -61,7 +61,7 @@ test('conferência pré-despacho pagina por data e UUID e exporta o total de tod
   await assert.rejects(listDispatchPacking(db, actor, saleId, { ...itemSelection, cursor: first.plans[0].id }),
     { code: 'INVALID_DISPATCH_PACKING_CURSOR' });
   await db.query('UPDATE erp_sales_order SET snapshot = $2 WHERE id = $1', [saleId,
-    { shipments: [{ id: first.plans.at(-1).shipmentId, dispatchPackingId: first.nextCursor }] }]);
+    { shipments: [{ id: first.plans.at(-1).shipmentId, dispatchPackingId: first.nextCursor, occurredAt: '2026-03-02T00:00:00Z' }] }]);
   const nextFilters = { ...selection, cursor: first.nextCursor.toUpperCase() };
   const second = await listDispatchPacking(db, actor, saleId, nextFilters);
   assert.equal(second.filteredCount, '100');
@@ -76,4 +76,23 @@ test('conferência pré-despacho pagina por data e UUID e exporta o total de tod
     { code: 'INVALID_DISPATCH_PACKING_CURSOR' });
   await assert.rejects(listDispatchPacking(db, actor, otherSaleId, selection), { code: 'DISPATCH_PACKING_SALE_NOT_FOUND' });
   await assert.rejects(listDispatchPacking(db, actor, saleId, { limit: 101 }), { code: 'INVALID_DISPATCH_PACKING_LIMIT' });
+
+  const cancelled = first.plans[0];
+  await db.query(`UPDATE erp_dispatch_packing SET cancelled_by = 'warehouse', cancelled_at = '2026-03-02T00:00:00Z',
+    cancel_reason = 'Troca de embalagem' WHERE id = $1`, [cancelled.id]);
+  await db.query(`INSERT INTO erp_dispatch_packing
+    (id, company_id, branch_id, sale_id, shipment_id, reference, reason, items, created_by, created_at)
+    VALUES ($1, 'co', 'main', $2, 'ENV-102', 'Conferência 102', 'Confirmada', '[{}]', 'warehouse', '2026-03-02T00:00:00Z')`,
+  [randomUUID(), saleId]);
+  const pastSelection = { ...selection, asOf: '2026-03-01' };
+  assert.deepEqual(await listDispatchPacking(db, actor, saleId, pastSelection), first);
+  assert.deepEqual(await exportDispatchPacking(db, actor, saleId, pastSelection), {
+    schemaVersion: 1, saleId, filters: pastSelection, ...first,
+  });
+  const later = await listDispatchPacking(db, actor, saleId, { asOf: '2026-03-02', status: 'CANCELLED' });
+  assert.deepEqual(later.plans.map(plan => [plan.id, plan.status, plan.cancelReason]),
+    [[cancelled.id, 'CANCELLED', 'Troca de embalagem']]);
+  assert.deepEqual((await listDispatchPacking(db, actor, saleId, { asOf: '2026-03-02', status: 'SHIPPED' })).plans.map(plan => plan.id),
+    [first.nextCursor]);
+  await assert.rejects(listDispatchPacking(db, actor, saleId, { asOf: '2026-02-30' }), { code: 'INVALID_DISPATCH_PACKING_CUTOFF' });
 });

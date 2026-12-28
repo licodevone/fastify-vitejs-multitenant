@@ -136,6 +136,11 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.deepEqual(record.remainingItems, []);
     assert.deepEqual(record.receivedItems, [{ sku: 'A', quantity: 1 }]);
     assert.equal(record.history.find(event => event.action === 'receive').receiptReference, null);
+    const receivedDay = record.history.find(event => event.action === 'receive').occurredAt.slice(0, 10);
+    const received = await listStockTransfers(db, target, {
+      reference: 'LEGADO', eventAction: 'receive', eventFrom: receivedDay, eventTo: receivedDay,
+    });
+    assert.ok(received.transfers.some(transfer => transfer.id === legacy.id));
   });
 
   await t.test('recompõe expedição e recebimentos parciais ao fim da data UTC', async () => {
@@ -173,6 +178,20 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     });
     assert.equal((await exportStockTransfer(db, target, id)).transfer.status, 'RECEIVED');
     await assert.rejects(exportStockTransfer(null, main, id, { asOf: '2000-02-30' }), { code: 'INVALID_STOCK_TRANSFER_CUTOFF' });
+
+    const receiveEvent = { ...partialSelection, eventAction: 'receive', eventFrom: '2000-12-20', eventTo: '2000-12-20' };
+    assert.deepEqual(await listStockTransfers(db, target, receiveEvent), partial);
+    assert.deepEqual(await exportStockTransfers(db, target, receiveEvent), { schemaVersion: 1, filters: receiveEvent, ...partial });
+    const { asOf, status, ...currentSelection } = receiveEvent;
+    assert.equal((await listStockTransfers(db, target, currentSelection)).transfers[0].status, 'RECEIVED');
+    assert.equal((await listStockTransfers(db, target, { ...receiveEvent, eventAction: 'dispatch' })).total, '0');
+    assert.equal((await listStockTransfers(db, target, { ...receiveEvent, asOf: '2000-12-19', status: undefined })).total, '0');
+    assert.equal((await listStockTransfers(db, target, { ...receiveEvent, eventAction: 'dispatch', eventFrom: '2000-12-19',
+      eventTo: '2000-12-19' })).total, '1');
+    assert.equal((await listStockTransfers(db, target, { ...receiveEvent, eventFrom: '2000-12-21', eventTo: '2000-12-21' })).total, '0');
+    await assert.rejects(listStockTransfers(null, target, { eventAction: 'create' }), { code: 'INVALID_STOCK_TRANSFER_EVENT_ACTION' });
+    await assert.rejects(listStockTransfers(null, target, { eventFrom: '2000-12-20', eventTo: '2000-12-19' }),
+      { code: 'INVALID_STOCK_TRANSFER_EVENT_RANGE' });
   });
 
   await t.test('recebimentos concorrentes com referências distintas disputam o saldo por SKU', async () => {

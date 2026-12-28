@@ -201,6 +201,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     evidenceReference: query.evidenceReference, recordId: query.recordId, currency: query.currency, asOf: query.asOf,
     minAmountMinor: query.minAmountMinor, maxAmountMinor: query.maxAmountMinor,
     minPendingHours: query.minPendingHours,
+    decidedFrom: query.decidedFrom, decidedTo: query.decidedTo,
     cursor: query.cursor, limit: query.limit });
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), reconciliationFilters(request)));
   app.get(`${reconciliationPath}/export`, async (request, reply) => {

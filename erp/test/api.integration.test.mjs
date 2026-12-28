@@ -5837,6 +5837,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const historicBilateral = await get(`${bilateralPath}?period=${date}&asOf=${bilateralCutoff}`, groupReviewer);
   assert.deepEqual(historicBilateral.records, [bilateralRecord]);
   assert.equal(historicBilateral.asOf, bilateralCutoff);
+  const bilateralDecisionQuery = `period=${date}&asOf=${bilateralCutoff}&decidedFrom=${bilateralCutoff}&decidedTo=${bilateralCutoff}`;
+  const bilateralByDecision = await get(`${bilateralPath}?${bilateralDecisionQuery}`, groupReviewer);
+  assert.deepEqual(bilateralByDecision.records, []);
+  assert.deepEqual(bilateralByDecision.summary, []);
+  assert.deepEqual(await get(`${bilateralPath}/export?${bilateralDecisionQuery}`, groupReviewer), {
+    schemaVersion: 1, filters: { period: date, status: null, asOf: bilateralCutoff, decidedFrom: bilateralCutoff, decidedTo: bilateralCutoff },
+    ...bilateralByDecision,
+  });
   assert.deepEqual(await get(`${bilateralExportPath}?asOf=${bilateralCutoff}`, groupReviewer),
     { schemaVersion: 1, record: bilateralRecord, asOf: bilateralCutoff });
   await get(`${bilateralExportPath}?asOf=2000-01-01`, groupReviewer, 404);

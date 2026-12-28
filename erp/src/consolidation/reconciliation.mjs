@@ -77,9 +77,15 @@ async function getRecord(client, groupId, id) {
 
 async function readIntercompanyReconciliations(db, actor, {
   groupId, period, status, evidenceReference, recordId, currency, minAmountMinor, maxAmountMinor, asOf, minPendingHours, cursor, limit,
+  decidedFrom, decidedTo,
 } = {}) {
   validateGroupPeriod(actor, groupId, period);
   validateCutoff(asOf);
+  const hasDecisionWindow = decidedFrom !== undefined || decidedTo !== undefined;
+  if ((decidedFrom !== undefined && !isBusinessDate(decidedFrom)) || (decidedTo !== undefined && !isBusinessDate(decidedTo))
+    || (decidedFrom && decidedTo && decidedFrom > decidedTo)) {
+    fail(400, 'Informe um intervalo válido para a data UTC do parecer.', 'INVALID_INTERCOMPANY_RECONCILIATION_DECISION_RANGE');
+  }
   if (status !== undefined && !reconciliationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
   }
@@ -113,15 +119,11 @@ async function readIntercompanyReconciliations(db, actor, {
   const term = evidenceReference?.trim();
   const id = recordId?.toLowerCase();
   const anchorId = cursor?.toLowerCase();
-  const paged = currency !== undefined || asOf !== undefined || pendingHours !== undefined || cursor !== undefined || limit !== undefined;
+  const paged = currency !== undefined || asOf !== undefined || pendingHours !== undefined || cursor !== undefined || limit !== undefined
+    || hasDecisionWindow;
   const { rows } = await db.query(`
     WITH allowed AS (${authorizedGroups} AND groups.id = $4), cutoff AS (
       SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
-    ), anchor AS (
-      SELECT record.created_at, record.id
-      FROM erp_intercompany_reconciliation record JOIN allowed ON allowed.id = record.group_id CROSS JOIN cutoff
-      WHERE record.period = $5 AND record.id = $11::uuid
-        AND (ends_at IS NULL OR record.created_at < ends_at)
     ), filtered AS (
       SELECT ${recordFields}, valuation.amount AS captured_amount
       ${fromRecords}
@@ -141,6 +143,14 @@ async function readIntercompanyReconciliations(db, actor, {
         AND ($14::numeric IS NULL OR valuation.amount >= $14) AND ($15::numeric IS NULL OR valuation.amount <= $15)
         AND ($16::int IS NULL OR (decision.reconciliation_id IS NULL
           AND record.created_at <= coalesce(ends_at - interval '1 microsecond', statement_timestamp()) - $16::int * interval '1 hour'))
+        AND ($17::date IS NULL OR decision.decided_at >= ($17::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($18::date IS NULL OR decision.decided_at < (($18::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), anchor AS (
+      SELECT record.created_at, record.id
+      FROM erp_intercompany_reconciliation record JOIN allowed ON allowed.id = record.group_id CROSS JOIN cutoff
+      WHERE record.period = $5 AND record.id = $11::uuid
+        AND (ends_at IS NULL OR record.created_at < ends_at)
+        AND (($17::date IS NULL AND $18::date IS NULL) OR EXISTS (SELECT 1 FROM filtered WHERE id = record.id))
     ), page AS (
       SELECT filtered.* FROM filtered
       WHERE $11::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
@@ -161,7 +171,8 @@ async function readIntercompanyReconciliations(db, actor, {
     FROM allowed LEFT JOIN page ON true
     ORDER BY page."createdAt" DESC, page.id DESC
   `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, size + 1, term ?? null, id ?? null,
-    currency ?? null, anchorId ?? null, paged, asOf ?? null, minAmountMinor ?? null, maxAmountMinor ?? null, pendingHours ?? null]);
+    currency ?? null, anchorId ?? null, paged, asOf ?? null, minAmountMinor ?? null, maxAmountMinor ?? null, pendingHours ?? null,
+    decidedFrom ?? null, decidedTo ?? null]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const { cursorFound, summary } = rows[0];
   if (!cursorFound) fail(400, 'Informe um cursor do grupo e da competência consultados.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
@@ -172,6 +183,7 @@ async function readIntercompanyReconciliations(db, actor, {
     ...(currency === undefined ? {} : { currency }), ...(anchorId === undefined ? {} : { cursor: anchorId }),
     ...(minAmountMinor === undefined ? {} : { minAmountMinor }), ...(maxAmountMinor === undefined ? {} : { maxAmountMinor }),
     ...(pendingHours === undefined ? {} : { minPendingHours: pendingHours }),
+    ...(decidedFrom === undefined ? {} : { decidedFrom }), ...(decidedTo === undefined ? {} : { decidedTo }),
     ...(asOf === undefined ? {} : { asOf }), ...(limit === undefined ? {} : { limit: size }) };
   return { filters, report: { records, truncated, ...(asOf === undefined ? {} : { asOf }),
     ...(paged ? { summary, nextCursor: truncated ? records.at(-1).id : null } : {}) } };

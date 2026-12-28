@@ -11,6 +11,14 @@ const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
 
+function ageBound(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,6})$/.test(value) || Number(value) > 3652058) {
+    fail(400, 'Informe uma idade válida em dias completos.', 'INVALID_BANK_WORKLIST_AGE_RANGE');
+  }
+  return Number(value);
+}
+
 function amountBound(value) {
   if (value === undefined) return null;
   if (typeof value !== 'string' || value.trim() !== value || !/^(?:0|[1-9]\d{0,18})$/.test(value)) {
@@ -108,7 +116,8 @@ WITH receipt_scope AS (
                  WHEN age_days <= 30 THEN 'DAYS_8_30'
                  WHEN age_days <= 60 THEN 'DAYS_31_60'
                  ELSE 'DAYS_61_PLUS' END AS bucket
-  FROM dated
+  FROM dated WHERE ($33::integer IS NULL OR age_days >= $33)
+    AND ($34::integer IS NULL OR age_days <= $34)
 ), candidate_targets AS (
   SELECT DISTINCT currency, direction, amount,
     CASE WHEN $28::integer IS NOT NULL OR $32::text IS NOT NULL THEN recorded_on END AS match_date
@@ -240,7 +249,7 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
-  minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
+  minAmountMinor, maxAmountMinor, minAgeDays, maxAgeDays, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
   candidatePerspective, candidateMaxDays, candidateDatePosition, candidateOverlap, candidateAmounts, candidateGap,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
@@ -309,6 +318,11 @@ async function readBankReconciliationWorklist(db, actor, {
   const normalizedDocumentId = documentId?.toLowerCase() ?? null;
   const minimumAmount = amountBound(minAmountMinor);
   const maximumAmount = amountBound(maxAmountMinor);
+  const minimumAge = ageBound(minAgeDays);
+  const maximumAge = ageBound(maxAgeDays);
+  if (minimumAge !== null && maximumAge !== null && minimumAge > maximumAge) {
+    fail(400, 'Informe a menor idade antes da maior.', 'INVALID_BANK_WORKLIST_AGE_RANGE');
+  }
   if (minimumAmount !== null && maximumAmount !== null && BigInt(minimumAmount) > BigInt(maximumAmount)) {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
@@ -318,7 +332,8 @@ async function readBankReconciliationWorklist(db, actor, {
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
       currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective,
-      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1', candidateGap ?? null, candidateDatePosition ?? null]);
+      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1', candidateGap ?? null, candidateDatePosition ?? null,
+      minimumAge, maximumAge]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -341,6 +356,8 @@ async function readBankReconciliationWorklist(db, actor, {
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
+      ...(minimumAge === null ? {} : { minAgeDays: minimumAge }),
+      ...(maximumAge === null ? {} : { maxAgeDays: maximumAge }),
       ...(minimumAmount === null ? {} : { minAmountMinor: minimumAmount }),
       ...(maximumAmount === null ? {} : { maxAmountMinor: maximumAmount }),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
