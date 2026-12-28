@@ -1198,6 +1198,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     importedAt: incoming.provenance.importedAt, status: 'NO_TEST', changedFields: [], readinessStatus: 'REVIEW_REQUIRED',
     blockers: nfeReadinessBlockers, latest: null }]);
   assert.deepEqual(nfeValidityPage.blockersByCheck, Object.fromEntries(nfeReadinessBlockers.map(code => [code, 1])));
+  const nfeValidityTriagePath = `${nfeValidityPagePath}?triage=1`;
+  const nfeValidityTriage = await get(nfeValidityTriagePath, accounts);
+  assert.deepEqual(nfeValidityTriage.entries, [{ ...nfeValidityPage.entries[0], nextAction: 'FIX_READINESS' }]);
+  assert.deepEqual(nfeValidityTriage.pageActions,
+    { FIX_READINESS: 1, RUN_TEST: 0, RETEST: 0, REQUEST_REVIEW: 0, INTERNAL_REVIEW_CONFIRMED: 0 });
+  assert.equal(nfeValidityTriage.filters.triage, '1');
+  assert.equal(nfeValidityTriage.verification, 'unverified');
+  assert.deepEqual(await get(`${nfeValidityTriagePath}&download=1`, controller), nfeValidityTriage);
+  assert.equal((await get(`${nfeValidityPagePath}?triage=0`, accounts, 400)).code, 'INVALID_NFE_INTERNAL_TEST_VALIDITY_TRIAGE');
   assert.deepEqual(await get(`${nfeValidityPagePath}?purchaseId=${linkedPurchase.id}&download=1`, controller),
     { ...nfeValidityPage, filters: { ...nfeValidityPage.filters, purchaseId: linkedPurchase.id } });
   assert.equal(nfeValidityPage.nextCursor, null);
@@ -2331,6 +2340,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: agendaSlotFilters, ...cancelledAgendaSlots,
   });
   const productionScheduleCutoff = canceledSlot.json().slot.cancelledAt.slice(0, 10);
+  const cancellationDay = new Date(canceledSlot.json().slot.cancelledAt).toLocaleDateString('en-CA',
+    { timeZone: cancelledAgendaSlots.timeZone });
+  const agendaCancellationFilters = { ...agendaSlotFilters, cancelledFrom: cancellationDay, cancelledTo: cancellationDay };
+  const agendaCancellationQuery = new URLSearchParams(agendaCancellationFilters);
+  assert.deepEqual(await get(`${agenda}?${agendaCancellationQuery}`, planner), cancelledAgendaSlots);
+  assert.deepEqual(await get(`${agenda}/export?${agendaCancellationQuery}`, planner), {
+    schemaVersion: 1, filters: agendaCancellationFilters, ...cancelledAgendaSlots,
+  });
+  assert.equal((await get(`${agenda}?${agendaSlotQuery}&cancelledTo=2026-02-30`, planner, 400)).code,
+    'INVALID_PRODUCTION_SCHEDULE_CANCELLATION_RANGE');
   const historicalAgendaQuery = `${agendaSlotQuery}&asOf=${productionScheduleCutoff}`;
   const historicalAgenda = await get(`${agenda}?${historicalAgendaQuery}`, planner);
   assert.deepEqual(historicalAgenda, { ...cancelledAgendaSlots, asOf: productionScheduleCutoff });
@@ -5838,6 +5857,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(historyRegistry.reviewSummary, evidenceRegistry.reviewSummary);
   assert.equal(historyRegistry.filters.asOf, historyCutoff);
   assert.deepEqual(await get(`${historyRegistryPath}&download=1`, treasury), historyRegistry);
+  const historicalBankDossierPath = `${bankEvidenceDetail}?asOf=${historyCutoff}`;
+  const historicalBankDossier = await get(historicalBankDossierPath, controller);
+  assert.deepEqual(historicalBankDossier, { ...bankEvidenceReview.json(), asOf: historyCutoff });
+  assert.deepEqual(await get(`${historicalBankDossierPath}&download=1`, treasury), historicalBankDossier);
+  await get(`${bankEvidenceDetail}?asOf=2000-01-01`, treasury, 404);
+  assert.equal((await get(`${bankEvidenceDetail}?asOf=2020-02-30`, controller, 400)).code, 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF');
   const reviewWindowRegistryPath = `${historyRegistryPath}&reviewedFrom=${historyCutoff}&reviewedTo=${historyCutoff}&minReviewHours=0`;
   const reviewWindowRegistry = await get(reviewWindowRegistryPath, controller);
   assert.equal(reviewWindowRegistry.filteredCount, '1');
@@ -9676,6 +9701,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(coverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-planos-manutencao.json"');
   assert.equal(coverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(coverageDownload.json(), { schemaVersion: 1, ...planCoverage, filters: { status: 'ACTIVE_PLAN', limit: 100 } });
+  const planCoverageHorizon = await get(`${coveragePath}&dueWithinDays=0`, technician);
+  assert.equal(planCoverageHorizon.dueWithinDays, 0);
+  assert.equal(planCoverageHorizon.assets.find(row => row.assetCode === 'MONT-01').horizonPlanCount, '1');
+  assert.deepEqual(await get(`${coverageExportPath}&dueWithinDays=0`, technician), {
+    schemaVersion: 1, ...planCoverageHorizon, filters: { status: 'ACTIVE_PLAN', limit: 100, dueWithinDays: 0 },
+  });
   const duePlanCoverage = await get(`${coveragePath}&dueOnly=1`, technician);
   assert.ok(duePlanCoverage.assets.some(row => row.assetCode === 'MONT-01'));
   assert.ok(duePlanCoverage.assets.every(row => row.hasDueActivePlan));

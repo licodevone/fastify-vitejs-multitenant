@@ -330,6 +330,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. A fila e o dossiê de alertas reconstituem a situação e a trilha de eventos até a data UTC consultada.
 - Dados mestres. Os cadastros de produtos e parceiros filtram pela idade em dias completos da trilha da versão vigente.
 
+- Banco. O dossiê de evidência de saldo pode mostrar o parecer disponível até a data de corte UTC.
+- Fiscal. A fila das pré-entradas de NF-e indica a próxima ação para completar a conferência interna.
+- Planejamento. A agenda por recurso filtra pela data local de cancelamento da reserva.
+- Manutenção. A cobertura preventiva filtra ativos com planos dentro do horizonte de prazo e mostra quantos planos entram por ativo.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

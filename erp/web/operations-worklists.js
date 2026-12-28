@@ -2051,6 +2051,8 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     field("resourceId", "Filtrar por recurso", { optional: true, choices: [["", "Todos"], ...resourceChoices] }),
     field("orderId", "UUID da ordem", { optional: true, maxLength: 36 }), field("sku", "SKU completo", { optional: true, maxLength: 80 }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
+    field("cancelledFrom", "Cancelados a partir de (data local)", { optional: true, type: "date" }),
+    field("cancelledTo", "Cancelados até (data local)", { optional: true, type: "date" }),
     field("status", "Situação do horário", { optional: true, choices: [["", "Todas"], ["SCHEDULED", "Agendada"], ["CANCELLED", "Cancelada"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -2066,7 +2068,7 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
         order.append(element("summary", slot.orderId.slice(0, 8).toUpperCase()), element("p", `UUID da ordem: ${slot.orderId}`));
         return [order, slot.sku, slot.stepDescription, slot.resourceName,
           dateTime.format(new Date(slot.startsAt)), dateTime.format(new Date(slot.endsAt)),
-          slot.status === "SCHEDULED" ? "Agendada" : "Cancelada",
+          slot.status === "SCHEDULED" ? "Agendada" : "Cancelada", slot.cancelledAt ? dateTime.format(new Date(slot.cancelledAt)) : "—",
           ...(!asOf ? [planner && slot.status === "SCHEDULED" ? button("Cancelar horário", () => openOperationalForm("Cancelar horário",
             `${scheduleUrl}/${encodeURIComponent(slot.id)}/cancel`, [reason])) : "—"] : []),
         ];
@@ -2085,7 +2087,8 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
           output.append(breakdown);
         }
       }
-      output.append(rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", ...(!asOf ? ["Ações"] : [])], rows)
+      output.append(rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação",
+        "Cancelamento", ...(!asOf ? ["Ações"] : [])], rows)
         : element("p", "Nenhuma etapa no recorte consultado."));
       const controls = element("div", undefined, "filter");
       if (params.has("cursor")) {

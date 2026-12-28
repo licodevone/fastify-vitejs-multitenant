@@ -262,7 +262,9 @@ export async function setProductionCalendarDay(client, actor, input = {}) {
   return day;
 }
 
-async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status, cursor, limit, summary, asOf } = {}) {
+async function readProductionSchedule(db, actor, {
+  from, to, resourceId, orderId, sku, status, cursor, limit, summary, asOf, cancelledFrom, cancelledTo,
+} = {}) {
   const scope = authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
@@ -285,14 +287,15 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe a data de corte da agenda no formato AAAA-MM-DD.', 'INVALID_PRODUCTION_SCHEDULE_CUTOFF');
   }
+  if ((cancelledFrom !== undefined && !isBusinessDate(cancelledFrom)) || (cancelledTo !== undefined && !isBusinessDate(cancelledTo))
+      || (cancelledFrom && cancelledTo && cancelledFrom > cancelledTo)) {
+    fail(400, 'Informe um intervalo válido de datas locais de cancelamento.', 'INVALID_PRODUCTION_SCHEDULE_CANCELLATION_RANGE');
+  }
   const code = sku === undefined ? undefined : text(sku, 'o SKU completo', 80).toUpperCase();
   const order = orderId?.toLowerCase();
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows } = await db.query(
-    `WITH cutoff AS (SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), anchor AS (
-       SELECT starts_at, id FROM erp_production_slot CROSS JOIN cutoff WHERE company_id = $1 AND branch_id = $2 AND id = $10
-         AND (cutoff.ends_at IS NULL OR created_at < cutoff.ends_at)
-     ), filtered AS NOT MATERIALIZED (
+    `WITH cutoff AS (SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), filtered AS NOT MATERIALIZED (
        SELECT ${slotFields}, lifecycle.status,
          CASE WHEN lifecycle.status = 'CANCELLED' THEN slot.cancelled_by END AS "cancelledBy",
          CASE WHEN lifecycle.status = 'CANCELLED' THEN slot.cancelled_at END AS "cancelledAt",
@@ -306,6 +309,13 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
          AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $6)
          AND ($7::uuid IS NULL OR slot.order_id = $7) AND ($8::text IS NULL OR slot.sku = $8)
          AND ($9::text IS NULL OR lifecycle.status = $9)
+         AND (($14::date IS NULL AND $15::date IS NULL) OR (lifecycle.status = 'CANCELLED'
+           AND ($14::date IS NULL OR slot.cancelled_at >= ($14::date::timestamp AT TIME ZONE $6))
+           AND ($15::date IS NULL OR slot.cancelled_at < (($15::date + 1)::timestamp AT TIME ZONE $6))))
+     ), anchor AS (
+       SELECT starts_at, id FROM erp_production_slot CROSS JOIN cutoff WHERE company_id = $1 AND branch_id = $2 AND id = $10
+         AND (cutoff.ends_at IS NULL OR created_at < cutoff.ends_at)
+         AND (($14::date IS NULL AND $15::date IS NULL) OR EXISTS (SELECT 1 FROM filtered WHERE id = $10))
      ), page AS (
        SELECT * FROM filtered WHERE $10::uuid IS NULL OR ("startsAt", id) > (SELECT starts_at, id FROM anchor)
        ORDER BY "startsAt", id LIMIT $11
@@ -328,13 +338,14 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
            ) ORDER BY "resourceCode", "resourceId"), '[]'::jsonb)
          ) FROM resource_totals) END AS summary
      ) validation LEFT JOIN page ON true ORDER BY page."startsAt", page.id`,
-    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null, size + 1, summary === '1', asOf ?? null],
+    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null,
+      size + 1, summary === '1', asOf ?? null, cancelledFrom ?? null, cancelledTo ?? null],
   );
   if (!rows[0].cursorFound) fail(400, 'Use um cursor da agenda de produção desta filial.', 'INVALID_PRODUCTION_SCHEDULE_CURSOR');
   const slots = rows.filter(row => row.id);
   const truncated = slots.length > size;
   const filters = { from, to, resourceId: resourceId?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, summary, asOf, cursor: cursor?.toLowerCase(),
+    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, summary, asOf, cancelledFrom, cancelledTo, cursor: cursor?.toLowerCase(),
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { slots: slots.slice(0, size).map(({ cursorFound, summary: aggregate, ...slot }) => serialize(slot)),
     timeZone: zone, truncated, ...(truncated ? { nextCursor: slots[size - 1].id } : {}),

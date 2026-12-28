@@ -1359,6 +1359,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       { schemaVersion: 1, ...otherBranch, filters: { status: null, limit: 100 } });
     assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
       { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, filteredCount: '0', assets: [], truncated: false });
+    const { rows: [{ futureDate }] } = await db.query(`SELECT to_char(
+      (statement_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date + 7, 'YYYY-MM-DD') AS "futureDate"`);
+    await transaction(db, client => createMaintenancePlan(client, planner, {
+      assetCode: uncovered.code, summary: 'Prazo da semana seguinte', firstDueOn: futureDate, intervalDays: 7,
+    }));
+    const shorterHorizon = await getMaintenancePlanCoverage(db, tech, { dueWithinDays: '6' });
+    assert.ok(shorterHorizon.assets.every(row => row.assetCode !== uncovered.code));
+    const horizon = await getMaintenancePlanCoverage(db, tech, { dueWithinDays: '7' });
+    assert.equal(horizon.filteredCount, '2');
+    assert.equal(horizon.assets.find(row => row.assetCode === uncovered.code).horizonPlanCount, '1');
+    assert.deepEqual(await exportMaintenancePlanCoverage(db, tech, { dueWithinDays: '7' }), {
+      schemaVersion: 1, ...horizon, filters: { status: null, limit: 100, dueWithinDays: 7 },
+    });
+    await assert.rejects(getMaintenancePlanCoverage(null, tech, { dueWithinDays: '366' }), { code: 'INVALID_MAINTENANCE_COVERAGE_HORIZON' });
     const overdueSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'TO_GENERATE' };
     const overdueBefore = await listMaintenancePlanDeadlines(db, tech, overdueSelection);
     await db.query(`INSERT INTO erp_maintenance_plan (id, company_id, branch_id, asset_code, summary, interval_days, first_due_on,

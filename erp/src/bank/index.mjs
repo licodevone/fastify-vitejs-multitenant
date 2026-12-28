@@ -427,16 +427,27 @@ const evidenceColumns = `evidence.id, evidence.source_reference AS "sourceRefere
 const evidenceJoin = `FROM erp_bank_balance_evidence evidence
   LEFT JOIN erp_bank_balance_evidence_review review ON review.evidence_id = evidence.id`;
 const evidenceScope = 'WHERE evidence.company_id = $1 AND evidence.branch_id = $2';
+const evidenceCutoff = parameter => `SELECT ((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at`;
 
-export async function getBankBalanceEvidence(db, actor, id) {
+function validateEvidenceCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF');
+  }
+}
+
+export async function getBankBalanceEvidence(db, actor, id, { asOf } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   }
-  const { rows: [evidence] } = await db.query(`SELECT ${evidenceColumns}, evidence.report
-    ${evidenceJoin} ${evidenceScope} AND evidence.id = $3`, [actor.companyId, actor.branchId, id]);
+  validateEvidenceCutoff(asOf);
+  const { rows: [evidence] } = await db.query(`WITH cutoff AS (${evidenceCutoff('$4')})
+    SELECT ${evidenceColumns}, evidence.report ${evidenceJoin}
+    AND ($4::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
+    ${evidenceScope} AND evidence.id = $3
+    AND ($4::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))`, [actor.companyId, actor.branchId, id, asOf ?? null]);
   if (!evidence) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
-  return evidence;
+  return asOf === undefined ? evidence : { ...evidence, asOf };
 }
 
 export async function listBankBalanceEvidence(db, actor, {
@@ -454,9 +465,7 @@ export async function listBankBalanceEvidence(db, actor, {
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos pareceres aprovados.', 'INVALID_BANK_BALANCE_EVIDENCE_VALIDITY');
   }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF');
-  }
+  validateEvidenceCutoff(asOf);
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
     || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe datas inclusivas válidas para o parecer em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_WINDOW');
@@ -479,9 +488,7 @@ export async function listBankBalanceEvidence(db, actor, {
     reviewedFrom, reviewedTo, minReviewHours: minimumHours,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const includeSummary = Object.keys(filters).length > 0;
-  const { rows } = await db.query(`WITH cutoff AS (
-      SELECT (($12::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
-    ), eligible AS (
+  const { rows } = await db.query(`WITH cutoff AS (${evidenceCutoff('$12')}), eligible AS (
       SELECT ${evidenceColumns}, timing.hours::text AS "reviewHours" ${evidenceJoin}
         AND ($12::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
       CROSS JOIN LATERAL (SELECT CASE WHEN $16::boolean AND review.reviewed_at >= evidence.created_at

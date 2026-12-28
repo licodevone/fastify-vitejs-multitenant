@@ -392,8 +392,9 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
         page.evidence.map(row => {
           const controls = element("div", undefined, "filter");
           const endpoint = `${path}/${encodeURIComponent(row.id)}`;
-          const download = element("a", cutoff ? "Baixar dossiê atual em JSON" : "Baixar dossiê em JSON", "secondary");
-          download.href = `${endpoint}?download=1`;
+          const download = element("a", cutoff ? "Baixar dossiê histórico em JSON" : "Baixar dossiê em JSON", "secondary");
+          const dossierQuery = new URLSearchParams({ download: "1", ...(cutoff ? { asOf: cutoff } : {}) });
+          download.href = `${endpoint}?${dossierQuery}`;
           const comparison = element("details");
           const comparisonOutput = element("div");
           comparisonOutput.setAttribute("aria-live", "polite");

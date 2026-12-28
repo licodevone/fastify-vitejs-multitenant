@@ -160,6 +160,8 @@ Com `summary=1`, a agenda e o JSON incluem contagens de horários agendados e ca
 
 Use `asOf=AAAA-MM-DD` para reconstituir a agenda registrada ao fim dessa data em UTC. Reservas criadas depois do corte ficam fora do recorte. Cancelamentos posteriores deixam a reserva agendada na visão histórica, com os dados do cancelamento vazios. O filtro de situação e o resumo usam a situação na data de corte. Os filtros `from` e `to` continuam indicando os dias do planejamento no fuso da filial.
 
+Use `cancelledFrom` e `cancelledTo` para selecionar a data do cancelamento, com limites inclusivos no fuso da filial. Cada limite é opcional. O intervalo da agenda continua delimitando as datas do horário reservado, e `asOf` mantém fora do resultado os cancelamentos ocorridos após seu corte UTC. O resumo, a paginação e a exportação aplicam o mesmo recorte.
+
 ### Sugestão de horário
 
 A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.

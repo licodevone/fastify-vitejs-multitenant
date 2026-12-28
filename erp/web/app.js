@@ -7317,6 +7317,8 @@ function incomingNfeInternalTestValidityPage() {
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Consultar vigência", "secondary");
   submit.type = "submit";
+  const actionLabels = { FIX_READINESS: "Corrigir verificações pendentes", RUN_TEST: "Executar ensaio interno",
+    RETEST: "Repetir ensaio interno", REQUEST_REVIEW: "Obter parecer independente", INTERNAL_REVIEW_CONFIRMED: "Parecer interno confirmado" };
   form.append(field("purchaseId", "ID do pedido", { maxLength: 36, optional: true }),
     field("from", "Importadas a partir de (UTC)", { type: "date", optional: true }),
     field("to", "Importadas até (UTC)", { type: "date", optional: true }), submit);
@@ -7324,10 +7326,11 @@ function incomingNfeInternalTestValidityPage() {
     if (submit.disabled) return;
     submit.disabled = true;
     const query = new URLSearchParams(filters);
+    query.set("triage", "1");
     if (cursor) query.set("cursor", cursor);
     output.textContent = "Conferindo a vigência dos ensaios…";
     try {
-      const { entries, pageSummary, blockersByCheck, filteredCount, nextCursor } = await api(`${endpoint}?${query}`);
+      const { entries, pageSummary, pageActions, blockersByCheck, filteredCount, nextCursor } = await api(`${endpoint}?${query}`);
       const download = element("a", "Baixar vigência desta página em JSON", "secondary");
       query.set("download", "1");
       download.href = `${endpoint}?${query}`;
@@ -7335,12 +7338,14 @@ function incomingNfeInternalTestValidityPage() {
       if (entries.length) {
         output.append(makeTable(["Vigência", "Pré-entradas nesta página"],
           Object.entries(incomingNfeTestStatuses).map(([code, label]) => [label, pageSummary[code]])),
-        makeTable(["Pré-entrada", "Importação", "Vigência", "Prontidão atual", "Verificações pendentes", "Campos alterados"], entries.map(row => {
+        makeTable(["Ação interna", "Pré-entradas nesta página"],
+          Object.entries(pageActions).filter(([, count]) => count).map(([code, count]) => [actionLabels[code], count])),
+        makeTable(["Pré-entrada", "Importação", "Vigência", "Ação interna", "Verificações pendentes", "Campos alterados"], entries.map(row => {
           const link = element("a", row.documentId);
           link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?detail=1&download=1`;
           link.setAttribute("aria-label", `Baixar vigência da pré-entrada ${row.documentId}`);
           return [link, activityDate(row.importedAt), incomingNfeTestStatuses[row.status],
-            row.readinessStatus === "READY_FOR_INTERNAL_TEST" ? "Pronta para ensaio" : "Revisão necessária",
+            actionLabels[row.nextAction],
             row.blockers.map(code => incomingNfeReadinessChecks[code]).join(", ") || "—",
             row.changedFields.map(field => incomingNfeTestFields[field]).join(", ") || "—"];
         })));

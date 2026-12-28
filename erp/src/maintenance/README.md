@@ -64,6 +64,8 @@ Para planos ativos, a linha da próxima ocorrência mostra quantas ordens ainda 
 
 O painel baixa essa cobertura em `GET /api/maintenance/plans/coverage/export`. O JSON versionado inclui os filtros efetivos, os totais exatos da filial e o indicador de truncamento. O download consulta os dados vigentes com os filtros da última consulta do painel e aplica as mesmas permissões.
 
+Use `dueWithinDays` de 0 a 365 para selecionar ativos com pelo menos um plano ativo até o fim do horizonte, incluindo prazos já vencidos. Cada prazo é comparado à data local do plano. A consulta mostra quantos planos do ativo entram no horizonte e aplica o filtro antes da paginação. O resumo de cobertura abrange todos os ativos da filial.
+
 `dueOnly=1` foca os ativos com pelo menos um plano ativo cuja próxima ocorrência já pode ser gerada. `filteredCount` conta os ativos do recorte inteiro antes do limite e do cursor. Envie `nextCursor` como `cursor` com os mesmos filtros para avançar por código de ativo no painel e no JSON.
 
 ## Peças de manutenção

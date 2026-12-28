@@ -1856,6 +1856,16 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   assert.equal((await listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', reviewStatus: 'APPROVED' })).filteredCount, '0');
   const afterCutoff = await listBankBalanceEvidence(db, controller, { asOf: '2020-03-30', reviewStatus: 'APPROVED' });
   assert.equal(afterCutoff.evidence[0].reviewReason, 'Parecer posterior');
+  const earlyDossier = await getBankBalanceEvidence(db, controller, atCutoff.evidence[0].id, { asOf: '2020-03-29' });
+  assert.deepEqual(earlyDossier, { ...atCutoff.evidence[0], report: ready.report, asOf: '2020-03-29' });
+  assert.deepEqual(await getBankBalanceEvidence(db, controller, cutoffNext.evidence[0].id, { asOf: '2020-03-29' }),
+    { ...cutoffNext.evidence[0], report: ready.report, asOf: '2020-03-29' });
+  assert.deepEqual(await getBankBalanceEvidence(db, controller, earlyDossier.id, { asOf: '2020-03-30' }),
+    { ...afterCutoff.evidence[0], report: ready.report, asOf: '2020-03-30' });
+  await assert.rejects(getBankBalanceEvidence(db, controller, earlyDossier.id, { asOf: '2020-03-28' }),
+    { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(getBankBalanceEvidence(db, remote, earlyDossier.id, { asOf: '2020-03-29' }),
+    { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
   const reviewWindow = { reviewedFrom: '2020-03-29', reviewedTo: '2020-03-30', minReviewHours: '24', limit: '1' };
   const reviewed = await listBankBalanceEvidence(db, controller, reviewWindow);
   assert.deepEqual(reviewed.evidence.map(row => [row.sourceReference, row.reviewHours]), [['NO-CORTE', '24']]);

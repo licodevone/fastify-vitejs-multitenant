@@ -79,7 +79,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.code(201).header('Cache-Control', 'private, no-store').send(evidence);
   });
   app.get(`${bankEvidencePath}/:id`, async (request, reply) => {
-    const evidence = await getBankBalanceEvidence(pool, requireActor(request), request.params.id);
+    const evidence = await getBankBalanceEvidence(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-saldo-extrato.json"');
     return reply.header('Cache-Control', 'private, no-store').send(evidence);
   });

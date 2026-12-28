@@ -8,7 +8,8 @@ export function renderMaintenancePlanCoverage({ api, element, field, makeTable }
   submit.type = 'submit';
   form.append(field('status', 'Situação dos planos', {
     optional: true, choices: [['', 'Todas'], ...Object.entries(labels)],
-  }), field('dueOnly', 'Geração de ordens', { optional: true, choices: [['', 'Todos os ativos'], ['1', 'Com ordem a gerar']] }), submit);
+  }), field('dueOnly', 'Geração de ordens', { optional: true, choices: [['', 'Todos os ativos'], ['1', 'Com ordem a gerar']] }),
+  field('dueWithinDays', 'Prazo dos planos em até (dias, inclui vencidos)', { type: 'number', optional: true, min: 0, max: 365 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -23,11 +24,14 @@ export function renderMaintenancePlanCoverage({ api, element, field, makeTable }
     output.textContent = 'Consultando ativos da filial…';
     try {
       const query = params.size ? `?${params}` : '';
-      const { summary, assets, filteredCount, nextCursor } = await api(path + query);
+      const { summary, assets, filteredCount, nextCursor, dueWithinDays } = await api(path + query);
       output.replaceChildren(element('p', `${summary.total} ativos cadastrados na filial · ${summary.activePlan} com plano ativo · ${summary.pausedOnly} apenas com planos pausados · ${summary.noPlan} sem plano`));
-      output.append(assets.length ? makeTable(['Ativo', 'Cobertura', 'Planos ativos', 'Planos pausados', 'Primeiro prazo ativo'], assets.map(row => [
+      const showHorizon = dueWithinDays !== undefined;
+      output.append(assets.length ? makeTable(['Ativo', 'Cobertura', 'Planos ativos', 'Planos pausados', 'Primeiro prazo ativo',
+        ...(showHorizon ? ['Planos com prazo no horizonte'] : [])], assets.map(row => [
         `${row.assetCode} · ${row.assetName}`, labels[row.status], row.activePlans, row.pausedPlans,
         row.nextDueOn ? `${row.nextDueOn}${row.hasDueActivePlan ? ' · Ordem a gerar' : ''}` : '—',
+        ...(showHorizon ? [row.horizonPlanCount] : []),
       ])) : element('p', 'Nenhum ativo na situação consultada.'));
       if (filteredCount !== undefined) output.append(element('p', `${filteredCount} ativos no recorte.`));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');

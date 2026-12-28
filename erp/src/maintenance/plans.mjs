@@ -184,7 +184,7 @@ export async function exportMaintenancePlanDeadlines(db, actor, selection) {
   return { schemaVersion: 1, ...report, ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
-export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly } = {}) {
+export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly, dueWithinDays } = {}) {
   allow(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((status !== undefined && !['ACTIVE_PLAN', 'PAUSED_ONLY', 'NO_PLAN'].includes(status))
@@ -192,6 +192,10 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
     fail(400, 'Informe uma situação de cobertura e um limite de 1 a 100 válidos.', 'INVALID_MAINTENANCE_COVERAGE_FILTER');
   }
   if (dueOnly !== undefined && dueOnly !== '1') fail(400, 'Use dueOnly=1 para consultar ativos com ordem a gerar.', 'INVALID_MAINTENANCE_COVERAGE_FILTER');
+  const horizon = typeof dueWithinDays === 'string' && /^(0|[1-9]\d{0,2})$/.test(dueWithinDays) ? Number(dueWithinDays) : dueWithinDays;
+  if (horizon !== undefined && (!Number.isInteger(horizon) || horizon < 0 || horizon > 365)) {
+    fail(400, 'Informe um horizonte de 0 a 365 dias.', 'INVALID_MAINTENANCE_COVERAGE_HORIZON');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() !== cursor || !assetCodeFormat.test(cursor))) {
     fail(400, 'Informe um código de ativo válido para avançar.', 'INVALID_MAINTENANCE_COVERAGE_CURSOR');
   }
@@ -201,17 +205,21 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
              count(*) FILTER (WHERE status = 'ACTIVE') AS active,
              count(*) FILTER (WHERE status = 'PAUSED') AS paused,
              min(next_due_on) FILTER (WHERE status = 'ACTIVE') AS next_due_on,
-             bool_or(status = 'ACTIVE' AND next_due_on <= (statement_timestamp() AT TIME ZONE time_zone)::date) AS due
+             bool_or(status = 'ACTIVE' AND next_due_on <= (statement_timestamp() AT TIME ZONE time_zone)::date) AS due,
+             count(*) FILTER (WHERE status = 'ACTIVE' AND
+               next_due_on <= (statement_timestamp() AT TIME ZONE time_zone)::date + $7::integer) AS horizon_plans
       FROM erp_maintenance_plan WHERE company_id = $1 AND branch_id = $2 GROUP BY asset_code
     ), coverage AS (
       SELECT asset.code AS "assetCode", asset.name AS "assetName",
              CASE WHEN plan.active > 0 THEN 'ACTIVE_PLAN' WHEN plan.paused > 0 THEN 'PAUSED_ONLY' ELSE 'NO_PLAN' END AS status,
              coalesce(plan.active, 0)::text AS "activePlans", coalesce(plan.paused, 0)::text AS "pausedPlans",
-             to_char(plan.next_due_on, 'YYYY-MM-DD') AS "nextDueOn", coalesce(plan.due, false) AS "hasDueActivePlan"
+             to_char(plan.next_due_on, 'YYYY-MM-DD') AS "nextDueOn", coalesce(plan.due, false) AS "hasDueActivePlan",
+             coalesce(plan.horizon_plans, 0)::text AS "horizonPlanCount"
       FROM erp_maintenance_asset asset LEFT JOIN scoped_plans plan ON plan.asset_code = asset.code
       WHERE asset.company_id = $1 AND asset.branch_id = $2
     ), eligible AS (
       SELECT * FROM coverage WHERE ($3::text IS NULL OR status = $3) AND (NOT $6::boolean OR "hasDueActivePlan")
+        AND ($7::integer IS NULL OR "horizonPlanCount" <> '0')
     ), page AS (
       SELECT * FROM eligible WHERE $5::text IS NULL OR "assetCode" COLLATE "C" > $5
       ORDER BY "assetCode" COLLATE "C" LIMIT $4
@@ -223,18 +231,21 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
       'noPlan', count(*) FILTER (WHERE status = 'NO_PLAN')::text) FROM coverage) AS summary,
       (SELECT count(*)::text FROM eligible) AS "filteredCount",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "assetCode" COLLATE "C") FROM page), '[]'::jsonb) AS assets`,
-    [actor.companyId, actor.branchId, status ?? null, size + 1, cursor ?? null, dueOnly === '1'],
+    [actor.companyId, actor.branchId, status ?? null, size + 1, cursor ?? null, dueOnly === '1', horizon ?? null],
   );
-  const assets = report.assets.slice(0, size);
+  const assets = report.assets.slice(0, size).map(({ horizonPlanCount, ...asset }) =>
+    ({ ...asset, ...(horizon === undefined ? {} : { horizonPlanCount }) }));
   const truncated = report.assets.length > size;
   return { summary: report.summary, filteredCount: report.filteredCount, assets, truncated,
+    ...(horizon === undefined ? {} : { dueWithinDays: horizon }),
     ...(truncated ? { nextCursor: assets.at(-1).assetCode } : {}) };
 }
 
-export async function exportMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly } = {}) {
-  const report = await getMaintenancePlanCoverage(db, actor, { status, limit, cursor, dueOnly });
+export async function exportMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly, dueWithinDays } = {}) {
+  const report = await getMaintenancePlanCoverage(db, actor, { status, limit, cursor, dueOnly, dueWithinDays });
   return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: Number(limit),
-    ...(cursor !== undefined ? { cursor } : {}), ...(dueOnly !== undefined ? { dueOnly } : {}) } };
+    ...(cursor !== undefined ? { cursor } : {}), ...(dueOnly !== undefined ? { dueOnly } : {}),
+    ...(report.dueWithinDays === undefined ? {} : { dueWithinDays: report.dueWithinDays }) } };
 }
 
 export async function getMaintenancePlan(db, actor, id) {

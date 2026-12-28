@@ -369,6 +369,22 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     const nextDay = await listProductionSchedule(db, manager, { ...historicalSelection, asOf: '2000-01-02', status: 'CANCELLED' });
     assert.deepEqual(nextDay.slots.map(row => [row.id, row.status, row.cancellationReason]), [[prior, 'CANCELLED', 'Replanejar']]);
     assert.equal(nextDay.summary.reservedMinutes, '0');
+    const localCancellation = { from: '2000-01-03', to: '2000-01-03', cancelledFrom: '2000-01-01', cancelledTo: '2000-01-01',
+      summary: '1', limit: '1' };
+    const cancellations = await listProductionSchedule(db, manager, localCancellation);
+    assert.deepEqual(cancellations.slots.map(row => row.id), [prior]);
+    assert.equal(cancellations.summary.cancelledCount, '1');
+    assert.equal(cancellations.summary.reservedMinutes, '0');
+    assert.deepEqual(await exportProductionSchedule(db, manager, localCancellation), {
+      schemaVersion: 1, filters: { ...localCancellation, resourceId: null, limit: 1 }, ...cancellations,
+    });
+    assert.deepEqual((await listProductionSchedule(db, manager, { ...localCancellation, asOf: '2000-01-01' })).slots, []);
+    assert.deepEqual((await listProductionSchedule(db, manager, { ...localCancellation, cancelledTo: undefined,
+      cancelledFrom: '2000-01-02' })).slots.map(row => row.id), [later]);
+    await assert.rejects(listProductionSchedule(db, manager, { ...localCancellation, cursor: later }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
+    await assert.rejects(listProductionSchedule(null, manager, { ...localCancellation, cancelledFrom: '2000-01-02' }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_CANCELLATION_RANGE' });
     await assert.rejects(listProductionSchedule(db, manager, { ...historicalSelection, cursor: later }),
       { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
     await assert.rejects(listProductionSchedule(null, manager, { ...historicalSelection, asOf: '2000-02-30' }),

@@ -506,27 +506,45 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
     nextCursor: rows.length > size ? entries.at(-1).id : null, entries };
 }
 
-export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10 } = {}) {
+function nextInternalTestAction(readinessStatus, validityStatus, decision) {
+  if (readinessStatus !== 'READY_FOR_INTERNAL_TEST') return 'FIX_READINESS';
+  if (validityStatus === 'NO_TEST') return 'RUN_TEST';
+  if (validityStatus !== 'CURRENT_PASSED' || decision === 'reject') return 'RETEST';
+  return decision === 'confirm' ? 'INTERNAL_REVIEW_CONFIRMED' : 'REQUEST_REVIEW';
+}
+
+export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10, triage } = {}) {
   requireRole(actor);
+  if (triage !== undefined && triage !== '1') {
+    fail(400, 'Use triage=1 para consultar as próximas ações internas.', 'INVALID_NFE_INTERNAL_TEST_VALIDITY_TRIAGE');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > 10) {
     fail(400, 'Informe um limite entre 1 e 10 pré-entradas por página.', 'INVALID_NFE_INTERNAL_TEST_VALIDITY_LIMIT');
   }
   const { documents, pagination, filters } = await readIncomingNfe(db, actor, { purchaseId, from, to, cursor, limit: size }, registryColumns);
   const pageSummary = { NO_TEST: 0, CURRENT_PASSED: 0, CURRENT_FAILED: 0, OUTDATED: 0 };
+  const pageActions = { FIX_READINESS: 0, RUN_TEST: 0, RETEST: 0, REQUEST_REVIEW: 0, INTERNAL_REVIEW_CONFIRMED: 0 };
   const blockersByCheck = new Map();
   const entries = [];
   for (const { id: documentId, purchaseId: documentPurchaseId, importedAt } of documents) {
-    const { current, latest, status, changedFields } = await readIncomingNfeInternalTestValidity(db, actor, documentId);
+    const { current, latest, status, changedFields, review } = await readIncomingNfeInternalTestValidity(db, actor, documentId);
     pageSummary[status] += 1;
     const blockers = current.checks.filter(check => !check.passed).map(check => check.code);
     for (const code of blockers) blockersByCheck.set(code, (blockersByCheck.get(code) ?? 0) + 1);
-    entries.push({ documentId, purchaseId: documentPurchaseId, importedAt, status, changedFields, readinessStatus: current.status, blockers,
-      latest: latest ? { outcome: latest.outcome, recordedAt: latest.recordedAt } : null });
+    const entry = { documentId, purchaseId: documentPurchaseId, importedAt, status, changedFields, readinessStatus: current.status, blockers,
+      latest: latest ? { outcome: latest.outcome, recordedAt: latest.recordedAt } : null };
+    if (triage === '1') {
+      entry.nextAction = nextInternalTestAction(current.status, status, review?.decision);
+      pageActions[entry.nextAction] += 1;
+    }
+    entries.push(entry);
   }
   const { filteredCount, nextCursor } = pagination;
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, verification: 'unverified',
-    filters, filteredCount, nextCursor, pageSummary, blockersByCheck: Object.fromEntries(blockersByCheck), entries };
+    filters: triage === '1' ? { ...filters, triage } : filters,
+    filteredCount, nextCursor, pageSummary, blockersByCheck: Object.fromEntries(blockersByCheck),
+    ...(triage === '1' ? { pageActions } : {}), entries };
 }
 
 export async function readIncomingNfeInternalTestCoverage(db, actor, {
