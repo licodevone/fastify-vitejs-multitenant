@@ -389,6 +389,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Planejamento. A fila de sugestões aprovadas do MRP filtra pela data UTC de conversão em compra e preserva o recorte no JSON.
 - Operação técnica. O detalhe da cobertura de alertas filtra por faixa inclusiva de horas completas de espera antes dos totais e da paginação.
 
+- Tesouraria. Os documentos do dia e as exclusões do plano de liquidez filtram pelo vencimento original, mantendo a projeção integral.
+- Projetos. O registro de custos indiretos reconstitui situação, pareceres e totais por moeda na data de corte UTC.
+- Regulatório. O dossiê e a comparação de ciclos reconstituem cadastro e situação a partir dos eventos conhecidos no corte UTC.
+- Implantação. A fila de suporte pós-corte por onda reconstitui as ocorrências, a triagem e os prazos no fim da data UTC consultada.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -9,7 +9,8 @@ export function renderProjectIndirectCosts(project, {
   const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
   form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true }),
     field('toPeriod', 'Competência final', { type: 'month', optional: true }),
-    field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
+    field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }),
+    field('asOf', 'Situação até (UTC)', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const quantity = value => new Intl.NumberFormat('pt-BR').format(BigInt(value));
@@ -61,7 +62,7 @@ export function renderProjectIndirectCosts(project, {
 
   function selectedCosts() {
     const params = new URLSearchParams(new FormData(form));
-    for (const name of ['period', 'toPeriod', 'status']) if (!params.get(name)) params.delete(name);
+    for (const name of ['period', 'toPeriod', 'status', 'asOf']) if (!params.get(name)) params.delete(name);
     params.set('limit', '50');
     return params;
   }
@@ -72,14 +73,15 @@ export function renderProjectIndirectCosts(project, {
     output.textContent = 'Consultando custos indiretos…';
     try {
       const query = `?${params}`;
-      const { costs, approvedTotals, total, nextCursor } = await api(`${path}${query}`);
+      const { costs, approvedTotals, total, nextCursor, asOf } = await api(`${path}${query}`);
+      if (register) register.hidden = Boolean(asOf);
       const rows = costs.map(cost => {
         const actions = element('div', undefined, 'filter');
-        if (actor.role === 'controller' && cost.status === 'PENDING' && cost.createdBy !== actor.id) {
+        if (!asOf && actor.role === 'controller' && cost.status === 'PENDING' && cost.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) actions.append(button(label,
             () => openOperationalForm(`${label} custo indireto`, `${path}/${encodeURIComponent(cost.id)}/review`, [reason], '', { decision })));
         }
-        if (actor.role === 'controller' && cost.status === 'APPROVED') {
+        if (!asOf && actor.role === 'controller' && cost.status === 'APPROVED') {
           actions.append(renderPostingPreview(`${path}/${encodeURIComponent(cost.id)}/posting-preview`, {
             fixedPeriod: cost.period,
             debitLabel: 'Conta de despesa',
@@ -87,12 +89,16 @@ export function renderProjectIndirectCosts(project, {
             filename: 'previa-contabil-custo-indireto-projeto.json',
           }));
         }
-        if (cost.status === 'APPROVED') actions.append(renderPostings(cost));
-        return [cost.period, cost.evidenceReference, cost.currency, quantity(cost.amountMinor), statuses[cost.status],
-          cost.reviewReason ?? cost.reason, actions];
+        if (!asOf && cost.status === 'APPROVED') actions.append(renderPostings(cost));
+        const row = [cost.period, cost.evidenceReference, cost.currency, quantity(cost.amountMinor), statuses[cost.status],
+          cost.reviewReason ?? cost.reason];
+        return asOf ? row : [...row, actions];
       });
-      output.replaceChildren(rows.length ? makeTable(['Competência', 'Evidência', 'Moeda', 'Valor em unidades mínimas', 'Situação', 'Justificativa', 'Ações'], rows)
+      const columns = ['Competência', 'Evidência', 'Moeda', 'Valor em unidades mínimas', 'Situação', 'Justificativa'];
+      if (!asOf) columns.push('Ações');
+      output.replaceChildren(rows.length ? makeTable(columns, rows)
         : element('p', 'Nenhum custo indireto registrado no recorte.'));
+      if (asOf) output.prepend(element('p', `Custos e pareceres registrados até o fim de ${asOf} (UTC).`));
       if (approvedTotals.length) output.append(element('h4', 'Totais aprovados no período consultado'), makeTable(['Moeda', 'Total em unidades mínimas'],
         approvedTotals.map(total => [total.currency, quantity(total.amountMinor)])));
       output.append(element('p', `${total} custos indiretos no recorte.`));
@@ -116,13 +122,14 @@ export function renderProjectIndirectCosts(project, {
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   details.addEventListener('toggle', () => { if (details.open && !details.dataset.loaded) void load(); });
   details.append(element('summary', 'Custos indiretos'), form);
-  if (actor.role === 'project_manager') details.append(button('Registrar custo indireto', () => openOperationalForm(
+  const register = actor.role === 'project_manager' ? button('Registrar custo indireto', () => openOperationalForm(
     'Registrar custo indireto', path, [
       { name: 'period', label: 'Competência', options: { type: 'month', value: currentAccountingMonth() } },
       { name: 'currency', label: 'Código da moeda', options: { maxLength: 3, value: project.currency } },
       { name: 'amountMinor', label: 'Valor em unidades mínimas', options: { inputMode: 'numeric', maxLength: 26 } },
       { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 120 } }, reason,
-    ], 'Informe um inteiro na unidade mínima da moeda. Em BRL, R$ 150,00 corresponde a 15000.')));
+    ], 'Informe um inteiro na unidade mínima da moeda. Em BRL, R$ 150,00 corresponde a 15000.')) : null;
+  if (register) details.append(register);
   details.append(output);
   return details;
 }

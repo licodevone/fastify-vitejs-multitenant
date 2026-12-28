@@ -341,36 +341,50 @@ export async function exportRegulatoryDeadlines(db, actor, options) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-export async function getRegulatoryChange(db, actor, id) {
+export async function getRegulatoryChange(db, actor, id, { asOf } = {}) {
   authorize(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_REGULATORY_DOSSIER_CUTOFF');
+  }
   const { rows: [row] } = await db.query(
-    `SELECT ${columns}, zone.time_zone, to_char(activation.local_date, 'YYYY-MM-DD') AS activation_date,
-      activation.local_date - c.effective_date AS activation_offset_days,
+    `WITH cutoff AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+      SELECT ${columns}, future.previous_details, zone.time_zone, to_char(activation.local_date, 'YYYY-MM-DD') AS activation_date,
+      activation.local_date - coalesce((future.previous_details->>'effectiveDate')::date, c.effective_date) AS activation_offset_days,
       coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
       'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
       'evidenceReference', e.evidence_reference, 'details', e.details, 'occurredAt', e.occurred_at) ORDER BY e.id)
-      FROM erp_regulatory_change_event e WHERE e.change_id = c.id), '[]'::jsonb) AS history
-     FROM erp_regulatory_change c
+      FROM erp_regulatory_change_event e WHERE e.change_id = c.id AND (ends_at IS NULL OR e.occurred_at < ends_at)), '[]'::jsonb) AS history
+     FROM erp_regulatory_change c CROSS JOIN cutoff
      JOIN erp_branch branch ON branch.company_id = c.company_id AND branch.id = c.branch_id
      LEFT JOIN erp_accounting_policy policy ON policy.company_id = c.company_id
      CROSS JOIN LATERAL (SELECT ${branchTimeZone} AS time_zone) zone
      LEFT JOIN LATERAL (
+       SELECT e.details->'before' AS previous_details
+       FROM erp_regulatory_change_event e WHERE e.change_id = c.id AND e.action = 'revise' AND e.occurred_at >= ends_at
+       ORDER BY e.id LIMIT 1
+     ) future ON true
+     LEFT JOIN LATERAL (
        SELECT (e.occurred_at AT TIME ZONE zone.time_zone)::date AS local_date
        FROM erp_regulatory_change_event e WHERE e.change_id = c.id AND e.action = 'record_activation'
+         AND (ends_at IS NULL OR e.occurred_at < ends_at)
        ORDER BY e.id DESC LIMIT 1
      ) activation ON true
-     WHERE c.company_id = $1 AND c.branch_id = $2 AND c.id = $3`,
-    [actor.companyId, actor.branchId, identifier(id)],
+     WHERE c.company_id = $1 AND c.branch_id = $2 AND c.id = $3 AND (ends_at IS NULL OR c.created_at < ends_at)`,
+    [actor.companyId, actor.branchId, identifier(id), asOf ?? null],
   );
   if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
   const activationTiming = row.activation_date === null ? null : {
     localDate: row.activation_date, timeZone: row.time_zone, daysFromEffective: row.activation_offset_days,
   };
-  return { ...serialize(row), history: row.history, activationTiming };
+  const change = { ...serialize(row), history: row.history, activationTiming };
+  if (asOf === undefined) return change;
+  const last = row.history.at(-1);
+  return { ...change, ...row.previous_details, status: last?.nextStatus ?? 'DRAFT',
+    updatedAt: last ? new Date(last.occurredAt) : change.createdAt, asOf };
 }
 
-export async function exportRegulatoryChangeDossier(db, actor, id) {
-  return { schemaVersion: 1, change: await getRegulatoryChange(db, actor, id) };
+export async function exportRegulatoryChangeDossier(db, actor, id, selection) {
+  return { schemaVersion: 1, change: await getRegulatoryChange(db, actor, id, selection) };
 }
 
 function reviewCycle(events, number, openedAt) {
@@ -399,12 +413,13 @@ function cycleTiming(cycle) {
   };
 }
 
-export async function compareRegulatoryReviewCycles(db, actor, id, { includeTiming } = {}) {
+export async function compareRegulatoryReviewCycles(db, actor, id, { includeTiming, asOf } = {}) {
   authorize(actor);
   if (includeTiming !== undefined && includeTiming !== '1') {
     fail(400, 'Use includeTiming=1 para consultar os tempos dos ciclos.', 'INVALID_REGULATORY_REVIEW_TIMING');
   }
-  const change = await getRegulatoryChange(db, actor, id);
+  const change = await getRegulatoryChange(db, actor, id, { asOf });
+  const cutoff = asOf === undefined ? {} : { asOf };
   const { history } = change;
   const returns = history.flatMap((entry, index) => entry.action === 'request_changes' ? [index] : []);
   const lastReturn = returns.at(-1);
@@ -412,7 +427,7 @@ export async function compareRegulatoryReviewCycles(db, actor, id, { includeTimi
   const events = history.slice((lastReturn ?? -1) + 1);
   const currentCycle = reviewCycle(events, returns.length + 1, history[lastReturn]?.occurredAt ?? change.createdAt);
   if (lastReturn === undefined) {
-    return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle: null, changes: [],
+    return { schemaVersion: 1, changeId: change.id, status: change.status, ...cutoff, currentCycle, returnedCycle: null, changes: [],
       ...(includeTiming === '1' ? { timing: { current: cycleTiming(currentCycle), returned: null } } : {}) };
   }
   const decision = history[lastReturn];
@@ -425,7 +440,7 @@ export async function compareRegulatoryReviewCycles(db, actor, id, { includeTimi
   const changes = baseline ? Object.entries(baseline)
     .filter(([field, before]) => change[field] !== before)
     .map(([field, before]) => ({ field, before, after: change[field] })) : [];
-  return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle, changes,
+  return { schemaVersion: 1, changeId: change.id, status: change.status, ...cutoff, currentCycle, returnedCycle, changes,
     ...(includeTiming === '1' ? { timing: { current: cycleTiming(currentCycle), returned: cycleTiming(returnedCycle) } } : {}) };
 }
 

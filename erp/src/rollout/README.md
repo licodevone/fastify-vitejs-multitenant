@@ -95,6 +95,8 @@ Na série diária, `completionTiming=1` mede o tempo da abertura ao encerramento
 
 Com `triageSummary=1`, a fila e a exportação resumem as pendências filtradas por gravidade, etapa e perfil da próxima ação. Cada grupo inclui a quantidade de ocorrências, o maior tempo em horas completas sem atividade e a referência, o ID e o horário da ocorrência há mais tempo sem atualização. A referência é escolhida pela hora da última transição ou abertura, com desempate pela abertura e pelo ID. O resumo usa o recorte completo antes do cursor e do limite.
 
+Use `asOf=AAAA-MM-DD` na fila de ocorrências da onda e em seu download para consultar aberturas e transições registradas até o fim do dia em UTC. Os filtros de situação, reabertura e última atividade usam somente os eventos desse recorte. A triagem, a meta e os tempos de espera usam o último instante da data escolhida. O painel preserva o corte ao paginar e baixar o JSON e concentra os comandos de atendimento na visão atual.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

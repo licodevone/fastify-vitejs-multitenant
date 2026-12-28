@@ -1538,6 +1538,27 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
             ($1, 3, 'reopen', 'IN_PROGRESS', 'Reabertura', NULL, $3, '2025-06-02T00:00:00Z'),
             ($1, 4, 'resolve', 'RESOLVED', 'Nova resolução', 'REL-2', $2, '2025-06-03T01:00:00Z'),
             ($1, 5, 'close', 'CLOSED', 'Validação', NULL, $3, '2025-06-03T02:00:00Z')`, [prior.id, planner.id, approver.id]);
+        const historicalFilters = { asOf: '2025-06-01', severity: 'LOW', targetHours: '50', idleHours: '1',
+          minimumReopens: '0', stageTiming: '1', triageSummary: '1' };
+        const historical = await listRolloutSupport(client, approver, id, historicalFilters);
+        assert.deepEqual(historical.counts, { total: '1', open: '0', inProgress: '0', resolved: '1', closed: '0', reopenedIssues: '0' });
+        const [visible] = historical.issues;
+        assert.equal(visible.id, prior.id);
+        assert.equal(visible.status, 'RESOLVED');
+        assert.equal(visible.pendingRole, 'rollout_approver');
+        assert.equal(visible.idleHours, '23');
+        assert.deepEqual(visible.history.map(event => event.action), ['start', 'resolve']);
+        assert.deepEqual(visible.stageMinutes, { open: '2100', inProgress: '60', resolved: '1439' });
+        assert.deepEqual(historical.targetSummary, { overdue: '1', withinTarget: '0' });
+        assert.deepEqual(historical.triageSummary.map(row => [row.leastRecentIssueId, row.maxIdleHours]), [[prior.id, '23']]);
+        assert.deepEqual(await exportRolloutSupport(client, approver, id, historicalFilters), {
+          schemaVersion: 1, waveId: id, filters: { ...historicalFilters, targetHours: 50, minimumReopens: 0 }, ...historical,
+        });
+        assert.deepEqual((await listRolloutSupport(client, planner, id, { ...historicalFilters, asOf: '2025-06-02' }))
+          .issues.map(row => [row.reference, row.status, row.reopenCount]),
+        [['TENDENCIA-NOVA', 'OPEN', '0'], ['TENDENCIA-ANTERIOR', 'IN_PROGRESS', '1']]);
+        await assert.rejects(listRolloutSupport(null, planner, id, { asOf: '2025-02-30' }),
+          { code: 'INVALID_ROLLOUT_SUPPORT_CUTOFF' });
         const report = await readRolloutSupportTrend(client, planner, id, range);
         assert.equal(report.backlogAtStart, '1');
         assert.deepEqual(report.days, [

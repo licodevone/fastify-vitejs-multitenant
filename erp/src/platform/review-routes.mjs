@@ -251,9 +251,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-regulatorios.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/regulatory/changes/:id', async request => ({ change: await getRegulatoryChange(pool, requireActor(request), request.params.id) }));
+  app.get('/api/regulatory/changes/:id', async request => ({
+    change: await getRegulatoryChange(pool, requireActor(request), request.params.id, request.query),
+  }));
   app.get('/api/regulatory/changes/:id/export', async (request, reply) => {
-    const report = await exportRegulatoryChangeDossier(pool, requireActor(request), request.params.id);
+    const report = await exportRegulatoryChangeDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-mudanca-regulatoria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

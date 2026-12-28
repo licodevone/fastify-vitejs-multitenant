@@ -703,19 +703,20 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   const labels = { create: 'Registro', start: 'Iniciar atendimento', resolve: 'Resolver', close: 'Encerrar', reopen: 'Reabrir' };
   const pendingRoles = { rollout_planner: 'Equipe de implantação', rollout_approver: 'Aprovação independente' };
   const planner = actor.role === 'rollout_planner';
-  if (planner) section.append(button('Registrar ocorrência', () => openOperationalForm('Registrar ocorrência pós-corte', path, [
+  const register = planner ? button('Registrar ocorrência', () => openOperationalForm('Registrar ocorrência pós-corte', path, [
     { name: 'category', label: 'Categoria', options: { choices: Object.entries(categories) } },
     { name: 'severity', label: 'Gravidade', options: { choices: Object.entries(severities) } },
     { name: 'reference', label: 'Referência externa ou interna' },
     { name: 'summary', label: 'Descrição da ocorrência', options: { multiline: true, maxLength: 400 } },
-  ])));
+  ])) : null;
+  if (register) section.append(register);
   try {
     const exceptionPath = `${wavePath}/exceptions`;
     const initialFilters = new URLSearchParams({ minimumReopens: '0', idleHours: '1', stageTiming: '1', triageSummary: '1' });
     const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(`${exceptionPath}?limit=100`)]);
-    const renderIssue = issue => {
+    const renderIssue = (issue, historical) => {
       const controls = element('div', undefined, 'filter');
-      const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
+      const actions = historical ? [] : planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
         : issue.status === 'RESOLVED' && issue.createdBy !== actor.id ? ['close', 'reopen'] : [];
       for (const action of actions) {
         const fields = [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }];
@@ -735,7 +736,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       ]));
       return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], issue.reopenCount ?? '—',
         activityDate(issue.lastActivityAt ?? issue.history.at(-1)?.occurredAt ?? issue.createdAt), issue.idleHours ?? '—',
-        pendingRoles[issue.pendingRole] ?? '—', history, controls];
+        pendingRoles[issue.pendingRole] ?? '—', history, historical ? '—' : controls];
     };
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar ocorrências', 'secondary');
@@ -749,6 +750,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       field('openedTo', 'Abertura final (UTC)', { optional: true, type: 'date' }),
       field('activityFrom', 'Última atividade a partir de (UTC)', { optional: true, type: 'date' }),
       field('activityTo', 'Última atividade até (UTC)', { optional: true, type: 'date' }),
+      field('asOf', 'Situação até (UTC)', { optional: true, type: 'date' }),
       field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }),
       field('minimumIdleHours', 'Mínimo de horas sem atividade', { optional: true, type: 'number', min: 0, max: 87600 }),
       field('targetHours', 'Meta de encerramento desde a abertura (h)', { optional: true, type: 'number', min: 1, max: 87600 }),
@@ -758,7 +760,10 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     notice.setAttribute('role', 'status');
     const output = element('div');
     function show({ issues, nextCursor, counts, triageSummary, targetSummary, targetBreakdown }, params = new URLSearchParams()) {
+      const asOf = params.get('asOf');
+      if (register) register.hidden = Boolean(asOf);
       output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`));
+      if (asOf) output.prepend(element('p', `Ocorrências e atividades registradas até ${asOf} (UTC).`));
       if (triageSummary.length) output.append(element('h5', 'Triagem das ocorrências pendentes'),
         makeTable(['Gravidade', 'Situação', 'Próxima ação de', 'Pendências no recorte', 'Maior tempo sem atividade (h)',
           'Ocorrência há mais tempo sem atividade', 'Última atividade'], triageSummary.map(row => [
@@ -779,7 +784,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
           ])));
       output.append(
         issues.length ? makeTable(columns, issues.map(issue => {
-          const row = renderIssue(issue);
+          const row = renderIssue(issue, Boolean(asOf));
           if (targetSummary) row.push(issue.targetStatus === 'OVERDUE' ? 'Prazo excedido'
             : issue.targetStatus === 'WITHIN_TARGET' ? 'Dentro do prazo' : '—', issue.targetDueAt ? activityDate(issue.targetDueAt) : '—');
           return row;

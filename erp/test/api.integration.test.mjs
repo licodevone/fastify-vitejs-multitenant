@@ -1622,6 +1622,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(amountFilteredLiquidity.day, liquidityDay.day);
   assert.ok(amountFilteredLiquidity.documents.length > 0 && amountFilteredLiquidity.documents.every(row => row.amountMinor === projectedDocumentAmount));
   assert.deepEqual(await get(`${liquidityDayPath}/export?${liquidityDocumentQuery}`, treasury), { schemaVersion: 1, ...amountFilteredLiquidity });
+  const originalLiquidityDue = exactLiquidityDocument.documents[0].dueDate;
+  const liquidityDueQuery = `${liquidityDocumentQuery}&dueFrom=${originalLiquidityDue}&dueTo=${originalLiquidityDue}`;
+  const dueFilteredLiquidity = await get(`${liquidityDayPath}?${liquidityDueQuery}`, treasury);
+  assert.deepEqual(dueFilteredLiquidity.day, liquidityDay.day);
+  assert.ok(dueFilteredLiquidity.documents.length && dueFilteredLiquidity.documents.every(row => row.dueDate === originalLiquidityDue));
+  assert.deepEqual(await get(`${liquidityDayPath}/export?${liquidityDueQuery}`, treasury), { schemaVersion: 1, ...dueFilteredLiquidity });
   await get(liquidityDayPath, requester, 403);
   const liquidityExclusionsPath = `${liquidityRecordPath}/exclusions`;
   const liquidityExclusionQuery = '?reason=BLOCKED&limit=1';

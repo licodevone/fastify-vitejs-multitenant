@@ -1353,11 +1353,12 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   const reviewNames = { NO_DECISION: "Sem parecer", APPROVED: "Aprovação", CHANGES_REQUESTED: "Devolução para ajustes" };
   const actions = { prepare: "Registrar preparação", simulate: "Registrar simulação", submit: "Enviar para revisão", revise: "Revisar rascunho",
     request_changes: "Solicitar ajustes", approve: "Aprovar", record_activation: "Registrar evidência de ativação" };
-  function changeReviewComparison(path) {
+  function changeReviewComparison(path, asOf) {
     const panel = element("details");
     const result = element("div");
     result.setAttribute("aria-live", "polite");
-    panel.append(element("summary", "Conferir ciclos de revisão"), result);
+    panel.append(element("summary", asOf ? "Conferir ciclos de revisão no corte" : "Conferir ciclos de revisão"), result);
+    const query = new URLSearchParams({ includeTiming: "1", ...(asOf ? { asOf } : {}) });
     const fields = { title: "Título", jurisdiction: "Jurisdição", effectiveDate: "Vigência", sourceUrl: "Fonte", impact: "Impacto" };
     const stages = { preparation: "Preparação", simulation: "Simulação", submission: "Envio", approval: "Aprovação", activation: "Ativação registrada" };
     const format = event => event ? [activityDate(event.occurredAt), event.actorId, event.evidenceReference, event.reason].filter(Boolean).join(" · ") : "—";
@@ -1367,7 +1368,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       loading = true;
       result.textContent = "Consultando ciclos de revisão…";
       try {
-        const { currentCycle, returnedCycle, changes, timing } = await api(`${path}?includeTiming=1`);
+        const { currentCycle, returnedCycle, changes, timing } = await api(`${path}?${query}`);
         const columns = returnedCycle ? ["Etapa", `Ciclo devolvido ${returnedCycle.number}`, `Ciclo atual ${currentCycle.number}`]
           : ["Etapa", `Ciclo atual ${currentCycle.number}`];
         const rows = Object.entries(stages).map(([key, label]) =>
@@ -1389,7 +1390,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
             ? [label, timing.returned[key] ?? "—", timing.current[key] ?? "—"]
             : [label, timing.current[key] ?? "—"])));
         const download = element("a", "Baixar ciclos de revisão em JSON", "secondary");
-        download.href = `${path}?includeTiming=1&download=1`;
+        download.href = `${path}?${query}&download=1`;
         result.append(download);
       } catch (error) { result.textContent = error.message; }
       finally { loading = false; }
@@ -1400,28 +1401,48 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     const path = `${base}/${encodeURIComponent(change.id)}`;
     const tools = element("div", undefined, "filter");
     const history = element("details");
-    history.append(element("summary", "Histórico"));
-    history.addEventListener("toggle", async () => {
-      if (!history.open || history.dataset.loaded) return;
-      const result = element("p", "Carregando…");
-      history.replaceChildren(history.firstChild, result);
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar histórico", "secondary");
+    submit.type = "submit";
+    form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }), submit);
+    const result = element("div");
+    result.setAttribute("aria-live", "polite");
+    const dossier = element("a", "Baixar dossiê da mudança em JSON", "secondary");
+    dossier.href = `${path}/export`;
+    history.append(element("summary", "Histórico"), form, result);
+    async function loadHistory() {
+      const date = new FormData(form).get("asOf");
+      const query = date ? `?${new URLSearchParams({ asOf: date })}` : "";
+      submit.disabled = true;
+      result.textContent = "Carregando…";
       try {
-        const { change: detail } = await api(path);
+        const { change: detail } = await api(path + query);
         const timing = detail.activationTiming;
         const historyTable = makeTable(["Etapa", "Data", "Responsável", "Justificativa", "Evidência"], detail.history.map(event => [
           actions[event.action] ?? "Registro", activityDate(event.occurredAt), event.actorId, event.reason ?? "—", event.evidenceReference ?? "—",
         ]));
+        result.replaceChildren();
+        if (detail.asOf) result.append(element("p", `${detail.title} · ${detail.jurisdiction} · ${names[detail.status]} · Vigência ${detail.effectiveDate}`));
         if (timing) {
           const days = Math.abs(timing.daysFromEffective);
           const interval = timing.daysFromEffective === 0 ? "no dia da vigência"
             : `${days} ${days === 1 ? "dia" : "dias"} ${timing.daysFromEffective < 0 ? "antes" : "depois"} da vigência`;
-          result.replaceWith(element("p", `Registro de ativação em ${timing.localDate} (${timing.timeZone}), ${interval}.`), historyTable);
-        } else result.replaceWith(historyTable);
+          result.append(element("p", `Registro de ativação em ${timing.localDate} (${timing.timeZone}), ${interval}.`));
+        }
+        result.append(historyTable);
+        if (detail.asOf) result.append(changeReviewComparison(`${path}/review-comparison`, detail.asOf));
+        dossier.href = `${path}/export${query}`;
         history.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+    history.addEventListener("toggle", () => {
+      if (history.open && !history.dataset.loaded && !submit.disabled) void loadHistory();
     });
-    const dossier = element("a", "Baixar dossiê da mudança em JSON", "secondary");
-    dossier.href = `${path}/export`;
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!submit.disabled) void loadHistory();
+    });
     tools.append(history, changeReviewComparison(`${path}/review-comparison`), dossier);
     const available = actor.role === "regulatory_analyst" ? ({ DRAFT: ["revise", "prepare"], PREPARED: ["simulate"], SIMULATED: ["submit"] })[change.status] :
       actor.role === "regulatory_reviewer" && change.status === "IN_REVIEW" ? ["request_changes", "approve"] :

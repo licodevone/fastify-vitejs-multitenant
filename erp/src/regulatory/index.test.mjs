@@ -103,6 +103,43 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.equal(comparison.returnedCycle.activation, null);
   await assert.rejects(act(release, 'record_activation', { evidenceReference: 'CHANGE-002' }), { code: 'REGULATORY_STATE_CONFLICT' });
 
+  await t.test('reconstitui o cadastro, o parecer e a ativação no fim da data UTC', async () => {
+    const { rows: timeline } = await db.query(
+      'SELECT id::text, action, occurred_at FROM erp_regulatory_change_event WHERE change_id = $1 ORDER BY id', [registered.id]);
+    const boundary = timeline.findIndex(row => row.action === 'revise');
+    try {
+      await db.query(`UPDATE erp_regulatory_change_event SET occurred_at = '2099-01-02T00:00:00Z'
+        WHERE change_id = $1 AND id >= $2`, [registered.id, timeline[boundary].id]);
+      await db.query(`UPDATE erp_regulatory_change_event SET occurred_at = '2099-01-03T00:00:00Z'
+        WHERE change_id = $1 AND action = 'record_activation'`, [registered.id]);
+      const beforeRevision = { asOf: '2099-01-01' };
+      const cutoff = await getRegulatoryChange(db, reviewer, registered.id, beforeRevision);
+      assert.equal(cutoff.impact, entry.impact);
+      assert.equal(cutoff.status, 'DRAFT');
+      assert.equal(cutoff.activationTiming, null);
+      assert.equal(cutoff.history.at(-1).action, 'request_changes');
+      assert.deepEqual(await exportRegulatoryChangeDossier(db, reviewer, registered.id, beforeRevision), { schemaVersion: 1, change: cutoff });
+      const cycles = await compareRegulatoryReviewCycles(db, reviewer, registered.id, beforeRevision);
+      assert.equal(cycles.asOf, beforeRevision.asOf);
+      assert.equal(cycles.currentCycle.approval, null);
+      assert.deepEqual(cycles.changes, []);
+      const approved = await getRegulatoryChange(db, reviewer, registered.id, { asOf: '2099-01-02' });
+      assert.equal(approved.status, 'APPROVED');
+      assert.equal(approved.impact, revision.impact);
+      assert.equal(approved.activationTiming, null);
+      const activated = await getRegulatoryChange(db, reviewer, registered.id, { asOf: '2099-01-03' });
+      assert.equal(activated.status, 'ACTIVATION_RECORDED');
+      assert.equal(activated.activationTiming.localDate, '2099-01-02');
+      await assert.rejects(getRegulatoryChange(db, other, registered.id, beforeRevision), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+      await assert.rejects(getRegulatoryChange(db, reviewer, registered.id, { asOf: '2000-01-01' }), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+      await assert.rejects(getRegulatoryChange(null, reviewer, registered.id, { asOf: '2099-02-30' }), { code: 'INVALID_REGULATORY_DOSSIER_CUTOFF' });
+    } finally {
+      for (const row of timeline.slice(boundary)) {
+        await db.query('UPDATE erp_regulatory_change_event SET occurred_at = $1 WHERE id = $2', [row.occurred_at, row.id]);
+      }
+    }
+  });
+
   await t.test('fila ordena vigências no fuso da filial e usa evidências do ciclo atual', async () => {
     await assert.rejects(listRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
     await assert.rejects(listRegulatoryDeadlines(db, analyst, { days: 181 }), { code: 'INVALID_REGULATORY_DEADLINE_HORIZON' });

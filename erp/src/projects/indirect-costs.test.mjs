@@ -30,6 +30,42 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     { name: 'Projeto', budgetMinor: 100, currency: 'BRL', dueDate: '2027-12-31' }));
   const period = '2027-04';
   const largeAmount = '90071992547409999999999999';
+  await t.test('reconstitui custos e aprovações registrados até o fim do dia UTC', async () => {
+    const historicalProject = await transaction(db, client => createProject(client, manager,
+      { name: 'Projeto histórico', budgetMinor: 100, currency: 'BRL', dueDate: '2027-12-31' }));
+    const [prior, laterReview, laterCost] = [randomUUID(), randomUUID(), randomUUID()];
+    const asOf = '2000-01-01';
+    for (const [id, date] of [[prior, '2000-01-01T10:00:00Z'], [laterReview, '2000-01-01T23:59:59.999999Z'],
+      [laterCost, '2000-01-02T00:00:00Z']]) {
+      await db.query(`INSERT INTO erp_project_indirect_cost
+        (id, company_id, branch_id, project_id, period, currency, amount_minor, evidence_reference, reason, created_by, created_at)
+        VALUES ($1::uuid, 'horizonte', 'horizonte-sp', $2, $3, 'BRL', $4, $1::uuid::text, 'Evidência histórica', 'manager', $5)`,
+      [id, historicalProject.id, `${period}-01`, largeAmount, date]);
+    }
+    for (const [id, date] of [[prior, '2000-01-01T23:59:59.999999Z'], [laterReview, '2000-01-02T00:00:00Z']]) {
+      await db.query(`UPDATE erp_project_indirect_cost SET status = 'APPROVED', reviewed_by = 'reviewer',
+        reviewed_at = $2, review_reason = 'Parecer histórico' WHERE id = $1`, [id, date]);
+    }
+    const selection = { asOf, period, limit: 1 };
+    const page = await listProjectIndirectCosts(db, reviewer, historicalProject.id, selection);
+    assert.equal(page.asOf, asOf);
+    assert.equal(page.total, '2');
+    assert.equal(page.nextCursor, laterReview);
+    assert.deepEqual(page.costs.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+      [[laterReview, 'PENDING', null, null, null]]);
+    assert.deepEqual(page.approvedTotals, [{ currency: 'BRL', amountMinor: largeAmount }]);
+    const next = await listProjectIndirectCosts(db, reviewer, historicalProject.id, { ...selection, cursor: laterReview });
+    assert.deepEqual(next.costs.map(row => [row.id, row.status, row.reviewedBy]), [[prior, 'APPROVED', 'reviewer']]);
+    assert.deepEqual(next.approvedTotals, page.approvedTotals);
+    const approved = await listProjectIndirectCosts(db, reviewer, historicalProject.id, { ...selection, status: 'APPROVED' });
+    assert.deepEqual(approved.costs, next.costs);
+    assert.deepEqual(await exportProjectIndirectCosts(db, reviewer, historicalProject.id, selection),
+      { schemaVersion: 1, projectId: historicalProject.id, ...page, filters: { ...selection, status: null } });
+    await assert.rejects(listProjectIndirectCosts(db, reviewer, historicalProject.id, { ...selection, cursor: laterCost }),
+      { code: 'PROJECT_INDIRECT_COST_INVALID_CURSOR' });
+    await assert.rejects(listProjectIndirectCosts(null, reviewer, historicalProject.id, { asOf: '2000-02-30' }),
+      { code: 'PROJECT_INDIRECT_COST_INVALID_CUTOFF' });
+  });
   const input = { period, currency: 'brl', amountMinor: largeAmount, evidenceReference: 'DOC-001:1', reason: 'Uso de instalações' };
   const submit = (overrides = {}, actor = manager) => transaction(db, client => createProjectIndirectCost(client, actor, project.id, { ...input, ...overrides }));
   const review = (cost, decision, actor = reviewer) => transaction(db, client => reviewProjectIndirectCost(client, actor, project.id, cost.id,

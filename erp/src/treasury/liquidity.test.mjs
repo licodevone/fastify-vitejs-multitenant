@@ -192,7 +192,14 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       const excluded = await getLiquidityPlanExclusions(pool, controller, plan.id, { reason });
       assert.deepEqual(excluded.documents.map(row => row.invoiceId), [invoice]);
       assert.deepEqual(excluded.totals, { inflowMinor: '0', outflowMinor });
+      if (reason === 'AFTER_HORIZON') {
+        const { dueDate } = excluded.documents[0];
+        const window = { dueFrom: dueDate, dueTo: dueDate };
+        assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, { reason, ...window }),
+          { schemaVersion: 1, ...excluded, filters: window });
+      }
     }
+    assert.equal((await getLiquidityPlanExclusions(pool, controller, plan.id, { reason: 'UNDATED', dueTo: plan.through })).pagination.total, 0);
     await assert.rejects(getLiquidityPlanExclusions(pool, controller, plan.id, { reason: 'INVALID' }), { code: 'INVALID_LIQUIDITY_EXCLUSION_REASON' });
     await assert.rejects(getLiquidityPlanExclusions(pool, { ...controller, branchId: 'mg' }, plan.id, undatedSelection),
       { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
@@ -222,6 +229,17 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     });
     assert.deepEqual(rangedDay.day, detail.day);
     assert.deepEqual(rangedDay.documents, detail.documents);
+    const originalDueDate = detail.documents[0].dueDate;
+    const dayWindow = { direction: 'OUTFLOW', dueFrom: originalDueDate, dueTo: originalDueDate, offset: '1' };
+    const dueWindow = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, dayWindow);
+    assert.deepEqual(dueWindow.day, detail.day);
+    assert.deepEqual(dueWindow.totals, { inflowMinor: '0', outflowMinor: '100' });
+    assert.equal(dueWindow.pagination.total, 1);
+    assert.deepEqual(dueWindow.documents, []);
+    assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, dayWindow), { schemaVersion: 1, ...dueWindow });
+    assert.equal((await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { dueFrom: plan.asOf })).pagination.total, 0);
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { dueFrom: plan.asOf, dueTo: originalDueDate }),
+      { code: 'INVALID_LIQUIDITY_DOCUMENT_DUE_RANGE' });
     const zeroRange = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { maxAmountMinor: '0' });
     assert.deepEqual(zeroRange.day, detail.day);
     assert.deepEqual(zeroRange.totals, { inflowMinor: '0', outflowMinor: '0' });

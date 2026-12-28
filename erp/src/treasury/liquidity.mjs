@@ -477,7 +477,7 @@ function documentPage(documents, limit, offset) {
     nextOffset: end < documents.length ? end : null } };
 }
 
-function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor }) {
+function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
   if (documentId !== undefined && (typeof documentId !== 'string' || documentId.length !== 36 || !uuid.test(documentId))) {
     fail(400, 'Informe o UUID completo do pedido para consultar os documentos de liquidez.', 'INVALID_LIQUIDITY_DOCUMENT_ID');
   }
@@ -486,16 +486,23 @@ function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor
   if (minimum !== null && maximum !== null && BigInt(minimum) > BigInt(maximum)) {
     fail(400, 'O valor mínimo do documento deve ser menor ou igual ao máximo.', 'INVALID_LIQUIDITY_DOCUMENT_AMOUNT_RANGE');
   }
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+    || (dueFrom && dueTo && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido para o vencimento do documento.', 'INVALID_LIQUIDITY_DOCUMENT_DUE_RANGE');
+  }
   return { ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
     ...(invoiceId === undefined ? {} : { invoiceId: requiredText(invoiceId, 'a referência completa da nota ou fatura', 120) }),
-    ...(minimum === null ? {} : { minAmountMinor: minimum }), ...(maximum === null ? {} : { maxAmountMinor: maximum }) };
+    ...(minimum === null ? {} : { minAmountMinor: minimum }), ...(maximum === null ? {} : { maxAmountMinor: maximum }),
+    ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }) };
 }
 
-function selectEvidenceDocuments(documents, { documentId, invoiceId, minAmountMinor, maxAmountMinor }) {
+function selectEvidenceDocuments(documents, { documentId, invoiceId, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
   const minimum = minAmountMinor === undefined ? null : BigInt(minAmountMinor);
   const maximum = maxAmountMinor === undefined ? null : BigInt(maxAmountMinor);
   return documents.filter(row => (!documentId || row.documentId === documentId) && (!invoiceId || row.invoiceId === invoiceId)
-    && (minimum === null || BigInt(row.amountMinor) >= minimum) && (maximum === null || BigInt(row.amountMinor) <= maximum));
+    && (minimum === null || BigInt(row.amountMinor) >= minimum) && (maximum === null || BigInt(row.amountMinor) <= maximum)
+    && (dueFrom === undefined || (row.dueDate && row.dueDate >= dueFrom))
+    && (dueTo === undefined || (row.dueDate && row.dueDate <= dueTo)));
 }
 
 function documentTotals(documents) {

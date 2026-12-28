@@ -18,12 +18,13 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const fields = `issue.id, issue.cutover_id AS "cutoverId", issue.category, issue.severity, issue.reference, issue.summary,
   issue.created_by AS "createdBy", issue.created_at AS "createdAt", COALESCE(events.status, 'OPEN') AS status,
   COALESCE(events.history, '[]'::jsonb) AS history`;
-const joinedHistory = `LEFT JOIN LATERAL (
+const joinedHistory = (endAt = null) => `LEFT JOIN LATERAL (
   SELECT (array_agg(event.status ORDER BY event.sequence DESC))[1] AS status,
     jsonb_agg(jsonb_build_object('action', event.action, 'status', event.status, 'reason', event.reason,
       'evidenceReference', event.evidence_reference, 'actorId', event.actor_id, 'occurredAt', event.occurred_at)
       ORDER BY event.sequence) AS history
   FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+    ${endAt === null ? '' : `AND (${endAt} IS NULL OR event.occurred_at < ${endAt})`}
 ) events ON true`;
 
 function identifier(value) {
@@ -63,7 +64,7 @@ async function authorizedCutover(db, params) {
 
 async function getIssue(db, cutoverId, issueId) {
   const { rows: [issue] } = await db.query(`SELECT ${fields} FROM erp_rollout_support_issue issue
-    ${joinedHistory} WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
+    ${joinedHistory()} WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
   return issue;
 }
 
@@ -294,8 +295,11 @@ function accumulatedStageMinutes(issue, measuredAt) {
 async function readRolloutSupport(db, actor, waveId,
   { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens, openedFrom, openedTo,
     activityFrom, activityTo, idleHours, minimumIdleHours, stageTiming, pendingRole, triageSummary, targetHours, targetStatus,
-    targetBreakdown } = {}) {
+    targetBreakdown, asOf } = {}) {
   const keys = scope(actor, waveId);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_ROLLOUT_SUPPORT_CUTOFF');
+  }
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
     fail(400, 'Informe situação, categoria e gravidade válidas para filtrar as ocorrências.', 'INVALID_ROLLOUT_SUPPORT_FILTERS');
@@ -350,9 +354,13 @@ async function readRolloutSupport(db, actor, waveId,
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
       WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ), bounds AS (
+      SELECT ends_at, coalesce(ends_at - interval '1 microsecond', statement_timestamp()) AS measured_at
+      FROM (SELECT (($22::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at) cutoff
     ), anchor AS (
       SELECT issue.created_at, issue.id FROM erp_rollout_support_issue issue
-      JOIN scoped_wave ON scoped_wave.cutover_id = issue.cutover_id WHERE issue.id = $9
+      JOIN scoped_wave ON scoped_wave.cutover_id = issue.cutover_id CROSS JOIN bounds
+      WHERE issue.id = $9 AND (ends_at IS NULL OR issue.created_at < ends_at)
     ), classified AS (
       SELECT candidate.*, coalesce(latest.status, 'OPEN') AS status,
         CASE WHEN latest.status = 'RESOLVED' THEN 'rollout_approver'
@@ -361,25 +369,29 @@ async function readRolloutSupport(db, actor, waveId,
         CASE WHEN $19::integer IS NOT NULL AND latest.status IS DISTINCT FROM 'CLOSED'
           THEN candidate.created_at + make_interval(hours => $19) END AS target_due_at,
         CASE WHEN $15::boolean AND latest.status IS DISTINCT FROM 'CLOSED'
-          THEN greatest(0, floor(extract(epoch FROM statement_timestamp() -
+          THEN greatest(0, floor(extract(epoch FROM bounds.measured_at -
             coalesce(latest.occurred_at, candidate.created_at)) / 3600))::bigint
         END AS idle_hours,
         CASE WHEN $10::integer IS NOT NULL THEN (SELECT count(*)
-          FROM erp_rollout_support_issue_event event WHERE event.issue_id = candidate.id AND event.action = 'reopen')
+          FROM erp_rollout_support_issue_event event WHERE event.issue_id = candidate.id AND event.action = 'reopen'
+            AND (bounds.ends_at IS NULL OR event.occurred_at < bounds.ends_at))
         END AS reopen_count
       FROM erp_rollout_support_issue candidate JOIN scoped_wave ON scoped_wave.cutover_id = candidate.cutover_id
+      CROSS JOIN bounds
       LEFT JOIN LATERAL (
         SELECT event.status, event.occurred_at FROM erp_rollout_support_issue_event event
-        WHERE event.issue_id = candidate.id ORDER BY event.sequence DESC LIMIT 1
+        WHERE event.issue_id = candidate.id AND (bounds.ends_at IS NULL OR event.occurred_at < bounds.ends_at)
+        ORDER BY event.sequence DESC LIMIT 1
       ) latest ON true
       WHERE ($6::text IS NULL OR candidate.category = $6) AND ($7::text IS NULL OR candidate.severity = $7)
+        AND (bounds.ends_at IS NULL OR candidate.created_at < bounds.ends_at)
         AND ($8::text IS NULL OR strpos(lower(candidate.reference), lower($8)) > 0)
         AND ($11::date IS NULL OR candidate.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
         AND ($12::date IS NULL OR candidate.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), selected AS (
-      SELECT *, CASE WHEN target_due_at IS NOT NULL THEN CASE WHEN statement_timestamp() > target_due_at
+      SELECT classified.*, CASE WHEN target_due_at IS NOT NULL THEN CASE WHEN bounds.measured_at > target_due_at
         THEN 'OVERDUE' ELSE 'WITHIN_TARGET' END END AS target_status
-      FROM classified WHERE ($5::text IS NULL OR status = $5)
+      FROM classified CROSS JOIN bounds WHERE ($5::text IS NULL OR status = $5)
         AND ($10::integer IS NULL OR reopen_count >= $10)
         AND ($13::date IS NULL OR last_activity_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR last_activity_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
@@ -415,7 +427,7 @@ async function readRolloutSupport(db, actor, waveId,
       FROM filtered
     )
     SELECT ${fields}, issue.reopen_count::text AS "reopenCount", issue.last_activity_at AS "lastActivityAt",
-      issue.idle_hours::text AS "idleHours", issue.pending_role AS "pendingRole", statement_timestamp() AS "measuredAt", counts.counts,
+      issue.idle_hours::text AS "idleHours", issue.pending_role AS "pendingRole", bounds.measured_at AS "measuredAt", counts.counts,
       issue.target_due_at AS "targetDueAt", issue.target_status AS "targetStatus",
       CASE WHEN $19::integer IS NOT NULL THEN (SELECT jsonb_build_object(
         'overdue', count(*) FILTER (WHERE target_status = 'OVERDUE')::text,
@@ -438,11 +450,11 @@ async function readRolloutSupport(db, actor, waveId,
         FROM triage
       ) END AS "triageSummary",
       ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
-    FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
+    FROM scoped_wave CROSS JOIN counts CROSS JOIN bounds LEFT JOIN page issue ON true ${joinedHistory('bounds.ends_at')}
     ORDER BY issue.created_at DESC, issue.id DESC`,
   [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null,
     openedFrom ?? null, openedTo ?? null, activityFrom ?? null, activityTo ?? null, includeIdle || includeTriage,
-    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null, targetBreakdown === '1']);
+    minimumIdle ?? null, pendingRole ?? null, includeTriage, target ?? null, targetStatus ?? null, targetBreakdown === '1', asOf ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
   const activityFiltered = activityFrom !== undefined || activityTo !== undefined;
@@ -459,7 +471,7 @@ async function readRolloutSupport(db, actor, waveId,
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
     limit: pageLimit === limit ? undefined : size, minimumReopens: minimum,
     openedFrom, openedTo, activityFrom, activityTo, idleHours, minimumIdleHours: minimumIdle, stageTiming, pendingRole, triageSummary,
-    targetHours: target, targetStatus, targetBreakdown })
+    targetHours: target, targetStatus, targetBreakdown, asOf })
     .filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts,

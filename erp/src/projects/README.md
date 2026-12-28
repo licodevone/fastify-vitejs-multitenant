@@ -89,6 +89,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 `GET /api/projects/:id/indirect-costs/export` baixa o relatório JSON versionado para os filtros da última consulta. O arquivo inclui o identificador do projeto, os filtros de competência e situação, o limite e o indicador de truncamento. O campo `filters.toPeriod` aparece quando a competência final é informada. A exportação consulta os dados vigentes e preserva os totais aprovados por moeda no período, inclusive quando a lista filtra outra situação.
 
+Use `asOf=AAAA-MM-DD` para consultar os custos registrados até o fim da data em UTC. Um parecer posterior ao corte mantém o custo em revisão e seus campos de aprovação ou rejeição ficam indisponíveis. Os totais por moeda consideram as aprovações já registradas no corte, e o cursor histórico precisa pertencer ao recorte. O painel oferece consulta e exportação nessa visão.
+
 A consulta e a exportação aceitam `limit` de 1 a 100. Com paginação, `total` informa a quantidade exata de registros filtrados antes da página. Envie `nextCursor` como `cursor` com os mesmos filtros para avançar pelas competências, datas de registro e UUIDs em ordem decrescente. O painel consulta 50 custos por página.
 
 A controladoria pode simular a apropriação de um custo indireto aprovado no painel ou em `POST /api/projects/:id/indirect-costs/:costId/posting-preview`, informando `debitAccount` (despesa) e `creditAccount` (passivo). Ambas precisam estar ativas e permitir lançamentos, e a competência original do custo precisa estar aberta. O JSON preserva moeda, valores exatos, evidência e revisão. Valores acima do limite por partida bloqueiam a proposta. O painel permite baixar a prévia.
