@@ -11647,7 +11647,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeDossierAfterRetest.internalTest, await get(internalNfeValidityPath, accounts));
   assert.equal(nfeDossierAfterRetest.comparison.current.revision, nfeDossierAfterRetest.internalTest.current.purchaseRevision);
   const detailedNfeValidity = await get(`${internalNfeValidityPath}?detail=1&download=1`, accounts);
-  assert.deepEqual(detailedNfeValidity.changes, { fields: [], checks: [], units: [] });
+  assert.equal(detailedNfeValidity.status, 'OUTDATED');
+  assert.deepEqual(detailedNfeValidity.changes.fields.find(row => row.field === 'purchaseRevision'),
+    { field: 'purchaseRevision', from: 2, to: nfeDossierAfterRetest.comparison.current.revision });
+  assert.deepEqual(detailedNfeValidity.changes.checks.find(row => row.code === 'TEST_ENVIRONMENT'),
+    { code: 'TEST_ENVIRONMENT', from: null, to: { code: 'TEST_ENVIRONMENT', passed: true } });
   assert.deepEqual((await get(nfeDossierDetailPath, accounts)).internalTest, detailedNfeValidity);
   const nfeInternalReviewPath = `${internalNfeTestsPath}/${passedInternalNfe.id}/review`;
   const nfeInternalReviewInput = { decision: 'reject', reason: 'Retrato do ensaio exige nova conferência' };
