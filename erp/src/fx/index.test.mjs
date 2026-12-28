@@ -223,4 +223,37 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal((await readFxCoverage(db, { ...maker, companyId: 'b' }, selection)).summary.counts.MISSING, 4);
   await assert.rejects(readFxCoverage(null, { ...maker, role: 'requester' }, selection), { code: 'FX_ACCESS_DENIED' });
   await assert.rejects(readFxCoverage(null, maker, { ...selection, rateTo: '2027-04-02' }), { code: 'INVALID_FX_DATE_RANGE' });
+  await t.test('recompõe as aprovações no fim do dia UTC para as duas fontes', async () => {
+    const source = 'Fonte histórica A';
+    const compareSource = 'Fonte histórica B';
+    const range = { baseCurrency: 'USD', quoteCurrency: 'BRL', source, rateFrom: '2026-04-01', rateTo: '2026-04-03' };
+    await db.query(`INSERT INTO erp_fx_series VALUES ('a', 'USD', 'BRL', '2026-04-01', $1), ('a', 'USD', 'BRL', '2026-04-02', $1),
+      ('a', 'USD', 'BRL', '2026-04-03', $1), ('a', 'USD', 'BRL', '2026-04-01', $2)`, [source, compareSource]);
+    await db.query(`INSERT INTO erp_fx_quote (id, company_id, base_currency, quote_currency, rate_date, source,
+      rate, version, status, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+      SELECT gen_random_uuid(), 'a', 'USD', 'BRL', rate_date::date, source, rate, version, status, 'make', created_at::timestamptz,
+        'check', reviewed_at::timestamptz, 'Conferência do corte'
+      FROM (VALUES ('2026-04-01', $1::text, 5.01, 1, 'APPROVED', '2026-05-01T10:00:00Z', '2026-05-01T22:00:00Z'),
+        ('2026-04-01', $1, 5.02, 2, 'APPROVED', '2026-05-01T23:59:59.999999Z', '2026-05-02T00:00:00Z'),
+        ('2026-04-02', $1, 5.03, 1, 'APPROVED', '2026-05-02T00:00:00Z', '2026-05-02T10:00:00Z'),
+        ('2026-04-03', $1, 5.04, 1, 'REJECTED', '2026-05-01T11:00:00Z', '2026-05-01T20:00:00Z'),
+        ('2026-04-01', $2, 5.05, 1, 'APPROVED', '2026-05-01T23:00:00Z', '2026-05-02T00:00:00Z'))
+        fixture(rate_date, source, rate, version, status, created_at, reviewed_at)`, [source, compareSource]);
+    const asOf = '2026-05-01';
+    const historical = await readFxCoverage(db, checker, { ...range, asOf });
+    assert.deepEqual(historical.filters, { ...range, asOf });
+    assert.deepEqual(historical.days.map(day => [day.status, day.latestVersion?.status, day.approvedQuote?.rate]), [
+      ['AVAILABLE', 'PENDING', '5.01'], ['MISSING', undefined, undefined], ['REJECTED', 'REJECTED', undefined],
+    ]);
+    assert.equal(historical.summary.pendingReplacements, 1);
+    const compared = await compareFxCoverage(db, checker, { ...range, compareSource, asOf });
+    assert.equal(compared.filters.asOf, asOf);
+    assert.equal(compared.days[0].secondary.status, 'PENDING');
+    assert.equal(compared.days[0].difference, null);
+    assert.equal(compared.summary.primaryOnly, 1);
+    const nextDay = await compareFxCoverage(db, checker, { ...range, compareSource, asOf: '2026-05-02' });
+    assert.equal(nextDay.days[0].primary.approvedQuote.rate, '5.02');
+    assert.equal(nextDay.days[0].difference, '0.03');
+    await assert.rejects(readFxCoverage(null, checker, { ...range, asOf: '2026-02-30' }), { code: 'INVALID_FX_COVERAGE_CUTOFF' });
+  });
 });

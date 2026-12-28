@@ -9,8 +9,9 @@ const previewStatuses = new Set(['DRAFT', ...reviewDecisions]);
 const previewLimit = 100;
 const jurisdictionPattern = /^BR-[A-Z]{2}$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const latest = `NOT EXISTS (SELECT 1 FROM erp_transport_fiscal_preview successor
-  WHERE successor.transport_id = p.transport_id AND successor.model = p.model AND successor.version > p.version)`;
+const latestAt = (cutoff = '') => `NOT EXISTS (SELECT 1 FROM erp_transport_fiscal_preview successor
+  WHERE successor.transport_id = p.transport_id AND successor.model = p.model AND successor.version > p.version ${cutoff})`;
+const latest = latestAt();
 const transportFields = `t.sale_id, t.shipment_id, t.shipped_at, t.carrier_id, t.carrier_name, t.carrier_version, t.status, b.jurisdiction`;
 
 function authorize(actor, role) {
@@ -88,7 +89,7 @@ export async function listTransportFiscalSources(db, actor) {
 }
 
 export async function readTransportFiscalPreviews(db, actor, {
-  transportId, status, model, revision, previewId, cursor, reviewedFrom, reviewedTo,
+  transportId, status, model, revision, previewId, cursor, reviewedFrom, reviewedTo, asOf,
 } = {}) {
   authorize(actor);
   if (status !== undefined && !previewStatuses.has(status)) {
@@ -102,23 +103,39 @@ export async function readTransportFiscalPreviews(db, actor, {
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido para as datas UTC da revisão.', 'INVALID_TRANSPORT_FISCAL_REVIEW_RANGE');
   }
-  const reviewedWindow = reviewedFrom !== undefined || reviewedTo !== undefined;
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_FISCAL_CUTOFF');
+  }
+  const showCount = reviewedFrom !== undefined || reviewedTo !== undefined || asOf !== undefined;
   const selectedTransport = transportId === undefined ? null : identifier(transportId, 'um transporte').toLowerCase();
   const selectedLatest = revision === undefined ? null : revision === 'LATEST';
   const selectedPreview = previewId === undefined ? null : identifier(previewId, 'uma prévia').toLowerCase();
   const selectedCursor = cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase();
   const { rows } = await db.query(
-    `WITH anchor AS (
-       SELECT id, created_at FROM erp_transport_fiscal_preview WHERE company_id = $1 AND branch_id = $2 AND id = $9
+    `WITH cutoff AS (
+       SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+     ), anchor AS (
+       SELECT id, created_at FROM erp_transport_fiscal_preview CROSS JOIN cutoff
+       WHERE company_id = $1 AND branch_id = $2 AND id = $9 AND (ends_at IS NULL OR created_at < ends_at)
      ), filtered AS NOT MATERIALIZED (
-       SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
+       SELECT p.id, p.company_id, p.branch_id, p.transport_id, p.model, p.version, p.origin_jurisdiction, p.snapshot,
+         p.created_by, p.created_at, lifecycle.status, lifecycle.is_latest, lifecycle.reviewed_at,
+         CASE WHEN lifecycle.reviewed_at IS NOT NULL THEN p.reviewed_by END AS reviewed_by,
+         CASE WHEN lifecycle.reviewed_at IS NOT NULL THEN p.review_reason END AS review_reason
+       FROM erp_transport_fiscal_preview p CROSS JOIN cutoff
+       CROSS JOIN LATERAL (SELECT
+         CASE WHEN ends_at IS NULL OR p.reviewed_at < ends_at THEN p.status ELSE 'DRAFT' END AS status,
+         CASE WHEN ends_at IS NULL OR p.reviewed_at < ends_at THEN p.reviewed_at END AS reviewed_at,
+         ${latestAt('AND (ends_at IS NULL OR successor.created_at < ends_at)')} AS is_latest
+       ) lifecycle
        WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
-         AND ($4::text IS NULL OR p.status = $4)
+         AND (ends_at IS NULL OR p.created_at < ends_at)
+         AND ($4::text IS NULL OR lifecycle.status = $4)
          AND ($6::text IS NULL OR p.model = $6)
-         AND ($7::boolean IS NULL OR (${latest}) = $7)
+         AND ($7::boolean IS NULL OR lifecycle.is_latest = $7)
          AND ($8::uuid IS NULL OR p.id = $8)
-         AND ($10::date IS NULL OR p.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
-         AND ($11::date IS NULL OR p.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         AND ($10::date IS NULL OR lifecycle.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($11::date IS NULL OR lifecycle.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
      ), page AS (
        SELECT * FROM filtered WHERE ($9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
        ORDER BY created_at DESC, id DESC LIMIT $5
@@ -128,7 +145,7 @@ export async function readTransportFiscalPreviews(db, actor, {
          CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM filtered) END AS filtered_count
      ) validation LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
     [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest, selectedPreview, selectedCursor,
-      reviewedFrom ?? null, reviewedTo ?? null, reviewedWindow],
+      reviewedFrom ?? null, reviewedTo ?? null, showCount, asOf ?? null],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor de prévia desta filial.', 'INVALID_TRANSPORT_FISCAL_CURSOR');
   const previews = rows[0].id ? rows.slice(0, previewLimit).map(serialize) : [];
@@ -137,10 +154,11 @@ export async function readTransportFiscalPreviews(db, actor, {
     filters: { transportId: selectedTransport, status: status ?? null,
       ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }),
       ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
+      ...(asOf === undefined ? {} : { asOf }),
       ...(selectedPreview ? { previewId: selectedPreview } : {}), ...(selectedCursor ? { cursor: selectedCursor } : {}) },
     previews,
     truncated,
-    ...(reviewedWindow ? { filteredCount: rows[0].filtered_count } : {}),
+    ...(showCount ? { filteredCount: rows[0].filtered_count } : {}),
     ...(truncated ? { nextCursor: previews.at(-1).id } : {}),
   };
 }

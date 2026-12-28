@@ -3333,13 +3333,15 @@ function renderAnalyticsHistory() {
       const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       if (query.has("cashCurrency")) query.set("cashCurrency", query.get("cashCurrency").toUpperCase());
       query.set("compare", "1");
+      query.set("cashSummary", "1");
       const { history } = await api(`/api/analytics/operations/history?${query}`);
       const download = element("a", "Baixar histórico em JSON", "secondary");
       download.href = `/api/analytics/operations/history/export?${query}`;
       download.download = "historico-indicadores-operacionais.json";
-      const cash = history.months.flatMap(row => row.cash.map(entry => [row.month, entry.currency,
-        ...[entry.purchasePaidMinor, entry.salesCollectedMinor, entry.salesRefundedMinor].map(amount => accountingMoney(amount, entry.currency)),
-      ]));
+      const cashColumns = ["Moeda", "Compras pagas", "Vendas recebidas", "Vendas reembolsadas", "Líquido dos movimentos"];
+      const cashCells = row => [row.currency, ...[row.purchasePaidMinor, row.salesCollectedMinor, row.salesRefundedMinor, row.netMinor]
+        .map(amount => accountingMoney(amount, row.currency))];
+      const cash = history.months.flatMap(row => row.cash.map(entry => [row.month, ...cashCells(entry)]));
       const production = history.months.flatMap(row => row.production.map(entry => [row.month, entry.sku, entry.producedQuantity]));
       result.replaceChildren(element("p", `Competências no fuso ${history.timeZone}. Meses em andamento exibem dados parciais.`),
         download,
@@ -3347,7 +3349,10 @@ function renderAnalyticsHistory() {
           history.months.map(row => [row.month, row.complete ? "Completa" : "Em andamento", row.hasEvents ? "Sim" : "Sem eventos",
             row.quality.inspections, row.quality.inspectedQuantity, row.quality.defectiveQuantity, row.maintenance.requestedOrders])));
       if (production.length) result.append(element("h4", "Produção por SKU"), makeTable(["Mês", "SKU", "Quantidade produzida"], production));
-      if (cash.length) result.append(element("h4", "Movimentos de caixa por moeda"), makeTable(["Mês", "Moeda", "Compras pagas", "Vendas recebidas", "Vendas reembolsadas"], cash));
+      if (cash.length) result.append(element("h4", "Movimentos de caixa por moeda"),
+        element("p", "O líquido considera os recebimentos, pagamentos e reembolsos deste relatório."),
+        makeTable(cashColumns, history.cashSummary.map(cashCells)),
+        makeTable(["Mês", ...cashColumns], cash));
       const comparison = history.comparison;
       if (comparison) {
         const { quality, maintenance } = comparison;
@@ -3357,9 +3362,8 @@ function renderAnalyticsHistory() {
             ["Manutenções solicitadas", maintenance.requestedOrders]]));
         if (comparison.production.length) result.append(makeTable(["SKU", "Variação da produção"],
           comparison.production.map(row => [row.sku, row.producedQuantity])));
-        if (comparison.cash.length) result.append(makeTable(["Moeda", "Variação das compras pagas", "Variação das vendas recebidas", "Variação dos reembolsos"],
-          comparison.cash.map(row => [row.currency, ...[row.purchasePaidMinor, row.salesCollectedMinor, row.salesRefundedMinor]
-            .map(amount => accountingMoney(amount, row.currency))])));
+        if (comparison.cash.length) result.append(makeTable(["Moeda", "Variação das compras pagas", "Variação das vendas recebidas",
+          "Variação dos reembolsos", "Variação do líquido"], comparison.cash.map(cashCells)));
       }
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }

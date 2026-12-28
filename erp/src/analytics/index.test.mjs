@@ -175,6 +175,19 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
       { currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' },
     ] });
   assert.deepEqual(await exportHistoricalAnalytics(db, actor, compareFilter), { schemaVersion: 1, history: compared });
+  const cashFilter = { ...compareFilter, cashSummary: '1' };
+  const cashReport = await getHistoricalAnalytics(db, actor, cashFilter);
+  assert.deepEqual(cashReport.cashSummary, [
+    { ...historical.months[1].cash[0], netMinor: '-25' },
+    { ...historical.months[2].cash[0], netMinor: '18014398509481965' },
+  ]);
+  assert.deepEqual(cashReport.months.map(row => row.cash.map(entry => entry.netMinor)), [[], ['-25'], ['18014398509481965']]);
+  assert.deepEqual(cashReport.comparison.cash.map(row => [row.currency, row.netMinor]),
+    [['BRL', '25'], ['USD', '18014398509481965']]);
+  assert.deepEqual((await getHistoricalAnalytics(db, actor, { ...cashFilter, cashCurrency: 'USD' })).cashSummary,
+    cashReport.cashSummary.slice(1));
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, cashFilter), { schemaVersion: 1, history: cashReport });
+  await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, cashSummary: '0' }), { code: 'INVALID_ANALYTICS_CASH_SUMMARY' });
   const dimensions = { ...compareFilter, productSku: ' OUTRO ', cashCurrency: 'BRL' };
   const scoped = await getHistoricalAnalytics(db, actor, dimensions);
   assert.deepEqual(scoped.filters, { productSku: 'OUTRO', cashCurrency: 'BRL' });

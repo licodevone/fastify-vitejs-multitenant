@@ -191,6 +191,34 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     }
   });
 
+  await t.test('recompõe revisão e última versão antes da meia-noite UTC', async () => {
+    const transport = await source('main');
+    const first = randomUUID();
+    const successor = randomUUID();
+    await db.query(`INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version,
+      status, origin_jurisdiction, snapshot, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+      VALUES ($1, 'co', 'main', $3, 'CTE', 1, 'APPROVED', 'BR-SP', '{}', 'preparer',
+        '2030-01-01T23:59:59.999999Z', 'reviewer', '2030-01-02T00:00:00Z', 'Parecer posterior'),
+        ($2, 'co', 'main', $3, 'CTE', 2, 'DRAFT', 'BR-SP', '{}', 'preparer',
+        '2030-01-02T00:00:00Z', NULL, NULL, NULL)`, [first, successor, transport.id]);
+    const before = { transportId: transport.id, asOf: '2030-01-01', revision: 'LATEST', status: 'DRAFT' };
+    const historic = await exportTransportFiscalPreviews(db, reviewer, before);
+    assert.equal(historic.filteredCount, '1');
+    assert.deepEqual(historic.filters, before);
+    assert.deepEqual(historic.previews.map(row => [row.id, row.isLatest, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+      [[first, true, 'DRAFT', null, null, null]]);
+    assert.deepEqual((await exportTransportFiscalPreviews(db, reviewer, { ...before, reviewedFrom: '2030-01-01' })).previews, []);
+    assert.equal((await exportTransportFiscalPreviews(db, other, before)).filteredCount, '0');
+    await assert.rejects(exportTransportFiscalPreviews(db, reviewer, { ...before, cursor: successor }),
+      { code: 'INVALID_TRANSPORT_FISCAL_CURSOR' });
+    await assert.rejects(exportTransportFiscalPreviews(null, reviewer, { asOf: '2030-02-30' }),
+      { code: 'INVALID_TRANSPORT_FISCAL_CUTOFF' });
+    const after = { ...before, asOf: '2030-01-02', status: 'APPROVED', revision: 'SUPERSEDED', reviewedFrom: '2030-01-02' };
+    const reviewed = await exportTransportFiscalPreviews(db, reviewer, after);
+    assert.deepEqual(reviewed.previews.map(row => [row.id, row.isLatest, row.status, row.reviewReason]),
+      [[first, false, 'APPROVED', 'Parecer posterior']]);
+  });
+
   await t.test('dossiê usa somente transportes da carga e últimas revisões aprovadas na filial', async () => {
     const included = [await source('main'), await source('main')];
     const dispatcher = { ...preparer, role: 'transport_dispatcher' };

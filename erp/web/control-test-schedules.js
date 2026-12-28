@@ -25,20 +25,26 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment,
   riskFilter.querySelector('input').setAttribute('list', riskSuggestions.id);
   form.append(field('period', 'Competência', { type: 'month', optional: true }), field('status', 'Situação do teste', {
     optional: true, choices: [['', 'Todas'], ...['AWAITING_TEST', 'IN_REVIEW', 'REWORK'].map(status => [status, fulfillment[status]])],
-  }), riskFilter, riskSuggestions, search);
+  }), field('minOverdueDays', 'Mínimo de dias em atraso', { type: 'number', min: 1, max: 36500, optional: true }),
+    riskFilter, riskSuggestions, search);
   let loaded = false;
   function readFilters() {
-    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('summary', '1');
+    return params;
   }
   async function load(params = readFilters()) {
     if (search.disabled) return;
     search.disabled = true;
     output.textContent = 'Consultando atrasos…';
     try {
-      const { asOf, timeZone, schedules, nextCursor } = await api(`${path}?${params}`);
+      const { asOf, timeZone, schedules, nextCursor, summary } = await api(`${path}?${params}`);
       const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue,
         fulfillment[row.fulfillment], scheduleDossier(element, row)]);
-      output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
+      output.replaceChildren(element('p', `${summary.total} programação(ões) em atraso em ${asOf} · ${timeZone}`));
+      if (summary.byFulfillment.length) output.append(makeTable(['Teste vigente', 'Programações no recorte', 'Maior atraso em dias'],
+        summary.byFulfillment.map(row => [fulfillment[row.fulfillment], row.count, row.maximumDaysOverdue])));
+      output.append(rows.length
         ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente', 'Dossiê'], rows)
         : element('p', 'Nenhuma programação em atraso no recorte.'));
       const controls = element('div', undefined, 'filter');

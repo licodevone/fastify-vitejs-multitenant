@@ -14,6 +14,8 @@ O filtro `previewId` localiza uma versão pelo UUID completo. Quando houver mais
 
 `reviewedFrom` e `reviewedTo` filtram pelo dia UTC da revisão, de forma inclusiva. Esse recorte exclui prévias sem decisão e inclui `filteredCount` como texto, com a contagem anterior ao limite e ao cursor. Os mesmos filtros são aplicados na lista e no JSON.
 
+Use `asOf=AAAA-MM-DD` para consultar e exportar as prévias e decisões registradas até o fim desse dia em UTC. Uma prévia com parecer posterior ao corte aparece em preparação e os dados desse parecer ficam fora da página e do JSON. A indicação de versão mais recente considera as versões existentes naquela data. Filtros, contagem e paginação usam a situação no corte. O painel histórico oferece acesso identificado ao dossiê atual da prévia e reserva as ações de revisão para a visão atual.
+
 `GET /api/fiscal/transport/previews/export` baixa um JSON versionado com os mesmos campos, filtros e permissões da lista. O arquivo indica quando o recorte ultrapassa 100 versões. O download no painel usa os filtros da última consulta concluída. O dossiê individual em `GET /api/fiscal/transport/previews/:id/export` inclui a captura da versão selecionada e seu histórico de preparação e revisão, com autoria, datas e justificativas.
 
 `GET /api/fiscal/transport/previews/:id/comparison` compara a captura da versão com o transporte atual da filial. O relatório indica correspondência, campos alterados ou origem indisponível. A alteração da situação também aparece quando o despacho ou a entrega ocorre depois da captura. O painel mostra os valores capturado e atual de cada campo alterado e baixa o mesmo relatório com `download=1`. A comparação é uma consulta interna e preserva a captura e a decisão registradas.

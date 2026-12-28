@@ -1145,6 +1145,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     field("quoteCurrency", "Moeda de destino", { maxLength: 3 }), field("source", "Fonte de referência", { maxLength: 120 }),
     field("compareSource", "Segunda fonte para comparação", { maxLength: 120, optional: true }),
     field("rateFrom", "Data inicial da cobertura", { type: "date" }), field("rateTo", "Data final da cobertura", { type: "date" }),
+    field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("gapsOnly", "Dias exibidos", { optional: true, choices: [["", "Todos"], ["1", "Sem aprovação em pelo menos uma fonte"]] }),
     coverageSubmit);
   function coverageQuote(quote, caption) {
@@ -1171,13 +1172,14 @@ export function renderFx(container, { data, actor, api, element, button, field, 
       const { days, summary, filters } = await api(`${path}?${query}`);
       const download = element("a", "Baixar cobertura em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
+      const cutoffNote = filters.asOf ? [element("p", `Cobertura até ${filters.asOf} (UTC). Os links abrem os dossiês atuais.`)] : [];
       const empty = () => element("p", "Todas as datas do intervalo têm aprovação nas fontes consultadas.");
       if (compare) {
         const counts = [["Taxas iguais", summary.equalRates], ["Taxas diferentes", summary.differentRates],
           [`Aprovação só em ${filters.source}`, summary.primaryOnly], [`Aprovação só em ${filters.compareSource}`, summary.secondaryOnly],
           ["Nenhuma aprovação disponível", summary.neither]];
         const quoteCell = row => row.approvedQuote ? coverageQuote(row.approvedQuote, row.approvedQuote.rate) : coverageStates[row.status];
-        coverageResult.replaceChildren(makeTable(["Situação", "Dias"], counts),
+        coverageResult.replaceChildren(...cutoffNote, makeTable(["Situação", "Dias"], counts),
           days.length ? makeTable(["Data", filters.source, filters.compareSource, "Segunda taxa menos a primeira"], days.map(row => [
             row.rateDate, quoteCell(row.primary), quoteCell(row.secondary), row.difference ?? "—",
           ])) : empty(), download);
@@ -1185,7 +1187,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
       }
       const counts = Object.entries(coverageStates).map(([status, label]) => [label, summary.counts[status]]);
       counts.push(["Com aprovação e nova versão em revisão", summary.pendingReplacements]);
-      coverageResult.replaceChildren(makeTable(["Situação", "Dias"], counts),
+      coverageResult.replaceChildren(...cutoffNote, makeTable(["Situação", "Dias"], counts),
         days.length ? makeTable(["Data", "Cobertura", "Aprovação utilizável", "Última versão"], days.map(({ rateDate, status, approvedQuote, latestVersion }) => [
           rateDate, coverageStates[status], coverageQuote(approvedQuote, approvedQuote ? `v${approvedQuote.version} · ${approvedQuote.rate}` : ""),
           coverageQuote(latestVersion, latestVersion ? `v${latestVersion.version} · ${states[latestVersion.status]}` : ""),

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const makerRole = 'fx_maker';
@@ -239,6 +240,10 @@ function onlyCoverageGaps(value) {
 export async function readFxCoverage(db, actor, input = {}) {
   readPermission(actor);
   const gapsOnly = onlyCoverageGaps(input.gapsOnly);
+  const { asOf } = input;
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FX_COVERAGE_CUTOFF');
+  }
   const [baseCurrency, quoteCurrency] = pair(input);
   const source = label(input.source, 'a fonte', 120);
   const rateFrom = validateDate(input.rateFrom);
@@ -246,7 +251,10 @@ export async function readFxCoverage(db, actor, input = {}) {
   if (rateFrom > rateTo || Date.parse(rateTo) - Date.parse(rateFrom) > 365 * 86_400_000) {
     fail(400, 'Informe um intervalo de até 366 datas de cotação em ordem cronológica.', 'INVALID_FX_DATE_RANGE');
   }
-  const { rows: days } = await db.query(`SELECT to_char(day.rate_date, 'YYYY-MM-DD') AS "rateDate",
+  const { rows: days } = await db.query(`WITH cutoff AS (
+      SELECT (($7::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    )
+    SELECT to_char(day.rate_date, 'YYYY-MM-DD') AS "rateDate",
       CASE WHEN approved.id IS NOT NULL THEN 'AVAILABLE'
         WHEN latest.status = 'PENDING' THEN 'PENDING'
         WHEN latest.status = 'REJECTED' THEN 'REJECTED'
@@ -256,18 +264,20 @@ export async function readFxCoverage(db, actor, input = {}) {
       CASE WHEN latest.id IS NOT NULL THEN jsonb_build_object('id', latest.id, 'version', latest.version,
         'status', latest.status) END AS "latestVersion"
     FROM (SELECT $5::date + day_offset AS rate_date
-      FROM generate_series(0, $6::date - $5::date) AS offsets(day_offset)) day
+      FROM generate_series(0, $6::date - $5::date) AS offsets(day_offset)) day CROSS JOIN cutoff
     LEFT JOIN LATERAL (
-      SELECT id, version, status FROM erp_fx_quote
+      SELECT id, version, CASE WHEN reviewed_at >= ends_at THEN 'PENDING' ELSE status END AS status FROM erp_fx_quote
       WHERE company_id = $1 AND base_currency = $2 AND quote_currency = $3 AND source = $4 AND rate_date = day.rate_date
+        AND (ends_at IS NULL OR created_at < ends_at)
       ORDER BY version DESC LIMIT 1
     ) latest ON true
     LEFT JOIN LATERAL (
       SELECT id, version, rate, reviewed_at FROM erp_fx_quote
       WHERE company_id = $1 AND base_currency = $2 AND quote_currency = $3 AND source = $4 AND rate_date = day.rate_date
-        AND status = 'APPROVED' ORDER BY version DESC LIMIT 1
+        AND status = 'APPROVED' AND (ends_at IS NULL OR (created_at < ends_at AND reviewed_at < ends_at))
+      ORDER BY version DESC LIMIT 1
     ) approved ON true
-    ORDER BY day.rate_date`, [actor.companyId, baseCurrency, quoteCurrency, source, rateFrom, rateTo]);
+    ORDER BY day.rate_date`, [actor.companyId, baseCurrency, quoteCurrency, source, rateFrom, rateTo, asOf ?? null]);
   const counts = { AVAILABLE: 0, PENDING: 0, REJECTED: 0, MISSING: 0 };
   let pendingReplacements = 0;
   for (const { status, latestVersion } of days) {
@@ -276,6 +286,7 @@ export async function readFxCoverage(db, actor, input = {}) {
   }
   const selected = gapsOnly ? days.filter(day => !day.approvedQuote) : days;
   return { schemaVersion: 1, filters: { baseCurrency, quoteCurrency, source, rateFrom, rateTo,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(gapsOnly ? { gapsOnly: '1' } : {}) }, summary: { days: days.length, counts, pendingReplacements }, days: selected };
 }
 

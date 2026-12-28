@@ -4280,6 +4280,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const overdueSchedule = overdueSchedules.schedules.find(row => row.id === historicalScheduleId);
   assert.equal(overdueSchedule.dueOn, '2025-01-31');
   assert.equal(overdueSchedule.fulfillment, 'AWAITING_TEST');
+  const measuredOverdueQuery = `?period=2025-01&riskId=${overdueSchedule.riskId}&minOverdueDays=${overdueSchedule.daysOverdue}&summary=1`;
+  const measuredOverdue = await get(`${overdueSchedulesPath}${measuredOverdueQuery}`, controller);
+  assert.deepEqual(measuredOverdue.summary, { total: '1', byFulfillment: [
+    { fulfillment: 'AWAITING_TEST', count: '1', maximumDaysOverdue: overdueSchedule.daysOverdue },
+  ] });
+  const measuredOverdueFile = await get(`${overdueSchedulesPath}/export${measuredOverdueQuery}`, controller);
+  assert.deepEqual(measuredOverdueFile.summary, measuredOverdue.summary);
+  assert.equal(measuredOverdueFile.filters.minOverdueDays, overdueSchedule.daysOverdue);
   const overdueCursor = `${overdueSchedule.period}/${overdueSchedule.id}`;
   const overdueAfterQuery = `?period=2025-01&status=AWAITING_TEST&riskId=${overdueSchedule.riskId}&cursor=${encodeURIComponent(overdueCursor)}`;
   const overdueAfter = await get(`${overdueSchedulesPath}${overdueAfterQuery}`, controller);
@@ -5961,6 +5969,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${fxCoveragePath}&gapsOnly=1&download=1`, fxChecker), fxGapCoverage);
   const fxComparisonGaps = await get(`${sourceComparisonPath}&gapsOnly=1`, fxChecker);
   assert.deepEqual(fxComparisonGaps, { ...fxSourceComparison, filters: { ...fxSourceComparison.filters, gapsOnly: '1' } });
+  const historicalFxCoveragePath = `${fxCoveragePath}&asOf=2000-01-01`;
+  const historicalFxCoverage = await get(historicalFxCoveragePath, fxChecker);
+  assert.equal(historicalFxCoverage.filters.asOf, '2000-01-01');
+  assert.equal(historicalFxCoverage.days[0].status, 'MISSING');
+  assert.deepEqual(await get(`${historicalFxCoveragePath}&download=1`, fxChecker), historicalFxCoverage);
+  const historicalFxComparison = await get(`${sourceComparisonPath}&asOf=2000-01-01`, fxChecker);
+  assert.equal(historicalFxComparison.filters.asOf, '2000-01-01');
+  assert.equal(historicalFxComparison.summary.neither, 1);
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
@@ -7467,6 +7483,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedTransport.snapshot.shipmentId, 'EXP-1');
   const fiscalPreviewsPath = `${transportFiscalUrl}/previews`;
   const approvedFiscalPreviews = await get(`${fiscalPreviewsPath}?transportId=${transportId}&status=APPROVED`, transportFiscalReviewer);
+  const historicalFiscalPreviewQuery = `?transportId=${transportId}&asOf=2000-01-01`;
+  const historicalFiscalPreview = await get(`${fiscalPreviewsPath}${historicalFiscalPreviewQuery}`, transportFiscalReviewer);
+  assert.deepEqual(historicalFiscalPreview, { previews: [], truncated: false, filteredCount: '0' });
+  assert.deepEqual(await get(`${fiscalPreviewsPath}/export${historicalFiscalPreviewQuery}`, transportFiscalReviewer), {
+    schemaVersion: 1, filters: { transportId, status: null, asOf: '2000-01-01' }, ...historicalFiscalPreview,
+  });
   assert.ok(approvedFiscalPreviews.previews.some(row => row.id === approvedTransport.id));
   assert.ok(approvedFiscalPreviews.previews.every(row => row.status === 'APPROVED' && row.transportId === transportId));
   assert.deepEqual((await get(`${fiscalPreviewsPath}?transportId=${transportId}&status=DRAFT`, transportFiscalPreparer)).previews, []);
@@ -10184,6 +10206,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);
   const { history: historicalAnalytics } = await get(historicalPath, controller);
   const analyticsExportPath = '/api/analytics/operations/history/export?from=2025-01&to=2025-02';
+  const { history: cashSummaryHistory } = await get(`${historicalPath}&cashSummary=1&compare=1`, controller);
+  assert.ok(Array.isArray(cashSummaryHistory.cashSummary));
+  assert.deepEqual((await get(`${analyticsExportPath}&cashSummary=1&compare=1`, controller)).history, cashSummaryHistory);
   await get(analyticsExportPath, requester, 403);
   const analyticsDownload = await app.inject({ url: analyticsExportPath, headers: { cookie: controller } });
   assert.equal(analyticsDownload.statusCode, 200, analyticsDownload.payload);

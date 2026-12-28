@@ -89,6 +89,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Orçamento. O relatório de compras soma valores e contagens das alocações filtradas por situação antes da paginação e preserva os totais da dotação.
 - Migração. A conferência do estoque inicial compara a quantidade de SKUs divergentes na última captura com os movimentos atuais e filtra aumentos, reduções, contagens iguais e lacunas.
 - Fiscal de serviços. A fila e o JSON reconstroem a situação da preparação e a vigência do perfil municipal de teste até um corte UTC.
+- Indicadores. A série operacional apura por mês e moeda o líquido dos pagamentos de compras, recebimentos e reembolsos registrados, com total do intervalo e variação entre competências.
+- Câmbio. A cobertura de cotações e a comparação entre fontes usam somente as versões e aprovações disponíveis até o corte UTC.
+- Transporte fiscal. As prévias de CT-e e MDF-e podem ser consultadas e exportadas com as versões e pareceres registrados até o corte UTC.
+- Governança. A fila de programações de testes filtra pelo atraso mínimo e resume a quantidade e o maior atraso por situação antes da paginação.
 
 ## Próximas frentes independentes
 

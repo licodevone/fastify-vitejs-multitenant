@@ -56,6 +56,8 @@ O painel oferece o download da fila em `GET /api/governance/control-test-schedul
 
 Quando há mais programações, a resposta inclui `nextCursor`. Use esse valor no parâmetro `cursor`, preservando os filtros e o limite, para seguir a ordenação por competência e identificador. O painel permite avançar ou retornar à primeira página. Cada download usa o cursor da página exibida.
 
+`minOverdueDays` seleciona programações com pelo menos o número de dias corridos de atraso informado, de 1 a 36500. Com `summary=1`, o painel e o JSON mostram a quantidade total do recorte, com contagem e maior atraso por situação do teste vigente. O mínimo e os demais filtros se aplicam antes do resumo e da paginação.
+
 ### Recorrência de testes
 
 Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.

@@ -194,7 +194,30 @@ function monthIndex(month) {
   return Number(month.slice(0, 4)) * 12 + Number(month.slice(5));
 }
 
-function compareMonthlyHistory(previous, latest) {
+const cashMetrics = ['purchasePaidMinor', 'salesCollectedMinor', 'salesRefundedMinor'];
+
+function netCash(row) {
+  return (BigInt(row.salesCollectedMinor) - BigInt(row.purchasePaidMinor) - BigInt(row.salesRefundedMinor)).toString();
+}
+
+function summarizeCashHistory(months) {
+  const byCurrency = new Map();
+  for (const { cash } of months) {
+    for (const row of cash) {
+      if (!byCurrency.has(row.currency)) {
+        byCurrency.set(row.currency, Object.fromEntries(cashMetrics.map(metric => [metric, 0n])));
+      }
+      const totals = byCurrency.get(row.currency);
+      for (const metric of cashMetrics) totals[metric] += BigInt(row[metric]);
+    }
+  }
+  return [...byCurrency.keys()].sort().map(currency => {
+    const totals = byCurrency.get(currency);
+    return { currency, ...Object.fromEntries(cashMetrics.map(metric => [metric, totals[metric].toString()])), netMinor: netCash(totals) };
+  });
+}
+
+function compareMonthlyHistory(previous, latest, includeCashSummary) {
   if (!latest) return null;
   const delta = (before, after) => String(BigInt(after ?? '0') - BigInt(before ?? '0'));
   function compareRows(before, after, key, metrics) {
@@ -209,11 +232,13 @@ function compareMonthlyHistory(previous, latest) {
       .map(metric => [metric, delta(previous.quality[metric], latest.quality[metric])])),
     maintenance: { requestedOrders: delta(previous.maintenance.requestedOrders, latest.maintenance.requestedOrders) },
     production: compareRows(previous.production, latest.production, 'sku', ['producedQuantity']),
-    cash: compareRows(previous.cash, latest.cash, 'currency', ['purchasePaidMinor', 'salesCollectedMinor', 'salesRefundedMinor']),
+    cash: compareRows(previous.cash, latest.cash, 'currency', includeCashSummary ? [...cashMetrics, 'netMinor'] : cashMetrics),
   };
 }
 
-export async function getHistoricalAnalytics(db, actor, { from, to, compare, baselineMonth, targetMonth, productSku, cashCurrency } = {}) {
+export async function getHistoricalAnalytics(db, actor, {
+  from, to, compare, baselineMonth, targetMonth, productSku, cashCurrency, cashSummary,
+} = {}) {
   if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso aos indicadores operacionais.', 'ANALYTICS_ACCESS_DENIED');
   if (typeof from !== 'string' || typeof to !== 'string' || !monthPattern.test(from) || !monthPattern.test(to)
     || from > to || monthIndex(to) - monthIndex(from) >= 24) {
@@ -235,20 +260,28 @@ export async function getHistoricalAnalytics(db, actor, { from, to, compare, bas
   if (cashCurrency !== undefined && (typeof cashCurrency !== 'string' || cashCurrency.length !== 3 || !/^[A-Z]{3}$/.test(cashCurrency))) {
     fail(400, 'Informe a moeda dos movimentos de caixa com três letras maiúsculas.', 'INVALID_ANALYTICS_HISTORY_CURRENCY');
   }
+  if (cashSummary !== undefined && cashSummary !== '1') {
+    fail(400, 'Use cashSummary=1 para totalizar os movimentos de caixa do intervalo.', 'INVALID_ANALYTICS_CASH_SUMMARY');
+  }
   const { rows: [report] } = await db.query(historyQuery,
     [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`, sku || null, cashCurrency ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'ANALYTICS_BRANCH_NOT_FOUND');
   if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
-  const complete = report.months.filter(row => row.complete);
+  const months = cashSummary === '1' ? report.months.map(month => ({
+    ...month, cash: month.cash.map(row => ({ ...row, netMinor: netCash(row) })),
+  })) : report.months;
+  const complete = months.filter(row => row.complete);
   const selected = explicit ? [baselineMonth, targetMonth].map(month => complete.find(row => row.month === month)) : complete.slice(-2);
   if (explicit && selected.some(row => !row)) {
     fail(400, 'Selecione competências já concluídas no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
   }
-  return { from, to, timeZone: report.timeZone, months: report.months,
+  return { from, to, timeZone: report.timeZone, months,
     ...(productSku !== undefined || cashCurrency !== undefined ? { filters: {
       ...(productSku === undefined ? {} : { productSku: sku }), ...(cashCurrency === undefined ? {} : { cashCurrency }),
     } } : {}),
-    ...(explicit || compare === '1' ? { comparison: compareMonthlyHistory(...selected) } : {}) };
+    ...(cashSummary === '1' ? { cashSummary: summarizeCashHistory(months) } : {}),
+    ...(explicit || compare === '1' ? { comparison: selected.length === 2
+      ? compareMonthlyHistory(selected[0], selected[1], cashSummary === '1') : null } : {}) };
 }
 
 export async function exportHistoricalAnalytics(db, actor, filter) {

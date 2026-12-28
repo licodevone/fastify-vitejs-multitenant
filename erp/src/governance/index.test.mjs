@@ -513,6 +513,20 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(JSON.parse(JSON.stringify(await exportOverdueControlTestSchedules(db, reviewer, limitedOptions))), {
       schemaVersion: 1, ...limited, filters: { period, status: null, limit: 1 },
     });
+    const measuredOptions = { ...limitedOptions, summary: '1', minOverdueDays: String(row.daysOverdue) };
+    const measured = await overdue(measuredOptions);
+    assert.deepEqual(measured.summary, { total: '2', byFulfillment: [
+      { fulfillment: 'AWAITING_TEST', count: '1', maximumDaysOverdue: row.daysOverdue },
+      { fulfillment: 'IN_REVIEW', count: '1', maximumDaysOverdue: row.daysOverdue },
+    ] });
+    const measuredNext = await exportOverdueControlTestSchedules(db, reviewer, { ...measuredOptions, cursor: measured.nextCursor });
+    assert.deepEqual(measuredNext.summary, measured.summary);
+    assert.equal(measuredNext.filters.minOverdueDays, row.daysOverdue);
+    const excluded = await overdue({ ...measuredOptions, minOverdueDays: row.daysOverdue + 1 });
+    assert.deepEqual(excluded.schedules, []);
+    assert.deepEqual(excluded.summary, { total: '0', byFulfillment: [] });
+    assert.deepEqual((await overdue(measuredOptions, outsider)).summary, excluded.summary);
+    await assert.rejects(overdue({ ...query, minOverdueDays: '0' }), { code: 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_DAYS' });
     await decide(first.id, 'changes_requested');
     assert.deepEqual((await overdue({ ...query, status: 'REWORK' })).schedules.map(item => item.checkId), [first.id]);
     const reworkFilters = { ...query, status: 'REWORK' };

@@ -696,15 +696,16 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     { name: 'model', label: 'Modelo de referência', options: { choices: [['CTE', 'CT-e'], ['MDFE', 'MDF-e']] } }, { name: 'reason', label: 'Justificativa' },
   ])));
   const labels = { DRAFT: 'Em preparação', APPROVED: 'Revisado internamente', RETURNED: 'Devolvido para nova versão' };
-  const renderRow = preview => {
+  const renderRow = (preview, historical) => {
     const actions = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(preview.id)}`;
-    const dossier = element('a', 'Baixar dossiê da prévia em JSON', 'secondary');
+    const dossier = element('a', historical ? 'Baixar dossiê atual em JSON' : 'Baixar dossiê da prévia em JSON', 'secondary');
     dossier.href = `${path}/export`;
     const identity = element('details');
     identity.append(element('summary', 'Ver UUID da prévia'), element('p', preview.id));
-    actions.append(dossier, identity, renderTransportFiscalComparison(path, { api, element, makeTable }));
-    if (actor.role === 'transport_fiscal_reviewer' && preview.status === 'DRAFT' && preview.isLatest) {
+    actions.append(dossier, identity);
+    if (!historical) actions.append(renderTransportFiscalComparison(path, { api, element, makeTable }));
+    if (!historical && actor.role === 'transport_fiscal_reviewer' && preview.status === 'DRAFT' && preview.isLatest) {
       for (const [decision, label] of [['APPROVED', 'Aprovar conferência'], ['RETURNED', 'Devolver']]) actions.append(button(label,
         () => openOperationalForm(label, `${path}/review`, [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
     }
@@ -716,6 +717,7 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   const submit = element('button', 'Consultar prévias', 'secondary');
   submit.type = 'submit';
   form.append(field('status', 'Situação da prévia', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('asOf', 'Situação até (UTC)', { type: 'date', optional: true }),
     field('model', 'Modelo', { optional: true, choices: [['', 'Todos'], ['CTE', 'CT-e'], ['MDFE', 'MDF-e']] }),
     field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }),
     field('previewId', 'UUID da prévia', { optional: true, maxLength: 36 }),
@@ -725,11 +727,13 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   const notice = element('p');
   notice.setAttribute('role', 'status');
   function show({ previews, nextCursor, filteredCount }, params = new URLSearchParams()) {
+    const asOf = params.get('asOf');
     const query = params.size ? `?${params}` : '';
     const download = element('a', 'Baixar esta página de prévias em JSON', 'secondary');
     download.href = `${base}/export${query}`;
     output.replaceChildren(previews.length
-      ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'], previews.map(renderRow))
+      ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'],
+        previews.map(preview => renderRow(preview, Boolean(asOf))))
       : element('p', 'Nenhuma pré-conferência neste recorte da filial.'));
     const controls = element('div', undefined, 'filter');
     if (params.has('cursor')) {
@@ -746,6 +750,7 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     output.append(controls);
     notice.textContent = filteredCount !== undefined ? `${filteredCount} prévias no recorte.`
       : nextCursor ? 'Há mais prévias neste recorte.' : '';
+    if (asOf) notice.textContent += ` Situação até ${asOf} (UTC).`;
   }
   async function load(params) {
     if (submit.disabled) return;

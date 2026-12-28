@@ -34,3 +34,5 @@ Com `compare=1`, a consulta e o JSON incluem `comparison` com a variação entre
 Para escolher as bases da comparação, informe `baselineMonth` e `targetMonth` juntos. Devem ser meses completos no fuso da filial, dentro do intervalo e em ordem crescente. Os meses podem ser não consecutivos. O painel e o JSON apresentam a mesma seleção.
 
 `productSku` restringe produção e qualidade ao código exato do produto. `cashCurrency` restringe os movimentos de caixa à moeda selecionada. Os filtros preservam o calendário da consulta e os indicadores de manutenção da filial e são aplicados também à comparação e ao JSON.
+
+Use `cashSummary=1` para totalizar os movimentos de caixa do intervalo por moeda. O campo `netMinor` subtrai as compras pagas e os reembolsos das vendas recebidas, com as mesmas origens da série. O líquido aparece por mês e na variação entre competências selecionadas. O total cobre também os meses parciais do recorte e preserva o filtro de moeda. Os valores são inteiros decimais em unidades monetárias mínimas.
