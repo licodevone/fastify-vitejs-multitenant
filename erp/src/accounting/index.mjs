@@ -140,7 +140,7 @@ export async function changePeriod(client, actor, { period, action, reason }) {
   return { period, status };
 }
 
-function periodFilters({ status, from, to } = {}) {
+function periodFilters({ status, from, to, action, actionFrom, actionTo } = {}) {
   if (status !== undefined && status !== 'OPEN' && status !== 'CLOSED') {
     fail(400, 'Informe uma situação válida para consultar as competências contábeis.', 'INVALID_ACCOUNTING_PERIOD_STATUS');
   }
@@ -149,18 +149,35 @@ function periodFilters({ status, from, to } = {}) {
   if (fromDate && toDate && fromDate > toDate) {
     fail(400, 'Informe as competências inicial e final em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const filters = Object.fromEntries(Object.entries({ status, from, to }).filter(([, value]) => value !== undefined));
-  return { filters, parameters: [status ?? null, fromDate, toDate] };
+  if (action !== undefined && !['close', 'reopen'].includes(action)) {
+    fail(400, 'Informe uma ação válida no histórico da competência.', 'INVALID_ACCOUNTING_PERIOD_HISTORY_ACTION');
+  }
+  if ((actionFrom !== undefined && !isBusinessDate(actionFrom)) || (actionTo !== undefined && !isBusinessDate(actionTo))
+    || (actionFrom && actionTo && actionFrom > actionTo)) {
+    fail(400, 'Informe um intervalo válido para a data da ação em UTC.', 'INVALID_ACCOUNTING_PERIOD_HISTORY_RANGE');
+  }
+  const filters = Object.fromEntries(Object.entries({ status, from, to, action, actionFrom, actionTo })
+    .filter(([, value]) => value !== undefined));
+  return { filters, parameters: [status ?? null, fromDate, toDate, action ?? null, actionFrom ?? null, actionTo ?? null] };
 }
+
+const periodScope = `period.company_id = $1 AND ($2::text IS NULL OR period.status = $2)
+  AND ($3::date IS NULL OR period.period >= $3) AND ($4::date IS NULL OR period.period <= $4)
+  AND (($5::text IS NULL AND $6::date IS NULL AND $7::date IS NULL) OR EXISTS (
+    SELECT 1 FROM erp_accounting_period_action matching
+    WHERE matching.company_id = period.company_id AND matching.period = period.period
+      AND ($5::text IS NULL OR matching.action = $5)
+      AND ($6::date IS NULL OR matching.occurred_at >= ($6::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($7::date IS NULL OR matching.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
+  ))`;
 
 export async function listPeriods(pool, actor, selection) {
   requireRead(actor);
   const { parameters } = periodFilters(selection);
   const { rows } = await pool.query(
-    `SELECT to_char(period, 'YYYY-MM') AS period, status
-     FROM erp_accounting_period WHERE company_id = $1 AND ($2::text IS NULL OR status = $2)
-       AND ($3::date IS NULL OR period >= $3) AND ($4::date IS NULL OR period <= $4)
-     ORDER BY period DESC`, [actor.companyId, ...parameters],
+    `SELECT to_char(period.period, 'YYYY-MM') AS period, period.status
+     FROM erp_accounting_period period WHERE ${periodScope}
+     ORDER BY period.period DESC`, [actor.companyId, ...parameters],
   );
   return rows;
 }
@@ -175,8 +192,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
          FILTER (WHERE event.id IS NOT NULL), '[]'::jsonb) AS history
      FROM erp_accounting_period period
      LEFT JOIN erp_accounting_period_action event USING (company_id, period)
-     WHERE period.company_id = $1 AND ($2::text IS NULL OR period.status = $2)
-       AND ($3::date IS NULL OR period.period >= $3) AND ($4::date IS NULL OR period.period <= $4)
+     WHERE ${periodScope}
      GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId, ...parameters],
   );
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };

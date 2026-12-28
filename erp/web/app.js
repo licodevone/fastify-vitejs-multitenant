@@ -4919,7 +4919,10 @@ function renderAccountingPeriods(periods) {
   submit.type = "submit";
   form.append(statusFilter,
     field("from", "Competência inicial", { type: "month", optional: true, placeholder: "AAAA-MM", maxLength: 7 }),
-    field("to", "Competência final", { type: "month", optional: true, placeholder: "AAAA-MM", maxLength: 7 }), submit);
+    field("to", "Competência final", { type: "month", optional: true, placeholder: "AAAA-MM", maxLength: 7 }),
+    field("action", "Ação no histórico", { optional: true, choices: [["", "Todas"], ["close", "Fechamento"], ["reopen", "Reabertura"]] }),
+    field("actionFrom", "Ação a partir de (UTC)", { type: "date", optional: true }),
+    field("actionTo", "Ação até (UTC)", { type: "date", optional: true }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");

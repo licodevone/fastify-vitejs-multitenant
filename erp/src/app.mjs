@@ -978,7 +978,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/stock/inventory-adjustments/:id/accounting-cycle', async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool,
-      client => inspectInventoryAdjustmentAccountingCycle(client, actor, request.params.id), { consistentSnapshot: true });
+      client => inspectInventoryAdjustmentAccountingCycle(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="ciclo-contabil-ajuste.json"');
     }

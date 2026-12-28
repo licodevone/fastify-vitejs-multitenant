@@ -153,6 +153,8 @@ Nos itens que divergem, `details` preserva as contagens exatas e os tempos do en
 
 Use `minimumPendingDays` de 0 a 3650 para selecionar solicitações ainda em revisão pelo número de períodos completos de 24 horas desde o registro. O filtro é aplicado antes da paginação e da comparação. O painel e o JSON mostram a data em UTC do registro pendente e a idade em dias completos. O filtro pode ser usado com `reviewStatus=PENDING` ou sem situação explícita.
 
+Use `pendingFrom` e `pendingTo` para localizar solicitações ainda pendentes pelo dia de registro em UTC. Os limites são opcionais e inclusivos no formato `AAAA-MM-DD`. O intervalo pode ser combinado com a idade mínima e a situação da onda. O painel e o JSON mostram a data e a idade da solicitação. A seleção é aplicada antes da paginação e da comparação das evidências.
+
 `summary.byStatus` contabiliza todas as ondas verificadas na página. Ondas com conferência atual e sem nova solicitação aparecem apenas no resumo. `summary.pendingReview` conta as ondas com nova solicitação em revisão, independentemente da situação da última conferência. O painel acumula as contagens à medida que o operador consulta novas páginas no mesmo recorte.
 
 `GET /api/rollout/evidence-attestation-worklist/export` baixa um JSON com `schemaVersion` igual a `1`, `entries`, `scannedCount`, `summary` e `nextCursor`. A exportação usa os mesmos filtros, cursor, limite e acesso por filial da fila. A consulta e a exportação incluem os filtros aplicados quando informados. O link na tela consulta novamente o recorte da última página carregada e reflete os dados disponíveis no momento do download.

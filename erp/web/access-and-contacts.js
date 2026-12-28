@@ -132,6 +132,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }),
     field("decidedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
     field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
+    field("evidenceRecordedFrom", "Evidência de retirada registrada a partir de (UTC)", { optional: true, type: "date" }),
+    field("evidenceRecordedTo", "Evidência de retirada registrada até (UTC)", { optional: true, type: "date" }),
     field("verifiedFrom", "Conferência da retirada a partir de (UTC)", { optional: true, type: "date" }),
     field("verifiedTo", "Conferência da retirada até (UTC)", { optional: true, type: "date" }),
     field("asOf", "Situação ao fim de (UTC)", { optional: true, type: "date" }), submit);

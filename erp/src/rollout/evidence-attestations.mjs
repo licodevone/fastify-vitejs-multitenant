@@ -519,7 +519,7 @@ export async function recordPilotAcceptance(client, actor, waveId, { attestation
 }
 
 export async function listEvidenceAttestationWorklist(client, actor, {
-  cursor, waveStatus, reviewStatus, waveId, minimumPendingDays,
+  cursor, waveStatus, reviewStatus, waveId, minimumPendingDays, pendingFrom, pendingTo,
 } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
@@ -534,6 +534,12 @@ export async function listEvidenceAttestationWorklist(client, actor, {
   if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 3650 || reviewStatus === 'NONE')) {
     fail(400, 'Informe de 0 a 3650 dias completos para consultar solicitações ainda em revisão.',
       'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE');
+  }
+  const byPendingDate = pendingFrom !== undefined || pendingTo !== undefined;
+  if ((pendingFrom !== undefined && !isBusinessDate(pendingFrom)) || (pendingTo !== undefined && !isBusinessDate(pendingTo))
+    || (pendingFrom && pendingTo && pendingFrom > pendingTo) || (byPendingDate && reviewStatus === 'NONE')) {
+    fail(400, 'Informe um intervalo válido em UTC para solicitações ainda em revisão.',
+      'INVALID_EVIDENCE_ATTESTATION_WORKLIST_PENDING_RANGE');
   }
   const selectedWave = waveId?.toLowerCase();
   const pendingReview = reviewStatus === undefined ? null : reviewStatus === 'PENDING';
@@ -552,6 +558,8 @@ export async function listEvidenceAttestationWorklist(client, actor, {
         AND ($6::uuid IS NULL OR wave.id = $6)
         AND ($7::boolean IS NULL OR (pending.id IS NOT NULL) = $7)
         AND ($8::integer IS NULL OR pending.created_at <= statement_timestamp() - $8 * interval '24 hours')
+        AND ($9::date IS NULL OR pending.created_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($10::date IS NULL OR pending.created_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
         SELECT anchor.created_at, anchor.id FROM erp_rollout_wave anchor
         WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
@@ -559,7 +567,7 @@ export async function listEvidenceAttestationWorklist(client, actor, {
     ) SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
       confirmed.id AS "attestationId", confirmed.bundle, wave.pending_id AS "pendingAttestationId",
       wave.pending_created_by AS "pendingCreatedBy"
-      ${pendingDays === undefined ? '' : `, wave.pending_created_at AS "pendingCreatedAt",
+      ${pendingDays === undefined && !byPendingDate ? '' : `, wave.pending_created_at AS "pendingCreatedAt",
       floor(extract(epoch FROM statement_timestamp() - wave.pending_created_at) / 86400)::integer AS "pendingDays"`}
     FROM page wave LEFT JOIN LATERAL (
       SELECT id, bundle FROM erp_rollout_evidence_attestation
@@ -567,7 +575,8 @@ export async function listEvidenceAttestationWorklist(client, actor, {
       ORDER BY created_at DESC, id DESC LIMIT 1
     ) confirmed ON true
     ORDER BY wave.created_at DESC, wave.id DESC`,
-  [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null, pendingReview, pendingDays ?? null]);
+  [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null, pendingReview, pendingDays ?? null,
+    pendingFrom ?? null, pendingTo ?? null]);
 
   const entries = [];
   const page = rows.slice(0, worklistPageSize);
@@ -587,8 +596,9 @@ export async function listEvidenceAttestationWorklist(client, actor, {
     summary.byStatus[status]++;
     if (status !== 'CURRENT' || wave.pendingAttestationId) entries.push({ ...wave, status, changedSections, partialSections });
   }
-  const filters = Object.fromEntries(Object.entries({ waveStatus, reviewStatus, waveId: selectedWave, minimumPendingDays: pendingDays })
-    .filter(([, value]) => value !== undefined));
+  const filters = Object.fromEntries(Object.entries({
+    waveStatus, reviewStatus, waveId: selectedWave, minimumPendingDays: pendingDays, pendingFrom, pendingTo,
+  }).filter(([, value]) => value !== undefined));
   return { entries, scannedCount: page.length, summary, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
     ...(Object.keys(filters).length ? { filters } : {}) };
 }

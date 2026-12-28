@@ -12,7 +12,44 @@ export async function inspectInventoryAdjustmentPostingEvidence(client, actor, c
   return inspectAdjustmentEvidence(client, actor, adjustment);
 }
 
-export async function inspectInventoryAdjustmentAccountingCycle(client, actor, countId) {
+function cycleAccountAmounts(entries) {
+  const accounts = new Map();
+  for (const entry of entries) {
+    if (!entry) continue;
+    for (const line of entry.lines) {
+      const key = JSON.stringify([entry.currency, line.account]);
+      const balance = accounts.get(key) ?? { currency: entry.currency, account: line.account, debit: 0n, credit: 0n };
+      balance.debit += BigInt(line.debitMinor);
+      balance.credit += BigInt(line.creditMinor);
+      accounts.set(key, balance);
+    }
+  }
+  return accounts;
+}
+
+function compareCycleAmounts(expected, posted) {
+  const keys = new Set([...expected.keys(), ...posted.keys()]);
+  const amounts = (debit, credit) => ({ debitMinor: String(debit), creditMinor: String(credit), netMinor: String(debit - credit) });
+  return [...keys].map(key => {
+    const planned = expected.get(key);
+    const actual = posted.get(key);
+    const { currency, account } = planned ?? actual;
+    const { debit: plannedDebit = 0n, credit: plannedCredit = 0n } = planned ?? {};
+    const { debit: actualDebit = 0n, credit: actualCredit = 0n } = actual ?? {};
+    return { currency, account, expected: amounts(plannedDebit, plannedCredit), posted: amounts(actualDebit, actualCredit),
+      difference: amounts(actualDebit - plannedDebit, actualCredit - plannedCredit) };
+  }).sort(compareCycleAccounts);
+}
+
+function compareCycleAccounts(left, right) {
+  return (left.currency ?? '').localeCompare(right.currency ?? '') || left.account.localeCompare(right.account);
+}
+
+export async function inspectInventoryAdjustmentAccountingCycle(client, actor, countId, { compareAmounts } = {}) {
+  validateInventoryAdjustmentScope(actor, countId);
+  if (compareAmounts !== undefined && compareAmounts !== '1') {
+    fail(400, 'Use compareAmounts=1 para comparar os valores por conta.', 'INVALID_INVENTORY_ACCOUNTING_CYCLE_AMOUNTS');
+  }
   const adjustment = await readInventoryAdjustment(client, actor, countId);
   const id = adjustment.countId;
   const valuation = await readRecordedValuation(client, id);
@@ -57,22 +94,18 @@ export async function inspectInventoryAdjustmentAccountingCycle(client, actor, c
   });
   for (const entry of bySource.values()) trail.push({ expected: null, posted: entry, differences: ['EXTRA_ENTRY'] });
 
-  const balances = new Map();
-  for (const entry of posted) {
-    for (const line of entry.lines) {
-      const key = JSON.stringify([entry.currency, line.account]);
-      const balance = balances.get(key) ?? { currency: entry.currency, account: line.account, net: 0n };
-      balance.net += BigInt(line.debitMinor) - BigInt(line.creditMinor);
-      balances.set(key, balance);
-    }
-  }
-  const balancesByAccount = [...balances.values()].sort((left, right) =>
-    left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account))
-    .map(({ currency, account, net }) => ({ currency, account, netMinor: net.toString() }));
+  const actualAmounts = cycleAccountAmounts(posted);
+  const balancesByAccount = [...actualAmounts.values()].sort(compareCycleAccounts)
+    .map(({ currency, account, debit, credit }) => ({ currency, account, netMinor: String(debit - credit) }));
   let status = adjustment.status === 'ZERO_DIFFERENCE' ? 'NOT_REQUIRED' : valuation ? 'AWAIT_POSTING' : 'AWAIT_VALUATION';
   if (expected.length) status = expected.some(stage => stage.reversalOf) ? 'REVERSED' : 'POSTED';
   if (trail.some(stage => stage.differences.length)) status = 'DIVERGENT';
-  return { schemaVersion: 1, countId: id, sku: adjustment.sku, status, valuation, trail, balancesByAccount };
+  const report = { schemaVersion: 1, countId: id, sku: adjustment.sku, status, valuation, trail, balancesByAccount };
+  if (compareAmounts !== '1') return report;
+  return { ...report,
+    trail: trail.map(stage => ({ ...stage, amountComparison: compareCycleAmounts(
+      cycleAccountAmounts([stage.expected]), cycleAccountAmounts([stage.posted])) })),
+    amountComparison: compareCycleAmounts(cycleAccountAmounts(trail.map(stage => stage.expected)), actualAmounts) };
 }
 
 export async function inspectInventoryAdjustmentValuationReadiness(client, actor, countId) {

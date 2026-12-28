@@ -1367,6 +1367,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${accountingPeriodsExportPath}?${exactAccountingPeriodQuery}`, controller), {
     schemaVersion: 1, filters: exactAccountingPeriod, periods: [{ period: date, status: 'OPEN', history: periodHistory }],
   });
+  const reopeningDay = periodHistory.at(-1).occurredAt.slice(0, 10);
+  const byReopening = { ...exactAccountingPeriod, action: 'reopen', actionFrom: reopeningDay, actionTo: reopeningDay };
+  const reopeningQuery = new URLSearchParams(byReopening);
+  assert.deepEqual(await get(`/api/accounting/periods?${reopeningQuery}`, controller),
+    { periods: [{ period: date, status: 'OPEN' }] });
+  assert.deepEqual(await get(`${accountingPeriodsExportPath}?${reopeningQuery}`, controller), {
+    schemaVersion: 1, filters: byReopening, periods: [{ period: date, status: 'OPEN', history: periodHistory }],
+  });
+  assert.deepEqual(await get('/api/accounting/periods?action=reopen&actionTo=2000-01-01', controller), { periods: [] });
+  assert.equal((await get('/api/accounting/periods?actionFrom=2026-02-30', controller, 400)).code,
+    'INVALID_ACCOUNTING_PERIOD_HISTORY_RANGE');
   const openAccountingPeriods = await get('/api/accounting/periods?status=OPEN', controller);
   assert.ok(openAccountingPeriods.periods.some(row => row.period === date));
   const openAccountingExport = await get(`${accountingPeriodsExportPath}?status=OPEN`, controller);
@@ -10287,6 +10298,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     accessByVerification.reviews.map(row => [row.id, row.removalVerifiedAt]));
   assert.equal(accessVerificationExport.filters.verifiedFrom, verifiedDay);
   assert.doesNotMatch(JSON.stringify(accessVerificationExport), /IAM-EXT|verifiedBy|recordedBy/);
+  const evidenceRecordedDay = removalEvidence.recordedAt.slice(0, 10);
+  const accessEvidenceQuery = `${accessVerificationQuery}&evidenceRecordedFrom=${evidenceRecordedDay}&evidenceRecordedTo=${evidenceRecordedDay}`;
+  assert.deepEqual(await get(`${accessUrl}${accessEvidenceQuery}`, accessVerifier), accessByVerification);
+  const accessEvidenceExport = await get(`${accessUrl}/export${accessEvidenceQuery}`, accessVerifier);
+  assert.deepEqual(accessEvidenceExport.reviews, accessVerificationExport.reviews);
+  assert.equal(accessEvidenceExport.filters.evidenceRecordedFrom, evidenceRecordedDay);
+  assert.doesNotMatch(JSON.stringify(accessEvidenceExport), /IAM-EXT|verifiedBy|recordedBy/);
   assert.equal((await get(`${accessUrl}?verifiedTo=2026-02-30`, accessVerifier, 400)).code, 'INVALID_ACCESS_REVIEW_VERIFIED_WINDOW');
   const verifiedDossier = await get(reviewedAccessPath, accessVerifier);
   assert.deepEqual(verifiedDossier.removalEvidence, removalEvidence);
@@ -12636,6 +12654,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inventoryCycleFile = await app.inject({ url: `${inventoryCyclePath}?download=1`, headers: { cookie: controller } });
   assert.equal(inventoryCycleFile.headers['content-disposition'], 'attachment; filename="ciclo-contabil-ajuste.json"');
   assert.deepEqual(inventoryCycleFile.json(), inventoryCycle);
+  const amountsCycle = await get(`${inventoryCyclePath}?compareAmounts=1`, controller);
+  assert.ok(amountsCycle.amountComparison.length > 0);
+  assert.ok(amountsCycle.amountComparison.every(row => row.expected.netMinor === '0'
+    && row.difference.debitMinor === '0' && row.difference.creditMinor === '0'));
+  assert.deepEqual(await get(`${inventoryCyclePath}?compareAmounts=1&download=1`, controller), amountsCycle);
+  assert.equal((await get(`${inventoryCyclePath}?compareAmounts=0`, controller, 400)).code,
+    'INVALID_INVENTORY_ACCOUNTING_CYCLE_AMOUNTS');
   const inventoryCycleProbe = await pool.connect();
   try {
     await inventoryCycleProbe.query('BEGIN');
@@ -12648,6 +12673,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.equal(cycleWithDrift.status, 'DIVERGENT');
     assert.deepEqual(cycleWithDrift.trail.map(stage => stage.differences), [[], ['lines']]);
     assert.equal(cycleWithDrift.balancesByAccount.find(row => row.account === documentedPostingEvidence.postingDraft.lines[0].account).netMinor, '1');
+    const driftAccount = documentedPostingEvidence.postingDraft.lines[0].account;
+    await inventoryCycleProbe.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+      VALUES ($1, 1000, $2, 0, 1)`, [inventoryReversal.ledgerEntryId, driftAccount]);
+    const offsetDrift = await inspectInventoryAdjustmentAccountingCycle(inventoryCycleProbe,
+      { ...cycleActor, id: 'controlador', role: 'controller' }, count.id, { compareAmounts: '1' });
+    assert.equal(offsetDrift.status, 'DIVERGENT');
+    const getDifference = rows => rows.find(row => row.account === driftAccount).difference;
+    assert.deepEqual(getDifference(offsetDrift.trail[1].amountComparison), { debitMinor: '1', creditMinor: '1', netMinor: '0' });
+    assert.deepEqual(getDifference(offsetDrift.amountComparison), getDifference(offsetDrift.trail[1].amountComparison));
   } finally {
     await inventoryCycleProbe.query('ROLLBACK');
     inventoryCycleProbe.release();

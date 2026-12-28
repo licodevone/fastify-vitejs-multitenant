@@ -18,7 +18,9 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
     field('reviewStatus', 'Solicitação de conferência', { optional: true, choices: [
       ['', 'Todas'], ['PENDING', 'Em revisão'], ['NONE', 'Sem revisão pendente'],
     ] }), field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }),
-    field('minimumPendingDays', 'Mínimo de dias completos em revisão', { optional: true, type: 'number', min: 0, max: 3650 }), submit);
+    field('minimumPendingDays', 'Mínimo de dias completos em revisão', { optional: true, type: 'number', min: 0, max: 3650 }),
+    field('pendingFrom', 'Solicitação pendente registrada a partir de (UTC)', { optional: true, type: 'date' }),
+    field('pendingTo', 'Solicitação pendente registrada até (UTC)', { optional: true, type: 'date' }), submit);
   const output = element('div');
   const progress = element('p');
   const summary = element('div');

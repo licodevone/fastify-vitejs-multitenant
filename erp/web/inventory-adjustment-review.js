@@ -358,20 +358,24 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     });
     const history = element('details');
     const cycleUrl = `${path}/${encodeURIComponent(countId)}/accounting-cycle`;
+    const cycleQuery = new URLSearchParams({ compareAmounts: '1' });
+    const amountComparisonTable = rows => makeTable(['Moeda', 'Conta', 'Valor', 'Débito', 'Crédito', 'Saldo líquido'],
+      rows.flatMap(row => [['Esperado', row.expected], ['Razão', row.posted], ['Diferença', row.difference]]
+        .map(([label, amounts]) => [row.currency ?? '—', row.account, label, amounts.debitMinor, amounts.creditMinor, amounts.netMinor])));
     const cycleOutput = element('div');
     cycleOutput.setAttribute('aria-live', 'polite');
     const inspectCycle = button('Conferir ciclo contábil', async () => {
       inspectCycle.disabled = true;
       cycleOutput.textContent = 'Conferindo partidas do ajuste…';
       try {
-        const report = await api(cycleUrl);
+        const report = await api(`${cycleUrl}?${cycleQuery}`);
         const statuses = { NOT_REQUIRED: 'Sem ajuste', AWAIT_VALUATION: 'Aguardando valoração', AWAIT_POSTING: 'Aguardando lançamento',
           POSTED: 'Lançado no razão', REVERSED: 'Estornado no razão', DIVERGENT: 'Divergência no razão' };
         const fields = { MISSING_ENTRY: 'Partida ausente', EXTRA_ENTRY: 'Partida sem evidência', sourceType: 'Tipo da origem',
           sourceReference: 'Referência da origem', reversalOf: 'Vínculo com o lançamento', occurredAt: 'Data contábil',
           period: 'Competência', currency: 'Moeda', lines: 'Partidas' };
         cycleOutput.replaceChildren(element('p', statuses[report.status]));
-        for (const { expected, posted, differences } of report.trail) {
+        for (const { expected, posted, differences, amountComparison } of report.trail) {
           const title = !expected ? 'Partida adicional' : expected.reversalOf ? 'Estorno' : 'Lançamento';
           cycleOutput.append(element('h5', title), element('p', differences.length
             ? differences.map(field => fields[field]).join(' · ') : 'Partida conferida.'));
@@ -381,11 +385,12 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           if (expected && differences.length) {
             cycleOutput.append(element('p', `Partida esperada · ${expected.period} · ${expected.currency}`), postingLinesTable(expected.lines));
           }
+          if (differences.length && amountComparison.length) cycleOutput.append(amountComparisonTable(amountComparison));
         }
-        if (report.balancesByAccount.length) cycleOutput.append(makeTable(['Moeda', 'Conta', 'Saldo líquido em unidades mínimas'],
-          report.balancesByAccount.map(row => [row.currency, row.account, row.netMinor])));
+        if (report.amountComparison.length) cycleOutput.append(element('h5', 'Conferência do ciclo por conta em unidades mínimas'),
+          amountComparisonTable(report.amountComparison));
         const download = element('a', 'Baixar ciclo contábil em JSON', 'secondary');
-        download.href = `${cycleUrl}?download=1`;
+        download.href = `${cycleUrl}?${cycleQuery}&download=1`;
         cycleOutput.append(download);
       } catch (error) { cycleOutput.textContent = error.message; }
       finally { inspectCycle.disabled = false; }

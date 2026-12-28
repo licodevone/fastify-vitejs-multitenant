@@ -493,11 +493,30 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const awaitingFile = await exportAccessReviewRegistry(db, reviewer, awaitingCut);
   assert.deepEqual(awaitingFile.filters, { status: null, ...awaitingCut });
   assert.doesNotMatch(JSON.stringify(awaitingFile), /IAM-CORTE|verifiedBy|decisionReason/);
+  const evidenceWindow = { evidenceRecordedFrom: '2004-01-03', evidenceRecordedTo: '2004-01-03',
+    decidedTo: '2004-01-02', limit: 1 };
+  const byEvidence = await listAccessReviews(db, reviewer, { ...awaitingCut, ...evidenceWindow });
+  assert.deepEqual(byEvidence, awaitingRegistry);
+  const evidenceFile = await exportAccessReviewRegistry(db, reviewer, { ...awaitingCut, ...evidenceWindow });
+  assert.deepEqual(evidenceFile.filters, { status: null, ...awaitingCut, ...evidenceWindow });
+  assert.equal(evidenceFile.reviews[0].removalRecordedAt.toISOString(), '2004-01-03T00:00:00.000Z');
+  assert.doesNotMatch(JSON.stringify(evidenceFile), /IAM-CORTE|recordedBy|decisionReason/);
+  assert.equal((await listAccessReviews(db, reviewer, { ...evidenceWindow, asOf: '2004-01-02' })).total, '0');
+  assert.equal((await listAccessReviews(db, reviewer, { evidenceRecordedTo: '2004-01-02', limit: 1 })).total, '0');
+  assert.equal((await listAccessReviews(db, remote, evidenceWindow)).total, '0');
+  for (const invalidEvidenceWindow of [
+    { evidenceRecordedFrom: '2004-01-04', evidenceRecordedTo: '2004-01-03' },
+    { evidenceRecordedTo: '2004-02-30' },
+  ]) {
+    await assert.rejects(listAccessReviews(null, reviewer, invalidEvidenceWindow),
+      { code: 'INVALID_ACCESS_REVIEW_EVIDENCE_RECORDED_WINDOW' });
+  }
   assert.equal((await listAccessReviews(db, reviewer, { ...awaitingCut, asOf: '2004-01-04', removalEvidence: 'VERIFIED' })).total, '1');
   const verificationWindow = { verifiedFrom: '2004-01-04', verifiedTo: '2004-01-04', limit: 1 };
   const byVerification = await listAccessReviews(db, reviewer, verificationWindow);
   assert.equal(byVerification.total, '1');
   assert.deepEqual(byVerification.reviews.map(row => row.id), [historicReviewId]);
+  assert.deepEqual(await listAccessReviews(db, reviewer, { ...verificationWindow, ...evidenceWindow }), byVerification);
   assert.equal((await listAccessReviews(db, reviewer, { ...verificationWindow, asOf: '2004-01-03' })).total, '0');
   assert.equal((await listAccessReviews(db, reviewer, { verifiedTo: '2004-01-03', limit: 1 })).total, '0');
   assert.equal((await listAccessReviews(db, remote, verificationWindow)).total, '0');

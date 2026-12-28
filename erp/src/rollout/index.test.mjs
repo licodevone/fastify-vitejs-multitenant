@@ -295,6 +295,25 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(worklist({ minimumPendingDays: 3651 }), { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE' });
     await assert.rejects(worklist({ reviewStatus: 'NONE', minimumPendingDays: 0 }),
       { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE' });
+    const pendingDay = pending.createdAt.toISOString().slice(0, 10);
+    const previousDay = new Date(Date.parse(pendingDay) - 86400000).toISOString().slice(0, 10);
+    const dateFilter = { ...pendingFilter, waveId: current.id, pendingFrom: pendingDay, pendingTo: pendingDay, minimumPendingDays: '0' };
+    const datePage = await worklist(dateFilter);
+    assert.equal(datePage.scannedCount, 1);
+    assert.equal(datePage.summary.pendingReview, 1);
+    assert.equal(datePage.entries[0].pendingAttestationId, pending.id);
+    assert.equal(datePage.entries[0].pendingCreatedAt.toISOString(), pending.createdAt.toISOString());
+    assert.equal(datePage.nextCursor, null);
+    assert.deepEqual(datePage.filters, { ...dateFilter, minimumPendingDays: 0 });
+    assert.deepEqual(await exportPage(dateFilter, approver), { schemaVersion: 1, ...datePage });
+    assert.equal((await worklist({ waveId: current.id, pendingTo: previousDay })).scannedCount, 0);
+    const fromPage = await worklist({ pendingFrom: '2000-01-01' });
+    assert.equal(fromPage.scannedCount, pendingPage.scannedCount);
+    assert.deepEqual(fromPage.entries.map(row => row.pendingAttestationId), pendingPage.entries.map(row => row.pendingAttestationId));
+    for (const invalidDateFilter of [{ pendingTo: '2024-02-30' }, { pendingFrom: '2024-02-01', pendingTo: '2024-01-01' },
+      { reviewStatus: 'NONE', pendingFrom: '2024-01-01' }]) {
+      await assert.rejects(worklist(invalidDateFilter), { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_PENDING_RANGE' });
+    }
     const target = await worklist({ ...pendingFilter, waveId: current.id.toUpperCase() });
     assert.deepEqual(target.filters, { ...pendingFilter, waveId: current.id });
     assert.deepEqual(target.entries, [page.entries.at(-1)]);
