@@ -51,7 +51,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     './223-bank-balance-evidence-alert-index.sql', '../fiscal/220-incoming-nfe-internal-tests.sql',
     './226-nfe-internal-test-alert-index.sql', '../inventory/007-inventory-counts.sql',
     '../inventory/221-inventory-posting-evidence-records.sql', '../inventory/227-inventory-posting-evidence-review.sql',
-    './228-inventory-posting-evidence-alert-index.sql']) {
+    './228-inventory-posting-evidence-alert-index.sql', '../migration/215-master-import-manifest-evidence.sql',
+    './230-master-import-manifest-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -121,6 +122,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -202,6 +204,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
       evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
       evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
+      evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -278,6 +281,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -289,6 +293,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('BANK_BALANCE_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -554,4 +559,33 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts
     .some(row => row.evidenceReference === `INVENTORY-POSTING-EVIDENCE:${otherStock}`));
+
+  const [rejectedManifest, approvedManifest, foreignManifest, historicalManifest] = Array.from({ length: 4 }, () => randomUUID());
+  await db.query(`INSERT INTO erp_master_import_manifest_evidence
+      (id, company_id, branch_id, source_reference, report, created_by)
+    VALUES ($1,'co','main','EXTRACAO-RESERVADA','{"dados":"RELATORIO-RESERVADO"}','operator'),
+      ($2,'co','main','Publicação conferida','{}','operator'),
+      ($3,'external','main','Outra empresa','{}','operator'),
+      ($4,'co','main','Manifesto histórico','{}','operator')`, [rejectedManifest, approvedManifest, foreignManifest, historicalManifest]);
+  await db.query(`INSERT INTO erp_master_import_manifest_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+    VALUES ($1,'reject','MOTIVO-MANIFESTO-RESERVADO','reviewer',now()), ($2,'approve','Conferido','reviewer',now()),
+      ($3,'reject','Conferência divergente','reviewer',now()), ($4,'reject','Conferência histórica','reviewer','2020-03-29T03:00:00Z')`,
+  [rejectedManifest, approvedManifest, foreignManifest, historicalManifest]);
+  const manifestSource = 'MASTER_IMPORT_MANIFEST';
+  const manifestReference = `MASTER-IMPORT-MANIFEST:${rejectedManifest}`;
+  const manifestSelection = { detailSource: manifestSource, detailReference: manifestReference.toLowerCase() };
+  const pendingManifest = await getIntegrationAlertCoverage(db, actor, manifestSelection);
+  assert.deepEqual(pendingManifest.sources.find(row => row.source === manifestSource), evidenceCounts(manifestSource, '1', '0', '1'));
+  assert.deepEqual(pendingManifest.detail.entries.map(row => row.evidenceReference), [manifestReference]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: manifestSource })).detail.entries
+    .map(row => row.evidenceReference), [`MASTER-IMPORT-MANIFEST:${historicalManifest}`]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' }, manifestSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredManifest = await getIntegrationAlertCoverage(db, actor, manifestSelection);
+  const manifestAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === manifestReference);
+  assert.equal(coveredManifest.detail.entries[0].alertId, manifestAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredManifest, manifestAlert }), /EXTRACAO-RESERVADA|RELATORIO-RESERVADO|MOTIVO-MANIFESTO-RESERVADO/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
 });

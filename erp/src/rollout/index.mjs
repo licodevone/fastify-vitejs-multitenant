@@ -104,7 +104,7 @@ export async function getRolloutWave(db, actor, id) {
 }
 
 export async function getWaveClosureReadiness(client, actor, id, {
-  severeLimit, severeCursor, severeSeverity, supportSummary, evidenceReview,
+  severeLimit, severeCursor, severeSeverity, severeStatus, supportSummary, evidenceReview,
 } = {}) {
   const wave = await getRolloutWave(client, actor, id);
   const size = typeof severeLimit === 'string' && /^[1-9]\d?$/.test(severeLimit) ? Number(severeLimit) : severeLimit;
@@ -123,9 +123,12 @@ export async function getWaveClosureReadiness(client, actor, id, {
   if (severeSeverity !== undefined && !['CRITICAL', 'HIGH'].includes(severeSeverity)) {
     fail(400, 'Selecione gravidade crítica ou alta para as ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_SEVERITY');
   }
+  if (severeStatus !== undefined && !['OPEN', 'IN_PROGRESS', 'RESOLVED'].includes(severeStatus)) {
+    fail(400, 'Selecione uma etapa pendente das ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_ISSUE_STATUS');
+  }
   const controls = await readCutoverControls(client, wave.id, {
     includeEvidence: true, severeLimit: size, severeCursor, severeSeverity, includeSupportSummary: supportSummary === '1',
-    includeEvidenceReview: evidenceReview === '1',
+    severeStatus, includeEvidenceReview: evidenceReview === '1',
   });
   const missingCriteria = ROLLOUT_CRITERIA.filter(criterion =>
     !wave.checklist.some(item => item.criterion === criterion && item.evidenceReference));

@@ -36,7 +36,8 @@ FROM (VALUES ('REHEARSAL', 1), ('WINDOW', 2), ('EXCEPTION', 3)) expected(type, p
 LEFT JOIN latest USING (type) LEFT JOIN totals USING (type)`;
 
 export async function readCutoverControls(client, waveId, {
-  includeEvidence = false, severeLimit, severeCursor, severeSeverity, includeSupportSummary = false, includeEvidenceReview = false,
+  includeEvidence = false, severeLimit, severeCursor, severeSeverity, severeStatus,
+  includeSupportSummary = false, includeEvidenceReview = false,
 } = {}) {
   const size = severeLimit ?? severePageSize;
   const { rows: [controls] } = await client.query(`SELECT
@@ -76,11 +77,14 @@ export async function readCutoverControls(client, waveId, {
         FROM erp_rollout_support_issue issue LEFT JOIN LATERAL (
           SELECT status FROM erp_rollout_support_issue_event WHERE issue_id = issue.id ORDER BY sequence DESC LIMIT 1
         ) latest ON true WHERE issue.cutover_id = cutover.id AND coalesce(latest.status, 'OPEN') <> 'CLOSED'
+      ), selected AS (
+        SELECT * FROM active WHERE severity IN ('HIGH', 'CRITICAL')
+          AND ($6::text IS NULL OR severity = $6) AND ($8::text IS NULL OR status = $8)
       )
       SELECT ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
         count(*)::text AS "openIssues",
         count(*) FILTER (WHERE severity IN ('HIGH', 'CRITICAL'))::text AS "openSevereIssues",
-        CASE WHEN $6::text IS NOT NULL THEN count(*) FILTER (WHERE severity = $6)::text END AS "severeFilteredCount",
+        CASE WHEN $6::text IS NOT NULL OR $8::text IS NOT NULL THEN (SELECT count(*)::text FROM selected) END AS "severeFilteredCount",
         CASE WHEN $5::boolean THEN ARRAY(
           SELECT jsonb_build_object('severity', severity, 'status', status, 'count', count(*)::text, 'oldestOpenedAt', min(created_at))
           FROM active GROUP BY severity, status
@@ -88,13 +92,13 @@ export async function readCutoverControls(client, waveId, {
             array_position(ARRAY['OPEN', 'IN_PROGRESS', 'RESOLVED'], status)
         ) END AS "supportSummary",
         ARRAY(SELECT jsonb_build_object('id', id, 'reference', reference, 'severity', severity, 'status', status)
-          FROM active WHERE $2::boolean AND severity IN ('HIGH', 'CRITICAL')
-            AND ($6::text IS NULL OR severity = $6)
+            || CASE WHEN $8::text IS NOT NULL THEN jsonb_build_object('openedAt', created_at) ELSE '{}'::jsonb END
+          FROM selected WHERE $2::boolean
             AND ($3::uuid IS NULL OR (priority, created_at, id) > (SELECT priority, created_at, id FROM anchor))
           ORDER BY priority, created_at, id LIMIT $4) AS "severeIssues"
       FROM active
     ) issue_counts WHERE cutover.wave_id = $1`, [
-    waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary, severeSeverity ?? null, includeEvidenceReview,
+    waveId, includeEvidence, severeCursor ?? null, size + 1, includeSupportSummary, severeSeverity ?? null, includeEvidenceReview, severeStatus ?? null,
   ]);
   if (severeCursor !== undefined && !controls?.cursorFound) {
     fail(400, 'Use o cursor de uma ocorrência grave desta onda.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
@@ -113,7 +117,9 @@ export async function readCutoverControls(client, waveId, {
     ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated,
       ...(includeSupportSummary ? { supportSummary } : {}),
       ...(includeEvidenceReview ? { evidenceReview } : {}),
-      ...(severeSeverity !== undefined ? { severeSeverity, severeFilteredCount } : {}),
-      ...(severeLimit !== undefined || severeCursor !== undefined || severeSeverity !== undefined
+      ...(severeSeverity !== undefined ? { severeSeverity } : {}),
+      ...(severeStatus !== undefined ? { severeStatus } : {}),
+      ...(severeSeverity !== undefined || severeStatus !== undefined ? { severeFilteredCount } : {}),
+      ...(severeLimit !== undefined || severeCursor !== undefined || severeSeverity !== undefined || severeStatus !== undefined
         ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };
 }

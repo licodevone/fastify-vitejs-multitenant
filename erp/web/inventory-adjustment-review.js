@@ -111,6 +111,9 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     search.type = 'submit';
     form.append(field('sku', 'SKU', { maxLength: 120, optional: true }),
       field('period', 'Competência da minuta', { type: 'month', optional: true }),
+      field('currency', 'Moeda da minuta', { maxLength: 3, optional: true }),
+      field('minAmountMinor', 'Valor mínimo em unidades monetárias mínimas', { maxLength: 30, inputMode: 'numeric', optional: true }),
+      field('maxAmountMinor', 'Valor máximo em unidades monetárias mínimas', { maxLength: 30, inputMode: 'numeric', optional: true }),
       field('asOf', 'Data de corte dos pareceres (UTC)', { type: 'date', optional: true }),
       field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
       field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
@@ -184,7 +187,9 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     }
     form.addEventListener('submit', event => {
       event.preventDefault();
-      const params = [...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value);
+      const params = new URLSearchParams([...new FormData(form)]
+        .map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+      if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
       void load(params);
     });
     panel.append(element('summary', 'Fila de minutas e pareceres da filial'), form, results);

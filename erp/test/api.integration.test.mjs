@@ -3165,6 +3165,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${amountDraftPath}&cursor=${firstAmountDraftPage.nextCursor}`, controller)).draftAmountTotals,
     currencyDraftTotals);
   assert.deepEqual((await get(`${amountDraftPath}&decision=PENDING&minPendingDays=3650`, controller)).draftAmountTotals, currencyDraftTotals);
+  const draftCurrencyFilter = `${amountDraftPath}&currency=${originalDraft.currency}`;
+  const domesticDrafts = await get(draftCurrencyFilter, controller);
+  assert.deepEqual(domesticDrafts.draftAmountTotals, currencyDraftTotals.slice(0, -1));
+  assert.deepEqual((await get(`${draftCurrencyFilter}&cursor=${domesticDrafts.nextCursor}`, controller)).draftAmountTotals,
+    domesticDrafts.draftAmountTotals);
+  const exactDraftPath = `${draftCurrencyFilter}&minAmountMinor=${adjustedAmount}&maxAmountMinor=${adjustedAmount}`;
+  const exactDrafts = await get(exactDraftPath, controller);
+  assert.deepEqual(exactDrafts.records.map(row => row.id), [amendedDraftId]);
+  assert.deepEqual(exactDrafts.draftAmountTotals, [currencyDraftTotals[1]]);
+  assert.equal(exactDrafts.filters.minAmountMinor, adjustedAmount);
+  assert.equal(exactDrafts.filters.maxAmountMinor, adjustedAmount);
+  assert.equal(exactDrafts.nextCursor, null);
+  assert.deepEqual(await get(`${exactDraftPath}&download=1`, controller), exactDrafts);
+  assert.deepEqual((await get(`${draftCurrencyFilter}&minAmountMinor=${BigInt(adjustedAmount) + 1n}`, controller)).records, []);
+  assert.deepEqual((await get(`${exactDraftPath}&latest=1`, controller)).draftAmountTotals, []);
+  assert.equal((await get(`${amountDraftPath}&minAmountMinor=1`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_RANGE');
   const latestAmountDrafts = await get(`${amountDraftPath}&latest=1`, controller);
   assert.deepEqual(latestAmountDrafts.draftAmountTotals, [currencyDraftTotals.at(-1)]);
   assert.deepEqual(await get(`${amountDraftPath}&latest=1&download=1`, controller), latestAmountDrafts);
@@ -7169,6 +7186,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exceptionPath = `${wavePath}/exceptions`;
   const issueIdForDecision = reportedIssue.json().issue.id;
   const highClosurePath = `${rolloutClosurePath}?severeSeverity=HIGH&severeLimit=1`;
+  const stagedClosurePath = `${highClosurePath}&severeStatus=OPEN`;
+  const stagedClosure = await get(stagedClosurePath, rolloutPlanner);
+  assert.equal(stagedClosure.evidence.severeStatus, 'OPEN');
+  assert.ok(stagedClosure.evidence.severeIssues.every(issue => issue.status === 'OPEN' && issue.openedAt));
+  assert.deepEqual(await get(`${stagedClosurePath}&download=1`, rolloutPlanner), stagedClosure);
+  await get(`${highClosurePath}&severeStatus=CLOSED`, rolloutPlanner, 400);
   const highClosure = await get(highClosurePath, rolloutPlanner);
   assert.equal(highClosure.evidence.severeSeverity, 'HIGH');
   assert.equal(highClosure.evidence.severeFilteredCount, '1');
@@ -10486,7 +10509,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
-      'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE']);
+      'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -10653,6 +10676,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(Number.isInteger(alertsCreated) && alertsCreated >= 0 && alertsCreated <= batchLimit);
   assert.equal(batchLimit, 250);
   if (alertsCreated < batchLimit) assert.deepEqual((await post(technicalActor, scanPath)).json(), { created: 0, batchLimit });
+  const manifestAlertReference = `MASTER-IMPORT-MANIFEST:${manifestEvidence.id}`;
+  const manifestAlertQuery = new URLSearchParams({ detailSource: 'MASTER_IMPORT_MANIFEST', detailReference: manifestAlertReference.toLowerCase() });
+  const manifestAlertCoverage = await get(`${integrationCoveragePath}/export?${manifestAlertQuery}`, controller);
+  assert.deepEqual(manifestAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]), [[manifestAlertReference, 'MATERIALIZED']]);
+  const manifestOperationalDossier = await get(`${operationalAlertsPath}/${manifestAlertCoverage.detail.entries[0].alertId}/export`, controller);
+  assert.doesNotMatch(JSON.stringify({ manifestAlertCoverage, manifestOperationalDossier }), /Extracao-piloto-01|Manifesto divergente/);
   const bankAlertReference = `BANK-BALANCE-EVIDENCE:${rejectedBankEvidenceId}`;
   const bankAlertQuery = new URLSearchParams({ detailSource: 'BANK_BALANCE_EVIDENCE', detailReference: bankAlertReference.toLowerCase() });
   const bankAlertResult = await get(`${integrationCoveragePath}/export?${bankAlertQuery}`, controller);

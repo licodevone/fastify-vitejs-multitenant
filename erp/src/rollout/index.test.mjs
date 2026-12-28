@@ -863,6 +863,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(highNext.evidence.severeIssues[0].severity, 'HIGH');
       assert.equal(highNext.evidence.severeFilteredCount, '13');
       assert.equal(highNext.evidence.nextSevereCursor, null);
+      const stagedHigh = await getWaveClosureReadiness(client, approver, id, { ...selection, severeStatus: 'OPEN', severeLimit: 1 });
+      assert.equal(stagedHigh.evidence.severeStatus, 'OPEN');
+      assert.equal(stagedHigh.evidence.severeFilteredCount, '13');
+      assert.equal(stagedHigh.evidence.severeIssues[0].status, 'OPEN');
+      assert.ok(stagedHigh.evidence.severeIssues[0].openedAt);
+      const stagedNext = await getWaveClosureReadiness(client, approver, id,
+        { ...selection, severeStatus: 'OPEN', severeLimit: 1, severeCursor: stagedHigh.evidence.nextSevereCursor });
+      assert.equal(stagedNext.evidence.severeFilteredCount, '13');
+      assert.notEqual(stagedNext.evidence.severeIssues[0].id, stagedHigh.evidence.severeIssues[0].id);
+      const emptyStage = await getWaveClosureReadiness(client, approver, id, { ...selection, severeStatus: 'RESOLVED' });
+      assert.deepEqual(emptyStage.evidence.severeIssues, []);
+      assert.equal(emptyStage.evidence.severeFilteredCount, '0');
+      assert.deepEqual(emptyStage.summary, first.summary);
+      assert.deepEqual(emptyStage.blockers, first.blockers);
+      await assert.rejects(getWaveClosureReadiness(client, approver, id, { severeStatus: 'CLOSED' }),
+        { code: 'INVALID_ROLLOUT_CLOSURE_ISSUE_STATUS' });
       await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeSeverity: 'CRITICAL',
         severeCursor: high.evidence.nextSevereCursor }), { code: 'INVALID_ROLLOUT_CLOSURE_CURSOR' });
       await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeSeverity: 'LOW' }),

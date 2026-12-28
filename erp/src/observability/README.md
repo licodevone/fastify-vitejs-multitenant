@@ -40,7 +40,7 @@ Rejeições de referências fiscais de faturamento de projetos entram na cobertu
 
 Prévias de CT-e e MDF-e devolvidas na revisão interna entram na fonte `TRANSPORT_FISCAL_PREVIEW` na data do parecer. A fila e o JSON identificam a evidência pelo UUID interno da prévia em `TRANSPORT-FISCAL-PREVIEW:<UUID>`. Dados do transporte e o conteúdo do parecer ficam no dossiê fiscal.
 
-Ao selecionar `detailSource` (`NFE_PREVIEW`, `MASTER_IMPORT` ou `OPENING_STOCK_RECONCILIATION`) ou `detailStatus` (`PENDING` ou `MATERIALIZED`), a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
+Ao selecionar uma fonte do relatório em `detailSource` ou a situação `PENDING` ou `MATERIALIZED` em `detailStatus`, a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
 
 O filtro `detailReference` busca a referência interna completa exibida na tabela, com prefixo da origem e UUID, antes do limite de 100 registros. Pode ser usado sozinho ou com fonte e situação e integra os mesmos filtros na exportação JSON. A busca aceita diferenças entre maiúsculas e minúsculas e preserva os totais da filial no período selecionado.
 
@@ -87,3 +87,5 @@ O parecer de rejeição de uma evidência de saldo de extrato entra na cobertura
 Cada ensaio interno reprovado de pré-entrada de NF-e entra na cobertura e na varredura como `NFE_INTERNAL_TEST`, pela data em que foi registrado. Uma aprovação posterior preserva o alerta histórico da reprovação. A referência operacional usa o UUID do ensaio. A referência informada pelo operador, a chave da NF-e e a prontidão congelada permanecem no dossiê fiscal.
 
 O parecer de rejeição de uma minuta de ajuste de inventário entra na cobertura e na varredura como `INVENTORY_POSTING_EVIDENCE`, pela data da conferência independente. O alerta usa apenas o UUID do registro documental. A justificativa, as partidas propostas e os dados do ajuste permanecem no dossiê de estoque.
+
+O parecer de rejeição de uma evidência de manifesto cadastral entra na cobertura e na varredura como `MASTER_IMPORT_MANIFEST`, pela data da revisão. A referência `MASTER-IMPORT-MANIFEST:<UUID>` identifica a evidência. O relatório de origem, a referência da extração e o motivo do parecer permanecem no módulo de migração.

@@ -3127,7 +3127,8 @@ function renderIntegrationAlertCoverage() {
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial", TAX_CATALOG_PUBLICATION: "Publicação de teste do catálogo tributário",
     PROJECT_BILLING_FISCAL_REFERENCE: "Referência fiscal de faturamento de projeto",
     TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário",
-    NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado", INVENTORY_POSTING_EVIDENCE: "Minuta de ajuste de inventário rejeitada" };
+    NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado", INVENTORY_POSTING_EVIDENCE: "Minuta de ajuste de inventário rejeitada",
+    MASTER_IMPORT_MANIFEST: "Evidência de manifesto cadastral rejeitada" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;

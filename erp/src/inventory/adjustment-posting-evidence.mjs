@@ -118,6 +118,7 @@ const draftChangeFields = ['basis', 'blockers', 'ledgerAmount', 'officialValuati
 
 export async function listInventoryPostingDrafts(db, actor, {
   decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, amountSummary, limit,
+  currency, minAmountMinor, maxAmountMinor,
 } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
@@ -154,6 +155,16 @@ export async function listInventoryPostingDrafts(db, actor, {
   if (amountSummary !== undefined && amountSummary !== '1') {
     fail(400, 'Use amountSummary=1 para totalizar os valores documentais.', 'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_SUMMARY');
   }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda da minuta com três letras maiúsculas.', 'INVALID_INVENTORY_POSTING_DRAFT_CURRENCY');
+  }
+  const hasAmountRange = minAmountMinor !== undefined || maxAmountMinor !== undefined;
+  const validAmount = amount => amount === undefined || (typeof amount === 'string' && /^(?:0|[1-9][0-9]{0,29})(?![\s\S])/.test(amount));
+  if (hasAmountRange && (!currency || !validAmount(minAmountMinor) || !validAmount(maxAmountMinor)
+    || (minAmountMinor !== undefined && maxAmountMinor !== undefined && BigInt(minAmountMinor) > BigInt(maxAmountMinor)))) {
+    fail(400, 'Informe a moeda e limites em unidades mínimas como inteiros não negativos de até 30 dígitos, em ordem crescente.',
+      'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_RANGE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para a fila de minutas.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
   }
@@ -164,9 +175,10 @@ export async function listInventoryPostingDrafts(db, actor, {
   }
   const { rows } = await db.query(`WITH bounds AS (
       SELECT least(now(), (($10::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond') AS observed_at
-    ), scoped AS (
+    ), candidates AS (
       SELECT ${latest ? 'DISTINCT ON (evidence.count_id)' : ''} evidence.id, evidence.count_id, evidence.recorded_at,
-        count.sku, coalesce(review.decision, 'PENDING') AS decision, bounds.observed_at
+        count.sku, coalesce(review.decision, 'PENDING') AS decision, bounds.observed_at,
+        evidence.report->'postingDraft' AS draft
       FROM erp_inventory_count count CROSS JOIN bounds
       JOIN erp_inventory_posting_evidence_record evidence ON evidence.count_id = count.id
       LEFT JOIN erp_inventory_posting_evidence_review review ON review.evidence_id = evidence.id
@@ -177,6 +189,10 @@ export async function listInventoryPostingDrafts(db, actor, {
         AND ($8::text IS NULL OR evidence.report->'postingDraft'->>'period' = $8)
         AND ($10::date IS NULL OR evidence.recorded_at <= bounds.observed_at)
       ${latest ? 'ORDER BY evidence.count_id, evidence.recorded_at DESC, evidence.id DESC' : ''}
+    ), scoped AS (
+      SELECT * FROM candidates WHERE ($12::text IS NULL OR draft->>'currency' = $12)
+        AND ($13::numeric IS NULL OR (draft->>'amountMinor')::numeric >= $13)
+        AND ($14::numeric IS NULL OR (draft->>'amountMinor')::numeric <= $14)
     ), eligible AS (
       SELECT * FROM scoped WHERE ($4::text IS NULL OR decision = $4)
         AND ($9::integer IS NULL OR (decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours'))
@@ -193,9 +209,9 @@ export async function listInventoryPostingDrafts(db, actor, {
         count(*) FILTER (WHERE decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours')::text AS "pendingAtMinimumAge"
       FROM scoped
     ), amounts AS (
-      SELECT evidence.report->'postingDraft'->>'currency' AS currency, scoped.decision,
-        count(*)::text AS "draftCount", sum((evidence.report->'postingDraft'->>'amountMinor')::numeric)::text AS "amountMinor"
-      FROM scoped JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = scoped.id
+      SELECT draft->>'currency' AS currency, decision,
+        count(*)::text AS "draftCount", sum((draft->>'amountMinor')::numeric)::text AS "amountMinor"
+      FROM scoped
       WHERE $11::boolean
       GROUP BY 1, 2
     )
@@ -210,7 +226,7 @@ export async function listInventoryPostingDrafts(db, actor, {
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
   [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null,
-    pendingDays ?? null, asOf ?? null, amountSummary === '1']);
+    pendingDays ?? null, asOf ?? null, amountSummary === '1', currency ?? null, minAmountMinor ?? null, maxAmountMinor ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const page = rows.slice(0, size).filter(row => row.id);
   const records = [];
@@ -255,6 +271,9 @@ export async function listInventoryPostingDrafts(db, actor, {
       ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
       ...(asOf === undefined ? {} : { asOf }),
       ...(amountSummary === undefined ? {} : { amountSummary }),
+      ...(currency === undefined ? {} : { currency }),
+      ...(minAmountMinor === undefined ? {} : { minAmountMinor }),
+      ...(maxAmountMinor === undefined ? {} : { maxAmountMinor }),
       ...(includeChanges ? { validityDetails: true } : {}),
       ...(changedField === undefined ? {} : { changedField }),
       ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },

@@ -200,16 +200,25 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     severitySelect.append(option);
   }
   severityLabel.append(severitySelect);
+  const issueStatuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em tratamento', RESOLVED: 'Resolvida, aguardando encerramento' };
+  const issueStatusLabel = element('label', 'Etapa das ocorrências', 'field');
+  const issueStatusSelect = element('select');
+  for (const [value, label] of [['', 'Todas as pendentes'], ...Object.entries(issueStatuses)]) {
+    const option = element('option', label);
+    option.value = value;
+    issueStatusSelect.append(option);
+  }
+  issueStatusLabel.append(issueStatusSelect);
   const submit = element('button', 'Consultar ocorrências', 'secondary');
   submit.type = 'submit';
-  filter.append(severityLabel, submit);
+  filter.append(severityLabel, issueStatusLabel, submit);
   panel.append(element('summary', 'Prontidão para conclusão da onda'), filter, result);
   const statuses = { READY: 'Controles da conclusão atendidos', BLOCKED: 'Conclusão pendente', CONCLUDED: 'Onda concluída' };
-  const issueStatuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em tratamento', RESOLVED: 'Resolvida, aguardando encerramento' };
   const severities = { CRITICAL: 'Crítica', HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa' };
   const labels = { ...gapLabels, WAVE_NOT_IN_PROGRESS: 'A conclusão exige uma onda em andamento' };
   let loading = false;
   let appliedSeverity = '';
+  let appliedStatus = '';
   function pageControl(label, cursor) {
     const control = element('button', label, 'secondary');
     control.type = 'button';
@@ -228,6 +237,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     try {
       const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1', evidenceReview: '1' });
       if (appliedSeverity) query.set('severeSeverity', appliedSeverity);
+      if (appliedStatus) query.set('severeStatus', appliedStatus);
       if (cursor) query.set('severeCursor', cursor);
       const report = await api(`${path}?${query}`);
       result.replaceChildren(element('p', statuses[report.status]));
@@ -238,7 +248,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
       }
       if (report.evidence) {
         const { rehearsal, window, effectiveDecision, severeIssues, nextSevereCursor, supportSummary,
-          severeSeverity, severeFilteredCount, evidenceReview } = report.evidence;
+          severeFilteredCount, evidenceReview } = report.evidence;
         const describe = item => item ? [item.reference, item.reviewedBy, activityDate(item.reviewedAt)] : ['—', '—', '—'];
         result.append(makeTable(['Evidência vigente', 'Referência', 'Revisão', 'Data'], [
           ['Ensaio confirmado', ...describe(rehearsal)],
@@ -256,9 +266,9 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
         }
         if (supportSummary.length) result.append(makeTable(['Gravidade', 'Etapa', 'Ocorrências pendentes', 'Abertura mais antiga'],
           supportSummary.map(row => [severities[row.severity], issueStatuses[row.status], row.count, activityDate(row.oldestOpenedAt)])));
-        if (severeSeverity) result.append(element('p', `Gravidade ${severities[severeSeverity].toLowerCase()} · ${severeFilteredCount} ocorrências pendentes.`));
-        if (severeIssues.length) result.append(makeTable(['Ocorrência', 'Gravidade', 'Situação'], severeIssues.map(issue => [
-          issue.reference, severities[issue.severity], issueStatuses[issue.status],
+        if (severeFilteredCount !== undefined) result.append(element('p', `${severeFilteredCount} ocorrências pendentes no recorte.`));
+        if (severeIssues.length) result.append(makeTable(['Ocorrência', 'Gravidade', 'Situação', ...(appliedStatus ? ['Abertura'] : [])], severeIssues.map(issue => [
+          issue.reference, severities[issue.severity], issueStatuses[issue.status], ...(appliedStatus ? [activityDate(issue.openedAt)] : []),
         ])));
         if (cursor) result.append(pageControl('Primeira página de ocorrências'));
         if (nextSevereCursor) result.append(pageControl('Próxima página de ocorrências', nextSevereCursor));
@@ -274,6 +284,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     event.preventDefault();
     if (loading) return;
     appliedSeverity = severitySelect.value;
+    appliedStatus = issueStatusSelect.value;
     void load();
   });
   panel.addEventListener('toggle', () => { if (panel.open) void load(); });

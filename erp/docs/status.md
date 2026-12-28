@@ -130,6 +130,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Tesouraria. A carteira aberta filtra por um mínimo de dias corridos de atraso na data de referência.
 - Qualidade. A fila de inspeções filtra e totaliza unidades com defeito acima da tolerância registrada.
 
+- Implantação. A prontidão de fechamento filtra ocorrências graves por etapa e gravidade, preservando os bloqueios e os totais da onda.
+- Operação. Pareceres rejeitados de evidências do manifesto cadastral entram na varredura e na cobertura de alertas internos.
+- Estoque. A fila de minutas de contabilização permite filtrar por moeda e faixa de valor com os totais do recorte antes da paginação.
+- Recuperação. O ensaio a ponto no tempo verifica contagens e saldos de estoque com volume sintético configurável e distingue as mudanças antes e depois do alvo.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -1,7 +1,9 @@
 [CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()]
-    [string] $ReportPath
+    [string] $ReportPath,
+    [ValidateRange(0, 100000)]
+    [int] $SyntheticProductCount = 1000
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +34,7 @@ restored=/tmp/pitr-restored
 artifact=/var/lib/postgresql/data
 archive=$artifact/wal
 backup=$artifact/backup
+fixture_size=$ERP_PITR_SYNTHETIC_PRODUCT_COUNT
 
 trap 'result=$?; if [ "$result" -ne 0 ]; then
     for file in /tmp/pitr-init.log /tmp/pitr-source.log /tmp/pitr-restored.log; do
@@ -63,7 +66,7 @@ __ERP_SCHEMA__
 COMMIT;
 SCHEMA
 
-query 5443 <<'BEFORE_BACKUP'
+query 5443 -v fixture_size="$fixture_size" <<'BEFORE_BACKUP'
 BEGIN;
 INSERT INTO erp_company VALUES ('pitr', 'Empresa sintética');
 INSERT INTO erp_branch VALUES ('pitr', 'pitr-sp', 'Filial sintética', 'BR-SP');
@@ -99,6 +102,16 @@ VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'pitr', 'pitr-sp', 'PITR-OUT',
     TIMESTAMPTZ '2026-12-15 09:15:00-03', 'Ordem sintética para estorno');
 INSERT INTO erp_production_order_component (company_id, order_id, sku, quantity)
 VALUES ('pitr', '57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'PITR-INPUT', 3);
+INSERT INTO erp_company VALUES ('pitr-scale', 'Empresa sintética de volume');
+INSERT INTO erp_branch VALUES ('pitr-scale', 'pitr-scale-sp', 'Filial sintética de volume', 'BR-SP');
+INSERT INTO erp_product (company_id, sku, name, unit)
+SELECT 'pitr-scale', 'PITR-SCALE-' || product, 'Produto sintético ' || product, 'UN'
+FROM generate_series(1, :fixture_size) AS products(product);
+INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand)
+SELECT company_id, 'pitr-scale-sp', sku, 1 FROM erp_product WHERE company_id = 'pitr-scale';
+INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+SELECT company_id, branch_id, sku, 'pitr_scale_backup', gen_random_uuid(), 1, 0
+FROM erp_stock_position WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp';
 COMMIT;
 BEFORE_BACKUP
 
@@ -145,6 +158,10 @@ VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'pitr', 'pitr-sp', 'PITR-OUT', 2
 INSERT INTO erp_production_lot_stock_event (id, report_id, action, quantity, actor_id, reason, occurred_at)
 VALUES ('b2e43738-b643-40a0-b24a-23ab691fa31a', '57dd3be5-0ddb-4099-88eb-3539df71bc1b',
     'initialize', 2, 'pitr-stock', 'Contagem sintética inicial', TIMESTAMPTZ '2026-12-15 10:06:00-03');
+UPDATE erp_stock_position SET on_hand = on_hand + 2 WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp';
+INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+SELECT company_id, branch_id, sku, 'pitr_scale_before_target', gen_random_uuid(), 2, 0
+FROM erp_stock_position WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp';
 COMMIT;
 BEFORE_TARGET
 target_lsn=$(query 5443 -c "SELECT pg_create_restore_point('erp_pitr_target');")
@@ -192,6 +209,10 @@ VALUES ('pitr', 'pitr-sp', 'PITR-OUT', 'production_output_reversal', 'b2e43738-b
 UPDATE erp_production_order SET produced_quantity = 0, status = 'RELEASED',
     completed_by = NULL, completed_at = NULL, completion_reason = NULL
 WHERE id = '57dd3be5-0ddb-4099-88eb-3539df71bc1b';
+UPDATE erp_stock_position SET on_hand = on_hand - 1 WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp';
+INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+SELECT company_id, branch_id, sku, 'pitr_scale_after_target', gen_random_uuid(), -1, 0
+FROM erp_stock_position WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp';
 COMMIT;
 AFTER_TARGET
 archived_wal=$(query 5443 -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn());')
@@ -309,6 +330,43 @@ SELECT CASE WHEN :'json' = 'true' THEN row_to_json(output)::text ELSE
 FROM output;
 OUTPUT_STATE
 }
+
+scale_state() {
+    query "$1" <<'SCALE_STATE'
+WITH movements AS (
+    SELECT sku, sum(on_hand_delta) AS balance, count(*) AS total,
+        count(*) FILTER (WHERE source_type = 'pitr_scale_backup' AND on_hand_delta = 1) AS backup_count,
+        count(*) FILTER (WHERE source_type = 'pitr_scale_before_target' AND on_hand_delta = 2) AS before_count,
+        count(*) FILTER (WHERE source_type = 'pitr_scale_after_target' AND on_hand_delta = -1) AS after_count
+    FROM erp_stock_movement WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp'
+    GROUP BY sku
+), positions AS (
+    SELECT sku, on_hand, reserved FROM erp_stock_position
+    WHERE company_id = 'pitr-scale' AND branch_id = 'pitr-scale-sp'
+), summary AS (
+    SELECT (SELECT count(*) FROM erp_product WHERE company_id = 'pitr-scale') AS "productCount",
+        count(positions.sku) AS "positionCount", coalesce(sum(total), 0) AS "movementCount",
+        coalesce(sum(backup_count), 0) AS "backupMovements", coalesce(sum(before_count), 0) AS "beforeTargetMovements",
+        coalesce(sum(after_count), 0) AS "afterTargetMovements", coalesce(sum(positions.on_hand), 0) AS "unitsOnHand",
+        count(*) FILTER (WHERE positions.sku IS NULL OR positions.reserved <> 0
+            OR positions.on_hand IS DISTINCT FROM balance OR backup_count IS DISTINCT FROM 1
+            OR before_count IS DISTINCT FROM 1 OR after_count NOT IN (0, 1) OR total <> backup_count + before_count + after_count)
+            AS "inconsistentPositions"
+    FROM positions FULL JOIN movements ON movements.sku = positions.sku
+)
+SELECT row_to_json(summary) FROM summary;
+SCALE_STATE
+}
+
+expected_scale_state() {
+    expected_movement_count=$1
+    expected_after_count=$2
+    expected_units=$3
+    printf '{"productCount":%s,"positionCount":%s,"movementCount":%s,"backupMovements":%s,"beforeTargetMovements":%s,' \
+        "$fixture_size" "$fixture_size" "$expected_movement_count" "$fixture_size" "$fixture_size"
+    printf '"afterTargetMovements":%s,"unitsOnHand":%s,"inconsistentPositions":0}' "$expected_after_count" "$expected_units"
+}
+
 compare_states() {
 printf 'Origem (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$source_state"
 printf 'Recuperado (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$restored_state"
@@ -318,6 +376,14 @@ printf 'Etapa de produção na origem\n%s\n' "$source_production"
 printf 'Etapa de produção recuperada\n%s\n' "$restored_production"
 printf 'Lote produzido na origem\n%s\n' "$source_output"
 printf 'Lote produzido recuperado\n%s\n' "$restored_output"
+printf 'Volume sintético na origem: %s\nVolume sintético recuperado: %s\n' "$source_scale" "$restored_scale"
+
+expected_source_scale=$(expected_scale_state "$((fixture_size * 3))" "$fixture_size" "$((fixture_size * 2))")
+expected_restored_scale=$(expected_scale_state "$((fixture_size * 2))" 0 "$((fixture_size * 3))")
+if [ "$source_scale" != "$expected_source_scale" ] || [ "$restored_scale" != "$expected_restored_scale" ]; then
+    printf 'O volume sintético diverge das contagens ou saldos esperados da recuperação.\n' >&2
+    exit 1
+fi
 
 if [ "$source_state" != 'REVERSED|0|2|0|before-target,after-target|after-target,before-target' ] ||
    [ "$restored_state" != 'RECEIVED|5|1|5|before-target|before-target' ] ||
@@ -383,6 +449,7 @@ if [ "$ERP_PITR_PHASE" = source ]; then
     accounting_state 5443 > "$artifact/source-accounting"
     production_state 5443 > "$artifact/source-production"
     production_output_state 5443 false > "$artifact/source-output"
+    scale_state 5443 > "$artifact/source-scale"
     if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then state_json 5443 > "$artifact/source.json"; fi
     pg_ctl -D "$source" -m fast -w -t 60 stop >/dev/null
     exit 0
@@ -395,17 +462,19 @@ source_state=$(cat "$artifact/source-state")
 source_accounting=$(cat "$artifact/source-accounting")
 source_production=$(cat "$artifact/source-production")
 source_output=$(cat "$artifact/source-output")
+source_scale=$(cat "$artifact/source-scale")
 restored_state=$(query 5444 -c "$state_sql")
 restored_accounting=$(accounting_state 5444)
 restored_production=$(production_state 5444)
 restored_output=$(production_output_state 5444 false)
+restored_scale=$(scale_state 5444)
 compare_states
 
 if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then
     source_json=$(cat "$artifact/source.json")
     restored_json=$(state_json 5444)
-    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s}\n' \
-        "$target_lsn" "$archived_wal" "$source_json" "$restored_json"
+    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s,"syntheticScale":{"requestedProducts":%s,"source":%s,"restored":%s}}\n' \
+        "$target_lsn" "$archived_wal" "$source_json" "$restored_json" "$fixture_size" "$source_scale" "$restored_scale"
 fi
 '@
 
@@ -413,6 +482,7 @@ $rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', $schema)
 # O PowerShell no Windows acrescenta CRLF ao enviar a última linha ao Docker.
 $rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n") + "`n# EOF"
 $dockerArgs = @('run', '--rm', '--interactive', '--pull', 'never', '--network', 'none', '--user', 'postgres', '--entrypoint', 'sh')
+$dockerArgs += @('--env', "ERP_PITR_SYNTHETIC_PRODUCT_COUNT=$SyntheticProductCount")
 if ($ReportPath) { $dockerArgs += @('--env', 'ERP_PITR_REPORT=1') }
 $prefix = 'ERP_PITR_REPORT '
 $evidence = $null
@@ -452,6 +522,7 @@ if ($ReportPath) {
         target = $verified.target
         source = $verified.source
         restored = $verified.restored
+        syntheticScale = $verified.syntheticScale
     }
     $pendingPath = Join-Path $reportDirectory ('.erp-pitr-' + [guid]::NewGuid().ToString('N') + '.tmp')
     $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)

@@ -9,9 +9,9 @@ const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
   'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST',
-  'INVENTORY_POSTING_EVIDENCE'];
+  'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
-const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION|TAX-CATALOG-PUBLICATION|PROJECT-BILLING-FISCAL-REFERENCE|TRANSPORT-FISCAL-PREVIEW|BANK-BALANCE-EVIDENCE|NFE-INTERNAL-TEST|INVENTORY-POSTING-EVIDENCE):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
+const evidenceReferencePattern = new RegExp(`^(${sources.map(source => source.replaceAll('_', '-')).join('|')}):([a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12})$`, 'i');
 
 function normalizeEvidenceReference(value) {
   const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
@@ -111,6 +111,15 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     CROSS JOIN bounds
     WHERE ${when('review.reviewed_at')}
       AND review.decision = 'REJECTED' ${scope('stock_count')}
+    UNION ALL
+    SELECT 'MASTER_IMPORT_MANIFEST', manifest.company_id, manifest.branch_id,
+      'AUTO-INTEGRATION:MASTER-IMPORT-MANIFEST:' || manifest.id, 'MASTER-IMPORT-MANIFEST:' || manifest.id, review.reviewed_at,
+      'Uma evidência do manifesto cadastral foi rejeitada na conferência independente.'
+    FROM erp_master_import_manifest_review review
+    JOIN erp_master_import_manifest_evidence manifest ON manifest.id = review.evidence_id
+    CROSS JOIN bounds
+    WHERE ${when('review.reviewed_at')}
+      AND review.decision = 'reject' ${scope('manifest')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

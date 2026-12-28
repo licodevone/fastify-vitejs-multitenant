@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { readInventoryAdjustmentCostSources } from './adjustment-cost-sources.mjs';
-import { inspectInventoryAdjustmentPostingEvidence } from './adjustment-posting-evidence.mjs';
+import { inspectInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts } from './adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -26,6 +26,11 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
   await assert.rejects(exportInventoryAdjustmentReview(db, { ...actor, role: 'warehouse' }), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
   await assert.rejects(exportInventoryAdjustmentDossier(db, { ...actor, role: 'warehouse' }, 'invalido'), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
   await assert.rejects(exportInventoryAdjustmentDossier(db, actor, 'invalido'), { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
+  await assert.rejects(listInventoryPostingDrafts(db, actor, { currency: 'brl' }), { code: 'INVALID_INVENTORY_POSTING_DRAFT_CURRENCY' });
+  for (const filters of [{ minAmountMinor: '1' }, { currency: 'BRL', minAmountMinor: 1 },
+    { currency: 'BRL', maxAmountMinor: '0\n' }, { currency: 'BRL', minAmountMinor: '2', maxAmountMinor: '1' }]) {
+    await assert.rejects(listInventoryPostingDrafts(db, actor, filters), { code: 'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_RANGE' });
+  }
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
     await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });

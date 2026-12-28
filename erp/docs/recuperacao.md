@@ -56,13 +56,17 @@ O backup e o WAL permanecem no volume local após o encerramento do contêiner d
 
 A CI do ERP repete o ensaio de recuperação em um trabalho próprio para mudanças que acionam o workflow. A execução registra a quantidade de migrações, o ponto de restauração, o segmento WAL e os estados conferidos no log. Qualquer divergência reprova o trabalho de recuperação.
 
+O ensaio usa 1.000 produtos sintéticos em uma empresa separada para conferir a recuperação com volume configurável. Use `-SyntheticProductCount` entre 0 e 100.000. O valor `0` executa apenas os cenários funcionais. Cada produto recebe uma posição e um movimento no backup. Um segundo movimento entra no WAL antes do ponto de restauração e um terceiro depois. O script exige três movimentos por produto e saldo de duas unidades na origem, e dois movimentos e saldo de três unidades por produto na recuperação. Também verifica a consistência entre o saldo e os movimentos de cada posição.
+
 Para guardar a evidência do ensaio em JSON, informe um arquivo novo em um diretório já existente.
 
 ```powershell
-pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ReportPath ./pitr-ensaio.json
+pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -SyntheticProductCount 25000 -ReportPath ./pitr-ensaio.json
 ```
 
 O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de recuperação, segmento WAL posterior ao alvo, quantidade de migrações e estados da origem e da instância recuperada. Os campos `backupVerified` e `restoreEnvironment` registram a verificação e o modo de recuperação. O campo `productionStepEvents` de cada estado contém os eventos conferidos da etapa, com identificador da ordem, SKU, situação da ordem, sequência, ação, autoria, justificativa e horário. O campo `productionOutput` registra o estado da segunda ordem, os saldos do lote, produto e insumo, a evidência de estorno e os eventos e movimentos físicos conferidos. O campo `durationMs` cobre a leitura das migrações e as duas fases do ensaio. O campo `amountMinor` usa texto decimal para preservar os valores exatos em unidades monetárias mínimas.
+
+`syntheticScale` registra o volume solicitado e, para origem e recuperação, a contagem de produtos, posições e movimentos por fase, o saldo de estoque e a quantidade de posições inconsistentes.
 
 ## Critérios para produção
 
