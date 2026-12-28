@@ -440,6 +440,24 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     });
     assert.equal(after.total, '1');
     assert.deepEqual(after.proposals[0].purchaseConversions.map(link => link.purchaseId), [purchaseId]);
+    const conversionWindow = { ...window, conversionStatus: 'CONVERTED', convertedFrom: '2040-04-02', convertedTo: '2040-04-02' };
+    const convertedByDate = await listReplenishmentPurchaseProposals(pool, requester, conversionWindow);
+    assert.equal(convertedByDate.total, '1');
+    assert.deepEqual(convertedByDate.filters, conversionWindow);
+    assert.deepEqual(convertedByDate.proposals[0].lines.map(line => line.lineNumber), [2]);
+    assert.deepEqual(convertedByDate.proposals[0].purchaseConversions.map(link => link.purchaseId), [purchaseId]);
+    assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, requester, conversionWindow),
+      { schemaVersion: 1, ...convertedByDate });
+    for (const criteria of [{ asOf: '2040-04-01' }, { convertedFrom: '2040-04-01', convertedTo: '2040-04-01' },
+      { dueFrom: '2040-04-04' }, { conversionStatus: 'PENDING' }]) {
+      const omitted = await listReplenishmentPurchaseProposals(pool, requester, { ...conversionWindow, ...criteria });
+      assert.deepEqual(omitted.proposals, []);
+      assert.equal(omitted.total, '0');
+    }
+    for (const invalid of [{ convertedFrom: '2040-02-30' }, { convertedFrom: '2040-04-03', convertedTo: '2040-04-02' }]) {
+      await assert.rejects(listReplenishmentPurchaseProposals(null, requester, invalid),
+        { code: 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_WINDOW' });
+    }
     assert.equal((await listReplenishmentPurchaseProposals(pool, requester, { ...window, asOf: '2040-04-02' })).total, '1');
     await assert.rejects(listReplenishmentPurchaseProposals(pool, requester, { ...selection, asOf: '2040-03-31', cursor: ids[1] }),
       { code: 'INVALID_REPLENISHMENT_CURSOR' });

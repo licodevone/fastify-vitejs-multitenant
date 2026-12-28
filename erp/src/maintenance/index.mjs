@@ -295,24 +295,38 @@ export async function exportMaintenanceWorkOrderWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...page, ...(Object.keys(window).length ? { filters: window } : {}) };
 }
 
-export async function getWorkOrder(db, actor, id) {
+export async function getWorkOrder(db, actor, id, { asOf } = {}) {
   requireRole(actor, planner, technician);
-  const { rows: [order] } = await db.query(
-    `SELECT ${orders}, (
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MAINTENANCE_ORDER_CUTOFF');
+  }
+  const { rows: [row] } = await db.query(
+    `WITH bounds AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+     SELECT ${orders}, started_at < ends_at AS started_visible, finished_at < ends_at AS finished_visible, (
        SELECT coalesce(jsonb_agg(jsonb_build_object('id', event.id::text, 'action', event.action, 'actorId', event.actor_id,
          'beforeStatus', event.before_status, 'afterStatus', event.after_status, 'reason', event.reason,
          'occurredAt', event.occurred_at) ORDER BY event.id), '[]')
        FROM erp_maintenance_order_history event
        WHERE event.company_id = work.company_id AND event.branch_id = work.branch_id AND event.order_id = work.id
-     ) AS history FROM erp_maintenance_order work WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
-    [actor.companyId, actor.branchId, orderId(id)],
+         AND (ends_at IS NULL OR event.occurred_at < ends_at)
+     ) AS history FROM erp_maintenance_order work CROSS JOIN bounds
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND (ends_at IS NULL OR requested_at < ends_at)`,
+    [actor.companyId, actor.branchId, orderId(id), asOf ?? null],
   );
-  if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
-  return order;
+  if (!row) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  const { started_visible: started, finished_visible: finished, ...order } = row;
+  if (asOf === undefined) return order;
+  return {
+    ...order, asOf,
+    status: finished ? order.status : started ? 'IN_PROGRESS' : 'REQUESTED',
+    downtime: Boolean(started && order.downtime),
+    startedAt: started ? order.startedAt : null, startedBy: started ? order.startedBy : null,
+    finishedAt: finished ? order.finishedAt : null, finishedBy: finished ? order.finishedBy : null,
+  };
 }
 
-export async function exportMaintenanceWorkOrder(db, actor, id) {
-  return { schemaVersion: 1, order: await getWorkOrder(db, actor, id) };
+export async function exportMaintenanceWorkOrder(db, actor, id, selection) {
+  return { schemaVersion: 1, order: await getWorkOrder(db, actor, id, selection) };
 }
 
 export async function createWorkOrder(client, actor, input) {

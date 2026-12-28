@@ -639,7 +639,9 @@ async function recordConversionRevision(client, proposal, scope) {
     WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope.slice(0, 3));
 }
 
-export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus, dueFrom, dueTo, cursor, limit, asOf } = {}) {
+export async function listReplenishmentPurchaseProposals(db, actor, {
+  sku, conversionStatus, dueFrom, dueTo, convertedFrom, convertedTo, cursor, limit, asOf,
+} = {}) {
   authorize(actor, ['requester']);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_REPLENISHMENT_PURCHASE_CUTOFF');
@@ -652,6 +654,10 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
       || (dueFrom && dueTo && dueFrom > dueTo)) {
     fail(400, 'Informe um intervalo válido de datas de necessidade.', 'INVALID_REPLENISHMENT_PURCHASE_DUE_RANGE');
   }
+  if ((convertedFrom !== undefined && !isBusinessDate(convertedFrom)) || (convertedTo !== undefined && !isBusinessDate(convertedTo))
+      || (convertedFrom && convertedTo && convertedFrom > convertedTo)) {
+    fail(400, 'Informe um intervalo válido de conversão em UTC.', 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_WINDOW');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as sugestões de compra.', 'INVALID_REPLENISHMENT_CURSOR');
   }
@@ -660,7 +666,7 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
     fail(400, 'Informe um limite de 1 a 100 propostas.', 'INVALID_REPLENISHMENT_LIMIT');
   }
   const anchor = cursor?.toLowerCase();
-  const paged = cursor !== undefined || limit !== undefined || asOf !== undefined;
+  const paged = cursor !== undefined || limit !== undefined || asOf !== undefined || convertedFrom !== undefined || convertedTo !== undefined;
   const { rows } = await db.query(
     `WITH boundary AS (
        SELECT (($10::date + 1)::timestamp AT TIME ZONE 'UTC') AS end_at
@@ -691,6 +697,8 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
          AND ($4::boolean IS NULL OR (conversion.purchase_id IS NOT NULL) = $4)
          AND ($5::text IS NULL OR line.item->>'dueDate' >= $5)
          AND ($6::text IS NULL OR line.item->>'dueDate' <= $6)
+         AND ($11::date IS NULL OR conversion.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($12::date IS NULL OR conversion.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
      ) selected
      WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.status = 'APPROVED'
        AND (boundary.end_at IS NULL OR proposal.reviewed_at < boundary.end_at)
@@ -706,14 +714,14 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
      FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM matching) END AS total) totals
      LEFT JOIN page ON true ORDER BY page.reviewed_at DESC, page.id DESC`,
     [actor.companyId, actor.branchId, selectedSku ?? null, conversionStatus === undefined ? null : conversionStatus === 'CONVERTED',
-      dueFrom ?? null, dueTo ?? null, anchor ?? null, size + 1, paged, asOf ?? null],
+      dueFrom ?? null, dueTo ?? null, anchor ?? null, size + 1, paged, asOf ?? null, convertedFrom ?? null, convertedTo ?? null],
   );
   const [{ total, cursorFound }] = rows;
   if (!cursorFound) fail(400, 'Informe um cursor aprovado da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
   const matches = rows.filter(row => row.id !== null);
   const proposals = matches.slice(0, size).map(({ id, reference, lines, purchaseConversions }) => ({ id, reference, lines, purchaseConversions }));
   const truncated = matches.length > size;
-  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, conversionStatus, dueFrom, dueTo, asOf,
+  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, conversionStatus, dueFrom, dueTo, convertedFrom, convertedTo, asOf,
     cursor: anchor, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { proposals, truncated, ...(paged ? { total, nextCursor: truncated ? proposals.at(-1).id : null } : {}),
     ...(Object.keys(filters).length ? { filters } : {}) };

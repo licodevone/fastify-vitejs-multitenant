@@ -33,8 +33,8 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
         evidence.append(element('summary', check.evidenceReference), element('p', check.method));
         const actions = element('div', undefined, 'filter');
         const checkPath = `/api/governance/risks/${encodeURIComponent(check.riskId)}/control-checks/${encodeURIComponent(check.id)}`;
-        const dossier = element('a', asOf ? 'Baixar dossiê atual da revisão' : 'Baixar dossiê da revisão', 'secondary');
-        dossier.href = `${checkPath}/export`;
+        const dossier = element('a', 'Baixar dossiê da revisão', 'secondary');
+        dossier.href = `${checkPath}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ''}`;
         actions.append(dossier);
         if (!asOf && actor.role === 'risk_reviewer' && actor.id === check.reviewerId && actor.id !== check.createdBy && check.status === 'PENDING') {
           for (const [decision, label] of [['approve', 'Aprovar teste'], ['changes_requested', 'Solicitar ajustes']]) {

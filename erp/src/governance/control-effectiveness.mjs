@@ -12,14 +12,18 @@ const checkStatuses = new Set(['PENDING', 'CHANGES_REQUESTED', 'APPROVED']);
 const queueStatuses = new Set(['OPEN', ...checkStatuses, 'ALL']);
 const outcomes = new Set(['EFFECTIVE', 'INEFFECTIVE']);
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END";
-const projection = `SELECT item.id, item.risk_id AS "riskId", item.control_code AS "controlCode",
+const beforeEndOfDay = (column, cutoff) => cutoff
+  ? ` AND (${cutoff}::date IS NULL OR ${column} < ((${cutoff}::date + 1)::timestamp AT TIME ZONE 'UTC'))` : '';
+const projectCheck = cutoff => `SELECT item.id, item.risk_id AS "riskId", item.control_code AS "controlCode",
     to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
     CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
     item.method, item.evidence_reference AS "evidenceReference", item.created_by AS "createdBy", item.created_at AS "createdAt",
     ${reviewStatus} AS status,
     review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.note AS "reviewNote"
   FROM erp_control_check item LEFT JOIN erp_control_check_review review ON review.check_id = item.id
-  WHERE item.company_id = $1 AND item.branch_id = $2 AND item.risk_id = $3`;
+    ${beforeEndOfDay('review.reviewed_at', cutoff)}
+  WHERE item.company_id = $1 AND item.branch_id = $2 AND item.risk_id = $3${beforeEndOfDay('item.created_at', cutoff)}`;
+const projection = projectCheck();
 
 function branchScope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -53,20 +57,25 @@ async function findRisk(db, keys, lock = false) {
   return risk;
 }
 
-async function findCheck(db, keys, id) {
-  const { rows: [check] } = await db.query(`${projection} AND item.id = $4`, [...keys, id]);
+async function findCheck(db, keys, id, asOf) {
+  const { rows: [check] } = await db.query(`${projectCheck('$5')} AND item.id = $4`, [...keys, id, asOf ?? null]);
   if (!check) fail(404, 'Verificação de controle não encontrada.', 'CONTROL_CHECK_NOT_FOUND');
   return check;
 }
 
-export async function exportControlCheckDossier(db, actor, riskId, checkId) {
+export async function exportControlCheckDossier(db, actor, riskId, checkId, { asOf } = {}) {
   const keys = scoped(actor, riskId);
   if (typeof checkId !== 'string' || !uuid.test(checkId)) fail(404, 'Verificação de controle não encontrada.', 'CONTROL_CHECK_NOT_FOUND');
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'CONTROL_CHECK_INVALID_DOSSIER_CUTOFF');
+  }
   await findRisk(db, keys);
-  const check = await findCheck(db, keys, checkId);
-  const { rows: [previousRevision] } = await db.query(`${projection} AND item.control_code = $4 AND item.period = $5 AND item.revision = $6`,
-    [...keys, check.controlCode, periodDate(check.period), check.revision - 1]);
-  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, check, previousRevision: previousRevision ?? null };
+  const check = await findCheck(db, keys, checkId, asOf);
+  const { rows: [previousRevision] } = await db.query(
+    `${projectCheck('$7')} AND item.control_code = $4 AND item.period = $5 AND item.revision = $6`,
+    [...keys, check.controlCode, periodDate(check.period), check.revision - 1, asOf ?? null]);
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, check, previousRevision: previousRevision ?? null,
+    ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function listControlChecks(db, actor, riskId, { period, status } = {}) {

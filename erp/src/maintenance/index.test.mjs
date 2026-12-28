@@ -324,6 +324,37 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   ]);
   assert.equal(detail.history[2].reason, 'Material indisponível');
   assert.ok(+detail.finishedAt >= +detail.startedAt);
+  const rollbackDossierFixture = new Error('Encerrar cenário de dossiê histórico');
+  await assert.rejects(transaction(db, async client => {
+    const historicalId = randomUUID();
+    await client.query(`INSERT INTO erp_maintenance_order
+      (id, company_id, branch_id, asset_code, type, summary, status, downtime, requested_by, started_by, finished_by,
+        requested_at, started_at, finished_at)
+      VALUES ($1, 'a', 'sp', 'M-01', 'corrective', 'Ensaio de corte', 'CANCELLED', true, $2, $3, $2,
+        '2000-01-01T23:59:59.999999Z', '2000-01-02T00:00:00Z', '2000-01-03T00:00:00Z')`, [historicalId, planner.id, tech.id]);
+    await client.query(`INSERT INTO erp_maintenance_order_history
+      (company_id, branch_id, order_id, action, actor_id, before_status, after_status, reason, occurred_at)
+      VALUES ('a', 'sp', $1, 'request', $2, NULL, 'REQUESTED', NULL, '2000-01-01T23:59:59.999999Z'),
+        ('a', 'sp', $1, 'start', $3, 'REQUESTED', 'IN_PROGRESS', NULL, '2000-01-02T00:00:00Z'),
+        ('a', 'sp', $1, 'cancel', $2, 'IN_PROGRESS', 'CANCELLED', 'Ensaio', '2000-01-03T00:00:00Z')`, [historicalId, planner.id, tech.id]);
+    const requestDay = await getWorkOrder(client, tech, historicalId, { asOf: '2000-01-01' });
+    assert.deepEqual([requestDay.status, requestDay.downtime, requestDay.startedAt, requestDay.startedBy],
+      ['REQUESTED', false, null, null]);
+    assert.deepEqual(requestDay.history.map(event => event.action), ['request']);
+    const asOf = '2000-01-02';
+    const startDay = await getWorkOrder(client, tech, historicalId, { asOf });
+    assert.deepEqual([startDay.status, startDay.downtime, startDay.finishedAt, startDay.finishedBy],
+      ['IN_PROGRESS', true, null, null]);
+    assert.deepEqual(startDay.history.map(event => event.action), ['request', 'start']);
+    assert.deepEqual(await exportMaintenanceWorkOrder(client, tech, historicalId, { asOf }), { schemaVersion: 1, order: startDay });
+    const cancelDay = await getWorkOrder(client, tech, historicalId, { asOf: '2000-01-03' });
+    assert.equal(cancelDay.status, 'CANCELLED');
+    assert.equal(cancelDay.history.at(-1).action, 'cancel');
+    await assert.rejects(getWorkOrder(client, tech, historicalId, { asOf: '1999-12-31' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(getWorkOrder(client, { ...tech, branchId: 'mg' }, historicalId, { asOf }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(getWorkOrder(null, tech, historicalId, { asOf: '2000-02-30' }), { code: 'INVALID_MAINTENANCE_ORDER_CUTOFF' });
+    throw rollbackDossierFixture;
+  }), error => error === rollbackDossierFixture);
   assert.equal((await listWorkOrders(db, tech, { assetCode: 'M-01' })).workOrders.length, 3);
   assert.deepEqual((await listMaintenanceWorkOrderWorklist(db, tech)).workOrders.map(row => row.id), [parallel.id]);
   const rollbackCompletionFixture = new Error('Encerrar cenário de conclusão por prazo');

@@ -384,6 +384,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Vendas. A conferência de embalagem pré-despacho reconstitui a situação do registro em uma data de corte UTC.
 - Tesouraria. A fila de conciliação bancária filtra pela faixa de idade em dias, antes dos totais, dos candidatos e da paginação.
 
+- Controles internos. O dossiê do teste de eficácia usa o mesmo corte UTC da fila histórica para mostrar as revisões e os pareceres disponíveis.
+- Manutenção. A consulta individual e o JSON de ordens reconstituem a situação e as transições disponíveis até a data de corte.
+- Planejamento. A fila de sugestões aprovadas do MRP filtra pela data UTC de conversão em compra e preserva o recorte no JSON.
+- Operação técnica. O detalhe da cobertura de alertas filtra por faixa inclusiva de horas completas de espera antes dos totais e da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -651,11 +651,30 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       assert.deepEqual(exported.summary, page.summary);
       assert.deepEqual(exported.checks.map(row => [row.id, row.revision, row.status, row.reviewNote, row.riskTitle, row.riskStatus]),
         [[previous, 1, 'PENDING', null, 'Risco de corte', 'OPEN']]);
+      const firstDossier = await exportControlCheckDossier(client, reviewer, lastHistoricalId, previous, { asOf: selection.asOf });
+      assert.equal(firstDossier.asOf, selection.asOf);
+      assert.equal(firstDossier.check.id, previous);
+      assert.equal(firstDossier.check.status, 'PENDING');
+      assert.deepEqual([firstDossier.check.reviewedAt, firstDossier.check.reviewedBy, firstDossier.check.reviewNote], [null, null, null]);
+      assert.equal(firstDossier.previousRevision, null);
+      const afterReview = await exportControlCheckDossier(client, reviewer, lastHistoricalId, previous, { asOf: '2001-01-02' });
+      assert.equal(afterReview.check.status, 'CHANGES_REQUESTED');
+      assert.equal(afterReview.check.reviewNote, 'Parecer posterior ao corte');
+      await assert.rejects(exportControlCheckDossier(client, outsider, lastHistoricalId, previous, { asOf: selection.asOf }),
+        { code: 'RISK_NOT_FOUND' });
+      await assert.rejects(exportControlCheckDossier(client, reviewer, lastHistoricalId, previous, { asOf: '2001-02-29' }),
+        { code: 'CONTROL_CHECK_INVALID_DOSSIER_CUTOFF' });
       const reviewed = await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2001-01-02', status: 'CHANGES_REQUESTED' });
       assert.deepEqual(reviewed.checks.map(row => [row.id, row.reviewNote, row.riskStatus]),
         [[previous, 'Parecer posterior ao corte', 'MITIGATING']]);
       const revised = await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2001-01-03', controlCode: 'CORTE' });
       assert.deepEqual(revised.checks.map(row => [row.revision, row.status, row.outcome]), [[2, 'PENDING', 'EFFECTIVE']]);
+      const nextRevision = revised.checks[0].id;
+      const revisedDossier = await exportControlCheckDossier(client, reviewer, lastHistoricalId, nextRevision, { asOf: revised.asOf });
+      assert.equal(revisedDossier.check.revision, 2);
+      assert.deepEqual(revisedDossier.previousRevision, afterReview.check);
+      await assert.rejects(exportControlCheckDossier(client, reviewer, lastHistoricalId, nextRevision, { asOf: '2001-01-02' }),
+        { code: 'CONTROL_CHECK_NOT_FOUND' });
       assert.equal((await listControlCheckQueue(client, outsider, selection)).summary.total, '0');
       assert.equal((await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2000-12-31' })).summary.total, '0');
 

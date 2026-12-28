@@ -1895,9 +1895,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="fila-ordens-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/maintenance/orders/:id', async request => ({ order: await getWorkOrder(pool, requireActor(request), request.params.id) }));
+  app.get('/api/maintenance/orders/:id', async request => ({
+    order: await getWorkOrder(pool, requireActor(request), request.params.id, request.query),
+  }));
   app.get('/api/maintenance/orders/:id/export', async (request, reply) => {
-    const report = await exportMaintenanceWorkOrder(pool, requireActor(request), request.params.id);
+    const report = await exportMaintenanceWorkOrder(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-ordem-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

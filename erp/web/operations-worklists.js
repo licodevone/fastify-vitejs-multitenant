@@ -344,6 +344,8 @@ export function renderReplenishmentPurchaseProposals(container, registry, contex
       choices: [["", "Todas"], ["PENDING", "Aguardando conversão"], ["CONVERTED", "Convertida"]] }),
     field("dueFrom", "Necessidade a partir de", { type: "date", optional: true }),
     field("dueTo", "Necessidade até", { type: "date", optional: true }),
+    field("convertedFrom", "Conversão a partir de (UTC)", { type: "date", optional: true }),
+    field("convertedTo", "Conversão até (UTC)", { type: "date", optional: true }),
     field("asOf", "Data de corte (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -352,9 +354,10 @@ export function renderReplenishmentPurchaseProposals(container, registry, contex
       const conversion = proposal.purchaseConversions.find(item => item.lineNumber === line.lineNumber);
       const control = conversion ? `Compra ${purchaseNumber({ id: conversion.purchaseId })}` :
         filters?.asOf ? "Pendente no corte" : renderReplenishmentPurchasePreview(proposal.id, line, context);
-      return [proposal.reference, line.sku, line.quantity, line.dueDate, line.releaseDate, control];
+      const convertedDate = conversion ? new Date(conversion.createdAt).toISOString().slice(0, 10) : "—";
+      return [proposal.reference, line.sku, line.quantity, line.dueDate, line.releaseDate, convertedDate, control];
     }));
-    output.replaceChildren(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Compra"], rows)
+    output.replaceChildren(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Conversão (UTC)", "Compra"], rows)
       : element("p", "Nenhuma sugestão de compra neste recorte."));
     if (total !== undefined) output.prepend(element("p", `${total} proposta(s) com sugestões de compra neste recorte.`));
     if (filters?.asOf) output.prepend(element("p", `Situação ao fim de ${filters.asOf} em UTC.`));

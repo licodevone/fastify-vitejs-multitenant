@@ -166,7 +166,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours, detailTimingSummary, detailTargetHours, detailTargetStatus, detailAlertFrom, detailAlertTo, daily, dailySource,
+  detailTiming, detailMinHours, detailMaxHours, detailTimingSummary, detailTargetHours, detailTargetStatus, detailAlertFrom, detailAlertTo, daily, dailySource,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -207,6 +207,12 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 876000)) {
     fail(400, 'Informe um mínimo de 0 a 876000 horas completas.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_MIN_HOURS');
   }
+  const maximumHours = typeof detailMaxHours === 'string' && /^(?:0|[1-9]\d{0,5})$/.test(detailMaxHours)
+    ? Number(detailMaxHours) : detailMaxHours;
+  if (maximumHours !== undefined && (!Number.isInteger(maximumHours) || maximumHours < 0 || maximumHours > 876000
+    || (minimumHours !== undefined && minimumHours > maximumHours))) {
+    fail(400, 'Informe um máximo de até 876000 horas completas e igual ou maior que o mínimo.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_MAX_HOURS');
+  }
   const targetHours = typeof detailTargetHours === 'string' && /^(?:0|[1-9]\d{0,5})$/.test(detailTargetHours)
     ? Number(detailTargetHours) : detailTargetHours;
   if (targetHours !== undefined && (!Number.isInteger(targetHours) || targetHours < 0 || targetHours > 876000)) {
@@ -231,10 +237,11 @@ export async function getIntegrationAlertCoverage(db, actor, {
   const lifecycle = detailLifecycle === '1' || detailAlertStatus !== undefined;
   const timingSummary = detailTimingSummary === '1';
   const target = targetHours !== undefined;
-  const timing = detailTiming === '1' || minimumHours !== undefined || timingSummary || target || alertDated;
+  const timing = detailTiming === '1' || minimumHours !== undefined || maximumHours !== undefined || timingSummary || target || alertDated;
   const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined || lifecycle || timing;
   const sourceParameter = params.length + 1;
   const alertFromParameter = sourceParameter + 7 + Number(target) + Number(detailTargetStatus !== undefined);
+  const maximumHoursParameter = alertFromParameter + (alertDated ? 2 : 0);
   const targetStatusSql = `CASE WHEN elapsed.seconds <= $${sourceParameter + 7}::numeric * 3600 THEN 'WITHIN' ELSE 'EXCEEDED' END`;
   const detailQuery = detailed ? `,
   anchor AS (
@@ -258,6 +265,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
       ${detailTargetStatus === undefined ? '' : `AND (${targetStatusSql}) = $${sourceParameter + 8}::text`}
       ${alertDated ? `AND ($${alertFromParameter}::date IS NULL OR alert.created_at >= ($${alertFromParameter}::date::timestamp AT TIME ZONE 'UTC'))
         AND ($${alertFromParameter + 1}::date IS NULL OR alert.created_at < (($${alertFromParameter + 1}::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
+      ${maximumHours === undefined ? '' : `AND elapsed.seconds < ($${maximumHoursParameter}::numeric + 1) * 3600`}
   ), detail_page AS (
     SELECT detail.* FROM filtered_details detail LEFT JOIN anchor ON TRUE
     WHERE ($${sourceParameter + 3}::text IS NULL OR detail.observed_at < anchor.observed_at
@@ -271,7 +279,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
     ${timing ? ", 'alertCreatedAt', page.alert_created_at, 'elapsedHours', page.hours" : ''}
     ${target ? ", 'targetStatus', page.target_status" : ''}
   ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details,
-    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM ${alertDated
+    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM ${alertDated || maximumHours !== undefined
       ? `filtered_details WHERE evidence_reference = $${sourceParameter + 3}` : 'anchor'})) AS "cursorFound"
     ${lifecycle || timing ? ', (SELECT count(*)::text FROM filtered_details) AS "filteredCount"' : ''}
     ${timingSummary ? `, ARRAY(
@@ -294,6 +302,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (target) params.push(targetHours);
   if (detailTargetStatus !== undefined) params.push(detailTargetStatus);
   if (alertDated) params.push(detailAlertFrom ?? null, detailAlertTo ?? null);
+  if (maximumHours !== undefined) params.push(maximumHours);
   const dailySourceParameter = params.length + 1;
   if (dailySource !== undefined) params.push(dailySource);
   const dailyQuery = includeDaily ? `,
@@ -336,6 +345,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),
       ...(detailTiming === undefined ? {} : { timing: detailTiming }), ...(minimumHours === undefined ? {} : { minHours: minimumHours }),
+      ...(maximumHours === undefined ? {} : { maxHours: maximumHours }),
       ...(detailAlertFrom === undefined ? {} : { alertFrom: detailAlertFrom }), ...(detailAlertTo === undefined ? {} : { alertTo: detailAlertTo }),
       ...(timingSummary ? { timingSummary: detailTimingSummary } : {}), ...(target ? { targetHours } : {}),
       ...(detailTargetStatus === undefined ? {} : { targetStatus: detailTargetStatus }) },

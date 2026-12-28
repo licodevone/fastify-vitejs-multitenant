@@ -11883,6 +11883,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(timingCoverage.detail.filters.minHours, 24);
   assert.ok(timingCoverage.detail.entries.every(row => row.elapsedHours >= 24));
   assert.deepEqual(await get(`${integrationCoveragePath}/export${timingCoverageQuery}`, technicalActor), { schemaVersion: 1, ...timingCoverage });
+  const elapsedCoverageQuery = `${timingCoverageQuery}&detailMaxHours=24`;
+  const elapsedCoverage = await get(`${integrationCoveragePath}${elapsedCoverageQuery}`, technicalActor);
+  assert.equal(elapsedCoverage.detail.filters.maxHours, 24);
+  assert.ok(elapsedCoverage.detail.entries.every(row => row.elapsedHours === 24));
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${elapsedCoverageQuery}`, technicalActor), { schemaVersion: 1, ...elapsedCoverage });
+  assert.equal((await get(`${integrationCoveragePath}${timingCoverageQuery}&detailMaxHours=23`, technicalActor, 400)).code,
+    'INVALID_INTEGRATION_COVERAGE_DETAIL_MAX_HOURS');
   const integrationReference = 'NFE-PREVIEW:00000000-0000-0000-0000-000000000000';
   const referenceQuery = `${coverageDates}&detailReference=${encodeURIComponent(integrationReference)}`;
   const referenceCoverage = await get(`${integrationCoveragePath}${referenceQuery}`, technicalActor);

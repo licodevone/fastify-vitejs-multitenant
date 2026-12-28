@@ -121,6 +121,8 @@ O filtro `asOf` reconstitui a fila ao fim da data UTC. A aprovação e os víncu
 
 `dueFrom` e `dueTo` restringem as linhas pela data da necessidade, com limites inclusivos combináveis com SKU e conversão. Informe `limit` entre 1 e 100 para obter `total`, a contagem integral de propostas com linhas no recorte, e `nextCursor`. Envie o cursor como `cursor` para avançar pela data de aprovação decrescente e UUID, mantendo os filtros. O painel e o JSON mostram a mesma página.
 
+`convertedFrom` e `convertedTo` selecionam linhas pela data UTC em que a conversão em compra foi registrada, com limites inclusivos. Linhas pendentes ficam fora desse recorte. Com `asOf`, entram apenas conversões já registradas até o corte. Os critérios se aplicam à mesma linha antes da contagem e da paginação e ficam registrados nos filtros do JSON.
+
 O SKU e a quantidade são lidos da proposta aprovada. A conversão exige SKU ativo e cria uma requisição em rascunho em nome do solicitante autenticado. A compra segue o fluxo normal de envio e aprovação. O vínculo com a proposta é único por linha, registra a autoria e a justificativa e é persistido na mesma transação que a requisição. Cancelar a requisição preserva esse vínculo.
 
 ## Simulação de capacidade

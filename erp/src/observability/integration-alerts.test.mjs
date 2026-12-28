@@ -171,6 +171,16 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const tooRecent = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMinHours: '145' });
   assert.deepEqual(tooRecent.detail.entries, []);
   assert.equal(tooRecent.detail.filteredCount, '0');
+  const elapsedBand = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMinHours: '144', detailMaxHours: '144' });
+  assert.deepEqual(elapsedBand.detail.entries, pendingTiming.detail.entries);
+  assert.equal(elapsedBand.detail.filters.maxHours, 144);
+  const tooOld = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMaxHours: '143' });
+  assert.deepEqual(tooOld.detail.entries, []);
+  assert.equal(tooOld.detail.filteredCount, '0');
+  await assert.rejects(getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMaxHours: '143',
+    detailCursor: pendingTiming.detail.entries[0].evidenceReference }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR' });
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailMinHours: '145', detailMaxHours: '144' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_MAX_HOURS' });
   const timingSummarySelection = { detailTimingSummary: '1', limit: '1' };
   const firstTimingPage = await getIntegrationAlertCoverage(db, actor, timingSummarySelection);
   assert.equal(firstTimingPage.detail.filters.timingSummary, '1');
@@ -240,6 +250,10 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   });
   assert.equal(registeredOnDay.detail.filteredCount, '1');
   assert.equal(registeredOnDay.detail.entries[0].alertCreatedAt, recordedAlert.createdAt.toISOString());
+  const registeredWithinBand = await getIntegrationAlertCoverage(db, actor, { ...alertDates,
+    detailReference: recordedAlert.evidenceReference, detailTargetHours: '144', detailTargetStatus: 'EXCEEDED', detailMaxHours: '144' });
+  assert.deepEqual(registeredWithinBand.detail.entries, registeredOnDay.detail.entries);
+  assert.equal(registeredWithinBand.detail.filters.maxHours, 144);
   const beforeAlert = { detailAlertTo: '2000-01-01' };
   const beforeRegistration = await getIntegrationAlertCoverage(db, actor, beforeAlert);
   assert.equal(beforeRegistration.detail.filteredCount, '0');

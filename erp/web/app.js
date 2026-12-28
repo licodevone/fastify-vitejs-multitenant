@@ -1948,9 +1948,8 @@ function renderMaintenance(container) {
   }
   const states = { REQUESTED: "Solicitada", IN_PROGRESS: "Em execução", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
   const completionLabels = { ON_TIME: "No prazo", LATE: "Após o prazo", NO_DEADLINE: "Sem prazo registrado" };
-  const actionLabels = { create: "Solicitação", start: "Início", finish: "Conclusão", cancel: "Cancelamento" };
+  const actionLabels = { request: "Solicitação", start: "Início", finish: "Conclusão", cancel: "Cancelamento" };
   const history = element("section", undefined, "accounting-section");
-  history.setAttribute("aria-live", "polite");
   const orderRow = order => {
     const controls = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(order.id)}`;
@@ -1963,14 +1962,33 @@ function renderMaintenance(container) {
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartPostingPreview(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartPostingDrafts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
-    controls.append(button("Histórico", async () => {
-      history.textContent = "Carregando histórico…";
-      try {
-        const { order: detail } = await api(path);
-        history.replaceChildren(element("h3", `Histórico de ${detail.assetCode}`), makeTable(["Ação", "Data", "Responsável", "Registro"],
-          detail.history.map(event => [actionLabels[event.action] ?? event.action, activityDate(event.occurredAt),
-            state.personas.find(person => person.id === event.actorId)?.name ?? event.actorId, event.reason || "—"])));
-      } catch (error) { history.textContent = error.message; }
+    controls.append(button("Histórico", () => {
+      const historyForm = element("form", undefined, "filter");
+      const historySubmit = element("button", "Consultar histórico", "secondary");
+      historySubmit.type = "submit";
+      historyForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }), historySubmit);
+      const output = element("div");
+      output.setAttribute("aria-live", "polite");
+      async function loadHistory() {
+        const date = new FormData(historyForm).get("asOf");
+        const suffix = date ? `?${new URLSearchParams({ asOf: date })}` : "";
+        historySubmit.disabled = true;
+        output.textContent = "Carregando histórico…";
+        try {
+          const { order: detail } = await api(`${path}${suffix}`);
+          const download = element("a", "Baixar histórico consultado em JSON", "secondary");
+          download.href = `${path}/export${suffix}`;
+          output.replaceChildren(element("p", `${detail.summary} · ${states[detail.status]}`), download);
+          if (detail.history.length) output.append(makeTable(["Ação", "Data", "Responsável", "Registro"],
+            detail.history.map(event => [actionLabels[event.action] ?? event.action, activityDate(event.occurredAt),
+              state.personas.find(person => person.id === event.actorId)?.name ?? event.actorId, event.reason || "—"])));
+          else output.append(element("p", "Nenhuma transição registrada no recorte."));
+        } catch (error) { output.textContent = error.message; }
+        finally { historySubmit.disabled = false; }
+      }
+      historyForm.addEventListener("submit", event => { event.preventDefault(); void loadHistory(); });
+      history.replaceChildren(element("h3", `Histórico de ${order.assetCode}`), historyForm, output);
+      void loadHistory();
     }));
     if (state.actor.role === "maintenance_planner" && order.status === "REQUESTED") {
       controls.append(button("Cancelar", () => openOperationalForm("Cancelar manutenção", `${actions}/cancel`, [{ name: "reason", label: "Justificativa" }])));
@@ -3286,7 +3304,7 @@ function renderIntegrationAlertCoverage() {
       }
       const target = detail.filters.targetHours !== undefined;
       const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1" || target
-        || detail.filters.alertFrom !== undefined || detail.filters.alertTo !== undefined;
+        || detail.filters.maxHours !== undefined || detail.filters.alertFrom !== undefined || detail.filters.alertTo !== undefined;
       output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência",
         ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), ...(target ? ["Meta de registro"] : []),
         "Estado do alerta", "Alerta"], detail.entries.map(row => {
@@ -3345,6 +3363,7 @@ function renderIntegrationAlertCoverage() {
     field("detailTimingSummary", "Distribuição por tempo de espera", { optional: true, choices: [["", "Ocultar distribuição"],
       ["1", "Mostrar distribuição"]] }),
     field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
+    field("detailMaxHours", "Máximo de horas completas até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailTargetHours", "Meta de registro em horas", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailTargetStatus", "Prazo de registro", { optional: true, choices: [
       ["", "Todos"], ["WITHIN", "Dentro da meta"], ["EXCEEDED", "Acima da meta"],
