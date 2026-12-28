@@ -18,7 +18,7 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
+  listBranchIncomingNfeInternalTests, listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
   readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -1267,6 +1267,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/fiscal/nfe/incoming/internal-test-coverage', async (request, reply) => {
     const report = await readIncomingNfeInternalTestCoverage(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-ensaios-internos-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/internal-test-trail', async (request, reply) => {
+    const report = await listBranchIncomingNfeInternalTests(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="trilha-ensaios-nfe-filial.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/internal-test-validity', async (request, reply) => {

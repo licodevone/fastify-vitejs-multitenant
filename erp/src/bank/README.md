@@ -150,6 +150,8 @@ Em ambas as perspectivas, informe `candidateMaxDays` de 0 a 366 para conferir ca
 
 Na perspectiva `candidatePerspective=STATEMENT`, use `candidateOverlap=ALL` para medir candidatos compartilhados. `SHARED` seleciona linhas com pelo menos um candidato que também pode conciliar outra linha bancária livre da filial. `EXCLUSIVE` seleciona linhas com candidatos que só correspondem à própria linha. A disputa considera todas as contas da filial até `asOf`, respeita a janela de dias e inclui linhas fora dos filtros de exibição. A página e o JSON mostram `sharedCandidateCount` por linha e `candidateOverlapSummary` antes dos filtros de candidatos e da paginação.
 
+Use `candidateAmounts=1` para totalizar as pendências por moeda, direção e classe de disponibilidade dos candidatos. Quando o compartilhamento é solicitado, a resposta também totaliza por classe de compartilhamento. Cada linha é contada uma vez em cada classificação aplicável. Os totais exatos são calculados em unidades monetárias mínimas antes dos filtros de disponibilidade e compartilhamento e da paginação. Os demais filtros e a janela de datas permanecem aplicáveis.
+
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
 ## Conferência de saldo do extrato

@@ -360,6 +360,50 @@ export async function compareIncomingNfeInternalTests(db, actor, id, { from, to 
     outcomeChanged: before.outcome !== after.outcome, changedFields, checkChanges, unitChanges };
 }
 
+export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFrom, recordedTo, outcome, cursor, limit = 25 } = {}) {
+  requireRole(actor);
+  if ((recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
+    || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
+    fail(400, 'Informe um intervalo válido de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
+  }
+  if (outcome !== undefined && !['PASSED', 'FAILED'].includes(outcome)) {
+    fail(400, 'Selecione o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST_OUTCOME_FILTER');
+  }
+  if (cursor !== undefined) checkId(cursor);
+  const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > internalTestLimit) {
+    fail(400, 'Informe um limite entre 1 e 50 ensaios por página.', 'INVALID_NFE_INTERNAL_TEST_TRAIL_LIMIT');
+  }
+  const { rows } = await db.query(`WITH scoped AS (
+      SELECT test.id, test.document_id, document.purchase_id, test.reference, test.outcome, test.recorded_at, test.recorded_by,
+        test.readiness->'purchaseRevision' AS revision, test.readiness->>'status' AS readiness_status
+      FROM erp_incoming_nfe_internal_test test JOIN erp_incoming_nfe document ON document.id = test.document_id
+      WHERE document.company_id = $1 AND document.branch_id = $2
+        AND ($3::date IS NULL OR test.recorded_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($4::date IS NULL OR test.recorded_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), anchor AS (
+      SELECT recorded_at, id FROM scoped WHERE ($5::text IS NULL OR outcome = $5) AND id = $6::uuid
+    ), page AS (
+      SELECT * FROM scoped WHERE ($5::text IS NULL OR outcome = $5)
+        AND ($6::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
+      ORDER BY recorded_at DESC, id DESC LIMIT $7
+    ), totals AS (
+      SELECT count(*) FILTER (WHERE outcome = 'PASSED')::text AS passed,
+        count(*) FILTER (WHERE outcome = 'FAILED')::text AS failed
+      FROM scoped
+    )
+    SELECT page.id, document_id AS "documentId", purchase_id AS "purchaseId", reference, outcome,
+      recorded_at AS "recordedAt", recorded_by AS "recordedBy", revision AS "purchaseRevision", readiness_status AS "readinessStatus",
+      to_jsonb(totals) AS summary, ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM totals LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
+  [actor.companyId, actor.branchId, recordedFrom ?? null, recordedTo ?? null, outcome ?? null, cursor ?? null, size + 1]);
+  if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio interno da filial e do recorte consultado.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
+  const entries = rows[0].id ? rows.slice(0, size).map(({ summary, cursorFound, ...entry }) => entry) : [];
+  return { schemaVersion: 1, branchId: actor.branchId, companyId: actor.companyId, verification: 'unverified',
+    filters: { recordedFrom: recordedFrom ?? null, recordedTo: recordedTo ?? null, outcome: outcome ?? null, limit: size },
+    summary: rows[0].summary, nextCursor: rows.length > size ? entries.at(-1).id : null, entries };
+}
+
 export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10 } = {}) {
   requireRole(actor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;

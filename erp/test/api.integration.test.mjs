@@ -5092,6 +5092,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(overlapExport.filters.candidateOverlap, 'ALL');
   assert.deepEqual(overlapExport.candidateOverlapSummary, overlap.candidateOverlapSummary);
   assert.deepEqual(overlapExport.lines, overlap.lines);
+  const overlapAmountsPath = `${overlapPath}&candidateAmounts=1`;
+  const overlapAmountsReport = await get(overlapAmountsPath, controller);
+  const overlapAmountsFile = await get(overlapAmountsPath.replace('worklist?', 'worklist/export?'), controller);
+  assert.equal(overlapAmountsFile.filters.candidateAmounts, '1');
+  assert.deepEqual(overlapAmountsFile.candidateAmounts, overlapAmountsReport.candidateAmounts);
+  assert.ok(overlapAmountsReport.candidateAmounts.some(row => row.kind === 'OVERLAP'
+    && row.category === overlapRow.candidateOverlap && row.currency === overlapRow.currency
+    && row.direction === overlapRow.direction && BigInt(row.amountMinor) >= BigInt(overlapRow.amountMinor)));
+  assert.equal((await get(`${overlapPath}&candidateAmounts=0`, controller, 400)).code, 'INVALID_BANK_WORKLIST_CANDIDATE_AMOUNTS');
   const exactStatementDate = await get(`/api/bank/reconciliation-worklist/export?${statementCoverageQuery}&candidateMaxDays=0`, treasury);
   assert.equal(exactStatementDate.filters.candidateMaxDays, 0);
   const exactDateDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31&maxDays=0`, controller);
@@ -6579,6 +6588,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pendingAcceptanceReport.entries[0].pendingDays, 0);
   assert.deepEqual(await get(`${branchAcceptancesPath}/export${pendingAcceptanceQuery}`, rolloutApprover), pendingAcceptanceReport);
   assert.deepEqual((await get(`${branchAcceptancesPath}?minimumPendingDays=1&waveId=${wave.json().wave.id}`, rolloutPlanner)).entries, []);
+  const reacceptanceAgeQuery = `?waveId=${wave.json().wave.id}&minimumReacceptanceDays=0`;
+  const reacceptanceAgeReport = await get(`${branchAcceptancesPath}${reacceptanceAgeQuery}`, rolloutPlanner);
+  assert.equal(reacceptanceAgeReport.filters.minimumReacceptanceDays, 0);
+  assert.equal(reacceptanceAgeReport.filteredCount, '0');
+  assert.deepEqual(reacceptanceAgeReport.entries, []);
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${reacceptanceAgeQuery}`, rolloutApprover), reacceptanceAgeReport);
+  assert.equal((await get(`${branchAcceptancesPath}${reacceptanceAgeQuery}&minimumPendingDays=0`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_REACCEPTANCE_AGE');
   const supportPath = `${wavePath}/support`;
   const reportedIssue = await post(rolloutPlanner, supportPath, {
     category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'APOIO-01', summary: 'Documento rejeitado no ensaio',
@@ -9848,6 +9865,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(historicalCoverage.calendar.to, '2020-03-29');
   assert.deepEqual(await get(`${integrationCoveragePath}/export${coverageDates}`, technicalActor),
     { schemaVersion: 1, ...historicalCoverage });
+  const dailyCoverageQuery = `${coverageDates}&daily=1`;
+  const dailyCoverage = await get(`${integrationCoveragePath}${dailyCoverageQuery}`, technicalActor);
+  const sumCoverage = field => String(historicalCoverage.sources.reduce((sum, row) => sum + BigInt(row[field]), 0n));
+  assert.deepEqual(dailyCoverage.daily, [{ day: '2020-03-29', eligible: sumCoverage('eligible'),
+    materialized: sumCoverage('materialized'), pending: sumCoverage('pending') }]);
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${dailyCoverageQuery}`, technicalActor),
+    { schemaVersion: 1, ...dailyCoverage });
   const detailCoverageQuery = `${coverageDates}&detailSource=NFE_PREVIEW&detailStatus=PENDING`;
   const detailCoverage = await get(`${integrationCoveragePath}${detailCoverageQuery}`, technicalActor);
   assert.deepEqual(detailCoverage.detail, { filters: { source: 'NFE_PREVIEW', status: 'PENDING' }, entries: [], truncated: false });
@@ -9910,6 +9934,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(failedNfeHistory.records.map(row => row.id), [failedInternalNfe.id]);
   assert.deepEqual(failedNfeHistory.outcomeSummary, { passed: '1', failed: '1' });
   assert.deepEqual(await get(`${failedNfeHistoryPath}&download=1`, controller), failedNfeHistory);
+  const nfeBranchTrailPath = `${fiscalUrl}/internal-test-trail?outcome=FAILED`;
+  const nfeBranchTrail = await get(nfeBranchTrailPath, accounts);
+  assert.deepEqual(nfeBranchTrail.entries.map(row => [row.id, row.documentId]), [[failedInternalNfe.id, incoming.id]]);
+  assert.deepEqual(nfeBranchTrail.summary, { passed: '1', failed: '1' });
+  const nfeBranchTrailDownload = await app.inject({ url: `${nfeBranchTrailPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(nfeBranchTrailDownload.headers['content-disposition'], 'attachment; filename="trilha-ensaios-nfe-filial.json"');
+  assert.equal(nfeBranchTrailDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(nfeBranchTrailDownload.json(), nfeBranchTrail);
+  assert.deepEqual((await get(nfeBranchTrailPath, remoteController)).entries, []);
+  await get(nfeBranchTrailPath, warehouse, 403);
   await get(`${failedNfeHistoryPath}&cursor=${passedInternalNfe.id}`, accounts, 400);
   const nfeRetestComparisonQuery = `${nfeRetestComparisonPath}?from=${failedInternalNfe.id}&to=${passedInternalNfe.id}`;
   const nfeRetestComparison = await get(nfeRetestComparisonQuery, accounts);

@@ -123,7 +123,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours, detailTimingSummary,
+  detailTiming, detailMinHours, detailTimingSummary, daily,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -132,6 +132,9 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (calendar && (!isBusinessDate(from) || !isBusinessDate(to) || from > to
     || Date.parse(to) - Date.parse(from) >= maxCalendarDays * dayMs)) {
     fail(400, 'Informe duas datas válidas em ordem crescente, com período de até 31 dias.', 'INVALID_INTEGRATION_COVERAGE_DATES');
+  }
+  if (daily !== undefined && (daily !== '1' || !calendar)) {
+    fail(400, 'Use daily=1 com as datas inicial e final para consultar a cobertura diária.', 'INVALID_INTEGRATION_COVERAGE_DAILY');
   }
   if ((detailSource !== undefined && !sources.includes(detailSource))
       || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))
@@ -210,6 +213,21 @@ export async function getIntegrationAlertCoverage(db, actor, {
         'from72', (count(*) FILTER (WHERE hours >= 72))::text)
       FROM filtered_details GROUP BY source, materialized ORDER BY source, materialized DESC
     ) AS "timingSummary"` : ''}` : '';
+  const dailyQuery = daily ? `,
+  daily_counts AS (
+    SELECT (observed_at AT TIME ZONE bounds.zone)::date AS day, count(*) AS eligible,
+      count(*) FILTER (WHERE materialized) AS materialized, count(*) FILTER (WHERE NOT materialized) AS pending
+    FROM coverage CROSS JOIN bounds GROUP BY 1
+  )` : '';
+  const dailyColumn = daily ? `, ARRAY(
+    SELECT jsonb_build_object('day', to_char($3::date + offset_days, 'YYYY-MM-DD'),
+      'eligible', coalesce(daily_counts.eligible, 0)::text,
+      'materialized', coalesce(daily_counts.materialized, 0)::text,
+      'pending', coalesce(daily_counts.pending, 0)::text)
+    FROM generate_series(0, $4::date - $3::date) AS offsets(offset_days)
+    LEFT JOIN daily_counts ON daily_counts.day = $3::date + offset_days
+    ORDER BY offset_days
+  ) AS daily` : '';
   if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1,
     detailAlertStatus ?? null);
   if (timing) params.push(minimumHours ?? null);
@@ -218,9 +236,9 @@ export async function getIntegrationAlertCoverage(db, actor, {
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
       count(*) FILTER (WHERE NOT materialized)::text AS pending
     FROM coverage GROUP BY source
-  )${detailQuery}
+  )${detailQuery}${dailyQuery}
   SELECT start_at AS "from", end_at AS "to", ${calendar ? 'zone,' : ''} coalesce((SELECT jsonb_object_agg(source, to_jsonb(counts) - 'source')
-    FROM counts), '{}'::jsonb) AS counts${detailColumns}
+    FROM counts), '{}'::jsonb) AS counts${detailColumns}${dailyColumn}
   FROM bounds`, params);
   if (!report) fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   if (detailed && !report.cursorFound) {
@@ -231,6 +249,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
     from: report.from.toISOString(), to: report.to.toISOString(),
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
+    ...(daily ? { daily: report.daily } : {}),
     ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}),
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),

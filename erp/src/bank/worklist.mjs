@@ -168,6 +168,13 @@ WITH receipt_scope AS (
   SELECT currency, direction, source, bucket,
          count(*)::text AS count, sum(amount)::text AS "amountMinor", min(age_days) AS youngest
   FROM available GROUP BY currency, direction, source, bucket
+), candidate_amounts AS (
+  SELECT breakdown.kind, breakdown.category, currency, direction,
+    count(*)::text AS count, sum(amount)::text AS "amountMinor"
+  FROM assessed
+  CROSS JOIN LATERAL (VALUES ('AVAILABILITY', candidate_state), ('OVERLAP', candidate_overlap)) AS breakdown(kind, category)
+  WHERE $30::boolean AND breakdown.category IS NOT NULL AND ($8::text IS NULL OR bucket = $8)
+  GROUP BY breakdown.kind, breakdown.category, currency, direction
 ), lines AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
@@ -197,6 +204,9 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
            'exclusive', count(*) FILTER (WHERE candidate_overlap = 'EXCLUSIVE')::text)
          FROM assessed WHERE $8::text IS NULL OR bucket = $8
        ) END AS "candidateOverlapSummary",
+       CASE WHEN $30::boolean THEN coalesce((
+         SELECT jsonb_agg(to_jsonb(candidate_amounts) ORDER BY kind, currency, direction, category) FROM candidate_amounts
+       ), '[]') END AS "candidateAmounts",
        coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state',
          'shared_candidate_count', 'candidate_overlap', 'invoice_id'])
          || CASE WHEN invoice_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('invoiceId', invoice_id) END
@@ -210,7 +220,7 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
   minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
-  candidatePerspective, candidateMaxDays, candidateOverlap,
+  candidatePerspective, candidateMaxDays, candidateOverlap, candidateAmounts,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -244,6 +254,10 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Informe uma situação válida da disponibilidade de candidatos ou use candidateCoverage=1.',
       'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE');
   }
+  if (candidateAmounts !== undefined && candidateAmounts !== '1') {
+    fail(400, 'Use candidateAmounts=1 para consultar os valores por situação dos candidatos.',
+      'INVALID_BANK_WORKLIST_CANDIDATE_AMOUNTS');
+  }
   const statementPerspective = candidatePerspective === 'STATEMENT';
   if (candidateOverlap !== undefined && (!statementPerspective || !candidateOverlapFilters.has(candidateOverlap))) {
     fail(400, 'Selecione a perspectiva do extrato e uma opção válida de compartilhamento de candidatos.',
@@ -257,7 +271,8 @@ async function readBankReconciliationWorklist(db, actor, {
     && (typeof candidateMaxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(candidateMaxDays) || Number(candidateMaxDays) > 366)) {
     fail(400, 'Informe uma distância de 0 a 366 dias entre os candidatos.', 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
   }
-  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective || candidateMaxDays !== undefined;
+  const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective
+    || candidateMaxDays !== undefined || candidateAmounts === '1';
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -268,12 +283,12 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines,
-    currencyTotals: totals, candidateSummary, candidateOverlapSummary }] } = await db.query(worklist,
+    currencyTotals: totals, candidateSummary, candidateOverlapSummary, candidateAmounts: amounts }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, effectiveSource ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
       currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective,
-      candidateMaxDays ?? null, candidateOverlap ?? null]);
+      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1']);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -288,6 +303,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(currencyTotals ? { currencyTotals: totals } : {}),
       ...(includeCandidates ? { candidateSummary } : {}),
       ...(candidateOverlap === undefined ? {} : { candidateOverlapSummary }),
+      ...(candidateAmounts === undefined ? {} : { candidateAmounts: amounts }),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: effectiveSource ?? null,
@@ -305,6 +321,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(candidatePerspective === undefined ? {} : { candidatePerspective }),
       ...(candidateMaxDays === undefined ? {} : { candidateMaxDays: Number(candidateMaxDays) }),
       ...(candidateOverlap === undefined ? {} : { candidateOverlap }),
+      ...(candidateAmounts === undefined ? {} : { candidateAmounts }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

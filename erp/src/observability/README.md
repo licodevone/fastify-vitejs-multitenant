@@ -50,6 +50,8 @@ O detalhamento aceita `limit` de 1 a 100. Quando houver mais evidências, envie 
 
 Use `detailTimingSummary=1` ou selecione **Mostrar distribuição** para agrupar as esperas por fonte e situação. A distribuição conta as evidências nos intervalos de menos de 1 hora, 1 a 23 horas, 24 a 71 horas e 72 horas ou mais. O painel e o JSON aplicam os filtros do detalhe, incluindo o mínimo de horas, antes de contar todas as páginas. Nas evidências com alerta, o relógio para no momento do registro. Nas pendentes, a contagem segue até a consulta.
 
+Use `daily=1` com `from` e `to` para obter a série diária no fuso da filial, inclusive em dias sem evidência. A série agrupa pelo dia em que a evidência surgiu e mostra quantas já têm alerta e quantas aguardam registro no momento da consulta. O quadro diário conserva toda a janela da filial, mesmo quando há filtros ou paginação no detalhe. O painel e a exportação JSON usam a mesma série.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

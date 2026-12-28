@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
-  listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness,
+  listBranchIncomingNfeInternalTests, listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness,
   readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage,
   recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
@@ -412,6 +412,23 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(revisedComparison.changedFields, ['purchaseRevision']);
     assert.equal(revisedComparison.from.readiness.purchaseRevision, 4);
     assert.equal(revisedComparison.to.readiness.purchaseRevision, 6);
+    const trail = await listBranchIncomingNfeInternalTests(db, actor, { limit: '2' });
+    assert.deepEqual(trail.summary, { passed: '2', failed: '1' });
+    assert.deepEqual(trail.entries.map(row => row.id), [retest.id, failedRun.id]);
+    assert.equal(trail.entries[0].purchaseRevision, 6);
+    assert.equal(trail.entries[0].readinessStatus, 'READY_FOR_INTERNAL_TEST');
+    const tail = await listBranchIncomingNfeInternalTests(db, actor, { limit: '2', cursor: trail.nextCursor });
+    assert.deepEqual(tail.entries.map(row => row.id), [firstRun.id]);
+    assert.deepEqual(tail.summary, trail.summary);
+    const failedTrail = await listBranchIncomingNfeInternalTests(db, actor, { outcome: 'FAILED' });
+    assert.deepEqual(failedTrail.entries.map(row => row.id), [failedRun.id]);
+    assert.deepEqual(failedTrail.summary, trail.summary);
+    assert.doesNotMatch(JSON.stringify(trail), /accessKey|preview|declaredUnit|ZZZZZZZZZZZZ00/);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { recordedTo: '2000-01-01' })).summary,
+      { passed: '0', failed: '0' });
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other)).entries, []);
+    await assert.rejects(listBranchIncomingNfeInternalTests(db, actor, { outcome: 'FAILED', cursor: retest.id }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
       { code: 'FISCAL_ACCESS_DENIED' });

@@ -816,6 +816,7 @@ function renderBankWorklist(context) {
   const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
     SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const candidateLabels = { NONE: "Sem candidatos", UNIQUE: "Um candidato", MULTIPLE: "Vários candidatos" };
+  const candidateOverlapLabels = { NONE: "Sem candidatos", SHARED: "Candidatos compartilhados", EXCLUSIVE: "Candidatos exclusivos" };
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
   const receiptField = field("receiptId", "ID do recibo de importação", { optional: true, maxLength: 36 });
@@ -840,6 +841,8 @@ function renderBankWorklist(context) {
     field("candidateOverlap", "Candidatos compartilhados entre linhas de extrato", { optional: true,
       choices: [["", "—"], ["ALL", "Conferir compartilhamento"], ["SHARED", "Com candidatos compartilhados"],
         ["EXCLUSIVE", "Com candidatos exclusivos"]] }),
+    field("candidateAmounts", "Valores por situação dos candidatos", { optional: true,
+      choices: [["", "—"], ["1", "Calcular valores por moeda e direção"]] }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -891,6 +894,7 @@ function renderBankWorklist(context) {
     }
     if (candidateState === "ALL") params.set("candidateCoverage", "1");
     else if (candidateState) params.set("candidateState", candidateState);
+    if (fields.get("candidateAmounts")) params.set("candidateAmounts", fields.get("candidateAmounts"));
     for (const bound of ["minAmountMinor", "maxAmountMinor"]) {
       const value = fields.get(bound).trim();
       if (value) params.set(bound, value);
@@ -928,6 +932,16 @@ function renderBankWorklist(context) {
         const { none, shared, exclusive } = data.candidateOverlapSummary;
         output.append(makeTable(["Linhas sem candidatos", "Linhas com candidatos compartilhados", "Linhas com candidatos exclusivos"],
           [[none, shared, exclusive]]));
+      }
+      for (const [kind, title, categories] of [
+        ["AVAILABILITY", "Valores pendentes por disponibilidade de candidatos", candidateLabels],
+        ["OVERLAP", "Valores pendentes por compartilhamento de candidatos", candidateOverlapLabels],
+      ]) {
+        const rows = data.candidateAmounts?.filter(row => row.kind === kind) ?? [];
+        if (rows.length) output.append(element("h4", title),
+          makeTable(["Situação", "Moeda", "Direção", "Pendências", "Valor"],
+            rows.map(row => [categories[row.category], row.currency, direction(row.direction), row.count,
+              accountingMoney(row.amountMinor, row.currency)])));
       }
       if (data.currencyTotals.length) {
         output.append(element("h4", "Resumo das pendências por moeda"), makeTable(

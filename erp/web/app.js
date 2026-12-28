@@ -268,7 +268,9 @@ async function loadView() {
   proposalPanel.hidden = !purchases || state.actor.role !== "requester";
   const testCoveragePanel = select("nfe-internal-test-coverage");
   testCoveragePanel.hidden = !purchases || !["accounts", "controller"].includes(state.actor.role);
-  testCoveragePanel.replaceChildren(...(testCoveragePanel.hidden ? [] : [incomingNfeInternalTestCoverage(), incomingNfeInternalTestValidityPage()]));
+  testCoveragePanel.replaceChildren(...(testCoveragePanel.hidden ? [] : [
+    incomingNfeInternalTestCoverage(), incomingNfeInternalTestValidityPage(), incomingNfeInternalTestTrail(),
+  ]));
   select("purchase-list").hidden = !purchases;
   select("summary").hidden = !purchases;
   select("alternate-view").hidden = purchases;
@@ -3065,12 +3067,16 @@ function renderIntegrationAlertCoverage() {
   async function loadCoverage(query = currentQuery) {
     output.textContent = "Consultando cobertura…";
     download.hidden = true;
-    const { from, to, calendar, sources, detail } = await api(`${path}${query}`);
+    const { from, to, calendar, sources, detail, daily } = await api(`${path}${query}`);
     const range = calendar ? `${calendar.from} a ${calendar.to} · ${calendar.timeZone}`
       : `${activityDate(from)} a ${activityDate(to)}`;
     output.replaceChildren(element("p", range),
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+    if (daily) {
+      output.append(makeTable(["Dia da evidência", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
+        daily.map(row => [row.day, row.eligible, row.materialized, row.pending])));
+    }
     if (detail) {
       if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
       if (detail.timingSummary?.length) {
@@ -3125,6 +3131,7 @@ function renderIntegrationAlertCoverage() {
   });
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
     field("to", "Data final", { type: "date", optional: true }),
+    field("daily", "Cobertura por dia do período", { optional: true, choices: [["", "Sem série diária"], ["1", "Incluir série diária"]] }),
     field("detailSource", "Detalhar fonte", { optional: true, choices: [["", "Sem filtro de fonte"], ...Object.entries(labels)] }),
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
@@ -6784,6 +6791,50 @@ function incomingNfeInternalTestCoverage() {
   });
   details.append(element("summary", "Cobertura dos ensaios internos de NF-e na filial"),
     element("p", "O resumo usa o último ensaio registrado de cada pré-entrada. Consulte a vigência na pré-entrada correspondente."), form, output);
+  return details;
+}
+
+function incomingNfeInternalTestTrail() {
+  const endpoint = "/api/fiscal/nfe/incoming/internal-test-trail";
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar ensaios", "secondary");
+  submit.type = "submit";
+  const results = { PASSED: "Aprovado", FAILED: "Reprovado" };
+  form.append(field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
+    field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
+    field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }), submit);
+  async function load(filters, cursor) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams(filters);
+    if (cursor) query.set("cursor", cursor);
+    output.textContent = "Consultando ensaios da filial…";
+    try {
+      const { entries, summary, nextCursor } = await api(`${endpoint}?${query}`);
+      query.set("download", "1");
+      const download = element("a", "Baixar página de ensaios em JSON", "secondary");
+      download.href = `${endpoint}?${query}`;
+      output.replaceChildren(element("p", `${summary.passed} aprovado(s) e ${summary.failed} reprovado(s) no período.`));
+      output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
+        entries.map(row => {
+          const docket = element("a", "Baixar dossiê atual");
+          docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?download=1`;
+          docket.setAttribute("aria-label", `Baixar dossiê atual da pré-entrada ${row.documentId}`);
+          return [row.reference, results[row.outcome], row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
+        })) : element("p", "Nenhum ensaio corresponde aos filtros."), download);
+      if (cursor) output.append(button("Primeira página", () => void load(filters)));
+      if (nextCursor) output.append(button("Próxima página", () => void load(filters, nextCursor)));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load([...new FormData(form)].filter(([, value]) => value));
+  });
+  details.append(element("summary", "Trilha de ensaios internos por filial"), form, output);
   return details;
 }
 

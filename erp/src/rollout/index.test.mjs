@@ -932,6 +932,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(consolidated.filteredCount, '1');
       assert.equal(consolidated.pageSummary.CURRENT, 1);
       assert.deepEqual(consolidated.entries.map(row => [row.waveId, row.acceptanceId, row.status]), [[id, accepted.id, 'CURRENT']]);
+      const reacceptanceBranch = (minimumReacceptanceDays, actor = planner) =>
+        listBranchPilotAcceptances(client, actor, { waveId: id, minimumReacceptanceDays });
+      assert.deepEqual((await reacceptanceBranch('0')).entries, []);
       await assert.rejects(listPilotAcceptances(client, other, id, { validity: '1' }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const returned = await attest();
       await review(returned, 'return');
@@ -962,12 +965,24 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
         status: 'REACCEPTANCE_REQUIRED', latestConfirmedId: replacement.id, blockers: [],
       });
+      const reacceptanceQueue = await reacceptanceBranch('0');
+      assert.deepEqual(reacceptanceQueue.filters, { waveId: id, minimumReacceptanceDays: 0 });
+      assert.equal(reacceptanceQueue.filteredCount, '1');
+      assert.equal(reacceptanceQueue.pageSummary.REACCEPTANCE_REQUIRED, 1);
+      assert.deepEqual(reacceptanceQueue.entries.map(row => [row.waveId, row.acceptanceId, row.latestConfirmedId, row.reacceptanceDays]),
+        [[id, accepted.id, replacement.id, 0]]);
+      assert.ok(reacceptanceQueue.entries[0].confirmedAt instanceof Date);
+      assert.deepEqual((await reacceptanceBranch('1')).entries, []);
+      assert.deepEqual((await reacceptanceBranch('0', other)).entries, []);
+      await assert.rejects(listBranchPilotAcceptances(client, planner, { minimumReacceptanceDays: '0', minimumPendingDays: '0' }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_REACCEPTANCE_AGE' });
       const renewed = await accept(approver, replacement.id);
       assert.deepEqual((await historyWithValidity()).acceptances, [
         { ...renewed, validity: { status: 'CURRENT', latestConfirmedId: replacement.id, blockers: [] } },
         { ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } },
       ]);
       assert.deepEqual((await branchOverview()).entries.map(row => [row.status, row.acceptanceId]), [['CURRENT', renewed.id]]);
+      assert.deepEqual((await reacceptanceBranch('0')).entries, []);
       for (let index = 0; index < 11; index++) {
         await createRolloutWave(client, planner, { name: `Aceite consolidado ${index}` });
       }

@@ -1040,6 +1040,23 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
       { ...statementSelection, candidateOverlap: 'SHARED', cursor: overlaps.nextCursor });
     assert.deepEqual(nextOverlap.lines.map(row => row.reference), ['D-02']);
     assert.deepEqual(nextOverlap.candidateOverlapSummary, overlaps.candidateOverlapSummary);
+    const overlapAmounts = await exportBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'SHARED', candidateAmounts: '1' });
+    assert.equal(overlapAmounts.filters.candidateAmounts, '1');
+    assert.equal(overlapAmounts.lines.length, 1);
+    const brlDebitAmount = String(BigInt(amountMinor) * 2n);
+    assert.deepEqual(overlapAmounts.candidateAmounts, [
+      { kind: 'AVAILABILITY', category: 'UNIQUE', currency: 'BRL', direction: 'DEBIT', count: '2', amountMinor: brlDebitAmount },
+      { kind: 'AVAILABILITY', category: 'UNIQUE', currency: 'USD', direction: 'CREDIT', count: '1', amountMinor: '500' },
+      { kind: 'OVERLAP', category: 'SHARED', currency: 'BRL', direction: 'DEBIT', count: '2', amountMinor: brlDebitAmount },
+      { kind: 'OVERLAP', category: 'EXCLUSIVE', currency: 'USD', direction: 'CREDIT', count: '1', amountMinor: '500' },
+    ]);
+    const documentAmounts = await listBankReconciliationWorklist(client, treasury, { asOf, candidateAmounts: '1', candidateState: 'MULTIPLE' });
+    assert.deepEqual(documentAmounts.candidateAmounts, [
+      { kind: 'AVAILABILITY', category: 'MULTIPLE', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: String(amountMinor) },
+      { kind: 'AVAILABILITY', category: 'NONE', currency: 'BRL', direction: 'DEBIT', count: '1', amountMinor: '50' },
+      { kind: 'AVAILABILITY', category: 'UNIQUE', currency: 'USD', direction: 'CREDIT', count: '1', amountMinor: '500' },
+    ]);
     const exclusiveOverlap = await listBankReconciliationWorklist(client, treasury,
       { ...statementSelection, candidateOverlap: 'EXCLUSIVE' });
     assert.deepEqual(exclusiveOverlap.lines.map(row => [row.reference, row.sharedCandidateCount]), [['C-01', '0']]);

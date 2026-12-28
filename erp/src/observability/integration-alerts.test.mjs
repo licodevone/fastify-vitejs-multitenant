@@ -124,6 +124,16 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
+  const dailySelection = { from: '2020-03-28', to: '2020-03-31', daily: '1' };
+  const dailyCoverage = await getIntegrationAlertCoverage(db, actor, dailySelection);
+  assert.deepEqual(dailyCoverage.daily, ['2020-03-28', '2020-03-29', '2020-03-30', '2020-03-31'].map((day, index) =>
+    ({ day, eligible: index === 3 ? '0' : '1', materialized: '0', pending: index === 3 ? '0' : '1' })));
+  const dailyOther = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dailySelection);
+  assert.ok(dailyOther.daily.every(row => row.eligible === '0'));
+  const dailyWithDetail = await getIntegrationAlertCoverage(db, actor, { ...dailySelection, detailStatus: 'MATERIALIZED', limit: '1' });
+  assert.deepEqual(dailyWithDetail.daily, dailyCoverage.daily);
+  assert.deepEqual(dailyWithDetail.detail.entries, []);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { daily: '1' }), { code: 'INVALID_INTEGRATION_COVERAGE_DAILY' });
   const detailSelection = { detailSource: 'NFE_PREVIEW', detailStatus: 'PENDING' };
   const detailReport = await getIntegrationAlertCoverage(db, actor, detailSelection);
   assert.deepEqual(detailReport.sources, coverage.sources);
