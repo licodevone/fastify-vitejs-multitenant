@@ -2802,6 +2802,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     [[postingEvidenceRecord.id, 'PENDING', 'CURRENT']]);
   assert.equal(pendingDrafts.records[0].draft.amountMinor, documentedPostingEvidence.postingDraft.amountMinor);
   assert.equal(pendingDrafts.records[0].report, undefined);
+  const ageDraftPath = `${inventoryPostingDraftQueue}${pendingDraftQuery}&minPendingDays=0`;
+  const freshDrafts = await get(ageDraftPath, localAccountingManager);
+  assert.deepEqual(freshDrafts.summary, { ...pendingDrafts.summary, pendingAtMinimumAge: '1' });
+  assert.deepEqual(freshDrafts.records, [{ ...pendingDrafts.records[0], pendingDays: 0 }]);
+  assert.equal(freshDrafts.filters.minPendingDays, 0);
+  assert.deepEqual(await get(`${ageDraftPath}&download=1`, controller), freshDrafts);
+  const olderDrafts = await get(`${inventoryPostingDraftQueue}${pendingDraftQuery}&minPendingDays=1`, localAccountingManager);
+  assert.deepEqual(olderDrafts.summary, { ...pendingDrafts.summary, pendingAtMinimumAge: '0' });
+  assert.deepEqual(olderDrafts.records, []);
+  assert.equal((await get(`${inventoryPostingDraftQueue}?decision=APPROVED&minPendingDays=0`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_PENDING_AGE');
   assert.deepEqual((await get(inventoryPostingDraftQueue, accountingManager)).records, []);
   await get(inventoryPostingDraftQueue, warehouse, 403);
   await get(`${inventoryPostingDraftQueue}?validity=1&limit=11`, controller, 400);
@@ -6195,6 +6206,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(branchAcceptances.pageSummary.BLOCKED, 1);
   assert.deepEqual(branchAcceptances.entries.map(entry => [entry.waveId, entry.status, entry.acceptanceId]),
     [[wave.json().wave.id, 'BLOCKED', null]]);
+  assert.deepEqual(branchAcceptances.pageBlockers, Object.fromEntries(pilotAcceptance.blockers.map(code => [code, 1])));
+  const rolloutWaveCreatedOn = branchAcceptances.entries[0].createdAt.slice(0, 10);
+  const branchAcceptanceDateQuery = `${branchAcceptancesQuery}&createdFrom=${rolloutWaveCreatedOn}&createdTo=${rolloutWaveCreatedOn}`;
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${branchAcceptanceDateQuery}`, rolloutPlanner),
+    { ...branchAcceptances, filters: { ...branchAcceptances.filters, createdFrom: rolloutWaveCreatedOn, createdTo: rolloutWaveCreatedOn } });
+  const branchAcceptanceEmpty = await get(`${branchAcceptancesPath}${branchAcceptancesQuery}&createdTo=2000-01-01`, rolloutPlanner);
+  assert.equal(branchAcceptanceEmpty.filteredCount, '0');
+  assert.deepEqual(branchAcceptanceEmpty.pageBlockers, {});
+  assert.equal((await get(`${branchAcceptancesPath}?createdFrom=2026-02-30`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_CREATION_WINDOW');
   await get(`${branchAcceptancesPath}${branchAcceptancesQuery}`, requester, 403);
   const branchAcceptanceFile = await app.inject({ url: `${branchAcceptancesPath}/export${branchAcceptancesQuery}`,
     headers: { cookie: rolloutApprover } });
@@ -7274,6 +7295,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(positionSeriesDownload.headers['content-disposition'], 'attachment; filename="serie-posicao-patrimonial.json"');
   assert.equal(positionSeriesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(positionSeriesDownload.json(), positionSeries);
+  const inventoryAccountSeriesPath = `${positionSeriesPath}&account=inventory`;
+  const inventoryAccountSeries = await get(inventoryAccountSeriesPath, controller);
+  assert.equal(inventoryAccountSeries.account, 'INVENTORY');
+  assert.equal(inventoryAccountSeries.accountType, 'ASSET');
+  assert.deepEqual(inventoryAccountSeries.months.map(({ accountBalances, ...month }) => month), positionSeries.months);
+  const [inventoryAccountMonth] = inventoryAccountSeries.months[1].accountBalances;
+  assert.equal(inventoryAccountMonth.closingMinor, financialPosition.currencies[0].accounts
+    .find(row => row.account === 'INVENTORY').balanceMinor);
+  assert.equal(BigInt(inventoryAccountMonth.openingMinor) + BigInt(inventoryAccountMonth.movementMinor),
+    BigInt(inventoryAccountMonth.closingMinor));
+  assert.deepEqual(await get(`${inventoryAccountSeriesPath}&download=1`, controller), inventoryAccountSeries);
   const equityMovementsPath = `/api/accounting/equity-movements?${incomeStatementQuery}`;
   await get(equityMovementsPath, warehouse, 403);
   const equityMovements = await get(equityMovementsPath, controller);
@@ -9670,6 +9702,32 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     VALUES (gen_random_uuid(), $1, 'ENSAIO-ALERTA-RESERVADO', 'FAILED',
       jsonb_build_object('documentId', $1::uuid, 'verification', 'unverified', 'status', 'READY_FOR_INTERNAL_TEST'), 'accounts')
     RETURNING id`, [incoming.id]);
+  const { rows: [passedInternalNfe] } = await pool.query(`INSERT INTO erp_incoming_nfe_internal_test
+    (id, document_id, reference, outcome, readiness, recorded_by)
+    VALUES (gen_random_uuid(), $1, 'RETESTE-SINTETICO', 'PASSED',
+      jsonb_build_object('documentId', $1::uuid, 'verification', 'unverified', 'status', 'READY_FOR_INTERNAL_TEST',
+        'purchaseRevision', 2, 'checks', jsonb_build_array(jsonb_build_object('code', 'COMMERCIAL_UNITS', 'passed', true)),
+        'units', jsonb_build_array(jsonb_build_object('number', 1, 'sku', 'CAIXA',
+          'declaredUnit', 'UN', 'catalogUnit', 'UN', 'status', 'MATCHES_CATALOG'))), 'accounts')
+    RETURNING id`, [incoming.id]);
+  const nfeRetestComparisonPath = `${internalNfeTestsPath}/comparison`;
+  const nfeRetestComparisonQuery = `${nfeRetestComparisonPath}?from=${failedInternalNfe.id}&to=${passedInternalNfe.id}`;
+  const nfeRetestComparison = await get(nfeRetestComparisonQuery, accounts);
+  assert.equal(nfeRetestComparison.verification, 'unverified');
+  assert.deepEqual([nfeRetestComparison.from.outcome, nfeRetestComparison.to.outcome], ['FAILED', 'PASSED']);
+  assert.equal(nfeRetestComparison.outcomeChanged, true);
+  assert.deepEqual(nfeRetestComparison.changedFields, ['purchaseRevision', 'checks', 'units']);
+  assert.deepEqual(nfeRetestComparison.checkChanges, [{ code: 'COMMERCIAL_UNITS', from: null,
+    to: { code: 'COMMERCIAL_UNITS', passed: true } }]);
+  assert.deepEqual(nfeRetestComparison.unitChanges, [{ number: 1, from: null,
+    to: { number: 1, sku: 'CAIXA', declaredUnit: 'UN', catalogUnit: 'UN', status: 'MATCHES_CATALOG' } }]);
+  const nfeRetestDownload = await app.inject({ url: `${nfeRetestComparisonQuery}&download=1`, headers: { cookie: controller } });
+  assert.equal(nfeRetestDownload.headers['content-disposition'], 'attachment; filename="comparacao-ensaios-nfe.json"');
+  assert.equal(nfeRetestDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(nfeRetestDownload.json(), nfeRetestComparison);
+  await get(nfeRetestComparisonQuery, remoteController, 404);
+  await get(nfeRetestComparisonQuery, warehouse, 403);
+  await get(`${nfeRetestComparisonPath}?from=${failedInternalNfe.id}`, accounts, 400);
   assert.equal((await post(controller, scanPath)).statusCode, 403);
   const firstScan = await post(technicalActor, scanPath);
   assert.equal(firstScan.statusCode, 200, firstScan.payload);

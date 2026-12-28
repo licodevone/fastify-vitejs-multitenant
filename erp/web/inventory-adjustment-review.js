@@ -108,6 +108,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     form.append(field('sku', 'SKU', { maxLength: 120, optional: true }),
       field('period', 'Competência da minuta', { type: 'month', optional: true }),
       field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
+      field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
         ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }), search);
     async function load(params, cursor) {
@@ -119,19 +120,24 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       results.textContent = 'Conferindo minutas…';
       try {
         const report = await api(`${endpoint}?${query}`);
-        const { pending, approved, rejected } = report.summary;
+        const { pending, approved, rejected, pendingAtMinimumAge } = report.summary;
+        const showPendingDays = pendingAtMinimumAge !== undefined;
         const file = element('a', 'Baixar página em JSON', 'secondary');
         file.href = `${endpoint}?${query}&download=1`;
         results.replaceChildren(element('p', `${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) no recorte.`));
+        if (showPendingDays) results.append(element('p',
+          `${pendingAtMinimumAge} minuta(s) aguardam parecer há pelo menos ${report.filters.minPendingDays} dia(s).`));
         if (report.records.length) {
-          results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Parecer', 'Dossiê'],
+          results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Parecer',
+            ...(showPendingDays ? ['Dias pendentes'] : []), 'Dossiê'],
             report.records.map(record => {
               const recordEndpoint = `${path}/${encodeURIComponent(record.countId)}/posting-evidence/records/${encodeURIComponent(record.id)}`;
               const link = element('a', 'Baixar dossiê em JSON');
               link.href = `${recordEndpoint}?download=1`;
               return [record.sku, record.draft.period, `${record.draft.amountMinor} ${record.draft.currency}`,
                 activityDate(record.recordedAt), record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizada',
-                reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint), link];
+                reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint),
+                ...(showPendingDays ? [record.pendingDays] : []), link];
             })));
         } else results.append(element('p', 'Nenhuma minuta corresponde aos filtros.'));
         results.append(file);

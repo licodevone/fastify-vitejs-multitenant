@@ -3815,14 +3815,17 @@ function renderFinancialPositionSeries(path, month, statuses) {
   submit.type = "submit";
   form.append(field("from", "Competência inicial", { type: "month", value: `${month.slice(0, 4)}-01` }),
     field("to", "Competência final", { type: "month", value: month }),
-    field("currency", "Moeda", { maxLength: 3, optional: true }), submit);
+    field("currency", "Moeda", { maxLength: 3, optional: true }),
+    field("account", "Conta para detalhar", { maxLength: 40, optional: true }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
     const data = new FormData(form);
     const params = new URLSearchParams({ from: data.get("from"), to: data.get("to") });
     const currency = data.get("currency").trim().toUpperCase();
+    const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    if (account) params.set("account", account);
     submit.disabled = true;
     output.textContent = "Consultando a série patrimonial…";
     try {
@@ -3837,6 +3840,14 @@ function renderFinancialPositionSeries(path, month, statuses) {
         [period, row.currency, account.account, accountingMoney(account.closingMinor, row.currency)])));
       if (issues.length) output.append(element("h4", "Contas ausentes do plano atual"),
         makeTable(["Competência", "Moeda", "Conta", "Saldo devedor líquido"], issues));
+      if (account) {
+        const accountRows = months.flatMap(({ period, accountBalances }) => accountBalances.map(row =>
+          [period, row.currency, ...[row.openingMinor, row.movementMinor, row.closingMinor]
+            .map(value => accountingMoney(value, row.currency))]));
+        output.append(element("h4", `Saldos devedores líquidos da conta ${account}`), accountRows.length
+          ? makeTable(["Competência", "Moeda", "Abertura", "Movimento", "Fechamento"], accountRows)
+          : element("p", "Sem lançamentos para a conta no recorte."));
+      }
       const download = element("a", "Baixar série patrimonial em JSON", "secondary");
       download.href = `${endpoint}?${params}&download=1`;
       output.append(download);
@@ -6944,8 +6955,52 @@ function incomingNfeHomologationReadiness(id) {
 function renderIncomingNfeInternalTests(path) {
   const panel = element("details");
   const output = element("div");
+  const selection = element("p");
+  const comparison = element("div");
   output.setAttribute("aria-live", "polite");
+  selection.setAttribute("role", "status");
+  comparison.setAttribute("aria-live", "polite");
   let loading = false;
+  let base = null;
+  let comparisonVersion = 0;
+  function selectBase(record) {
+    base = record;
+    comparisonVersion += 1;
+    selection.textContent = `Ensaio de referência: ${record.reference}. Escolha outro registro para comparar.`;
+    comparison.replaceChildren();
+  }
+  async function compareWith(record) {
+    if (!base || base.id === record.id) {
+      selection.textContent = base ? "Escolha um ensaio diferente da referência." : "Escolha primeiro um ensaio de referência.";
+      return;
+    }
+    const version = ++comparisonVersion;
+    const endpoint = `${path}/comparison?${new URLSearchParams({ from: base.id, to: record.id })}`;
+    comparison.textContent = "Comparando os registros dos ensaios…";
+    try {
+      const report = await api(endpoint);
+      if (version !== comparisonVersion) return;
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${endpoint}&download=1`;
+      const fields = report.changedFields.filter(field => field !== "checks" && field !== "units");
+      const outcome = value => value === "PASSED" ? "Aprovado" : "Reprovado";
+      comparison.replaceChildren(makeTable(["Registro", "Referência", "Resultado", "Data"],
+        [["Ensaio de referência", report.from.reference, outcome(report.from.outcome), activityDate(report.from.recordedAt)],
+          ["Ensaio comparado", report.to.reference, outcome(report.to.outcome), activityDate(report.to.recordedAt)]]));
+      if (fields.length) comparison.append(makeTable(["Campo alterado", "Referência", "Comparado"], fields.map(field =>
+        [incomingNfeTestFields[field] ?? field, report.from.readiness[field] ?? "—", report.to.readiness[field] ?? "—"])));
+      const check = row => row ? (row.passed ? "Conferido" : "Pendente") : "—";
+      if (report.checkChanges.length) comparison.append(makeTable(["Verificação alterada", "Referência", "Comparado"],
+        report.checkChanges.map(row => [incomingNfeReadinessChecks[row.code] ?? row.code, check(row.from), check(row.to)])));
+      const unit = row => row ? `${row.sku ?? "—"} · declarada ${row.declaredUnit ?? "—"} · cadastrada ${row.catalogUnit ?? "—"}` : "—";
+      if (report.unitChanges.length) comparison.append(makeTable(["Item com evidência de unidade alterada", "Referência", "Comparado"],
+        report.unitChanges.map(row => [row.number, unit(row.from), unit(row.to)])));
+      if (!report.changedFields.length) comparison.append(element("p", "As evidências de prontidão registradas coincidem."));
+      comparison.append(download);
+    } catch (error) {
+      if (version === comparisonVersion) comparison.textContent = error.message;
+    }
+  }
   async function load(cursor) {
     if (loading) return;
     loading = true;
@@ -6961,9 +7016,16 @@ function renderIncomingNfeInternalTests(path) {
       output.replaceChildren(element("p", validity.latest
         ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status]),
         validityDownload, page.records.length
-        ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data"], page.records.map(record =>
-          [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
-            record.recordedBy, activityDate(record.recordedAt)]))
+        ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data", "Comparação"], page.records.map(record => {
+          const actions = element("div");
+          const select = button("Usar como referência", () => selectBase(record));
+          const compare = button("Comparar", () => void compareWith(record));
+          select.setAttribute("aria-label", `Usar ${record.reference} como referência`);
+          compare.setAttribute("aria-label", `Comparar com ${record.reference}`);
+          actions.append(select, " ", compare);
+          return [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
+            record.recordedBy, activityDate(record.recordedAt), actions];
+        }))
         : element("p", "Nenhum ensaio interno registrado."), download);
       if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
         validity.changedFields.map(field => [incomingNfeTestFields[field] ?? field])));
@@ -6972,7 +7034,7 @@ function renderIncomingNfeInternalTests(path) {
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   }
-  panel.append(element("summary", "Histórico dos ensaios internos"), output);
+  panel.append(element("summary", "Histórico dos ensaios internos"), output, selection, comparison);
   panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   return panel;
 }

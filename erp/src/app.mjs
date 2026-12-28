@@ -17,7 +17,7 @@ import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspec
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
-import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
+import { compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
   listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
   readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
@@ -1301,6 +1301,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readIncomingNfeInternalTestValidity(client, actor, request.params.id),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="vigencia-ensaio-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/:id/internal-tests/comparison', async (request, reply) => {
+    const report = await compareIncomingNfeInternalTests(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-ensaios-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fiscal/nfe/incoming/:id/internal-tests', { bodyLimit: 4096 }, async (request, reply) => {

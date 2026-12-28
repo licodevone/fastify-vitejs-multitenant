@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { getRolloutWave, validateRolloutWaveStatus } from './index.mjs';
 
@@ -266,7 +267,7 @@ export async function listPilotAcceptances(client, actor, waveId, { validity } =
 }
 
 // The caller reads the page and the current evidence in the same repeatable-read transaction.
-export async function listBranchPilotAcceptances(client, actor, { cursor, waveStatus, waveId } = {}) {
+export async function listBranchPilotAcceptances(client, actor, { cursor, waveStatus, waveId, createdFrom, createdTo } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
   if (waveId !== undefined && (typeof waveId !== 'string' || waveId.length !== 36 || !uuid.test(waveId))) {
@@ -275,11 +276,17 @@ export async function listBranchPilotAcceptances(client, actor, { cursor, waveSt
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o aceite das ondas.', 'INVALID_PILOT_ACCEPTANCE_BRANCH_CURSOR');
   }
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+    || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe um intervalo válido para a criação das ondas em UTC.', 'INVALID_PILOT_ACCEPTANCE_CREATION_WINDOW');
+  }
   const selectedWave = waveId?.toLowerCase();
   const { rows } = await client.query(`WITH scoped_waves AS (
       SELECT id, name, status, created_at FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2
     ), filtered AS (
       SELECT * FROM scoped_waves WHERE ($5::text IS NULL OR status = $5) AND ($6::uuid IS NULL OR id = $6)
+        AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), anchor AS (
       SELECT id, created_at FROM scoped_waves WHERE id = $3
     ), page AS (
@@ -287,7 +294,7 @@ export async function listBranchPilotAcceptances(client, actor, { cursor, waveSt
       WHERE ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
       ORDER BY created_at DESC, id DESC LIMIT $4
     )
-    SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
+    SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus", wave.created_at AS "createdAt",
       latest.id AS "acceptanceId", latest.attestation_id AS "attestationId", latest.accepted_at AS "acceptedAt",
       ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       (SELECT count(*)::text FROM filtered) AS "filteredCount"
@@ -296,10 +303,12 @@ export async function listBranchPilotAcceptances(client, actor, { cursor, waveSt
       SELECT id, attestation_id, accepted_at FROM erp_rollout_pilot_acceptance
       WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id ORDER BY accepted_at DESC, id DESC LIMIT 1
     ) latest ON true
-    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null]);
+    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null,
+    createdFrom ?? null, createdTo ?? null]);
   if (!rows[0].cursorFound) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 
   const pageSummary = { CURRENT: 0, REACCEPTANCE_REQUIRED: 0, OUTDATED: 0, INDETERMINATE: 0, READY_FOR_ACCEPTANCE: 0, BLOCKED: 0 };
+  const blockerCounts = new Map();
   const entries = [];
   for (const { cursorFound, filteredCount, attestationId, ...wave } of rows.slice(0, worklistPageSize)) {
     if (!wave.waveId) break;
@@ -308,11 +317,12 @@ export async function listBranchPilotAcceptances(client, actor, { cursor, waveSt
       ? latestAcceptanceValidity({ attestationId }, readiness).status
       : readiness.status === 'READY' ? 'READY_FOR_ACCEPTANCE' : 'BLOCKED';
     pageSummary[status]++;
+    for (const code of new Set(readiness.blockers)) blockerCounts.set(code, (blockerCounts.get(code) ?? 0) + 1);
     entries.push({ ...wave, attestationId, status, blockers: readiness.blockers, latestConfirmedId: readiness.latestConfirmedId });
   }
   return { schemaVersion: 1,
-    filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave }).filter(([, value]) => value !== undefined)),
-    entries, filteredCount: rows[0].filteredCount, pageSummary,
+    filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave, createdFrom, createdTo }).filter(([, value]) => value !== undefined)),
+    entries, filteredCount: rows[0].filteredCount, pageSummary, pageBlockers: Object.fromEntries(blockerCounts),
     nextCursor: rows.length > worklistPageSize ? entries.at(-1).waveId : null };
 }
 

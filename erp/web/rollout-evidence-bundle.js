@@ -34,7 +34,9 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
   const submit = element('button', 'Consultar aceites', 'secondary');
   submit.type = 'submit';
   form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatuses)] }),
-    field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }), submit);
+    field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }),
+    field('createdFrom', 'Criação a partir de (UTC)', { type: 'date', optional: true }),
+    field('createdTo', 'Criação até (UTC)', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   async function load(query) {
@@ -48,12 +50,16 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
       output.replaceChildren(element('p', `${report.filteredCount} onda(s) no filtro.`));
       if (report.entries.length) {
         const counts = Object.entries(report.pageSummary).filter(([, count]) => count > 0);
-        output.append(makeTable(['Situação do aceite nesta página', 'Ondas'], counts.map(([status, count]) => [labels[status], count])),
-          makeTable(['Onda', 'Situação da onda', 'Aceite interno', 'Último parecer', 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
+        output.append(makeTable(['Situação do aceite nesta página', 'Ondas'], counts.map(([status, count]) => [labels[status], count])));
+        const blockers = Object.entries(report.pageBlockers).sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]));
+        if (blockers.length) {
+          output.append(makeTable(['Impedimento nesta página', 'Ondas'], blockers.map(([code, count]) => [acceptanceBlockers[code] ?? code, count])));
+        }
+        output.append(makeTable(['Onda', 'Criação', 'Situação da onda', 'Aceite interno', 'Último parecer', 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
             const link = element('a', 'Baixar prontidão');
             link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?download=1`;
             link.setAttribute('aria-label', `Baixar prontidão de ${row.waveName} em JSON`);
-            return [row.waveName, waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
+            return [row.waveName, activityDate(row.createdAt), waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
               row.blockers.map(code => acceptanceBlockers[code] ?? code).join(' · ') || '—', link];
           })));
       }

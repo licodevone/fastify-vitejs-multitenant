@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
+import { compareIncomingNfe, compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
   listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
   readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage,
   recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
@@ -313,6 +313,15 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal((await readIncomingNfeInternalTestCoverage(db, actor)).passedCount, '1');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
+    const comparisonSelection = { from: firstRun.id.toUpperCase(), to: failedRun.id };
+    const runComparison = await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonSelection);
+    assert.deepEqual(runComparison, { schemaVersion: 1, documentId: declared.id, verification: 'unverified',
+      from: firstRun, to: failedRun, outcomeChanged: true, changedFields: [], checkChanges: [], unitChanges: [] });
+    await assert.rejects(compareIncomingNfeInternalTests(db, other, declared.id, comparisonSelection), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(compareIncomingNfeInternalTests(db, actor, declared.id, { from: firstRun.id, to: firstRun.id.toUpperCase() }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_COMPARISON' });
+    await assert.rejects(compareIncomingNfeInternalTests(db, actor, declared.id, { from: firstRun.id, to: randomUUID() }),
+      { code: 'NFE_INTERNAL_TEST_NOT_FOUND' });
     const failedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(failedValidity.status, 'CURRENT_FAILED');
     assert.equal(failedValidity.latest.id, failedRun.id);
@@ -342,6 +351,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
     const changedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(changedValidity.status, 'OUTDATED');
+    assert.deepEqual(await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonSelection), runComparison);
     const historicalCoverage = await readIncomingNfeInternalTestCoverage(db, actor);
     const failures = await readIncomingNfeInternalTestCoverage(db, actor, { outcome: 'FAILED' });
     assert.deepEqual(failures.detail.entries.map(item => item.outcome), ['FAILED']);
@@ -380,6 +390,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     const pending = await readIncomingNfeHomologationReadiness(db, actor, noProtocol.id);
     assert.deepEqual(pending.checks.filter(check => !check.passed).map(check => check.code),
       ['RECIPIENT_DECLARATION', 'COMMERCIAL_UNITS', 'DECLARED_PROTOCOL_NUMBER']);
+    await db.query("UPDATE erp_product SET unit = $1 WHERE company_id = 'a' AND sku = 'VALVE'", [readiness.units[0].catalogUnit]);
+    const { record: retest } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-003', outcome: 'PASSED' });
+    const revisedComparison = await compareIncomingNfeInternalTests(db, actor, declared.id, { from: failedRun.id, to: retest.id });
+    assert.deepEqual(revisedComparison.changedFields, ['purchaseRevision']);
+    assert.equal(revisedComparison.from.readiness.purchaseRevision, 4);
+    assert.equal(revisedComparison.to.readiness.purchaseRevision, 6);
     await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
       { code: 'FISCAL_ACCESS_DENIED' });

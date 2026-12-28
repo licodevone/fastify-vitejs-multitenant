@@ -112,7 +112,7 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   return review ? { ...evidence, review } : evidence;
 }
 
-export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, cursor, validity, limit } = {}) {
+export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, minPendingDays, cursor, validity, limit } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
     fail(400, 'Informe uma situação válida do parecer.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
@@ -126,6 +126,12 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   }
   if (latest !== undefined && latest !== '1') {
     fail(400, 'Use latest=1 para consultar somente a última minuta por contagem.', 'INVALID_INVENTORY_POSTING_DRAFT_LATEST');
+  }
+  const pendingDays = typeof minPendingDays === 'string' && /^(?:0|[1-9][0-9]{0,3})$/.test(minPendingDays)
+    ? Number(minPendingDays) : minPendingDays;
+  if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 3650
+    || (decision !== undefined && decision !== 'PENDING'))) {
+    fail(400, 'Informe de zero a 3650 dias completos para consultar minutas pendentes.', 'INVALID_INVENTORY_POSTING_DRAFT_PENDING_AGE');
   }
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
@@ -150,7 +156,8 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
         AND ($8::text IS NULL OR evidence.report->'postingDraft'->>'period' = $8)
       ${latest ? 'ORDER BY evidence.count_id, evidence.recorded_at DESC, evidence.id DESC' : ''}
     ), eligible AS (
-      SELECT * FROM scoped WHERE $4::text IS NULL OR decision = $4
+      SELECT * FROM scoped WHERE ($4::text IS NULL OR decision = $4)
+        AND ($9::integer IS NULL OR (decision = 'PENDING' AND recorded_at <= now() - $9 * interval '24 hours'))
     ), anchor AS (
       SELECT recorded_at, id FROM eligible WHERE id = $5::uuid
     ), page AS (
@@ -160,20 +167,24 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
     ), summary AS (
       SELECT count(*) FILTER (WHERE decision = 'PENDING')::text AS pending,
         count(*) FILTER (WHERE decision = 'APPROVED')::text AS approved,
-        count(*) FILTER (WHERE decision = 'REJECTED')::text AS rejected FROM scoped
+        count(*) FILTER (WHERE decision = 'REJECTED')::text AS rejected,
+        count(*) FILTER (WHERE decision = 'PENDING' AND recorded_at <= now() - $9 * interval '24 hours')::text AS "pendingAtMinimumAge"
+      FROM scoped
     )
     SELECT page.id, page.count_id AS "countId", page.sku, page.decision, page.recorded_at AS "recordedAt",
       evidence.recorded_by AS "recordedBy", evidence.report->'postingDraft' AS draft, ${reviewProjection},
+      CASE WHEN $9::integer IS NOT NULL THEN floor(extract(epoch FROM now() - page.recorded_at) / 86400)::integer END AS "pendingDays",
       CASE WHEN $7::boolean THEN evidence.report END AS report, to_jsonb(summary) AS summary,
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
-  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null]);
+  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null, pendingDays ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const records = [];
   const snapshots = new Map();
-  for (const { cursorFound, summary, report, ...record } of rows.slice(0, size)) {
+  for (const { cursorFound, summary, report, pendingDays: age, ...record } of rows.slice(0, size)) {
     if (!record.id) break;
+    if (age !== null) record.pendingDays = age;
     if (validity) {
       if (!snapshots.has(record.countId)) {
         const current = await inspectInventoryAdjustmentPostingEvidence(db, actor, record.countId);
@@ -183,10 +194,13 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
     }
     records.push(record);
   }
+  const { pendingAtMinimumAge, ...summary } = rows[0].summary;
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId,
     filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
-      ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }) },
-    summary: rows[0].summary, records, nextCursor: rows.length > size ? records.at(-1).id : null };
+      ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
+      ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },
+    summary: { ...summary, ...(pendingDays === undefined ? {} : { pendingAtMinimumAge }) },
+    records, nextCursor: rows.length > size ? records.at(-1).id : null };
 }
 
 export async function reviewInventoryAdjustmentPostingEvidence(client, actor, countId, evidenceId, { decision, reason } = {}) {

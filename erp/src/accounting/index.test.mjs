@@ -329,6 +329,16 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     });
     assert.deepEqual(movements.currencies[0].accounts.map(row => [row.account, row.openingAdjustmentMinor, row.netMinor]),
       [['BANK', '0', '8'], ['INVENTORY', '7', '11']]);
+    const inventorySeries = await readFinancialPositionSeries(pool, manager,
+      { from: '2026-05', to: '2026-06', account: 'INVENTORY' });
+    assert.deepEqual(inventorySeries.months[0].accountBalances, [
+      { currency: 'BRL', openingMinor: '9007199254741000', movementMinor: '11', closingMinor: '9007199254741011' },
+      { currency: 'USD', openingMinor: '0', movementMinor: '11', closingMinor: '11' },
+    ]);
+    assert.deepEqual(inventorySeries.months[1].accountBalances, [
+      { currency: 'BRL', openingMinor: '9007199254741011', movementMinor: '0', closingMinor: '9007199254741011' },
+      { currency: 'USD', openingMinor: '11', movementMinor: '0', closingMinor: '11' },
+    ]);
     assert.deepEqual(movements.currencies[0].origins, [{ module: 'purchase', debitMinor: '19', creditMinor: '0', netMinor: '19' }]);
     assert.deepEqual((await readAssetAccountMovements(pool, { ...actor, branchId: 'mg' }, movementFilters)).currencies, []);
     await assert.rejects(readAssetAccountMovements(pool, actor, { ...movementFilters, accounts: 'RECEIPT_CLEARING' }),
@@ -526,6 +536,27 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(series.months[4].currencies, series.months[3].currencies);
     const balancesFromEarlierMonths = await readFinancialPositionSeries(pool, actor, { from: '2026-07', to: '2026-07', currency: 'BRL' });
     assert.deepEqual(balancesFromEarlierMonths.months[0].currencies, [series.months[3].currencies[0]]);
+    const accountSeriesFilters = { from: '2026-06', to: '2026-07', account: ' test_revenue ' };
+    const accountSeries = await readFinancialPositionSeries(pool, actor, accountSeriesFilters);
+    assert.equal(accountSeries.account, 'TEST_REVENUE');
+    assert.equal(accountSeries.accountType, 'REVENUE');
+    assert.equal(accountSeries.accountActive, true);
+    assert.deepEqual(accountSeries.months.map(({ currencies }) => currencies), series.months.slice(-2).map(({ currencies }) => currencies));
+    assert.deepEqual(accountSeries.months.map(({ accountBalances }) => accountBalances), [
+      [{ currency: 'BRL', openingMinor: '-9007199254740991', movementMinor: '-21', closingMinor: '-9007199254741012' }],
+      [{ currency: 'BRL', openingMinor: '-9007199254741012', movementMinor: '0', closingMinor: '-9007199254741012' }],
+    ]);
+    const historicalAccountSeries = await readFinancialPositionSeries(pool, actor,
+      { ...accountSeriesFilters, account: 'LEGACY_OFFSET' });
+    assert.equal(historicalAccountSeries.accountType, null);
+    assert.deepEqual(historicalAccountSeries.months[0].accountBalances,
+      [{ currency: 'BRL', openingMinor: '-6', movementMinor: '0', closingMinor: '-6' }]);
+    const otherBranchAccountSeries = await readFinancialPositionSeries(pool, { ...actor, branchId: 'mg' }, accountSeriesFilters);
+    assert.ok(otherBranchAccountSeries.months.every(row => row.accountBalances.length === 0));
+    const otherCurrencyAccountSeries = await readFinancialPositionSeries(pool, actor, { ...accountSeriesFilters, currency: 'USD' });
+    assert.ok(otherCurrencyAccountSeries.months.every(row => row.accountBalances.length === 0));
+    await assert.rejects(readFinancialPositionSeries(null, actor, { ...accountSeriesFilters, account: 'TEST%' }),
+      { code: 'INVALID_FINANCIAL_POSITION_ACCOUNT' });
     const otherBranchSeries = await readFinancialPositionSeries(pool, { ...actor, branchId: 'mg' }, { from: '2026-06', to: '2026-07', currency: 'BRL' });
     assert.ok(otherBranchSeries.months.every(row => row.currencies.length === 0));
     await assert.rejects(readFinancialPositionSeries(null, actor, { from: '2016-06', to: '2026-06' }),

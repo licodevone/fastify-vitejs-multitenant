@@ -966,6 +966,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(branchFirstPage.entries.length, 10);
       assert.ok(branchNextPage.entries.length > 0);
       assert.equal(branchFirstPage.pageSummary.BLOCKED, 10);
+      assert.equal(branchFirstPage.pageBlockers.WAVE_NOT_CONCLUDED, 10);
+      assert.equal(branchNextPage.pageBlockers.WAVE_NOT_CONCLUDED, branchNextPage.entries.length);
+      assert.deepEqual((await branchOverview()).pageBlockers, {});
       assert.equal(branchFirstPage.filteredCount, branchNextPage.filteredCount);
       assert.ok(branchNextPage.entries.every(row => !branchFirstPage.entries.some(first => first.waveId === row.waveId)));
       throw revertClosureTest;

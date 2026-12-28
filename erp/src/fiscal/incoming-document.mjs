@@ -222,6 +222,7 @@ export async function readIncomingNfeHomologationReadiness(db, actor, id) {
 
 const internalTestColumns = `id, reference, outcome, readiness, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
 const internalTestLimit = 50;
+const readinessFields = ['purchaseRevision', 'purchaseStatus', 'status', 'checks', 'units'];
 
 export async function recordIncomingNfeInternalTest(db, actor, id, input) {
   requireRole(actor);
@@ -275,11 +276,52 @@ export async function readIncomingNfeInternalTestValidity(db, actor, id) {
     WHERE document_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT 1`, [current.documentId]);
   const report = { schemaVersion: 1, documentId: current.documentId, verification: 'unverified', current };
   if (!latest) return { ...report, status: 'NO_TEST', latest: null, changedFields: [] };
-  const changedFields = ['purchaseRevision', 'purchaseStatus', 'status', 'checks', 'units']
+  const changedFields = readinessFields
     .filter(field => !isDeepStrictEqual(latest.readiness[field], current[field]));
   const status = changedFields.length > 0 || current.status !== 'READY_FOR_INTERNAL_TEST' ? 'OUTDATED'
     : latest.outcome === 'PASSED' ? 'CURRENT_PASSED' : 'CURRENT_FAILED';
   return { ...report, status, latest, changedFields };
+}
+
+function compareReadinessRows(before, after, key) {
+  const previous = new Map((before ?? []).map(row => [row[key], row]));
+  const next = new Map((after ?? []).map(row => [row[key], row]));
+  return [...new Set([...previous.keys(), ...next.keys()])].flatMap(value => {
+    const from = previous.get(value) ?? null;
+    const to = next.get(value) ?? null;
+    return isDeepStrictEqual(from, to) ? [] : [{ [key]: value, from, to }];
+  });
+}
+
+export async function compareIncomingNfeInternalTests(db, actor, id, { from, to } = {}) {
+  requireRole(actor);
+  checkId(id);
+  if (typeof from !== 'string' || from.length !== 36 || !uuid.test(from)
+    || typeof to !== 'string' || to.length !== 36 || !uuid.test(to) || from.toLowerCase() === to.toLowerCase()) {
+    fail(400, 'Selecione dois ensaios internos distintos.', 'INVALID_NFE_INTERNAL_TEST_COMPARISON');
+  }
+  const { rows } = await db.query(`WITH document AS (
+      SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
+    ), selected AS (
+      SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
+      WHERE document_id = (SELECT id FROM document) AND id IN ($4, $5)
+    )
+    SELECT document.id AS "documentId", selected.* FROM document LEFT JOIN selected ON true`,
+  [id, actor.companyId, actor.branchId, from, to]);
+  if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
+  if (rows.length !== 2) fail(404, 'Ensaio interno não encontrado nesta pré-entrada.', 'NFE_INTERNAL_TEST_NOT_FOUND');
+  const records = new Map(rows.map(({ documentId, ...record }) => [record.id, record]));
+  const before = records.get(from.toLowerCase());
+  const after = records.get(to.toLowerCase());
+  const checkChanges = compareReadinessRows(before.readiness.checks, after.readiness.checks, 'code');
+  const unitChanges = compareReadinessRows(before.readiness.units, after.readiness.units, 'number');
+  const changedFields = readinessFields.filter(field => {
+    if (field === 'checks') return checkChanges.length > 0;
+    if (field === 'units') return unitChanges.length > 0;
+    return !isDeepStrictEqual(before.readiness[field], after.readiness[field]);
+  });
+  return { schemaVersion: 1, documentId: rows[0].documentId, verification: 'unverified', from: before, to: after,
+    outcomeChanged: before.outcome !== after.outcome, changedFields, checkChanges, unitChanges };
 }
 
 export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10 } = {}) {

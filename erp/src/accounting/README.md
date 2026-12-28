@@ -124,6 +124,8 @@ O filtro opcional `account` seleciona o código completo de uma conta de receita
 
 `GET /api/accounting/financial-position/series?from=AAAA-MM&to=AAAA-MM` apresenta até 120 competências consecutivas da filial. Aceita `currency` e `download=1`. A série carrega os saldos anteriores ao intervalo e aplica os movimentos de cada mês ao saldo acumulado, inclusive os lançamentos de abertura e encerramento. Meses sem lançamentos preservam a posição anterior. O painel e o JSON incluem os componentes por moeda, a situação da equação e os saldos sem classificação no plano atual.
 
+Use `account` para detalhar uma conta exata sem alterar os totais patrimoniais. Por competência e moeda, `accountBalances` mostra o saldo de abertura, o movimento e o fechamento em natureza devedora líquida, com valores decimais exatos em unidades mínimas. A abertura inclui os ajustes de abertura da competência. A consulta usa as moedas com lançamentos para a conta na filial até a última competência solicitada. A classificação e a situação da conta vêm do plano atual.
+
 `GET /api/accounting/financial-position/comparison?from=AAAA-MM&to=AAAA-MM` compara duas posições acumuladas da filial usando o plano atual. O relatório preserva a situação de conferência e as contas sem classificação em cada competência, destaca moedas sem saldo e calcula as variações exatas por componente. Aceita `currency` e exporta o mesmo relatório com `download=1`.
 
 Com `detail=1`, o painel e o JSON incluem as contas classificadas de cada moeda, com os dois saldos, a variação exata e o tipo e a situação no plano atual. A ausência de saldo em uma das bases entra como zero.

@@ -581,9 +581,13 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies: summarizeFinancialPosition(selected, chart) };
 }
 
-export async function readFinancialPositionSeries(db, actor, { from, to, currency } = {}) {
+export async function readFinancialPositionSeries(db, actor, { from, to, currency, account } = {}) {
   requireRead(actor);
   validateFinancialPositionCurrency(currency);
+  const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
+  if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
+    fail(400, 'Informe o código completo da conta contábil.', 'INVALID_FINANCIAL_POSITION_ACCOUNT');
+  }
   const start = periodDate(from);
   const end = periodDate(to);
   const firstMonth = monthNumber(from);
@@ -593,33 +597,49 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_FINANCIAL_POSITION_SERIES_RANGE');
   }
   const { rows } = await db.query(`SELECT to_char(greatest(entry.period, $3::date), 'YYYY-MM') AS period,
-    entry.currency, line.account, sum(line.debit_minor - line.credit_minor)::text AS "movementMinor"
+    entry.currency, line.account, sum(line.debit_minor - line.credit_minor)::text AS "accumulatedMovementMinor",
+    coalesce(sum(line.debit_minor - line.credit_minor) FILTER (
+      WHERE line.account = $6 AND entry.period >= $3 AND entry.module <> 'opening_balance'
+    ), 0)::text AS "accountMovementMinor"
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $4::date
       AND ($5::text IS NULL OR entry.currency = $5)
     GROUP BY 1, entry.currency, line.account
-    ORDER BY period, entry.currency, line.account`, [actor.companyId, actor.branchId, start, end, currency ?? null]);
-  const chart = await chartForBalances(db, actor, rows);
+    ORDER BY period, entry.currency, line.account`, [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null]);
+  const chart = await chartForBalances(db, actor, rows, selectedAccount);
+  const accountCurrencies = [...new Set(rows.filter(row => row.account === selectedAccount).map(row => row.currency))].sort();
+  const classification = chart.get(selectedAccount);
   const balances = new Map();
   const months = [];
   let index = 0;
   for (let month = firstMonth; month <= lastMonth; month += 1) {
     const year = String(Math.floor(month / 12)).padStart(4, '0');
     const period = `${year}-${String(month % 12 + 1).padStart(2, '0')}`;
+    const accountMovements = new Map();
     while (rows[index]?.period === period) {
-      const { currency, account, movementMinor } = rows[index++];
+      const { currency, account, accumulatedMovementMinor, accountMovementMinor } = rows[index++];
       const key = JSON.stringify([currency, account]);
       const previous = balances.get(key)?.closingMinor ?? '0';
-      const closingMinor = String(BigInt(previous) + BigInt(movementMinor));
+      const closingMinor = String(BigInt(previous) + BigInt(accumulatedMovementMinor));
       if (closingMinor === '0') balances.delete(key);
       else balances.set(key, { currency, account, closingMinor });
+      if (account === selectedAccount) accountMovements.set(currency, accountMovementMinor);
     }
     const accumulated = [...balances.values()].sort((left, right) =>
       left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account));
     const currencies = summarizeFinancialPosition(accumulated, chart).map(({ accounts, ...totals }) => totals);
-    months.push({ period, currencies });
+    const summary = { period, currencies };
+    if (selectedAccount) {
+      summary.accountBalances = accountCurrencies.map(code => {
+        const closingMinor = balances.get(JSON.stringify([code, selectedAccount]))?.closingMinor ?? '0';
+        const movementMinor = accountMovements.get(code) ?? '0';
+        return { currency: code, openingMinor: String(BigInt(closingMinor) - BigInt(movementMinor)), movementMinor, closingMinor };
+      });
+    }
+    months.push(summary);
   }
-  return { schemaVersion: 1, from, to, currency: currency ?? null, months };
+  return { schemaVersion: 1, from, to, currency: currency ?? null, months,
+    ...(selectedAccount ? { account: selectedAccount, accountType: classification?.type ?? null, accountActive: classification?.active ?? null } : {}) };
 }
 
 function comparePositionAccounts(before, after) {
