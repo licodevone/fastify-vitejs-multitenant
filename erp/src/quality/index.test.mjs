@@ -299,6 +299,16 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       assert.deepEqual(opening.inspections.map(row => [row.id, row.treatment.status, row.treatment.pendingDays,
         row.treatment.ownerId, row.treatment.resolution, row.treatment.resolutionTargetStatus]),
       [[tested.id, 'OPEN', 0, null, null, 'PENDING_ON_TIME']]);
+      const usageDates = { inspectedFrom: '2024-04-01', inspectedTo: '2024-04-04' };
+      const earlyUsage = await readInspectionSpecificationUsage(client, inspector, { ...usageDates, asOf: '2024-04-02' });
+      assert.equal(earlyUsage.filters.asOf, '2024-04-02');
+      assert.equal(earlyUsage.summary.inspectionCount, '1');
+      assert.equal(earlyUsage.summary.pendingTreatmentCount, '1');
+      assert.equal(earlyUsage.groups[0].pendingTreatmentCount, '1');
+      const resolvedUsage = await readInspectionSpecificationUsage(client, inspector, { ...usageDates, asOf: '2024-04-04' });
+      assert.equal(resolvedUsage.summary.inspectionCount, '2');
+      assert.equal(resolvedUsage.summary.pendingTreatmentCount, '0');
+      assert.deepEqual((await readInspectionSpecificationUsage(client, other, { ...usageDates, asOf: '2024-04-02' })).groups, []);
       const firstAssignment = await listInspectionPage(client, inspector, { asOf: '2024-04-02', treatmentOwnerId: owner.id,
         assignedFrom: '2024-04-02', assignedTo: '2024-04-02', assignmentScope: 'ASSIGNED_ONCE', targetResolutionHours: '12' });
       assert.deepEqual(firstAssignment.inspections.map(row => [row.id, row.treatment.status, row.treatment.ownerId,

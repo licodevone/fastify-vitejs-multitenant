@@ -842,11 +842,14 @@ function renderCostSources(adjustmentPath, { actor, api, element, field, button,
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar recebimentos', 'secondary');
   submit.type = 'submit';
-  form.append(field('purchaseId', 'Identificador do pedido de compra', { optional: true, maxLength: 36 }), submit);
+  form.append(field('purchaseId', 'Identificador do pedido de compra', { optional: true, maxLength: 36 }),
+    field('currency', 'Moeda (ex.: BRL)', { optional: true, maxLength: 3 }),
+    field('includeReversed', 'Origens de custo', { optional: true, choices: [['', 'Recebimentos vigentes'], ['1', 'Incluir origens estornadas']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const labels = { INCOMPLETE_RECEIPT: 'Evidência incompleta', MISSING_LEDGER: 'Lançamento ausente',
-    LEDGER_MISMATCH: 'Divergência no razão', CONFIRMED_REFERENCE: 'Referência conferida' };
+    LEDGER_MISMATCH: 'Divergência no razão', CONFIRMED_REFERENCE: 'Referência conferida',
+    REVERSED_REFERENCE: 'Recebimento ou lançamento estornado' };
   let loaded = false;
   async function load() {
     if (submit.disabled) return;
@@ -854,6 +857,7 @@ function renderCostSources(adjustmentPath, { actor, api, element, field, button,
     output.textContent = 'Consultando referências de compra…';
     try {
       const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
       const report = await api(`${path}?${params}`);
       const download = element('a', 'Baixar referências em JSON', 'secondary');
       params.set('download', '1');
@@ -867,8 +871,8 @@ function renderCostSources(adjustmentPath, { actor, api, element, field, button,
               [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
               'A controladoria revisa a referência documental antes de aprová-la.',
               { receiptSource: { purchaseId: row.purchaseId, receiptId: row.receiptId } })) : '—']))
-        : element('p', 'Nenhum recebimento vigente para o SKU até a aprovação da contagem.'), download);
-      if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Informe o pedido para restringir a consulta.'));
+        : element('p', 'Nenhum recebimento no recorte do SKU até a aprovação da contagem.'), download);
+      if (report.truncated) output.append(element('p', 'Exibindo os 50 recebimentos mais recentes. Informe o pedido ou a moeda para restringir a consulta.'));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

@@ -20,6 +20,8 @@ Use `closedFrom` e `closedTo` para selecionar datas inclusivas de encerramento e
 
 A opção `resolutionTargetMinutes` aceita uma meta de 1 a 525600 minutos. O painel e o JSON mostram os encerramentos dentro e acima da meta, por gravidade e no total antes da paginação. A comparação usa a duração exata desde o registro, incluindo frações de minuto. Alertas pendentes ficam sem classificação e fora desses totais.
 
+Com a meta informada, use `resolutionTargetStatus=WITHIN|EXCEEDED` para selecionar alertas encerrados dentro ou acima dela. O total `filteredCount` e o cursor consideram o filtro, enquanto `resolutionTarget` mantém os dois grupos do período e dos demais filtros, inclusive na exportação.
+
 O histórico de cada alerta oferece um dossiê JSON por `GET /api/ops/alerts/:id/export`. O arquivo inclui a situação vigente, as referências de evidência e o histórico de ciência e encerramento, com as mesmas permissões e o mesmo escopo da consulta. O identificador permite baixar um alerta mesmo quando ele está fora da página de detalhes mais recentes.
 
 O detector HTTP observa respostas de operações autenticadas por filial em janelas fixas de cinco minutos por instância. A amostra inclui respostas 2xx, 3xx e 5xx e exclui as rotas de sessão e de operação técnica. Um alerta interno de gravidade alta exige ao menos dez respostas, cinco falhas 5xx e uma proporção de falhas de pelo menos 20%. A referência da janela é única por filial e impede registros duplicados ao reiniciar o processo ou operar mais de uma instância. A evidência guarda a janela e as contagens agregadas. Se a gravação falhar, a próxima tentativa só ocorre após 30 segundos em uma nova resposta elegível da mesma janela. A análise não acumula tráfego entre instâncias ou após reinício.

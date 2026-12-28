@@ -1839,6 +1839,7 @@ function renderQualitySpecificationUsage() {
   submit.type = "submit";
   form.append(field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", value: today.slice(0, 7) + "-01" }),
     field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", value: today }),
+    field("asOf", "Situação ao fim de (UTC)", { type: "date", optional: true }),
     field("sku", "SKU completo", { optional: true, maxLength: 120 }),
     field("result", "Resultado registrado", { optional: true, choices: [["", "Todos"], ["PASS", "Aprovada"], ["FAIL", "Reprovada"]] }),
     field("specification", "UUID da revisão ou DEFAULT", { optional: true, maxLength: 36 }), submit);
@@ -1851,6 +1852,7 @@ function renderQualitySpecificationUsage() {
     try {
       const { groups, summary, filters, nextOffset, pageSize } = await api(`${path}?${params}`);
       output.replaceChildren(makeTable(labels, [values(summary)]));
+      if (filters.asOf) output.prepend(element("p", `Situação ao fim de ${filters.asOf} (UTC).`));
       if (groups.length) output.append(makeTable(["SKU", "Revisão aplicada", "Amostra mínima", "Tolerância", ...labels],
         groups.map(row => [row.sku, row.revision ?? "Padrão", row.minSampleQuantity, row.maxDefectiveQuantity, ...values(row)])));
       else output.append(element("p", "Nenhuma inspeção nesta página."));
@@ -3134,8 +3136,8 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, nextCursor, summary, statusCounts, resolution, resolutionTarget }, params = new URLSearchParams()) {
-    const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
+  const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
+  function display({ alerts, nextCursor, summary, statusCounts, resolution, resolutionTarget, filteredCount }, params = new URLSearchParams()) {
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
@@ -3167,7 +3169,8 @@ function renderOperationalAlerts(container) {
     if (resolution) result.prepend(makeTable(["Alertas encerrados no recorte", "Resolução mínima (min)", "Resolução média (min)",
       "Resolução máxima (min)"], [[resolution.count, resolution.minimumMinutes ?? "—",
       resolution.averageMinutes ?? "—", resolution.maximumMinutes ?? "—"]]));
-    if (resolutionTarget) result.prepend(element("h3", `Encerramentos na meta de ${resolutionTarget.minutes} min`),
+    if (filteredCount !== undefined) result.prepend(element("p", `${filteredCount} alertas correspondem ao filtro da meta.`));
+    if (resolutionTarget) result.prepend(element("h3", `Encerramentos em relação à meta de ${resolutionTarget.minutes} min`),
       makeTable(["Gravidade", "Dentro da meta", "Acima da meta"], [
         ["Todas", resolutionTarget.withinCount, resolutionTarget.exceededCount],
         ...resolutionTarget.bySeverity.map(row => [severities[row.severity], row.withinCount, row.exceededCount]),
@@ -3200,6 +3203,7 @@ function renderOperationalAlerts(container) {
     field("closedFrom", "Encerramento inicial (UTC)", { type: "date", optional: true }),
     field("closedTo", "Encerramento final (UTC)", { type: "date", optional: true }),
     field("resolutionTargetMinutes", "Meta de resolução (min)", { type: "number", min: 1, max: 525600, optional: true }),
+    field("resolutionTargetStatus", "Cumprimento da meta", { optional: true, choices: [["", "Todos"], ...Object.entries(targetLabels)] }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
     field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {
@@ -7212,7 +7216,7 @@ function incomingNfeInternalTestCoverage() {
         output.append(report.detail.entries.length
           ? makeTable(["Pré-entrada", "Importação", "Último resultado", "Registro do ensaio", "Parecer", "Data do parecer"], report.detail.entries.map(row => {
             const link = element("a", row.documentId);
-            link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
+            link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?detail=1&download=1`;
             link.setAttribute("aria-label", `Baixar vigência atual da pré-entrada ${row.documentId}`);
             return [link, activityDate(row.importedAt), outcomes[row.outcome], row.recordedAt ? activityDate(row.recordedAt) : "—",
               reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—"];
@@ -7275,7 +7279,7 @@ function incomingNfeInternalTestTrail() {
         ...(showWait ? ["Horas completas de espera"] : []), "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
         entries.map(row => {
           const docket = element("a", "Baixar dossiê atual");
-          docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?download=1`;
+          docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?detail=1&download=1`;
           docket.setAttribute("aria-label", `Baixar dossiê atual da pré-entrada ${row.documentId}`);
           return [row.reference, results[row.outcome], reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—",
             ...(showWait ? [row.pendingReviewHours] : []), row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
@@ -7321,7 +7325,7 @@ function incomingNfeInternalTestValidityPage() {
           Object.entries(incomingNfeTestStatuses).map(([code, label]) => [label, pageSummary[code]])),
         makeTable(["Pré-entrada", "Importação", "Vigência", "Prontidão atual", "Verificações pendentes", "Campos alterados"], entries.map(row => {
           const link = element("a", row.documentId);
-          link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
+          link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?detail=1&download=1`;
           link.setAttribute("aria-label", `Baixar vigência da pré-entrada ${row.documentId}`);
           return [link, activityDate(row.importedAt), incomingNfeTestStatuses[row.status],
             row.readinessStatus === "READY_FOR_INTERNAL_TEST" ? "Pronta para ensaio" : "Revisão necessária",
@@ -7481,14 +7485,15 @@ function renderIncomingNfe(document) {
   return result;
 }
 
+const incomingNfeUnitStates = { UNMAPPED_PRODUCT_CODE: "Código sem SKU no pedido", PRODUCT_UNAVAILABLE: "SKU sem cadastro",
+  PRODUCT_INACTIVE: "SKU inativo", UNIT_MISMATCH: "Unidade divergente", MATCHES_CATALOG: "Unidade correspondente" };
+
 function incomingNfeHomologationReadiness(id) {
   const details = element("details");
   const output = element("div");
   const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
   const dossierPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-dossier`;
   const internalTestsPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/internal-tests`;
-  const unitStates = { UNMAPPED_PRODUCT_CODE: "Código sem SKU no pedido", PRODUCT_UNAVAILABLE: "SKU sem cadastro",
-    PRODUCT_INACTIVE: "SKU inativo", UNIT_MISMATCH: "Unidade divergente", MATCHES_CATALOG: "Unidade correspondente" };
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Prontidão para ensaio da pré-entrada"), output);
   details.addEventListener("toggle", async () => {
@@ -7500,14 +7505,14 @@ function incomingNfeHomologationReadiness(id) {
       const download = element("a", "Baixar prontidão em JSON", "secondary");
       download.href = `${endpoint}?download=1`;
       const dossier = element("a", "Baixar dossiê do ensaio em JSON", "secondary");
-      dossier.href = `${dossierPath}?download=1`;
+      dossier.href = `${dossierPath}?detail=1&download=1`;
       output.replaceChildren(
         element("p", report.status === "READY_FOR_INTERNAL_TEST" ? "Pronto para o ensaio interno com a compra vigente."
           : "Há pendências antes do ensaio interno com a compra vigente."),
         makeTable(["Verificação interna", "Resultado"],
           report.checks.map(row => [incomingNfeReadinessChecks[row.code], row.passed ? "Conferido" : "Pendente"])),
         makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
-          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download, dossier);
+          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", incomingNfeUnitStates[row.status]])), download, dossier);
       if (report.status === "READY_FOR_INTERNAL_TEST") {
         output.append(button("Registrar resultado do ensaio interno", () => openOperationalForm("Registrar ensaio da pré-entrada",
           internalTestsPath, [
@@ -7586,12 +7591,12 @@ function renderIncomingNfeInternalTests(path) {
     try {
       const query = new URLSearchParams(filters);
       if (cursor) query.set("cursor", cursor);
-      const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity`)]);
+      const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity?detail=1`)]);
       const download = element("a", "Baixar ensaios em JSON", "secondary");
       query.set("download", "1");
       download.href = `${path}?${query}`;
       const validityDownload = element("a", "Baixar vigência em JSON", "secondary");
-      validityDownload.href = `${path}/validity?download=1`;
+      validityDownload.href = `${path}/validity?detail=1&download=1`;
       output.replaceChildren(element("p", validity.latest
         ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status]),
         validityDownload, page.records.length
@@ -7619,8 +7624,20 @@ function renderIncomingNfeInternalTests(path) {
       }
       if (page.outcomeSummary) validityDownload.after(element("p",
         `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes do filtro de resultado.`));
-      if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
-        validity.changedFields.map(field => [incomingNfeTestFields[field] ?? field])));
+      if (validity.changes?.fields.length) validityDownload.before(makeTable(["Campo alterado", "Último ensaio", "Atual"],
+        validity.changes.fields.map(({ field, from, to }) => [incomingNfeTestFields[field] ?? field, from ?? "—", to ?? "—"])));
+      if (validity.changes?.checks.length) {
+        const label = check => check ? (check.passed ? "Conferido" : "Pendente") : "Sem registro";
+        validityDownload.before(makeTable(["Verificação alterada", "Último ensaio", "Atual"],
+          validity.changes.checks.map(({ code, from, to }) => [incomingNfeReadinessChecks[code] ?? code, label(from), label(to)])));
+      }
+      if (validity.changes?.units.length) {
+        const label = unit => unit
+          ? `${unit.sku ?? "—"} · declarada ${unit.declaredUnit ?? "—"} · cadastrada ${unit.catalogUnit ?? "—"} · ${incomingNfeUnitStates[unit.status] ?? unit.status}`
+          : "Sem registro";
+        validityDownload.before(makeTable(["Item com unidade alterada", "Último ensaio", "Atual"],
+          validity.changes.units.map(({ number, from, to }) => [number, label(from), label(to)])));
+      }
       if (cursor) output.append(button("Primeira página", () => void load(filters)));
       if (page.nextCursor) output.append(button("Próxima página", () => void load(filters, page.nextCursor)));
     } catch (error) { output.textContent = error.message; }

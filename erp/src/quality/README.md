@@ -66,6 +66,8 @@ Use `targetResolutionHours` de 1 a 87600 para avaliar uma meta interna de resolu
 
 Os filtros opcionais `result=PASS|FAIL` e `specification` (UUID da revisão registrada ou `DEFAULT` para o critério padrão) podem ser combinados com o SKU e as datas. O recorte é aplicado antes do resumo e da paginação e acompanha a exportação JSON.
 
+Use `asOf` para contar as inspeções já registradas e os tratamentos pendentes ao fim da data indicada em UTC. O relatório usa a revisão gravada na inspeção e a última transição corretiva disponível até o corte. O painel, os totais, a paginação e a exportação JSON usam a mesma data de referência.
+
 ## Bloqueio físico de lote contado
 
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.

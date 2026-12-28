@@ -184,11 +184,14 @@ export async function compareInspectionSpecification(db, actor, id) {
   };
 }
 
-export async function readInspectionSpecificationUsage(db, actor, { inspectedFrom, inspectedTo, sku, result, specification, offset = '0' } = {}) {
+export async function readInspectionSpecificationUsage(db, actor, { inspectedFrom, inspectedTo, sku, result, specification, asOf, offset = '0' } = {}) {
   authorize(actor);
   if (!isBusinessDate(inspectedFrom) || !isBusinessDate(inspectedTo) || inspectedFrom > inspectedTo
       || Date.parse(inspectedTo) - Date.parse(inspectedFrom) > 365 * 86_400_000) {
     fail(400, 'Informe um intervalo de até 366 dias de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_QUALITY_INSPECTION_CUTOFF');
   }
   const selectedSku = inspectionSku(sku);
   validateInspectionResult(result);
@@ -200,14 +203,25 @@ export async function readInspectionSpecificationUsage(db, actor, { inspectedFro
   const aggregates = `count(*)::text AS "inspectionCount", count(*) FILTER (WHERE result = 'FAIL')::text AS "failedInspectionCount",
     coalesce(sum(inspected_quantity), 0)::text AS "inspectedQuantity",
     coalesce(sum(defective_quantity), 0)::text AS "defectiveQuantity",
-    count(*) FILTER (WHERE treatment_status IN ('OPEN', 'ASSIGNED'))::text AS "pendingTreatmentCount"`;
-  const { rows: [report] } = await db.query(`WITH selected AS (
+    count(*) FILTER (WHERE treatment_pending)::text AS "pendingTreatmentCount"`;
+  const { rows: [report] } = await db.query(`WITH clock AS (
+      SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff
+    ), selected AS (
       SELECT i.sku, i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
-        i.result, i.inspected_quantity, i.defective_quantity, t.status AS treatment_status
-      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+        i.result, i.inspected_quantity, i.defective_quantity,
+        CASE WHEN clock.cutoff IS NULL THEN t.status IN ('OPEN', 'ASSIGNED')
+          ELSE latest.action IN ('OPEN', 'ASSIGN') END AS treatment_pending
+      FROM erp_quality_inspection i CROSS JOIN clock
+      LEFT JOIN erp_quality_treatment t ON clock.cutoff IS NULL AND t.inspection_id = i.id
+      LEFT JOIN LATERAL (
+        SELECT action FROM erp_quality_treatment_event
+        WHERE inspection_id = i.id AND occurred_at < clock.cutoff
+        ORDER BY occurred_at DESC, id DESC LIMIT 1
+      ) latest ON true
       WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::text IS NULL OR i.sku = $3)
         AND i.inspected_at >= ($4::date::timestamp AT TIME ZONE 'UTC')
         AND i.inspected_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC')
+        AND (clock.cutoff IS NULL OR i.inspected_at < clock.cutoff)
         AND ($8::text IS NULL OR i.result = $8)
         AND (NOT $9::boolean OR i.specification_id IS NULL)
         AND ($10::uuid IS NULL OR i.specification_id = $10)
@@ -225,10 +239,11 @@ export async function readInspectionSpecificationUsage(db, actor, { inspectedFro
     SELECT to_jsonb(summary) AS summary, ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku, revision NULLS FIRST,
       "specificationId", "minSampleQuantity", "maxDefectiveQuantity") AS groups FROM summary`,
   [actor.companyId, actor.branchId, selectedSku ?? null, inspectedFrom, inspectedTo, position, inspectionLimit,
-    result ?? null, criterion === 'DEFAULT', criterion === 'DEFAULT' ? null : criterion ?? null]);
+    result ?? null, criterion === 'DEFAULT', criterion === 'DEFAULT' ? null : criterion ?? null, asOf ?? null]);
   const next = position + report.groups.length;
   return { schemaVersion: 1, filters: { inspectedFrom, inspectedTo, sku: selectedSku ?? null, offset: position,
-    ...(result === undefined ? {} : { result }), ...(criterion === undefined ? {} : { specification: criterion }) },
+    ...(result === undefined ? {} : { result }), ...(criterion === undefined ? {} : { specification: criterion }),
+    ...(asOf === undefined ? {} : { asOf }) },
     pageSize: inspectionLimit, ...report,
     nextOffset: BigInt(next) < BigInt(report.summary.groupCount) ? next : null };
 }

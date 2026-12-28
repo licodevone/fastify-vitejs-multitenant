@@ -297,23 +297,38 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
     nextCursor: rows.length > internalTestLimit ? records.at(-1).id : null };
 }
 
-export async function readIncomingNfeInternalTestValidity(db, actor, id) {
-  const current = await readIncomingNfeHomologationReadiness(db, actor, id);
-  return summarizeIncomingNfeInternalTestValidity(db, current);
+function requireValidityDetail(detail) {
+  if (detail !== undefined && detail !== '1') {
+    fail(400, 'Use detail=1 para detalhar as mudanças de prontidão.', 'INVALID_NFE_INTERNAL_TEST_VALIDITY_DETAIL');
+  }
 }
 
-async function summarizeIncomingNfeInternalTestValidity(db, current) {
+export async function readIncomingNfeInternalTestValidity(db, actor, id, { detail } = {}) {
+  requireRole(actor);
+  requireValidityDetail(detail);
+  const current = await readIncomingNfeHomologationReadiness(db, actor, id);
+  return summarizeIncomingNfeInternalTestValidity(db, current, detail === '1');
+}
+
+async function summarizeIncomingNfeInternalTestValidity(db, current, includeChanges) {
   const { rows: [latest] } = await db.query(`SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
     WHERE document_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT 1`, [current.documentId]);
   const report = { schemaVersion: 1, documentId: current.documentId, verification: 'unverified', current };
-  if (!latest) return { ...report, status: 'NO_TEST', latest: null, changedFields: [] };
+  if (!latest) return { ...report, status: 'NO_TEST', latest: null, changedFields: [],
+    ...(includeChanges ? { changes: null } : {}) };
   const changedFields = readinessFields
     .filter(field => !isDeepStrictEqual(latest.readiness[field], current[field]));
   const status = changedFields.length > 0 || current.status !== 'READY_FOR_INTERNAL_TEST' ? 'OUTDATED'
     : latest.outcome === 'PASSED' ? 'CURRENT_PASSED' : 'CURRENT_FAILED';
   const { rows: [review] } = await db.query(`SELECT ${internalReviewFields} FROM erp_incoming_nfe_internal_test_review
     WHERE test_id = $1`, [latest.id]);
-  return { ...report, status, latest, changedFields, ...(review ? { review } : {}) };
+  const comparison = includeChanges ? {
+    fields: changedFields.filter(field => field !== 'checks' && field !== 'units').map(field =>
+      ({ field, from: latest.readiness[field] ?? null, to: current[field] ?? null })),
+    checks: compareReadinessRows(latest.readiness.checks, current.checks, 'code'),
+    units: compareReadinessRows(latest.readiness.units, current.units, 'number'),
+  } : null;
+  return { ...report, status, latest, changedFields, ...(includeChanges ? { changes: comparison } : {}), ...(review ? { review } : {}) };
 }
 
 export async function reviewIncomingNfeInternalTest(db, actor, documentId, testId, { decision, reason } = {}) {
@@ -341,11 +356,13 @@ export async function reviewIncomingNfeInternalTest(db, actor, documentId, testI
   return { schemaVersion: 1, documentId: validity.documentId, testId: validity.latest.id, verification: 'unverified', review };
 }
 
-export async function readIncomingNfeHomologationDossier(db, actor, id) {
+export async function readIncomingNfeHomologationDossier(db, actor, id, { detail } = {}) {
+  requireRole(actor);
+  requireValidityDetail(detail);
   const row = await readIncomingNfePurchaseContext(db, actor, id);
   const comparison = purchaseComparison(row);
   const current = await buildIncomingNfeHomologationReadiness(db, actor, row, comparison);
-  const internalTest = await summarizeIncomingNfeInternalTestValidity(db, current);
+  const internalTest = await summarizeIncomingNfeInternalTestValidity(db, current, detail === '1');
   const provenance = { source: row.source, xmlBytes: row.xml_bytes, importedBy: row.imported_by, importedAt: row.imported_at };
   return { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
     companyId: actor.companyId, branchId: actor.branchId, provenance, comparison, internalTest };

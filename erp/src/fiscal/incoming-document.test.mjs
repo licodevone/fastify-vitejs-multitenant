@@ -375,6 +375,20 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(homologationDossier.comparison, await compareIncomingNfeWithCurrentPurchase(db, actor, declared.id));
     assert.equal(homologationDossier.comparison.current.revision, homologationDossier.internalTest.current.purchaseRevision);
     assert.equal(homologationDossier.internalTest.latest.id, failedRun.id);
+    const detailedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id, { detail: '1' });
+    assert.deepEqual(detailedValidity.changes, {
+      fields: [
+        { field: 'purchaseRevision', from: failedRun.readiness.purchaseRevision, to: 6 },
+        { field: 'status', from: 'READY_FOR_INTERNAL_TEST', to: 'REVIEW_REQUIRED' },
+      ],
+      checks: [{ code: 'COMMERCIAL_UNITS', from: { code: 'COMMERCIAL_UNITS', passed: true },
+        to: { code: 'COMMERCIAL_UNITS', passed: false } }],
+      units: [{ number: changed.units[0].number, from: failedRun.readiness.units[0], to: changed.units[0] }],
+    });
+    assert.deepEqual(await readIncomingNfeHomologationDossier(db, actor, declared.id, { detail: '1' }),
+      { ...homologationDossier, internalTest: detailedValidity });
+    await assert.rejects(readIncomingNfeInternalTestValidity(db, actor, declared.id, { detail: '0' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_VALIDITY_DETAIL' });
     assert.deepEqual(await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonSelection), runComparison);
     const historicalCoverage = await readIncomingNfeInternalTestCoverage(db, actor);
     const failures = await readIncomingNfeInternalTestCoverage(db, actor, { outcome: 'FAILED' });

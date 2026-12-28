@@ -215,6 +215,18 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       receiptLineTotalMinor: '360', indicativeValueMinor: '-240' });
     assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId })).references, report.references);
     assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId: remotePurchaseId })).references, []);
+    const history = await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId, currency: 'BRL', includeReversed: '1' });
+    assert.equal(history.currency, 'BRL');
+    assert.equal(history.includeReversed, true);
+    assert.deepEqual(history.references.map(row => [row.receiptId, row.status, row.indicativeValueMinor]), [
+      ['R-1', 'CONFIRMED_REFERENCE', '-240'], ['R-6', 'REVERSED_REFERENCE', null], ['R-2', 'MISSING_LEDGER', null],
+      ['R-3', 'LEDGER_MISMATCH', null], ['R-4', 'INCOMPLETE_RECEIPT', null],
+    ]);
+    assert.deepEqual((await readInventoryAdjustmentCostSources(db, actor, trace, { purchaseId, currency: 'USD' })).references, []);
+    await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { currency: 'brl' }),
+      { code: 'INVALID_INVENTORY_COST_SOURCE_CURRENCY' });
+    await assert.rejects(readInventoryAdjustmentCostSources(db, actor, trace, { includeReversed: '0' }),
+      { code: 'INVALID_INVENTORY_COST_SOURCE_HISTORY' });
     await assert.rejects(readInventoryAdjustmentCostSources(db, { ...actor, role: 'warehouse' }, trace),
       { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
     const rollbackFixture = new Error('Encerrar cenário de referência sem alterar as demais bases da contagem');

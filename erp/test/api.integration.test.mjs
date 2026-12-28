@@ -1133,6 +1133,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeHomologationDossierFile.headers['content-disposition'], 'attachment; filename="dossie-ensaio-nfe.json"');
   assert.equal(nfeHomologationDossierFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(nfeHomologationDossierFile.json(), nfeHomologationDossier);
+  const nfeDossierDetailPath = `${nfeHomologationDossierPath}?detail=1`;
+  const nfeDossierDetail = await get(nfeDossierDetailPath, accounts);
+  assert.deepEqual(nfeDossierDetail, { ...nfeHomologationDossier, internalTest: { ...internalNfeValidity, changes: null } });
+  assert.deepEqual(await get(`${nfeDossierDetailPath}&download=1`, controller), nfeDossierDetail);
+  assert.equal((await get(`${internalNfeValidityPath}?detail=0`, accounts, 400)).code, 'INVALID_NFE_INTERNAL_TEST_VALIDITY_DETAIL');
   await get(nfeHomologationDossierPath, remoteController, 404);
   await get(nfeHomologationDossierPath, warehouse, 403);
   const internalNfeValidityDownload = await app.inject({ url: `${internalNfeValidityPath}?download=1`, headers: { cookie: controller } });
@@ -1724,6 +1729,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const costSourceFile = await app.inject({ url: `${costSourcePath}&download=1`, headers: { cookie: controller } });
   assert.equal(costSourceFile.headers['content-disposition'], 'attachment; filename="referencias-custo-ajuste.json"');
   assert.deepEqual(costSourceFile.json(), costSources);
+  const costSourceHistoryPath = `${costSourcePath}&currency=BRL&includeReversed=1`;
+  const costSourceHistory = await get(costSourceHistoryPath, controller);
+  assert.deepEqual(costSourceHistory, { ...costSources, currency: 'BRL', includeReversed: true });
+  assert.deepEqual(await get(`${costSourceHistoryPath}&download=1`, controller), costSourceHistory);
+  assert.deepEqual((await get(`${costSourcePath}&currency=USD`, controller)).references, []);
+  assert.equal((await get(`${costSourcePath}&includeReversed=0`, controller, 400)).code, 'INVALID_INVENTORY_COST_SOURCE_HISTORY');
   await get(costSourcePath, warehouse, 403);
   const filteredTrace = await get(`${adjustmentReviewPath}&status=TRACE_CONFIRMED&limit=1`, controller);
   assert.ok(filteredTrace.adjustments.some(row => row.countId === count.id));
@@ -2741,6 +2752,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const specificationUsageFile = await app.inject({ url: `${specificationUsagePath}&download=1`, headers: { cookie: inspector } });
   assert.equal(specificationUsageFile.headers['content-disposition'], 'attachment; filename="uso-especificacoes-inspecoes.json"');
   assert.deepEqual(specificationUsageFile.json(), specificationUsage);
+  const historicalUsagePath = `${specificationUsagePath}&asOf=${usageDay}`;
+  const historicalUsage = await get(historicalUsagePath, inspector);
+  assert.deepEqual(historicalUsage, { ...specificationUsage, filters: { ...specificationUsage.filters, asOf: usageDay } });
+  assert.deepEqual(await get(`${historicalUsagePath}&download=1`, inspector), historicalUsage);
+  assert.equal((await get(`${specificationUsagePath}&asOf=2026-02-30`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_CUTOFF');
   const failedSpecificationUsagePath = `${specificationUsagePath}&result=FAIL&specification=${specificationId.toUpperCase()}`;
   const failedSpecificationUsage = await get(failedSpecificationUsagePath, inspector);
   assert.equal(failedSpecificationUsage.filters.specification, specificationId);
@@ -11630,6 +11646,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeDossierAfterRetest.internalTest.latest.id, passedInternalNfe.id);
   assert.deepEqual(nfeDossierAfterRetest.internalTest, await get(internalNfeValidityPath, accounts));
   assert.equal(nfeDossierAfterRetest.comparison.current.revision, nfeDossierAfterRetest.internalTest.current.purchaseRevision);
+  const detailedNfeValidity = await get(`${internalNfeValidityPath}?detail=1&download=1`, accounts);
+  assert.deepEqual(detailedNfeValidity.changes, { fields: [], checks: [], units: [] });
+  assert.deepEqual((await get(nfeDossierDetailPath, accounts)).internalTest, detailedNfeValidity);
   const nfeInternalReviewPath = `${internalNfeTestsPath}/${passedInternalNfe.id}/review`;
   const nfeInternalReviewInput = { decision: 'reject', reason: 'Retrato do ensaio exige nova conferência' };
   assert.equal((await post(accounts, nfeInternalReviewPath, nfeInternalReviewInput)).statusCode, 403);
@@ -11976,6 +11995,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(alertTargetPage.alerts[0].resolutionTargetStatus, 'WITHIN');
   assert.equal(alertTargetPage.resolutionTarget.withinCount, '1');
   assert.equal((await get(`${operationalAlertsPath}/export?${alertTargetQuery}`, technicalActor)).filters.resolutionTargetMinutes, 525600);
+  const exceededAlertQuery = new URLSearchParams(alertTargetQuery);
+  exceededAlertQuery.set('resolutionTargetStatus', 'EXCEEDED');
+  const exceededAlertPage = await get(`${operationalAlertsPath}?${exceededAlertQuery}`, technicalActor);
+  assert.deepEqual(exceededAlertPage.alerts, []);
+  assert.equal(exceededAlertPage.filteredCount, '0');
+  assert.deepEqual(exceededAlertPage.resolutionTarget, alertTargetPage.resolutionTarget);
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${exceededAlertQuery}`, technicalActor), {
+    schemaVersion: 1, ...exceededAlertPage,
+    filters: { status: null, limit: 100, ...Object.fromEntries(closedAlertQuery), resolutionTargetMinutes: 525600,
+      resolutionTargetStatus: 'EXCEEDED' },
+  });
+  assert.equal((await get(`${operationalAlertsPath}?resolutionTargetStatus=WITHIN`, technicalActor, 400)).code,
+    'INVALID_OPERATIONAL_ALERT_RESOLUTION_STATUS');
   assert.deepEqual(alertClosurePage.alerts.map(row => row.id), [observedAlert.json().alert.id]);
   assert.equal(alertClosurePage.resolution.count, '1');
   assert.deepEqual(await get(`${operationalAlertsPath}/export?${closedAlertQuery}`, technicalActor), {

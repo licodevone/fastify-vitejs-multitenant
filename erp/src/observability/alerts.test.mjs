@@ -231,6 +231,22 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(targetNext.resolutionTarget, targetPage.resolutionTarget);
   assert.equal(targetNext.filters.resolutionTargetMinutes, 119);
   assert.equal(targetNext.alerts[0].resolutionTargetStatus, 'WITHIN');
+  const withinTarget = { ...targetSelection, resolutionTargetStatus: 'WITHIN' };
+  const withinPage = await exportOperationalAlerts(db, operations, withinTarget);
+  assert.deepEqual(withinPage.alerts.map(row => row.reference), ['DATA-ANTES']);
+  assert.equal(withinPage.filteredCount, '1');
+  assert.equal(withinPage.filters.resolutionTargetStatus, 'WITHIN');
+  assert.deepEqual(withinPage.resolutionTarget, targetPage.resolutionTarget);
+  assert.equal(withinPage.resolution.count, '1');
+  assert.deepEqual((await listOperationalAlerts(db, controller, { ...withinTarget, cursor: withinPage.alerts[0].id })).alerts, []);
+  await assert.rejects(listOperationalAlerts(db, controller, { ...withinTarget, cursor: targetPage.nextCursor }),
+    { code: 'INVALID_OPERATIONAL_ALERT_CURSOR' });
+  const exceededPage = await listOperationalAlerts(db, controller, { ...targetSelection, resolutionTargetStatus: 'EXCEEDED' });
+  assert.deepEqual(exceededPage.alerts.map(row => row.reference), ['DATA-INICIO']);
+  assert.equal(exceededPage.filteredCount, '1');
+  assert.deepEqual(exceededPage.resolutionTarget, targetPage.resolutionTarget);
+  await assert.rejects(listOperationalAlerts(null, controller, { resolutionTargetStatus: 'WITHIN' }),
+    { code: 'INVALID_OPERATIONAL_ALERT_RESOLUTION_STATUS' });
   assert.equal((await listOperationalAlerts(db, controller, { ...closure, resolutionTargetMinutes: 120 })).resolutionTarget.withinCount, '2');
   const openTarget = await listOperationalAlerts(db, controller, { status: 'OPEN', limit: 1, resolutionTargetMinutes: 119 });
   assert.equal(openTarget.alerts[0].resolutionTargetStatus, null);

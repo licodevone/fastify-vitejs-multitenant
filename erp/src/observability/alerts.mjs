@@ -56,7 +56,7 @@ function validateAlertId(id) {
 
 async function readOperationalAlerts(db, actor, {
   status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo,
-  resolutionTargetMinutes, cursor, limit = pageSize,
+  resolutionTargetMinutes, resolutionTargetStatus, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
@@ -73,6 +73,9 @@ async function readOperationalAlerts(db, actor, {
     ? Number(resolutionTargetMinutes) : resolutionTargetMinutes;
   if (target !== undefined && (!Number.isInteger(target) || target < 1 || target > 525600)) {
     fail(400, 'Informe uma meta de resolução entre 1 e 525600 minutos.', 'INVALID_OPERATIONAL_ALERT_RESOLUTION_TARGET');
+  }
+  if (resolutionTargetStatus !== undefined && (target === undefined || !['WITHIN', 'EXCEEDED'].includes(resolutionTargetStatus))) {
+    fail(400, 'Selecione alertas dentro ou acima da meta e informe a meta de resolução.', 'INVALID_OPERATIONAL_ALERT_RESOLUTION_STATUS');
   }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
@@ -115,12 +118,16 @@ async function readOperationalAlerts(db, actor, {
         AND ($12::date IS NULL OR alert.created_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($13::date IS NULL OR closure.occurred_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
         AND ($14::date IS NULL OR closure.occurred_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
-    ), filtered AS (
+    ), eligible AS (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR category = $4)
         AND ($5::text IS NULL OR severity = $5)
         AND ($8::text IS NULL OR "ageBand" = $8)
         AND ($10::int IS NULL OR "stageAgeHours" >= $10)
+    ), filtered AS (
+      SELECT * FROM eligible WHERE $17::text IS NULL
+        OR ($17 = 'WITHIN' AND resolution_minutes <= $16)
+        OR ($17 = 'EXCEEDED' AND resolution_minutes > $16)
     ), buckets AS (
       SELECT category, severity, "ageBand", count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
@@ -129,10 +136,11 @@ async function readOperationalAlerts(db, actor, {
     ), target_counts AS (
       SELECT severity, count(*) FILTER (WHERE resolution_minutes <= $16) AS within_count,
         count(*) FILTER (WHERE resolution_minutes > $16) AS exceeded_count
-      FROM filtered WHERE $16::integer IS NOT NULL AND resolution_minutes IS NOT NULL
+      FROM eligible WHERE $16::integer IS NOT NULL AND resolution_minutes IS NOT NULL
       GROUP BY severity
     ), anchor AS (
       SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
+        AND ($17::text IS NULL OR EXISTS (SELECT 1 FROM filtered WHERE id = $9))
     ), page AS (
       SELECT * FROM filtered
       WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
@@ -145,6 +153,7 @@ async function readOperationalAlerts(db, actor, {
       FROM page JOIN erp_operational_alert alert ON alert.id = page.id
     )
     SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $17::text IS NOT NULL THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
       coalesce((SELECT jsonb_object_agg(status, count) FROM status_counts), '{}'::jsonb) AS "statusCounts",
       CASE WHEN $15::boolean THEN (SELECT jsonb_build_object('count', count(*)::text,
@@ -160,19 +169,21 @@ async function readOperationalAlerts(db, actor, {
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
   [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
-    createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated, target ?? null]);
-  if (!report.cursorFound) fail(400, 'Informe um cursor de alerta desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
+    createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated, target ?? null,
+    resolutionTargetStatus ?? null]);
+  if (!report.cursorFound) fail(400, 'Informe um cursor de alerta do recorte desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(({ resolutionTargetStatus, ...alert }) => ({
     ...alert, createdAt: new Date(alert.createdAt), ...(target === undefined ? {} : { resolutionTargetStatus }),
   }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
     ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
-      closedFrom, closedTo, resolutionTargetMinutes: target, cursor: cursor?.toLowerCase() })
+      closedFrom, closedTo, resolutionTargetMinutes: target, resolutionTargetStatus, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
   const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
   return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
     ...(closureDated ? { resolution: report.resolution } : {}),
+    ...(resolutionTargetStatus === undefined ? {} : { filteredCount: report.filteredCount }),
     ...(target === undefined ? {} : { resolutionTarget: report.resolutionTarget }),
     ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
 }

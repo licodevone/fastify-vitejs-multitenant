@@ -315,6 +315,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Vendas. A cobertura da expedição confere devoluções por fatura e SKU, inclusive quando os totais do SKU coincidem.
 - Implantação. O histórico de ensaios de corte e retorno reconstitui ensaios e pareceres até o fim da data UTC consultada.
 
+- Qualidade. A consulta de uso de especificações reconstitui inspeções e tratamentos pendentes até o fim de uma data UTC.
+- Fiscal. O dossiê interno de NF-e compara o último ensaio com a prontidão atual por verificação, campo e unidade comercial.
+- Estoque. As referências de custo de ajustes filtram por moeda e permitem consultar recebimentos estornados para auditoria.
+- Operação técnica. A fila de alertas encerrados filtra pelo cumprimento da meta de resolução e mostra os totais por gravidade.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -281,7 +281,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
     reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours,
     createdFrom: query.createdFrom, createdTo: query.createdTo, closedFrom: query.closedFrom, closedTo: query.closedTo,
-    resolutionTargetMinutes: query.resolutionTargetMinutes,
+    resolutionTargetMinutes: query.resolutionTargetMinutes, resolutionTargetStatus: query.resolutionTargetStatus,
     cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async (request, reply) =>
@@ -1351,7 +1351,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/fiscal/nfe/incoming/:id/homologation-dossier', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => readIncomingNfeHomologationDossier(client, actor, request.params.id),
+    const report = await transaction(pool, client => readIncomingNfeHomologationDossier(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="dossie-ensaio-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
@@ -1363,7 +1363,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/fiscal/nfe/incoming/:id/internal-tests/validity', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => readIncomingNfeInternalTestValidity(client, actor, request.params.id),
+    const report = await transaction(pool, client => readIncomingNfeInternalTestValidity(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="vigencia-ensaio-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
