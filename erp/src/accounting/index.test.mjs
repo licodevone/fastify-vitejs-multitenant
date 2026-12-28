@@ -444,6 +444,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const income = await readMonthlyIncomeStatement(pool, actor, { period });
     assert.deepEqual(income.currencies.map(row => [row.currency, row.revenueMinor, row.expenseMinor, row.resultMinor]),
       [['BRL', '21', '12', '9'], ['USD', '0', '5', '-5']]);
+    const earlyIncome = await readMonthlyIncomeStatement(pool, actor, { period, asOf: '2026-06-01' });
+    assert.deepEqual(earlyIncome, { ...income, asOf: '2026-06-01', currencies: [] });
+    assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period, asOf: '2026-06-02' }),
+      { ...income, asOf: '2026-06-02' });
+    const incomeCutoff = { from: '2026-05', to: period, asOf: '2026-06-01', currency: 'BRL', originBreakdown: '1' };
+    const accumulatedAtCutoff = await readAccumulatedIncomeStatement(pool, actor, incomeCutoff);
+    assert.equal(accumulatedAtCutoff.asOf, incomeCutoff.asOf);
+    assert.deepEqual(accumulatedAtCutoff.months.at(-1), { period, currencies: [] });
+    assert.equal(accumulatedAtCutoff.currencies[0].resultMinor, '9007199254740991');
+    const comparisonAtCutoff = await compareMonthlyIncomeStatements(pool, actor, incomeCutoff);
+    assert.equal(comparisonAtCutoff.asOf, incomeCutoff.asOf);
+    assert.equal(comparisonAtCutoff.currencies[0].to.status, 'NO_MOVEMENTS');
+    assert.equal(comparisonAtCutoff.currencies[0].resultChangeMinor, '-9007199254740991');
+    await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, asOf: '2026-02-30' }),
+      { code: 'INVALID_INCOME_STATEMENT_CUTOFF' });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period, currency: 'USD' }),
       { schemaVersion: 1, period, currency: 'USD', currencies: [income.currencies[1]] });
     assert.deepEqual((await readMonthlyIncomeStatement(pool, { ...actor, branchId: 'mg' }, { period })).currencies, []);

@@ -403,7 +403,7 @@ export async function exportPeriodBalancesByType(db, actor, filters) {
   return { schemaVersion: 1, ...summary };
 }
 
-function incomeStatementFilters(currency, account) {
+function incomeStatementFilters(currency, account, asOf) {
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_INCOME_STATEMENT_CURRENCY');
   }
@@ -411,10 +411,14 @@ function incomeStatementFilters(currency, account) {
   if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta contábil.', 'INVALID_INCOME_STATEMENT_ACCOUNT');
   }
-  return { currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}) };
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_INCOME_STATEMENT_CUTOFF');
+  }
+  return { currency: currency ?? null, ...(selectedAccount ? { account: selectedAccount } : {}),
+    ...(asOf === undefined ? {} : { asOf }) };
 }
 
-async function incomeStatementMovements(db, actor, { from, to, currency, account, breakdown }) {
+async function incomeStatementMovements(db, actor, { from, to, currency, account, breakdown, asOf }) {
   const dimensions = {
     period: { column: ", to_char(entry.period, 'YYYY-MM') AS period", grouping: ', ROLLUP(entry.period)' },
     module: { column: ', entry.module', grouping: ', ROLLUP(entry.module)' },
@@ -430,8 +434,9 @@ async function incomeStatementMovements(db, actor, { from, to, currency, account
       AND entry.module NOT IN ('opening_balance', 'result_closing')
       AND ($5::text IS NULL OR entry.currency = $5)
       AND ($6::text IS NULL OR (line.account = $6 AND (chart.type IS NULL OR chart.type IN ('REVENUE', 'EXPENSE'))))
+      AND ($7::date IS NULL OR entry.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
     GROUP BY entry.currency, line.account, chart.type${grouping} ORDER BY entry.currency, line.account`,
-  [actor.companyId, actor.branchId, from, to, currency, account ?? null]);
+  [actor.companyId, actor.branchId, from, to, currency, account ?? null, asOf ?? null]);
   return movements;
 }
 
@@ -480,10 +485,10 @@ function summarizeIncomeStatementOrigins(totals, origins) {
   return [...currencies.values()];
 }
 
-export async function readMonthlyIncomeStatement(db, actor, { period, currency, account, originBreakdown } = {}) {
+export async function readMonthlyIncomeStatement(db, actor, { period, currency, account, originBreakdown, asOf } = {}) {
   requireRead(actor);
   const date = periodDate(period);
-  const filters = incomeStatementFilters(currency, account);
+  const filters = incomeStatementFilters(currency, account, asOf);
   validateIncomeOriginBreakdown(originBreakdown);
   const movements = await incomeStatementMovements(db, actor, {
     from: date, to: date, ...filters, breakdown: originBreakdown ? 'module' : undefined,
@@ -495,7 +500,7 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency, 
   return { schemaVersion: 1, period, ...filters, originBreakdown, currencies };
 }
 
-export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account, originBreakdown } = {}) {
+export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account, originBreakdown, asOf } = {}) {
   requireRead(actor);
   const start = periodDate(from);
   const end = periodDate(to);
@@ -505,7 +510,7 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
   if (lastMonth - firstMonth >= 120) {
     fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_INCOME_STATEMENT_RANGE');
   }
-  const filters = incomeStatementFilters(currency, account);
+  const filters = incomeStatementFilters(currency, account, asOf);
   validateIncomeOriginBreakdown(originBreakdown);
   const movements = await incomeStatementMovements(db, actor, {
     from: start, to: end, ...filters, breakdown: originBreakdown ? 'periodAndModule' : 'period',
@@ -550,13 +555,14 @@ function compareIncomeStatementOrigins(earlier, later) {
   }));
 }
 
-export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account, originBreakdown } = {}) {
+export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account, originBreakdown, asOf } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency, account, originBreakdown });
-  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency, account, originBreakdown });
+  const selection = { currency, account, originBreakdown, asOf };
+  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, ...selection });
+  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, ...selection });
   const fromGroups = new Map(baseline.currencies.map(group => [group.currency, group]));
   const toGroups = new Map(current.currencies.map(group => [group.currency, group]));
   const currencies = [...new Set([...fromGroups.keys(), ...toGroups.keys()])].sort().map(code => {
@@ -576,6 +582,7 @@ export async function compareMonthlyIncomeStatements(db, actor, { from, to, curr
         .map(row => ({ ...row, changeMinor: String(BigInt(row.toMinor) - BigInt(row.fromMinor)) })) };
   });
   return { schemaVersion: 1, from, to, currency: currency ?? null, ...(baseline.account ? { account: baseline.account } : {}),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(originBreakdown ? { originBreakdown } : {}), currencies };
 }
 

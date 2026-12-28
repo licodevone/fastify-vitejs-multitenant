@@ -518,7 +518,9 @@ export async function recordPilotAcceptance(client, actor, waveId, { attestation
   return acceptance;
 }
 
-export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus, reviewStatus, waveId } = {}) {
+export async function listEvidenceAttestationWorklist(client, actor, {
+  cursor, waveStatus, reviewStatus, waveId, minimumPendingDays,
+} = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
   if (reviewStatus !== undefined && !['PENDING', 'NONE'].includes(reviewStatus)) {
@@ -526,6 +528,12 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
   }
   if (waveId !== undefined && (typeof waveId !== 'string' || waveId.length !== 36 || !uuid.test(waveId))) {
     fail(400, 'Informe o UUID completo da onda de implantação.', 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_WAVE_ID');
+  }
+  const pendingDays = typeof minimumPendingDays === 'string' && /^(?:0|[1-9][0-9]{0,3})$/.test(minimumPendingDays)
+    ? Number(minimumPendingDays) : minimumPendingDays;
+  if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 3650 || reviewStatus === 'NONE')) {
+    fail(400, 'Informe de 0 a 3650 dias completos para consultar solicitações ainda em revisão.',
+      'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE');
   }
   const selectedWave = waveId?.toLowerCase();
   const pendingReview = reviewStatus === undefined ? null : reviewStatus === 'PENDING';
@@ -536,28 +544,30 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
     if (!rowCount) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   }
   const { rows } = await client.query(`WITH page AS (
-      SELECT id, name, status, created_at FROM erp_rollout_wave wave
-      WHERE company_id = $1 AND branch_id = $2 AND ($5::text IS NULL OR wave.status = $5)
+      SELECT wave.id, wave.name, wave.status, wave.created_at, pending.id AS pending_id,
+        pending.created_by AS pending_created_by, pending.created_at AS pending_created_at
+      FROM erp_rollout_wave wave LEFT JOIN erp_rollout_evidence_attestation pending
+        ON pending.company_id = $1 AND pending.branch_id = $2 AND pending.wave_id = wave.id AND pending.status = 'PENDING'
+      WHERE wave.company_id = $1 AND wave.branch_id = $2 AND ($5::text IS NULL OR wave.status = $5)
         AND ($6::uuid IS NULL OR wave.id = $6)
-        AND ($7::boolean IS NULL OR EXISTS (
-          SELECT 1 FROM erp_rollout_evidence_attestation request
-          WHERE request.company_id = $1 AND request.branch_id = $2 AND request.wave_id = wave.id AND request.status = 'PENDING'
-        ) = $7)
+        AND ($7::boolean IS NULL OR (pending.id IS NOT NULL) = $7)
+        AND ($8::integer IS NULL OR pending.created_at <= statement_timestamp() - $8 * interval '24 hours')
         AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
         SELECT anchor.created_at, anchor.id FROM erp_rollout_wave anchor
         WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
       ORDER BY wave.created_at DESC, wave.id DESC LIMIT $4
     ) SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
-      confirmed.id AS "attestationId", confirmed.bundle, pending.id AS "pendingAttestationId",
-      pending.created_by AS "pendingCreatedBy"
+      confirmed.id AS "attestationId", confirmed.bundle, wave.pending_id AS "pendingAttestationId",
+      wave.pending_created_by AS "pendingCreatedBy"
+      ${pendingDays === undefined ? '' : `, wave.pending_created_at AS "pendingCreatedAt",
+      floor(extract(epoch FROM statement_timestamp() - wave.pending_created_at) / 86400)::integer AS "pendingDays"`}
     FROM page wave LEFT JOIN LATERAL (
       SELECT id, bundle FROM erp_rollout_evidence_attestation
       WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id AND status = 'CONFIRMED'
       ORDER BY created_at DESC, id DESC LIMIT 1
-    ) confirmed ON true LEFT JOIN erp_rollout_evidence_attestation pending
-      ON pending.company_id = $1 AND pending.branch_id = $2 AND pending.wave_id = wave.id AND pending.status = 'PENDING'
+    ) confirmed ON true
     ORDER BY wave.created_at DESC, wave.id DESC`,
-  [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null, pendingReview]);
+  [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null, pendingReview, pendingDays ?? null]);
 
   const entries = [];
   const page = rows.slice(0, worklistPageSize);
@@ -577,7 +587,8 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
     summary.byStatus[status]++;
     if (status !== 'CURRENT' || wave.pendingAttestationId) entries.push({ ...wave, status, changedSections, partialSections });
   }
-  const filters = Object.fromEntries(Object.entries({ waveStatus, reviewStatus, waveId: selectedWave }).filter(([, value]) => value !== undefined));
+  const filters = Object.fromEntries(Object.entries({ waveStatus, reviewStatus, waveId: selectedWave, minimumPendingDays: pendingDays })
+    .filter(([, value]) => value !== undefined));
   return { entries, scannedCount: page.length, summary, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
     ...(Object.keys(filters).length ? { filters } : {}) };
 }

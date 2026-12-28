@@ -761,8 +761,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
       if (pending?.asOf) params.set('reviewAsOf', pending.asOf);
       const rows = report.reconciliations.map(row => {
         const countPath = `${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`;
-        const dossier = element('a', asOf ? 'Baixar dossiê atual em JSON' : 'Baixar dossiê em JSON', 'secondary');
-        dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export`;
+        const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
+        dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ''}`;
         const controls = element('div');
         controls.append(dossier);
         if (!asOf) controls.append(renderValuationReconciliations(countPath, { ...context, allowCreate: false }));

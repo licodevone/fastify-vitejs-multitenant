@@ -136,6 +136,8 @@ O filtro opcional `account` seleciona o código completo de uma conta de receita
 
 Com `originBreakdown=1`, o painel e o JSON incluem `currencies[].origins` para o intervalo inteiro. Cada origem corresponde ao módulo do razão e traz receitas, despesas, resultado, contas e ocorrências de classificação para a moeda. Os totais do intervalo, as competências e as origens usam a mesma leitura do razão e do plano de contas.
 
+Use `asOf` na demonstração mensal, no acumulado e na comparação para considerar somente lançamentos ocorridos até o fim da data informada em UTC. A competência continua determinando o mês do resultado. Os totais e as origens no painel e no JSON usam o mesmo corte.
+
 ## Posição patrimonial interna
 
 `GET /api/accounting/financial-position?period=AAAA-MM` apresenta os saldos acumulados da filial por moeda. Controle e gestão contábil podem usar o filtro opcional `currency` e baixar o mesmo JSON pelo sufixo `/export`.

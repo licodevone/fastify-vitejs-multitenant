@@ -11,8 +11,10 @@ const columns = `record.id, record.count_id AS "countId", record.basis_id AS "ba
   record.reason, record.status, record.created_by AS "createdBy", record.created_at AS "createdAt",
   record.reviewed_by AS "reviewedBy", record.reviewed_at AS "reviewedAt", record.review_reason AS "reviewReason",
   record.supersedes_id AS "supersedesId"`;
-const successorColumn = `(SELECT successor.id FROM erp_inventory_adjustment_valuation_reconciliation successor
-  WHERE successor.supersedes_id = record.id) AS "supersededById"`;
+const reconciliationSuccessor = (cutoff = 'NULL::timestamptz') =>
+  `(SELECT successor.id FROM erp_inventory_adjustment_valuation_reconciliation successor
+    WHERE successor.supersedes_id = record.id AND (${cutoff} IS NULL OR successor.created_at < ${cutoff})) AS "supersededById"`;
+const successorColumn = reconciliationSuccessor();
 const comparisonFields = `basis.movement_id::text AS "basisMovementId", basis.currency AS "basisCurrency",
   basis.quantity_delta::text AS "basisQuantityDelta", basis.value_delta_minor::text AS "basisValueDeltaMinor"`;
 const pageSize = 100;
@@ -108,29 +110,51 @@ export async function listInventoryAdjustmentValuationReconciliations(db, actor,
     truncated: report.reconciliations.length > pageSize };
 }
 
-export async function getInventoryAdjustmentValuationReconciliationDossier(db, actor, countId, reconciliationId) {
+export async function getInventoryAdjustmentValuationReconciliationDossier(db, actor, countId, reconciliationId, { asOf } = {}) {
   const keys = scope(actor, countId, ['accounting_manager', 'controller']);
   if (typeof reconciliationId !== 'string' || !uuid.test(reconciliationId)) {
     fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
   }
-  const { rows: [stored] } = await db.query(`SELECT ${columns}, ${successorColumn},
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida para as conferências.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
+  }
+  const { rows: [stored] } = await db.query(`WITH branch_clock AS (
+      SELECT ${inventoryBranchZone} AS zone FROM erp_branch branch
+      LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+      WHERE branch.company_id = $1 AND branch.id = $2
+    ), clock AS (
+      SELECT zone, (($5::date + 1)::timestamp AT TIME ZONE zone) AS cutoff FROM branch_clock
+    )
+    SELECT ${columns}, ${reconciliationSuccessor('clock.cutoff')}, zone AS "timeZone",
+    coalesce(record.reviewed_at >= clock.cutoff, false) AS "reviewAfterCutoff",
     jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
       'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
       'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
-      'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
-      'reviewedBy', basis.reviewed_by, 'reviewedAt', basis.reviewed_at, 'reviewReason', basis.review_reason) AS "valuationBasis"
-    FROM erp_inventory_adjustment_valuation_reconciliation record
+      'reason', basis.reason, 'status', CASE WHEN basis.reviewed_at >= clock.cutoff THEN 'PENDING'
+        WHEN clock.cutoff IS NOT NULL AND basis.status = 'WITHDRAWN' AND NOT EXISTS (
+          SELECT 1 FROM erp_inventory_adjustment_basis_withdrawal withdrawal
+          WHERE withdrawal.basis_id = basis.id AND withdrawal.status = 'APPROVED' AND withdrawal.reviewed_at < clock.cutoff
+        ) THEN 'APPROVED' ELSE basis.status END,
+      'createdBy', basis.created_by, 'createdAt', basis.created_at,
+      'reviewedBy', CASE WHEN basis.reviewed_at >= clock.cutoff THEN NULL ELSE basis.reviewed_by END,
+      'reviewedAt', CASE WHEN basis.reviewed_at >= clock.cutoff THEN NULL ELSE basis.reviewed_at END,
+      'reviewReason', CASE WHEN basis.reviewed_at >= clock.cutoff THEN NULL ELSE basis.review_reason END) AS "valuationBasis"
+    FROM erp_inventory_adjustment_valuation_reconciliation record CROSS JOIN clock
     JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
       AND basis.company_id = record.company_id AND basis.branch_id = record.branch_id AND basis.count_id = record.count_id
-    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3 AND record.id = $4`, [...keys, reconciliationId]);
+    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3 AND record.id = $4
+      AND (clock.cutoff IS NULL OR record.created_at < clock.cutoff)`, [...keys, reconciliationId, asOf ?? null]);
   if (!stored) fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
 
-  const { valuationBasis, ...declaration } = stored;
+  const { valuationBasis, timeZone, reviewAfterCutoff, ...declaration } = stored;
   const comparison = compareDeclaration(declaration, valuationBasis);
   const adjustment = await readInventoryAdjustment(db, actor, countId);
   return {
     schemaVersion: 1,
-    reconciliation: { ...declaration, mismatches: comparison.filter(row => !row.matches).map(row => row.field) },
+    ...(asOf === undefined ? {} : { asOf, timeZone }),
+    reconciliation: { ...declaration, ...(reviewAfterCutoff
+      ? { status: 'PENDING', reviewedBy: null, reviewedAt: null, reviewReason: null } : {}),
+      mismatches: comparison.filter(row => !row.matches).map(row => row.field) },
     valuationBasis,
     comparison,
     currentTrace: {

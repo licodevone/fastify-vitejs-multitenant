@@ -3761,6 +3761,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(valuationDossierFile.json().postingReadiness.status, 'BLOCKED');
   assert.equal(valuationDossierFile.json().comparison.length, 4);
   assert.ok(valuationDossierFile.json().comparison.every(row => row.matches));
+  const valuationHistoricalDossier = await get(`${valuationDossierPath}?asOf=${valuationReviewDay}`, controller);
+  assert.deepEqual(valuationHistoricalDossier, { ...valuationDossierFile.json(), asOf: valuationReviewDay, timeZone: 'America/Sao_Paulo' });
+  await get(`${valuationDossierPath}?asOf=2000-01-01`, controller, 404);
+  assert.equal((await get(`${valuationDossierPath}?asOf=2025-02-29`, controller, 400)).code,
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -6514,6 +6519,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(commercialInvoiceFile.headers['content-disposition'], 'attachment; filename="dossie-fatura-comercial.json"');
   assert.equal(commercialInvoiceFile.headers['cache-control'], 'private, no-store');
   const commercialInvoiceDossier = commercialInvoiceFile.json();
+  const refundOccurrenceDay = commercialInvoiceDossier.refunds[0].occurredAt.slice(0, 10);
+  const refundOccurrencePath = `${invoiceBankCoveragePath}?kind=REFUND&occurredFrom=${refundOccurrenceDay}&occurredTo=${refundOccurrenceDay}&filteredSummary=1`;
+  const refundOccurrence = await get(refundOccurrencePath, treasury);
+  assert.deepEqual(refundOccurrence.records.map(row => [row.id, row.status, row.occurredOn, row.statement]),
+    [['REEMB-1', 'UNMATCHED', refundOccurrenceDay, null]]);
+  assert.deepEqual(refundOccurrence.summary, invoiceBankCoverage.summary);
+  assert.deepEqual(await get(`${refundOccurrencePath}&download=1`, treasury), refundOccurrence);
+  assert.equal((await get(`${invoiceBankCoveragePath}?occurredTo=2026-02-30`, treasury, 400)).code,
+    'INVALID_SALES_INVOICE_BANK_OCCURRENCE_RANGE');
   assert.equal(commercialInvoiceDossier.invoice.id, 'FAT-1');
   assert.deepEqual(commercialInvoiceDossier.receipts.map(row => row.id), ['RC-1']);
   assert.deepEqual(commercialInvoiceDossier.returns.map(row => row.id), ['DEV-1']);
@@ -8265,6 +8279,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(filteredDrift.filters, driftFilters);
   assert.equal(filteredDrift.scannedCount, 1);
   assert.deepEqual(await get(`${driftExportPath}?${filteredDriftQuery}`, rolloutPlanner), { schemaVersion: 1, ...filteredDrift });
+  const pendingAgeQuery = `waveId=${driftEntry.waveId}&minimumPendingDays=0`;
+  const pendingAgeWorklist = await get(`${driftWorklistPath}?${pendingAgeQuery}`, rolloutPlanner);
+  assert.equal(pendingAgeWorklist.filters.minimumPendingDays, 0);
+  assert.equal(pendingAgeWorklist.scannedCount, driftEntry.pendingAttestationId ? 1 : 0);
+  assert.deepEqual(await get(`${driftExportPath}?${pendingAgeQuery}`, rolloutPlanner),
+    { schemaVersion: 1, ...pendingAgeWorklist });
+  assert.equal((await get(`${driftWorklistPath}?minimumPendingDays=3651`, rolloutPlanner, 400)).code,
+    'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE');
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -8763,6 +8785,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeStatement.currency, 'BRL');
   assert.ok(incomeStatement.currencies.every(row => row.currency === 'BRL'));
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}`, controller), incomeStatement);
+  const earlyIncomeQuery = `${incomeStatementQuery}&asOf=2000-01-01`;
+  const earlyIncomeStatement = await get(`${incomeStatementPath}?${earlyIncomeQuery}`, controller);
+  assert.deepEqual(earlyIncomeStatement, { ...incomeStatement, asOf: '2000-01-01', currencies: [] });
+  assert.deepEqual(await get(`${incomeStatementPath}/export?${earlyIncomeQuery}`, controller), earlyIncomeStatement);
+  assert.equal((await get(`${incomeStatementPath}?${incomeStatementQuery}&asOf=2026-02-30`, controller, 400)).code,
+    'INVALID_INCOME_STATEMENT_CUTOFF');
   const incomeOriginQuery = `${incomeStatementQuery}&originBreakdown=1`;
   const incomeOrigins = await get(`${incomeStatementPath}?${incomeOriginQuery}`, controller);
   assert.equal(incomeOrigins.originBreakdown, '1');

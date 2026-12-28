@@ -284,6 +284,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(pendingPage.summary.pendingReview, 2);
     assert.equal(pendingPage.nextCursor, null);
     assert.deepEqual(await exportPage(pendingFilter), { schemaVersion: 1, ...pendingPage });
+    const ageFilter = { ...pendingFilter, minimumPendingDays: '0' };
+    const agePage = await worklist(ageFilter);
+    assert.equal(agePage.filters.minimumPendingDays, 0);
+    assert.deepEqual(agePage.entries.map(row => [row.pendingAttestationId, row.pendingDays]),
+      pendingPage.entries.map(row => [row.pendingAttestationId, 0]));
+    assert.equal(agePage.entries[0].pendingCreatedAt.toISOString(), pending.createdAt.toISOString());
+    assert.deepEqual(await exportPage(ageFilter), { schemaVersion: 1, ...agePage });
+    assert.equal((await worklist({ minimumPendingDays: '1' })).scannedCount, 0);
+    await assert.rejects(worklist({ minimumPendingDays: 3651 }), { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE' });
+    await assert.rejects(worklist({ reviewStatus: 'NONE', minimumPendingDays: 0 }),
+      { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_AGE' });
     const target = await worklist({ ...pendingFilter, waveId: current.id.toUpperCase() });
     assert.deepEqual(target.filters, { ...pendingFilter, waveId: current.id });
     assert.deepEqual(target.entries, [page.entries.at(-1)]);

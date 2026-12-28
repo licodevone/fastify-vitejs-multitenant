@@ -15,9 +15,11 @@ export function requireInvoiceBankCoverageReader(actor) {
   }
 }
 
-function readDocument(kind, record) {
+function readDocument(kind, record, includeOccurrence) {
   const statementEntryId = record.reconciliation?.statementEntryId ?? null;
+  const occurredAt = includeOccurrence && typeof record.occurredAt === 'string' ? Date.parse(record.occurredAt) : NaN;
   return { kind, id: record.id, amountMinor: String(record.amountMinor),
+    ...(includeOccurrence ? { occurredOn: Number.isFinite(occurredAt) ? new Date(occurredAt).toISOString().slice(0, 10) : null } : {}),
     expectedDirection: kind === 'RECEIPT' ? 'CREDIT' : 'DEBIT', statementEntryId };
 }
 
@@ -34,7 +36,7 @@ function serializeSummary(groups) {
 }
 
 export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, {
-  recordStatus, kind, issue, postedFrom, postedTo, minAmountMinor, maxAmountMinor, filteredSummary, limit, cursor,
+  recordStatus, kind, issue, postedFrom, postedTo, occurredFrom, occurredTo, minAmountMinor, maxAmountMinor, filteredSummary, limit, cursor,
 } = {}) {
   requireInvoiceBankCoverageReader(actor);
   if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
@@ -49,6 +51,10 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
   if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe um intervalo válido de lançamento no extrato.', 'INVALID_SALES_INVOICE_BANK_DATE_RANGE');
+  }
+  if ((occurredFrom !== undefined && !isBusinessDate(occurredFrom)) || (occurredTo !== undefined && !isBusinessDate(occurredTo))
+    || (occurredFrom && occurredTo && occurredFrom > occurredTo)) {
+    fail(400, 'Informe um intervalo válido de ocorrência do documento em UTC.', 'INVALID_SALES_INVOICE_BANK_OCCURRENCE_RANGE');
   }
   for (const bound of [minAmountMinor, maxAmountMinor]) {
     if (bound !== undefined && (typeof bound !== 'string' || bound !== bound.trim() || !minorAmount.test(bound))) {
@@ -68,11 +74,13 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     fail(400, 'Informe um limite entre 1 e 100 registros.', 'INVALID_SALES_INVOICE_BANK_LIMIT');
   }
   const hasDateFilter = postedFrom !== undefined || postedTo !== undefined;
+  const hasOccurrenceRange = occurredFrom !== undefined || occurredTo !== undefined;
   const hasAmountFilter = minimum !== null || maximum !== null;
-  const paged = hasDateFilter || hasAmountFilter || [recordStatus, kind, issue, filteredSummary, limit, cursor].some(value => value !== undefined);
+  const paged = hasDateFilter || hasOccurrenceRange || hasAmountFilter
+    || [recordStatus, kind, issue, filteredSummary, limit, cursor].some(value => value !== undefined);
   const documents = [
-    ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
-    ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
+    ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row, hasOccurrenceRange)),
+    ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row, hasOccurrenceRange)),
   ];
   const cursorFor = record => Buffer.from(JSON.stringify([order.id, invoice.id, record.kind, record.id])).toString('base64url');
   const offset = cursor === undefined ? -1 : documents.findIndex(record => cursorFor(record) === cursor);
@@ -130,7 +138,9 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     const postedOn = record.statement?.postedOn;
     if ((recordStatus !== undefined && record.status !== recordStatus) || (kind !== undefined && record.kind !== kind)
       || (issue !== undefined && !record.issues.includes(issue))
-      || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))) continue;
+      || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))
+      || (hasOccurrenceRange && (!record.occurredOn || (occurredFrom && record.occurredOn < occurredFrom)
+        || (occurredTo && record.occurredOn > occurredTo)))) continue;
     if (hasAmountFilter) {
       const amount = BigInt(record.amountMinor);
       if ((minimum !== null && amount < minimum) || (maximum !== null && amount > maximum)) continue;
@@ -147,5 +157,6 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size,
       ...(filteredSummary === undefined ? {} : { filteredSummary }),
       ...(minimum === null ? {} : { minAmountMinor }), ...(maximum === null ? {} : { maxAmountMinor }),
+      ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
       ...(postedFrom === undefined ? {} : { postedFrom }), ...(postedTo === undefined ? {} : { postedTo }) } };
 }

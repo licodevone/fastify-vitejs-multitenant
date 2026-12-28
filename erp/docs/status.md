@@ -340,6 +340,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. O detalhe da cobertura de integrações filtra pela data UTC de registro do alerta, com total do recorte.
 - Localização. O dossiê Brasil–Portugal consulta o parecer disponível até a data de corte UTC e preserva a captura original.
 
+- Vendas. A conferência bancária da fatura filtra pela ocorrência UTC dos recebimentos e reembolsos, inclusive sem vínculo no extrato.
+- Contabilidade. O resultado mensal, o acumulado e a comparação aceitam corte UTC pela ocorrência dos lançamentos.
+- Implantação. A fila de conferências das ondas filtra pelo mínimo de dias completos sem parecer.
+- Estoque. O dossiê da conciliação de valoração preserva o corte local da fila para o parecer, a base documental e as substituições.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

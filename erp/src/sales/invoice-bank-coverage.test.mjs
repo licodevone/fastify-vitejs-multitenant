@@ -126,6 +126,25 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   const before = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { postedTo: '2026-12-19' });
   assert.equal(before.filteredCount, 0);
   assert.deepEqual(before.records, []);
+  order.receipts[0].occurredAt = '2026-12-19T21:00:00-03:00';
+  order.receipts[3].occurredAt = '2026-12-20T23:59:59.999999Z';
+  order.receipts[4].occurredAt = '2026-12-21T00:00:00Z';
+  order.refunds[0].occurredAt = '2026-12-20T15:00:00Z';
+  const occurredSelection = { occurredFrom: '2026-12-20', occurredTo: '2026-12-20', limit: '1', filteredSummary: '1' };
+  const occurred = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', occurredSelection);
+  assert.deepEqual(occurred.records.map(row => [row.id, row.occurredOn]), [['REC-1', '2026-12-20']]);
+  assert.equal(occurred.filteredCount, 3);
+  assert.deepEqual(occurred.summary, report.summary);
+  const occurredNext = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...occurredSelection, cursor: occurred.nextCursor });
+  assert.deepEqual(occurredNext.records.map(row => [row.id, row.occurredOn, row.status, row.statement]),
+    [['REC-4', '2026-12-20', 'UNMATCHED', null]]);
+  assert.deepEqual(occurredNext.filteredSummary, occurred.filteredSummary);
+  const combinedDates = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', {
+    ...occurredSelection, postedFrom: '2026-12-21',
+  });
+  assert.deepEqual(combinedDates.records.map(row => [row.id, row.occurredOn, row.statement.postedOn]), [['REF-1', '2026-12-20', '2026-12-21']]);
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { occurredFrom: '2026-02-29' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_OCCURRENCE_RANGE' });
   for (const invalid of [{ postedTo: '2026-02-29' }, { postedFrom: '2026-12-21', postedTo: '2026-12-20' }]) {
     await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', invalid),
       { code: 'INVALID_SALES_INVOICE_BANK_DATE_RANGE' });

@@ -17,7 +17,8 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
   form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatusLabels)] }),
     field('reviewStatus', 'Solicitação de conferência', { optional: true, choices: [
       ['', 'Todas'], ['PENDING', 'Em revisão'], ['NONE', 'Sem revisão pendente'],
-    ] }), field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }), submit);
+    ] }), field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }),
+    field('minimumPendingDays', 'Mínimo de dias completos em revisão', { optional: true, type: 'number', min: 0, max: 3650 }), submit);
   const output = element('div');
   const progress = element('p');
   const summary = element('div');
@@ -65,6 +66,8 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
           actions.append(element('span', `Solicitação em revisão · ${pending.createdBy}`), download,
             renderEvidenceComparison(pendingPath, pending, false, { api, element, snapshotLabel: 'retrato pendente' }),
             ...evidenceAttestationReviewActions(pendingPath, pending, { actor, button, openOperationalForm }));
+          if (entry.pendingCreatedAt) actions.append(element('p',
+            `${entry.pendingDays} dia(s) completo(s) em revisão · desde ${entry.pendingCreatedAt.slice(0, 10)} (UTC)`));
         }
         else if (actor.role === 'rollout_planner') {
           actions.append(button('Solicitar conferência', () => openOperationalForm('Solicitar conferência do dossiê', wavePath,

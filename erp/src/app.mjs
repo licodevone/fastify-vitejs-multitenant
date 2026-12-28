@@ -1142,7 +1142,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(`${adjustmentReconciliationPath}/:reconciliationId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, reconciliationId } = request.params;
-    const report = await transaction(pool, client => getInventoryAdjustmentValuationReconciliationDossier(client, actor, id, reconciliationId),
+    const report = await transaction(pool, client => getInventoryAdjustmentValuationReconciliationDossier(client, actor, id, reconciliationId, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-conferencia-valoracao.json"')
       .header('Cache-Control', 'private, no-store').send(report);

@@ -3875,6 +3875,7 @@ function renderMonthlyIncomeStatement(month) {
   form.append(field("period", "Competência", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }),
     field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -3887,6 +3888,7 @@ function renderMonthlyIncomeStatement(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) selection.set("currency", currency);
     if (account) selection.set("account", account);
+    if (data.get("asOf")) selection.set("asOf", data.get("asOf"));
     if (data.get("originBreakdown")) selection.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Consultando o resultado da competência…";
@@ -3929,6 +3931,7 @@ function renderIncomeStatementComparison(month) {
     field("to", "Competência comparada", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }),
     field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -3943,6 +3946,7 @@ function renderIncomeStatementComparison(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (account) params.set("account", account);
+    if (data.get("asOf")) params.set("asOf", data.get("asOf"));
     if (data.get("originBreakdown")) params.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Comparando os resultados mensais…";
@@ -3994,6 +3998,7 @@ function renderAccumulatedIncomeStatement(month) {
     field("to", "Competência final", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }),
     field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -4011,6 +4016,7 @@ function renderAccumulatedIncomeStatement(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (account) params.set("account", account);
+    if (data.get("asOf")) params.set("asOf", data.get("asOf"));
     if (data.get("originBreakdown")) params.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Consultando o resultado acumulado…";
@@ -6788,6 +6794,8 @@ function renderInvoiceBankCoverage(path) {
     field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("postedFrom", "Lançamento inicial no extrato", { optional: true, type: "date" }),
     field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }),
+    field("occurredFrom", "Ocorrência do documento a partir de (UTC)", { optional: true, type: "date" }),
+    field("occurredTo", "Ocorrência do documento até (UTC)", { optional: true, type: "date" }),
     field("minAmountMinor", "Valor mínimo do documento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }),
     field("maxAmountMinor", "Valor máximo do documento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
   panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), form, output);
@@ -6814,7 +6822,9 @@ function renderInvoiceBankCoverage(path) {
       }
       const foundIssues = issueSummary.filter(row => row.count > 0);
       if (foundIssues.length) output.append(makeTable(["Causa na fatura", "Registros"], foundIssues.map(row => [issues[row.issue], row.count])));
-      if (records.length) output.append(makeTable(["Tipo", "Registro", "Valor", "Situação", "Lançamento no extrato", "Diferenças"],
+      const showOccurrence = query.has("occurredFrom") || query.has("occurredTo");
+      if (records.length) output.append(makeTable(["Tipo", "Registro", ...(showOccurrence ? ["Ocorrência (UTC)"] : []),
+        "Valor", "Situação", "Lançamento no extrato", "Diferenças"],
         records.map(row => {
           const evidence = element("div");
           if (row.statement) {
@@ -6827,7 +6837,7 @@ function renderInvoiceBankCoverage(path) {
             evidence.append(element("p", `Vínculo no documento · ${row.statementEntryId ?? "—"}`),
               element("p", `Vínculo no extrato · ${row.linkedStatementId ?? "—"}`));
           }
-          return [kinds[row.kind], row.id, accountingMoney(row.amountMinor, currency), statuses[row.status],
+          return [kinds[row.kind], row.id, ...(showOccurrence ? [row.occurredOn] : []), accountingMoney(row.amountMinor, currency), statuses[row.status],
             evidence.childElementCount ? evidence : "—", row.issues.map(code => issues[code]).join(", ") || "—"];
         })));
       else output.append(element("p", "Nenhum recebimento ou reembolso neste recorte."));

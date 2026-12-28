@@ -677,6 +677,16 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         [[divergent.id, 'PENDING', null, 0]]);
       assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer, historicalFilters),
         { schemaVersion: 1, ...historical });
+      const atOriginalCutoff = await getInventoryAdjustmentValuationReconciliationDossier(db, reviewer, trace, divergent.id,
+        { asOf: historicalFilters.asOf });
+      assert.equal(atOriginalCutoff.timeZone, 'America/Sao_Paulo');
+      assert.equal(atOriginalCutoff.reconciliation.status, 'PENDING');
+      assert.equal(atOriginalCutoff.reconciliation.reviewedBy, null);
+      assert.equal(atOriginalCutoff.reconciliation.reviewReason, null);
+      assert.equal(atOriginalCutoff.reconciliation.supersededById, null);
+      assert.deepEqual(atOriginalCutoff.reconciliation.mismatches, divergent.mismatches);
+      await assert.rejects(getInventoryAdjustmentValuationReconciliationDossier(db, reviewer, trace, matching.id, { asOf: historicalFilters.asOf }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND' });
       const secondDay = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { asOf: '2025-12-02', status: 'PENDING' });
       assert.deepEqual(secondDay.reconciliations.map(row => row.id), [matching.id, divergent.id]);
       const historicalReviewed = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
