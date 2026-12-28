@@ -392,7 +392,9 @@ export async function compareIncomingNfeInternalTests(db, actor, id, { from, to 
     outcomeChanged: before.outcome !== after.outcome, changedFields, checkChanges, unitChanges };
 }
 
-export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFrom, recordedTo, outcome, asOf, reviewStatus, cursor, limit = 25 } = {}) {
+export async function listBranchIncomingNfeInternalTests(db, actor, {
+  recordedFrom, recordedTo, outcome, asOf, reviewStatus, minPendingReviewHours, cursor, limit = 25,
+} = {}) {
   requireRole(actor);
   if ((recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
     || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
@@ -407,7 +409,12 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   }
-  const selectedReviewStatus = reviewStatus ?? (asOf === undefined ? null : 'ALL');
+  const minimumHours = typeof minPendingReviewHours === 'string' && /^(0|[1-9]\d{0,4})$/.test(minPendingReviewHours)
+    ? Number(minPendingReviewHours) : minPendingReviewHours;
+  if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600)) {
+    fail(400, 'Informe um mínimo entre zero e 87600 horas completas de espera.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT');
+  }
+  const selectedReviewStatus = reviewStatus ?? (asOf === undefined && minimumHours === undefined ? null : 'ALL');
   if (cursor !== undefined) checkId(cursor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > internalTestLimit) {
@@ -419,7 +426,10 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
       SELECT test.id, test.document_id, document.purchase_id, test.reference, test.outcome, test.recorded_at, test.recorded_by,
         test.readiness->'purchaseRevision' AS revision, test.readiness->>'status' AS readiness_status,
         CASE review.decision WHEN 'confirm' THEN 'CONFIRMED' WHEN 'reject' THEN 'REJECTED' ELSE 'UNREVIEWED' END AS review_status,
-        review.reviewed_at
+        review.reviewed_at,
+        CASE WHEN $10::integer IS NOT NULL AND review.test_id IS NULL THEN
+          floor(extract(epoch FROM (coalesce(ends_at - interval '1 microsecond', statement_timestamp()) - test.recorded_at)) / 3600)::bigint
+        END AS pending_review_hours
       FROM erp_incoming_nfe_internal_test test JOIN erp_incoming_nfe document ON document.id = test.document_id
       CROSS JOIN cutoff
       LEFT JOIN erp_incoming_nfe_internal_test_review review ON $8::text IS NOT NULL AND review.test_id = test.id
@@ -431,6 +441,7 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
     ), filtered AS (
       SELECT * FROM scoped WHERE ($5::text IS NULL OR outcome = $5)
         AND ($8::text IS NULL OR $8 = 'ALL' OR review_status = $8)
+        AND ($10::integer IS NULL OR pending_review_hours >= $10)
     ), anchor AS (
       SELECT recorded_at, id FROM filtered WHERE id = $6::uuid
     ), page AS (
@@ -446,21 +457,27 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
     )
     SELECT page.id, document_id AS "documentId", purchase_id AS "purchaseId", reference, outcome,
       recorded_at AS "recordedAt", recorded_by AS "recordedBy", revision AS "purchaseRevision", readiness_status AS "readinessStatus",
-      review_status AS "reviewStatus", reviewed_at AS "reviewedAt",
+      review_status AS "reviewStatus", reviewed_at AS "reviewedAt", pending_review_hours::text AS "pendingReviewHours",
+      CASE WHEN $10::integer IS NOT NULL THEN (SELECT count(*)::text FROM filtered) END AS "filteredPendingReviewCount",
       jsonb_build_object('passed', passed, 'failed', failed) AS summary,
       jsonb_build_object('unreviewed', unreviewed, 'confirmed', confirmed, 'rejected', rejected) AS "reviewSummary",
       ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM totals LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
   [actor.companyId, actor.branchId, recordedFrom ?? null, recordedTo ?? null, outcome ?? null, cursor ?? null, size + 1,
-    selectedReviewStatus, asOf ?? null]);
+    selectedReviewStatus, asOf ?? null, minimumHours ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio interno da filial e do recorte consultado.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
-  const entries = rows[0].id ? rows.slice(0, size).map(({ summary, reviewSummary, cursorFound, reviewStatus: status, reviewedAt, ...entry }) => (
-    selectedReviewStatus === null ? entry : { ...entry, reviewStatus: status, reviewedAt }
-  )) : [];
+  const entries = rows[0].id ? rows.slice(0, size).map(({
+    summary, reviewSummary, cursorFound, filteredPendingReviewCount, reviewStatus: status, reviewedAt, pendingReviewHours, ...entry
+  }) => ({ ...entry,
+    ...(selectedReviewStatus === null ? {} : { reviewStatus: status, reviewedAt }),
+    ...(minimumHours === undefined ? {} : { pendingReviewHours }),
+  })) : [];
   return { schemaVersion: 1, branchId: actor.branchId, companyId: actor.companyId, verification: 'unverified',
     filters: { recordedFrom: recordedFrom ?? null, recordedTo: recordedTo ?? null, outcome: outcome ?? null, limit: size,
-      ...(asOf === undefined ? {} : { asOf }), ...(selectedReviewStatus === null ? {} : { reviewStatus: selectedReviewStatus }) },
+      ...(asOf === undefined ? {} : { asOf }), ...(selectedReviewStatus === null ? {} : { reviewStatus: selectedReviewStatus }),
+      ...(minimumHours === undefined ? {} : { minPendingReviewHours: minimumHours }) },
     summary: rows[0].summary, ...(selectedReviewStatus === null ? {} : { reviewSummary: rows[0].reviewSummary }),
+    ...(minimumHours === undefined ? {} : { filteredPendingReviewCount: rows[0].filteredPendingReviewCount }),
     nextCursor: rows.length > size ? entries.at(-1).id : null, entries };
 }
 

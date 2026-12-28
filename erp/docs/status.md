@@ -160,6 +160,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Produção. A fila de execução filtra etapas prontas por minutos completos desde a liberação ou o encerramento da etapa anterior.
 - Migração. A conferência do estoque inicial reconstitui capturas e pareceres disponíveis até a data de corte em UTC, no painel e no JSON.
 
+- Consolidação. A fila e o JSON de conciliações entre empresas filtram por moeda e faixa monetária exata antes dos totais e do cursor.
+- Fiscal. A trilha de ensaios internos de NF-e filtra por horas completas sem parecer, inclusive com data de corte em UTC.
+- Banco. O registro de evidências de saldo filtra pela data do parecer em UTC e pela duração mínima da revisão.
+- Patrimônio. O histórico de propostas de baixa reconstitui a situação, os pareceres e a contabilização até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -524,6 +524,7 @@ export function renderFixedAssets(container, {
           detail.replaceChildren(element("h3", `${label} · ${asset.assetTag}`));
           const alreadyRequested = registry.postings.some(row => row.status !== "REJECTED");
           const canRequest = kind === "depreciation" || (!alreadyRequested && (disposal || asset.status === "ACTIVE"));
+          let requestButton;
           if (actor.role === "asset_manager" && canRequest) {
             const title = disposal ? "Solicitar baixa contábil" : acquisition ? "Solicitar capitalização por aporte" : "Solicitar depreciação do mês";
             const fields = disposal ? [
@@ -536,27 +537,29 @@ export function renderFixedAssets(container, {
               { name: "debitAccount", label: "Código da conta de despesa de depreciação" },
               { name: "creditAccount", label: "Código da conta de depreciação acumulada" },
             ];
-            detail.append(button(title, () => openOperationalForm(title, postingPath, [...fields, reason],
+            requestButton = button(title, () => openOperationalForm(title, postingPath, [...fields, reason],
               disposal ? "Use para baixa sem receita de alienação. O cálculo considera a capitalização e a depreciação contabilizada." :
                 acquisition ? `Use o documento do aporte ocorrido em ${asset.acquisitionDate}.` : "A revisão usa o valor da projeção na competência indicada.",
-              acquisition ? { sourceType: "CAPITAL_CONTRIBUTION" } : {})));
+              acquisition ? { sourceType: "CAPITAL_CONTRIBUTION" } : {}));
+            detail.append(requestButton);
           }
           const postingForm = element("form", undefined, "filter");
           const postingSubmit = element("button", "Consultar lançamentos", "secondary");
           postingSubmit.type = "submit";
           postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }));
           if (kind === "depreciation") postingForm.append(field("period", "Competência", { type: "month", optional: true }));
+          if (disposal) postingForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }));
           postingForm.append(postingSubmit);
           const result = element("div");
           const notice = element("p");
           notice.setAttribute("role", "status");
           detail.append(postingForm, notice, result);
-          const postingRow = posting => {
+          const postingRow = (posting, historical) => {
             const actions = element("div", undefined, "filter");
-            const download = element("a", "Baixar dossiê do lançamento em JSON", "secondary");
+            const download = element("a", historical ? "Baixar dossiê atual em JSON" : "Baixar dossiê do lançamento em JSON", "secondary");
             download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export?check=1`;
             actions.append(download);
-            if (posting.status === "APPROVED") {
+            if (!historical && posting.status === "APPROVED") {
               const check = element("details");
               const checkOutput = element("p");
               checkOutput.setAttribute("role", "status");
@@ -580,7 +583,7 @@ export function renderFixedAssets(container, {
               });
               actions.append(check);
             }
-            if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
+            if (!historical && actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
                 `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
               )));
@@ -598,11 +601,13 @@ export function renderFixedAssets(container, {
           const dossier = {
             depreciation: ["depreciação", "depreciacao"], acquisition: ["aquisição", "aquisicao"], disposal: ["baixa", "baixa"],
           }[kind];
-          function show({ postings, truncated }, query = "") {
+          function show({ postings, truncated, asOf }, query = "") {
+            if (requestButton) requestButton.hidden = Boolean(asOf);
             const download = element("a", `Baixar dossiê de ${dossier[0]} em JSON`, "secondary");
             download.href = `${postingPath}/export${query}`;
             download.download = `dossie-${dossier[1]}-patrimonial.json`;
-            result.replaceChildren(postings.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], postings.map(postingRow))
+            result.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []),
+              postings.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], postings.map(posting => postingRow(posting, Boolean(asOf))))
               : element("p", "Nenhuma solicitação de contabilização neste recorte."));
             if (truncated) result.append(element("p", "Exibindo as solicitações mais recentes."));
             result.append(download);
@@ -1173,6 +1178,8 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
   submit.type = "submit";
   form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("minAmountMinor", "Valor mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
+    field("maxAmountMinor", "Valor máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("evidenceReference", "Trecho da referência de evidência", { optional: true, maxLength: 240 }),
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);

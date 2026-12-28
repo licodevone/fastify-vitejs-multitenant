@@ -338,6 +338,9 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
     field("recordedFrom", "Registro a partir de (UTC)", { optional: true, type: "date" }),
     field("recordedTo", "Registro até (UTC)", { optional: true, type: "date" }),
     field("asOf", "Situação do registro até (UTC)", { optional: true, type: "date" }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
+    field("reviewedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
+    field("minReviewHours", "Mínimo de horas até o parecer", { optional: true, type: "number", min: 0, max: 87600 }),
     field("reviewStatus", "Situação do parecer", { choices: [
       ["ALL", "Todas"], ["PENDING", "Pendentes"], ["APPROVED", "Aprovadas"], ["REJECTED", "Rejeitadas"],
     ] }),
@@ -357,9 +360,10 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
       const page = await api(`${path}?${params}`);
       activeFilters = filters;
       const consultValidity = Boolean(page.validitySummary);
+      const showReviewHours = ["reviewedFrom", "reviewedTo", "minReviewHours"].some(key => params.has(key));
       const cutoff = page.filters?.asOf;
       const columns = ["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer",
-        ...(consultValidity ? ["Vigência atual"] : []), "Ações"];
+        ...(showReviewHours ? ["Horas até o parecer"] : []), ...(consultValidity ? ["Vigência atual"] : []), "Ações"];
       output.replaceChildren(page.evidence.length ? makeTable(columns,
         page.evidence.map(row => {
           const controls = element("div", undefined, "filter");
@@ -403,7 +407,8 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
           const status = row.decision === "approve" ? "Aprovada" : row.decision === "reject" ? "Rejeitada" : "Pendente";
           const validity = row.validity === "CURRENT" ? "Vigente" : row.validity === "OUTDATED" ? "Desatualizada" : "—";
           return [row.sourceReference, `${row.accountCode} · ${row.currency}`, `${row.from} a ${row.to}`,
-            activityDate(row.createdAt), status, ...(consultValidity ? [validity] : []), controls];
+            activityDate(row.createdAt), status, ...(showReviewHours ? [row.reviewHours ?? "—"] : []),
+            ...(consultValidity ? [validity] : []), controls];
         })) : element("p", "Nenhuma evidência de saldo nesta página."));
       const { pending, approved, rejected } = page.reviewSummary;
       output.prepend(element("p", `${page.filteredCount} evidência(s) no recorte. ${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) antes do filtro de situação.`));

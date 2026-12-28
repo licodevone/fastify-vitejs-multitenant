@@ -1612,6 +1612,23 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   assert.equal((await listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', reviewStatus: 'APPROVED' })).filteredCount, '0');
   const afterCutoff = await listBankBalanceEvidence(db, controller, { asOf: '2020-03-30', reviewStatus: 'APPROVED' });
   assert.equal(afterCutoff.evidence[0].reviewReason, 'Parecer posterior');
+  const reviewWindow = { reviewedFrom: '2020-03-29', reviewedTo: '2020-03-30', minReviewHours: '24', limit: '1' };
+  const reviewed = await listBankBalanceEvidence(db, controller, reviewWindow);
+  assert.deepEqual(reviewed.evidence.map(row => [row.sourceReference, row.reviewHours]), [['NO-CORTE', '24']]);
+  assert.equal(reviewed.filteredCount, '2');
+  assert.deepEqual(reviewed.reviewSummary, { pending: '0', approved: '1', rejected: '1' });
+  assert.equal(reviewed.filters.minReviewHours, 24);
+  const nextReviewed = await listBankBalanceEvidence(db, controller, { ...reviewWindow, cursor: reviewed.nextCursor });
+  assert.deepEqual(nextReviewed.evidence.map(row => [row.sourceReference, row.reviewHours]), [['ANTES', '24']]);
+  assert.equal(nextReviewed.filteredCount, reviewed.filteredCount);
+  const reviewedAtCutoff = await listBankBalanceEvidence(db, controller, { ...reviewWindow, asOf: '2020-03-29', reviewedTo: '2020-03-29' });
+  assert.deepEqual(reviewedAtCutoff.evidence.map(row => row.sourceReference), ['ANTES']);
+  assert.deepEqual((await listBankBalanceEvidence(db, controller, { ...reviewWindow, minReviewHours: 25 })).evidence, []);
+  assert.equal((await listBankBalanceEvidence(db, remote, reviewWindow)).filteredCount, '0');
+  await assert.rejects(listBankBalanceEvidence(null, controller, { ...reviewWindow, reviewedFrom: '2020-03-31' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_WINDOW' });
+  await assert.rejects(listBankBalanceEvidence(null, controller, { minReviewHours: '1.5' }),
+    { code: 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_HOURS' });
   await assert.rejects(listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', reviewStatus: 'APPROVED', cursor: afterCutoff.evidence[0].id }),
     { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
   await assert.rejects(listBankBalanceEvidence(null, controller, { asOf: '2020-02-30' }), { code: 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF' });

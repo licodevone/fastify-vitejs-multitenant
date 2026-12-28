@@ -475,6 +475,21 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(beforeMidnight.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '0' });
     assert.deepEqual(beforeMidnight.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]), [[historicalTestId, 'UNREVIEWED', null]]);
     assert.equal(beforeMidnight.nextCursor, null);
+    const justRecorded = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-01', minPendingReviewHours: '0' });
+    assert.deepEqual(justRecorded.entries.map(row => [row.id, row.pendingReviewHours]), [[historicalTestId, '0']]);
+    const timing = { asOf: '2001-01-03', minPendingReviewHours: '23' };
+    const agedTrail = await listBranchIncomingNfeInternalTests(db, actor, timing);
+    assert.deepEqual(agedTrail.entries.map(row => [row.id, row.pendingReviewHours]), [[nextDayTestId, '23']]);
+    assert.equal(agedTrail.filteredPendingReviewCount, '1');
+    assert.equal(agedTrail.filters.minPendingReviewHours, 23);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { ...timing, minPendingReviewHours: 24 })).entries, []);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other, timing)).entries, []);
+    await assert.rejects(listBranchIncomingNfeInternalTests(null, actor, { minPendingReviewHours: '' }), { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_WAIT' });
+    const pendingReviewPage = await listBranchIncomingNfeInternalTests(db, actor, { minPendingReviewHours: 0, limit: 1 });
+    const pendingReviewNext = await listBranchIncomingNfeInternalTests(db, actor,
+      { minPendingReviewHours: 0, limit: 1, cursor: pendingReviewPage.nextCursor });
+    assert.notEqual(pendingReviewNext.entries[0].id, pendingReviewPage.entries[0].id);
+    assert.equal(pendingReviewNext.filteredPendingReviewCount, pendingReviewPage.filteredPendingReviewCount);
     const afterMidnight = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-03', limit: 1 });
     assert.equal(afterMidnight.nextCursor, nextDayTestId);
     const historicalTail = await listBranchIncomingNfeInternalTests(db, actor, {

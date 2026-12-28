@@ -7050,7 +7050,8 @@ function incomingNfeInternalTestTrail() {
     field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
     field("asOf", "Reconstruir até (UTC)", { type: "date", optional: true }),
     field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }),
-    field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
+    field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }),
+    field("minPendingReviewHours", "Mínimo de horas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }), submit);
   async function load(filters, cursor) {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -7058,20 +7059,23 @@ function incomingNfeInternalTestTrail() {
     if (cursor) query.set("cursor", cursor);
     output.textContent = "Consultando ensaios da filial…";
     try {
-      const { entries, summary, reviewSummary, nextCursor, filters: selection } = await api(`${endpoint}?${query}`);
+      const { entries, summary, reviewSummary, nextCursor, filteredPendingReviewCount, filters: selection } = await api(`${endpoint}?${query}`);
       query.set("download", "1");
       const download = element("a", "Baixar página de ensaios em JSON", "secondary");
       download.href = `${endpoint}?${query}`;
       output.replaceChildren(element("p", `${summary.passed} aprovado(s) e ${summary.failed} reprovado(s) no período.`));
       if (selection.asOf) output.append(element("p", `Ensaios e pareceres registrados até ${selection.asOf} (UTC).`));
       output.append(element("p", `${reviewSummary.unreviewed} sem parecer, ${reviewSummary.confirmed} confirmado(s) e ${reviewSummary.rejected} rejeitado(s) no período.`));
-      output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer", "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
+      const showWait = filteredPendingReviewCount !== undefined;
+      if (showWait) output.append(element("p", `${filteredPendingReviewCount} ensaio(s) sem parecer com pelo menos ${selection.minPendingReviewHours} hora(s) no recorte.`));
+      output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer",
+        ...(showWait ? ["Horas completas de espera"] : []), "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
         entries.map(row => {
           const docket = element("a", "Baixar dossiê atual");
           docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?download=1`;
           docket.setAttribute("aria-label", `Baixar dossiê atual da pré-entrada ${row.documentId}`);
           return [row.reference, results[row.outcome], reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—",
-            row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
+            ...(showWait ? [row.pendingReviewHours] : []), row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
         })) : element("p", "Nenhum ensaio corresponde aos filtros."), download);
       if (cursor) output.append(button("Primeira página", () => void load(filters)));
       if (nextCursor) output.append(button("Próxima página", () => void load(filters, nextCursor)));

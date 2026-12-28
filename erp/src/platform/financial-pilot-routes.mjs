@@ -199,6 +199,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
   const reconciliationFilters = ({ params, query }) => ({ groupId: params.id, period: query.period, status: query.status,
     evidenceReference: query.evidenceReference, recordId: query.recordId, currency: query.currency, asOf: query.asOf,
+    minAmountMinor: query.minAmountMinor, maxAmountMinor: query.maxAmountMinor,
     cursor: query.cursor, limit: query.limit });
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), reconciliationFilters(request)));
   app.get(`${reconciliationPath}/export`, async (request, reply) => {
@@ -322,7 +323,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/assets/:id/disposal/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportAssetDisposal(client, actor, request.params.id, { status: request.query.status }),
+    const report = await transaction(pool, client => exportAssetDisposal(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-baixa-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);

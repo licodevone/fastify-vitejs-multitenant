@@ -4976,6 +4976,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(disposalDownload.headers['content-disposition'], 'attachment; filename="dossie-baixa-patrimonial.json"');
   assert.equal(disposalDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(disposalDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...disposalReport });
+  const disposalHistoricalQuery = 'asOf=2000-01-01&status=PENDING';
+  const disposalHistorical = await get(`${disposalPath}?${disposalHistoricalQuery}`, assetManager);
+  assert.deepEqual(disposalHistorical, { asOf: '2000-01-01', postings: [], truncated: false });
+  assert.deepEqual(await get(`${disposalPath}/export?${disposalHistoricalQuery}`, assetManager), {
+    schemaVersion: 1, assetId: fixedAssetId, filters: { asOf: '2000-01-01', status: 'PENDING' }, ...disposalHistorical,
+  });
+  assert.equal((await get(`${disposalPath}/export?asOf=2000-02-30`, assetManager, 400)).code, 'INVALID_ASSET_DISPOSAL_CUTOFF');
   for (const [path, approved] of [[depreciationPath, approvedDepreciation], [acquisitionPath, approvedCapitalization], [disposalPath, approvedDisposal]]) {
     const filteredPostings = await get(`${path}?status=APPROVED`, assetManager);
     assert.ok(filteredPostings.postings.some(row => row.id === approved.json().posting.id));
@@ -5190,6 +5197,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   await get(`${bilateralPath}/export?${bilateralQuery}`, controller, 403);
   const bilateralCurrencyQuery = `period=${date}&currency=BRL&limit=1`;
+  const bilateralAmountQuery = `${bilateralCurrencyQuery}&minAmountMinor=${bilateralRecord.snapshot.amountMinor}&maxAmountMinor=${bilateralRecord.snapshot.amountMinor}`;
+  const bilateralAmount = await get(`${bilateralPath}?${bilateralAmountQuery}`, groupReviewer);
+  assert.deepEqual(bilateralAmount.records.map(row => row.id), [bilateralRecordId]);
+  assert.deepEqual(await get(`${bilateralPath}/export?${bilateralAmountQuery}`, groupReviewer), { schemaVersion: 1,
+    filters: { period: date, status: null, currency: 'BRL', limit: 1,
+      minAmountMinor: bilateralRecord.snapshot.amountMinor, maxAmountMinor: bilateralRecord.snapshot.amountMinor }, ...bilateralAmount });
   const bilateralCurrencyPage = await get(`${bilateralPath}?${bilateralCurrencyQuery}`, groupReviewer);
   assert.equal(bilateralCurrencyPage.nextCursor, null);
   assert.deepEqual(bilateralCurrencyPage.summary, [
@@ -5298,6 +5311,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(historyRegistry.reviewSummary, evidenceRegistry.reviewSummary);
   assert.equal(historyRegistry.filters.asOf, historyCutoff);
   assert.deepEqual(await get(`${historyRegistryPath}&download=1`, treasury), historyRegistry);
+  const reviewWindowRegistryPath = `${historyRegistryPath}&reviewedFrom=${historyCutoff}&reviewedTo=${historyCutoff}&minReviewHours=0`;
+  const reviewWindowRegistry = await get(reviewWindowRegistryPath, controller);
+  assert.equal(reviewWindowRegistry.filteredCount, '1');
+  assert.equal(reviewWindowRegistry.evidence[0].id, balanceEvidenceRecord.id);
+  assert.match(reviewWindowRegistry.evidence[0].reviewHours, /^\d+$/);
+  assert.equal(reviewWindowRegistry.filters.minReviewHours, 0);
+  assert.deepEqual(await get(`${reviewWindowRegistryPath}&download=1`, treasury), reviewWindowRegistry);
   assert.deepEqual((await get(`${bankEvidenceRegistryPath}&asOf=2000-01-01`, treasury)).evidence, []);
   const registryValidityPath = `${bankEvidenceRegistryPath}&validity=1`;
   const registryValidity = await get(registryValidityPath, controller);
@@ -10780,6 +10800,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeHistoricalTrail.entries, []);
   assert.deepEqual(nfeHistoricalTrail.reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '0' });
   assert.deepEqual(await get(`${nfeHistoricalTrailPath}&download=1`, controller), nfeHistoricalTrail);
+  const pendingNfeReviewPath = `${fiscalUrl}/internal-test-trail?minPendingReviewHours=0&limit=1`;
+  const pendingNfeReview = await get(pendingNfeReviewPath, accounts);
+  assert.equal(pendingNfeReview.filteredPendingReviewCount, '1');
+  assert.deepEqual(pendingNfeReview.entries.map(row => [row.id, row.reviewStatus]), [[failedInternalNfe.id, 'UNREVIEWED']]);
+  assert.match(pendingNfeReview.entries[0].pendingReviewHours, /^\d+$/);
+  assert.deepEqual(await get(`${pendingNfeReviewPath}&download=1`, controller), pendingNfeReview);
+  await get(`${fiscalUrl}/internal-test-trail?minPendingReviewHours=-1`, accounts, 400);
   assert.equal((await get(`${fiscalUrl}/internal-test-trail?asOf=2000-02-30`, accounts, 400)).code, 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   await get(`${failedNfeHistoryPath}&cursor=${passedInternalNfe.id}`, accounts, 400);
   const nfeRetestComparisonQuery = `${nfeRetestComparisonPath}?from=${failedInternalNfe.id}&to=${passedInternalNfe.id}`;

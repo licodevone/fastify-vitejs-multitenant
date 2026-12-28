@@ -451,6 +451,19 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       const secondSelection = { ...paginatedSelection, cursor: firstPage.nextCursor.toUpperCase() };
       const secondPage = await listIntercompanyReconciliations(db, reviewer, secondSelection);
       assert.deepEqual(secondPage, { records: [rejected], truncated: false, nextCursor: null, summary });
+      const amountSelection = { ...paginatedSelection, minAmountMinor: String(max), maxAmountMinor: String(max) };
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, amountSelection), firstPage);
+      assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, { ...amountSelection, cursor: approved.id }), {
+        schemaVersion: 1, filters: { period: april.period, status: null, currency: 'BRL', limit: 1, cursor: approved.id,
+          minAmountMinor: String(max), maxAmountMinor: String(max) }, ...secondPage,
+      });
+      assert.deepEqual((await listIntercompanyReconciliations(db, reviewer,
+        { ...paginatedSelection, minAmountMinor: String(BigInt(max) + 1n) })).summary, []);
+      for (const invalid of [{ minAmountMinor: '1' }, { currency: 'BRL', minAmountMinor: '1\n' },
+        { currency: 'BRL', minAmountMinor: '2', maxAmountMinor: '1' }]) {
+        await assert.rejects(listIntercompanyReconciliations(null, reviewer, { ...april, ...invalid }),
+          { code: 'INVALID_INTERCOMPANY_RECONCILIATION_AMOUNT_RANGE' });
+      }
       assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, secondSelection), {
         schemaVersion: 1, filters: { period: april.period, status: null, currency: 'BRL', limit: 1, cursor: approved.id }, ...secondPage,
       });

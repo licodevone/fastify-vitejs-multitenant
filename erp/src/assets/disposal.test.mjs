@@ -182,6 +182,31 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     { schemaVersion: 1, assetId: asset.id, filters: { status: 'REJECTED' }, ...rejectedOnly });
   await assert.rejects(exportAssetDisposal(db, registrar, asset.id, { status: 'INVALID' }),
     { code: 'INVALID_ASSET_POSTING_STATUS' });
+  await assert.rejects(listAssetDisposal(null, registrar, asset.id, { asOf: '2004-02-30' }),
+    { code: 'INVALID_ASSET_DISPOSAL_CUTOFF' });
+
+  const endHistoricalFixture = new Error('Encerrar cenário de corte da baixa');
+  await assert.rejects(transaction(db, async client => {
+    await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+    await client.query('ALTER TABLE erp_asset_disposal DISABLE TRIGGER erp_asset_disposal_guard');
+    await client.query(`UPDATE erp_asset_disposal SET created_at = '2026-03-01T23:59:59.999999Z',
+      reviewed_at = '2026-03-02T00:00:00Z' WHERE id = $1`, [accepted.id]);
+    await client.query(`UPDATE erp_asset_disposal SET created_at = '2026-03-02T00:00:00Z',
+      reviewed_at = '2026-03-02T23:59:59.999999Z' WHERE id = $1`, [rejected.id]);
+    const cutoff = { asOf: '2026-03-01', status: 'PENDING' };
+    const pendingPage = await listAssetDisposal(client, registrar, asset.id, cutoff);
+    assert.equal(pendingPage.asOf, cutoff.asOf);
+    assert.deepEqual(pendingPage.postings.map(({ id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId }) =>
+      [id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId]), [[accepted.id, 'PENDING', null, null, null, null]]);
+    assert.deepEqual(await exportAssetDisposal(client, registrar, asset.id, cutoff),
+      { schemaVersion: 1, assetId: asset.id, filters: cutoff, ...pendingPage });
+    assert.deepEqual((await listAssetDisposal(client, registrar, asset.id, { ...cutoff, status: 'APPROVED' })).postings, []);
+    const decidedPage = await listAssetDisposal(client, registrar, asset.id, { asOf: '2026-03-02' });
+    assert.deepEqual(decidedPage.postings.map(({ id, status, postedEntryId }) => [id, status, postedEntryId]), [
+      [rejected.id, 'REJECTED', null], [accepted.id, 'APPROVED', disposalLedger.id],
+    ]);
+    throw endHistoricalFixture;
+  }), error => error === endHistoricalFixture);
 
   const otherAsset = await transaction(db, client => createAsset(client, registrar, {
     assetTag: 'DISP-02', name: 'Outro ativo', acquisitionDate: '2026-01-05', acquisitionAmountMinor: 1000,

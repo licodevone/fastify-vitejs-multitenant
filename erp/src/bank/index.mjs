@@ -413,7 +413,7 @@ export async function getBankBalanceEvidence(db, actor, id) {
 }
 
 export async function listBankBalanceEvidence(db, actor, {
-  cursor, accountCode, currency, recordedFrom, recordedTo, asOf, reviewStatus, limit, validity,
+  cursor, accountCode, currency, recordedFrom, recordedTo, asOf, reviewStatus, reviewedFrom, reviewedTo, minReviewHours, limit, validity,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const scope = [actor.companyId, actor.branchId];
@@ -430,6 +430,16 @@ export async function listBankBalanceEvidence(db, actor, {
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF');
   }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe datas inclusivas válidas para o parecer em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_WINDOW');
+  }
+  const minimumHours = typeof minReviewHours === 'string' && /^(0|[1-9]\d{0,4})$/.test(minReviewHours)
+    ? Number(minReviewHours) : minReviewHours;
+  if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600)) {
+    fail(400, 'Informe um mínimo entre zero e 87600 horas completas de revisão.', 'INVALID_BANK_BALANCE_EVIDENCE_REVIEW_HOURS');
+  }
+  const includeReviewHours = reviewedFrom !== undefined || reviewedTo !== undefined || minimumHours !== undefined;
   const maxSize = validity ? 10 : 100;
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? (validity ? 10 : 50);
   if (!Number.isInteger(size) || size < 1 || size > maxSize) {
@@ -439,19 +449,25 @@ export async function listBankBalanceEvidence(db, actor, {
     fail(400, 'Informe um cursor válido para as evidências bancárias.', 'INVALID_BANK_BALANCE_EVIDENCE_CURSOR');
   }
   const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, asOf, reviewStatus, validity,
+    reviewedFrom, reviewedTo, minReviewHours: minimumHours,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const includeSummary = Object.keys(filters).length > 0;
   const { rows } = await db.query(`WITH cutoff AS (
       SELECT (($12::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), eligible AS (
-      SELECT ${evidenceColumns} ${evidenceJoin}
+      SELECT ${evidenceColumns}, timing.hours::text AS "reviewHours" ${evidenceJoin}
         AND ($12::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
+      CROSS JOIN LATERAL (SELECT CASE WHEN $16::boolean AND review.reviewed_at >= evidence.created_at
+        THEN floor(extract(epoch FROM (review.reviewed_at - evidence.created_at)) / 3600)::bigint END AS hours) timing
       ${evidenceScope}
       AND ($12::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))
       AND ($4::text IS NULL OR evidence.report->>'accountCode' = $4)
       AND ($5::text IS NULL OR evidence.report->>'currency' = $5)
       AND ($6::date IS NULL OR evidence.created_at >= ($6::date::timestamp AT TIME ZONE 'UTC'))
       AND ($7::date IS NULL OR evidence.created_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND ($13::date IS NULL OR review.reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($14::date IS NULL OR review.reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND ($15::integer IS NULL OR timing.hours >= $15)
     ), filtered AS (
       SELECT * FROM eligible WHERE $8::text IS NULL OR $8 = 'ALL'
         OR CASE decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END = $8
@@ -474,18 +490,19 @@ export async function listBankBalanceEvidence(db, actor, {
       ) END AS "frozenReport"
     FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...scope, cursor ?? null, accountCode ?? null, currency ?? null, recordedFrom ?? null, recordedTo ?? null, reviewStatus ?? null,
-    size + 1, includeSummary, validity === '1', asOf ?? null]);
+    size + 1, includeSummary, validity === '1', asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null, minimumHours ?? null, includeReviewHours]);
   if (!rows[0].cursorFound) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   const { filteredCount, reviewSummary } = rows[0];
   const evidence = [];
   const validitySummary = { current: 0, outdated: 0 };
-  for (const { cursorFound, filteredCount, reviewSummary, frozenReport, ...row } of rows.slice(0, size)) {
+  for (const { cursorFound, filteredCount, reviewSummary, frozenReport, reviewHours, ...row } of rows.slice(0, size)) {
     if (!row.id) break;
+    const item = { ...row, ...(includeReviewHours ? { reviewHours } : {}) };
     if (frozenReport) {
       const comparison = await compareRecordedBankBalance(db, actor, frozenReport);
       validitySummary[comparison.status === 'CURRENT' ? 'current' : 'outdated']++;
-      evidence.push({ ...row, validity: comparison.status });
-    } else evidence.push(row);
+      evidence.push({ ...item, validity: comparison.status });
+    } else evidence.push(item);
   }
   return { schemaVersion: 1, evidence, nextCursor: rows.length > size ? evidence.at(-1).id : null,
     ...(validity ? { validitySummary } : {}),
