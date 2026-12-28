@@ -3,7 +3,9 @@ param(
     [ValidateNotNullOrEmpty()]
     [string] $ReportPath,
     [ValidateRange(0, 100000)]
-    [int] $SyntheticProductCount = 1000
+    [int] $SyntheticProductCount = 1000,
+    [ValidateRange(1, 86400000)]
+    [int] $MaxRestoreMilliseconds
 )
 
 $ErrorActionPreference = 'Stop'
@@ -491,9 +493,12 @@ $volume = 'erp-pitr-' + [guid]::NewGuid().ToString('N')
 if ($LASTEXITCODE -ne 0) { throw 'Não foi possível criar o volume de contingência do ensaio PITR.' }
 try {
     $mount = "type=volume,source=$volume,target=/var/lib/postgresql/data"
+    $sourceTimer = [Diagnostics.Stopwatch]::StartNew()
     $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=source --mount $mount postgres:17-alpine -s
     if ($LASTEXITCODE -ne 0) { throw "A preparação do backup PITR retornou código $LASTEXITCODE." }
+    $sourceTimer.Stop()
 
+    $restoreTimer = [Diagnostics.Stopwatch]::StartNew()
     $rehearsal | & docker @dockerArgs --env ERP_PITR_PHASE=restore --mount "$mount,readonly" postgres:17-alpine -s | ForEach-Object {
         if ($ReportPath -and $_.StartsWith($prefix)) {
             $evidence = $_.Substring($prefix.Length)
@@ -502,6 +507,12 @@ try {
         }
     }
     if ($LASTEXITCODE -ne 0) { throw "A recuperação PITR retornou código $LASTEXITCODE." }
+    $restoreTimer.Stop()
+    Write-Output "Preparação e backup em $($sourceTimer.ElapsedMilliseconds) ms"
+    Write-Output "Restauração e conferência em $($restoreTimer.ElapsedMilliseconds) ms"
+    if ($PSBoundParameters.ContainsKey('MaxRestoreMilliseconds') -and $restoreTimer.ElapsedMilliseconds -gt $MaxRestoreMilliseconds) {
+        throw "A restauração e a conferência excederam o limite de $MaxRestoreMilliseconds ms."
+    }
 } finally {
     & docker volume rm $volume | Out-Null
     if ($LASTEXITCODE -ne 0) { Write-Warning "O volume temporário $volume não pôde ser removido." }
@@ -516,6 +527,9 @@ if ($ReportPath) {
         outcome = 'verified'
         startedAtUtc = $startedAt.ToString('o')
         durationMs = $stopwatch.ElapsedMilliseconds
+        sourcePhaseMs = $sourceTimer.ElapsedMilliseconds
+        restorePhaseMs = $restoreTimer.ElapsedMilliseconds
+        maxRestoreMs = if ($PSBoundParameters.ContainsKey('MaxRestoreMilliseconds')) { $MaxRestoreMilliseconds } else { $null }
         migrationCount = $migrationFiles.Count
         backupVerified = $true
         restoreEnvironment = 'separate-container-read-only-volume'

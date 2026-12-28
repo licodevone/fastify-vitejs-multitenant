@@ -181,6 +181,8 @@ O filtro `severeSeverity=CRITICAL|HIGH` restringe as ocorrências pendentes exib
 
 Use `severeStatus=OPEN|IN_PROGRESS|RESOLVED` para localizar ocorrências graves pendentes em uma etapa, inclusive as resolvidas que aguardam encerramento. O filtro pode ser combinado com a gravidade e inclui a data de abertura por ocorrência. O total filtrado é calculado antes do cursor. A prontidão continua considerando todas as ocorrências pendentes da onda.
 
+`severeOpenedFrom` e `severeOpenedTo` recortam as ocorrências graves pela data de abertura em UTC. Cada limite é opcional e inclusivo no formato `AAAA-MM-DD`. O painel e o JSON incluem as datas por ocorrência e o total combinado com gravidade e etapa antes do cursor. Os bloqueios e o resumo de suporte abrangem toda a onda.
+
 Com `evidenceReview=1`, o quadro e o JSON incluem `evidence.evidenceReview`. Para ensaio, janela e decisão, o relatório informa a situação do registro mais recente e conta os registros pendentes, confirmados e devolvidos de todo o corte. A evidência vigente aparece no quadro próprio. Um novo registro em revisão pode coexistir com uma evidência confirmada usada na conclusão.
 
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

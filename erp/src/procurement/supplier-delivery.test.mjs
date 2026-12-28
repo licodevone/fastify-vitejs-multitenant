@@ -28,6 +28,14 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(getSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { from: '2025-01-01', to: '2026-01-03' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, dueFrom: '2026-02-30' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_DUE_RANGE' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, dueFrom: '2026-01-02', dueTo: '2026-01-01' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_DUE_RANGE' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, targetStatus: 'NO_TARGET', dueTo: '2026-01-01' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_DUE_RANGE' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, targetStatus: 'RECEIVED' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_TARGET_STATUS' });
   await assert.rejects(exportSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(exportSupplierDeliveryPerformance(null, actor, { ...window, to: '2025-12-30' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
   await assert.rejects(exportSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
@@ -94,6 +102,20 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
     schemaVersion: 1, ...bySupplier, filters: { ...window, supplierId, limit: 100 },
   });
   assert.deepEqual((await exportSupplierDeliveryPerformance(db, actor, window)).filters, { ...window, supplierId: null, limit: 100 });
+  const dueWindow = { ...window, supplierId, dueFrom: '2026-01-01', dueTo: '2026-01-01', targetStatus: 'WITH_TARGET', limit: 1 };
+  const dueFirstPage = await getSupplierDeliveryPerformance(db, actor, dueWindow);
+  assert.equal(dueFirstPage.total, '2');
+  const dueNextPage = await getSupplierDeliveryPerformance(db, actor, { ...dueWindow, cursor: dueFirstPage.nextCursor });
+  assert.equal(dueNextPage.total, dueFirstPage.total);
+  assert.deepEqual([...dueFirstPage.orders, ...dueNextPage.orders].map(order => order.id).sort(), [late, incomplete].sort());
+  assert.deepEqual(await exportSupplierDeliveryPerformance(db, actor, dueWindow), {
+    schemaVersion: 1, ...dueFirstPage, filters: dueWindow,
+  });
+  await assert.rejects(getSupplierDeliveryPerformance(db, actor, { ...dueWindow, cursor: onTime }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_CURSOR' });
+  const noTarget = await getSupplierDeliveryPerformance(db, actor, { ...window, targetStatus: 'NO_TARGET' });
+  assert.equal(noTarget.total, '1');
+  assert.deepEqual(noTarget.orders.map(order => order.id), [undated]);
   const otherBranch = await exportSupplierDeliveryPerformance(db, { ...actor, branchId: 'horizonte-mg' }, window);
   assert.equal(otherBranch.orders.length, 1);
   assert.ok(otherBranch.orders.every(order => !orders.has(order.id)));

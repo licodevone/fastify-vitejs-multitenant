@@ -877,6 +877,27 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(emptyStage.evidence.severeFilteredCount, '0');
       assert.deepEqual(emptyStage.summary, first.summary);
       assert.deepEqual(emptyStage.blockers, first.blockers);
+      const openedSelection = { ...selection, severeStatus: 'OPEN', severeOpenedFrom: '2026-12-20', severeOpenedTo: '2026-12-20' };
+      const opened = await getWaveClosureReadiness(client, approver, id, openedSelection);
+      assert.equal(opened.evidence.severeOpenedFrom, '2026-12-20');
+      assert.equal(opened.evidence.severeOpenedTo, '2026-12-20');
+      assert.equal(opened.evidence.severeFilteredCount, '13');
+      assert.deepEqual(opened.evidence.severeIssues.map(issue => new Date(issue.openedAt).toISOString()),
+        Array.from({ length: 12 }, () => '2026-12-20T00:00:00.000Z'));
+      const nextOpened = await getWaveClosureReadiness(client, approver, id,
+        { ...openedSelection, severeCursor: opened.evidence.nextSevereCursor });
+      assert.equal(nextOpened.evidence.severeFilteredCount, '13');
+      assert.equal(nextOpened.evidence.severeIssues.length, 1);
+      assert.ok(!opened.evidence.severeIssues.some(issue => issue.id === nextOpened.evidence.severeIssues[0].id));
+      const beforeOpened = await getWaveClosureReadiness(client, approver, id, { severeOpenedTo: '2026-12-19' });
+      assert.equal(beforeOpened.evidence.severeFilteredCount, '0');
+      assert.deepEqual(beforeOpened.evidence.severeIssues, []);
+      assert.deepEqual(beforeOpened.summary, first.summary);
+      assert.deepEqual(beforeOpened.blockers, first.blockers);
+      for (const invalidDates of [{ severeOpenedTo: '2026-02-29' }, { ...openedSelection, severeOpenedFrom: '2026-12-21' }]) {
+        await assert.rejects(getWaveClosureReadiness(client, approver, id, invalidDates),
+          { code: 'INVALID_ROLLOUT_CLOSURE_ISSUE_DATES' });
+      }
       await assert.rejects(getWaveClosureReadiness(client, approver, id, { severeStatus: 'CLOSED' }),
         { code: 'INVALID_ROLLOUT_CLOSURE_ISSUE_STATUS' });
       await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeSeverity: 'CRITICAL',

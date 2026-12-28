@@ -185,6 +185,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. O cadastro e a exportação de transferências filtram remessas pelas horas completas em trânsito, incluindo recebimentos parciais.
 - Governança. As recorrências de testes de controles podem ser filtradas pela cadência e pela competência prevista para ocorrência.
 
+- Recuperação. O ensaio mede preparação e backup separadamente da restauração e conferência. Pode reprovar o resultado quando a recuperação ultrapassa um limite informado para o ambiente de teste.
+- Vendas. A fila de devoluções filtra pelo SKU e lote do mesmo item, com totais do recorte e evidência integral de cada devolução.
+- Compras. O desempenho de fornecedores filtra por presença de data prometida e por intervalo inclusivo, mantendo entregas concluídas no conjunto avaliado.
+- Implantação. A fila de ocorrências graves da prontidão filtra pela data de abertura em UTC e preserva o resultado global da onda.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

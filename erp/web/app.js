@@ -3001,9 +3001,18 @@ function renderSupplierDelivery(container) {
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", dateStyle: "short" }).format(new Date());
   const output = element("section", undefined, "accounting-section");
   output.setAttribute("aria-live", "polite");
+  const target = field("targetStatus", "Prazo de entrega previsto", { optional: true, choices: [
+    ["", "Todos"], ["WITH_TARGET", "Prazo informado"], ["NO_TARGET", "Sem prazo informado"],
+  ] });
+  const dueFrom = field("dueFrom", "Entrega prevista a partir de", { type: "date", optional: true });
+  const dueTo = field("dueTo", "Entrega prevista até", { type: "date", optional: true });
+  target.addEventListener("change", event => {
+    const undated = event.target.value === "NO_TARGET";
+    for (const boundary of [dueFrom, dueTo]) boundary.querySelector("input").disabled = undated;
+  });
   form.append(field("from", "Aprovação a partir de", { type: "date", value: `${today.slice(0, 7)}-01` }),
     field("to", "Aprovação até", { type: "date", value: today }),
-    field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), submit);
+    field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), target, dueFrom, dueTo, submit);
   container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output,
     renderSupplierDeliveryWorklist({ api, element, field, makeTable }));
   const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
@@ -3022,6 +3031,7 @@ function renderSupplierDelivery(container) {
           elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), items];
       });
       output.replaceChildren(element("p", `Datas de aprovação no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
+        ...(report.total === undefined ? [] : [element("p", `Pedidos no recorte: ${report.total}.`)]),
         rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
           "Até completar o recebimento", "Itens"], rows) : element("p", "Nenhum pedido aprovado neste recorte."));
       const navigation = element("div", undefined, "filter");

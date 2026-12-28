@@ -268,6 +268,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(completedDelivery.items[0], { sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '100' });
   assert.ok(BigInt(completedDelivery.completeReceiptMinutes) >= BigInt(completedDelivery.firstReceiptMinutes));
   const supplierPerformanceExportPath = `/api/procurement/supplier-delivery/export?${deliveryScope}`;
+  const dueQuery = `&dueFrom=${input.deliveryDueDate}&dueTo=${input.deliveryDueDate}&targetStatus=WITH_TARGET`;
+  const { report: supplierDuePerformance } = await get(`${supplierDeliveryPath}${dueQuery}`, controller);
+  assert.ok(supplierDuePerformance.orders.some(order => order.id === id && order.deliveryStatus === 'ON_TIME'));
+  assert.ok(BigInt(supplierDuePerformance.total) >= 1n);
+  assert.deepEqual(await get(`${supplierPerformanceExportPath}${dueQuery}`, controller), {
+    schemaVersion: 1, ...supplierDuePerformance, filters: { from: deliveryScope.get('from'), to: deliveryScope.get('to'),
+      supplierId: null, limit: 100, dueFrom: input.deliveryDueDate, dueTo: input.deliveryDueDate, targetStatus: 'WITH_TARGET' },
+  });
   const supplierPerformancePageQuery = `&cursor=${deliveryReport.orders[0].id}&limit=1`;
   const { report: supplierPerformanceNextPage } = await get(`${supplierDeliveryPath}${supplierPerformancePageQuery}`, controller);
   assert.deepEqual(supplierPerformanceNextPage.orders, deliveryReport.orders.slice(1, 2));
@@ -6101,6 +6109,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(returnsWithoutLots.lotStockStatus, 'NO_LOT');
   assert.deepEqual(returnsWithoutLots.returns, [reviewedReturn]);
   assert.deepEqual(await get(`${returnsExportPath}${returnsWithoutLotsQuery}`, treasury), { schemaVersion: 1, ...returnsWithoutLots });
+  const skuReturnsQuery = `${returnStateQuery}&sku=${encodeURIComponent(reviewedReturn.items[0].sku.toLowerCase())}`;
+  const skuReturns = await get(`${returnsReviewPath}${skuReturnsQuery}`, treasury);
+  assert.equal(skuReturns.sku, reviewedReturn.items[0].sku);
+  assert.deepEqual(skuReturns.returns, [reviewedReturn]);
+  assert.deepEqual(await get(`${returnsExportPath}${skuReturnsQuery}`, treasury), { schemaVersion: 1, ...skuReturns });
+  assert.deepEqual((await get(`${returnsReviewPath}${skuReturnsQuery}&lotCode=LOTE-AUSENTE`, treasury)).returns, []);
   const refundDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' })
     .format(new Date(reviewedReturn.refunds[0].occurredAt));
   const refundDateQuery = `${returnStateQuery}&refundFrom=${refundDay}&refundTo=${refundDay}`;
@@ -7368,6 +7382,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(highClosure.evidence.severeSeverity, 'HIGH');
   assert.equal(highClosure.evidence.severeFilteredCount, '1');
   assert.deepEqual(highClosure.evidence.severeIssues.map(issue => issue.id), [issueIdForDecision]);
+  const openingDate = new Date(stagedClosure.evidence.severeIssues[0].openedAt).toISOString().slice(0, 10);
+  const openedClosurePath = `${stagedClosurePath}&severeOpenedFrom=${openingDate}&severeOpenedTo=${openingDate}`;
+  const openedClosure = await get(openedClosurePath, rolloutPlanner);
+  assert.equal(openedClosure.evidence.severeOpenedFrom, openingDate);
+  assert.equal(openedClosure.evidence.severeOpenedTo, openingDate);
+  assert.equal(openedClosure.evidence.severeFilteredCount, '1');
+  assert.deepEqual(openedClosure.evidence.severeIssues.map(issue => issue.id), [issueIdForDecision]);
+  assert.deepEqual(await get(`${openedClosurePath}&download=1`, rolloutPlanner), openedClosure);
+  await get(`${highClosurePath}&severeOpenedFrom=2026-12-22&severeOpenedTo=2026-12-21`, rolloutPlanner, 400);
   const criticalClosure = await get(`${rolloutClosurePath}?severeSeverity=CRITICAL`, rolloutPlanner);
   assert.deepEqual(criticalClosure.evidence.severeIssues, []);
   assert.deepEqual(criticalClosure.blockers, highClosure.blockers);

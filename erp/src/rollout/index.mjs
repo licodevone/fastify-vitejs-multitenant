@@ -104,7 +104,7 @@ export async function getRolloutWave(db, actor, id) {
 }
 
 export async function getWaveClosureReadiness(client, actor, id, {
-  severeLimit, severeCursor, severeSeverity, severeStatus, supportSummary, evidenceReview,
+  severeLimit, severeCursor, severeSeverity, severeStatus, severeOpenedFrom, severeOpenedTo, supportSummary, evidenceReview,
 } = {}) {
   const wave = await getRolloutWave(client, actor, id);
   const size = typeof severeLimit === 'string' && /^[1-9]\d?$/.test(severeLimit) ? Number(severeLimit) : severeLimit;
@@ -126,9 +126,14 @@ export async function getWaveClosureReadiness(client, actor, id, {
   if (severeStatus !== undefined && !['OPEN', 'IN_PROGRESS', 'RESOLVED'].includes(severeStatus)) {
     fail(400, 'Selecione uma etapa pendente das ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_ISSUE_STATUS');
   }
+  if ((severeOpenedFrom !== undefined && !isBusinessDate(severeOpenedFrom))
+    || (severeOpenedTo !== undefined && !isBusinessDate(severeOpenedTo))
+    || (severeOpenedFrom && severeOpenedTo && severeOpenedFrom > severeOpenedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de abertura em UTC.', 'INVALID_ROLLOUT_CLOSURE_ISSUE_DATES');
+  }
   const controls = await readCutoverControls(client, wave.id, {
     includeEvidence: true, severeLimit: size, severeCursor, severeSeverity, includeSupportSummary: supportSummary === '1',
-    severeStatus, includeEvidenceReview: evidenceReview === '1',
+    severeStatus, severeOpenedFrom, severeOpenedTo, includeEvidenceReview: evidenceReview === '1',
   });
   const missingCriteria = ROLLOUT_CRITERIA.filter(criterion =>
     !wave.checklist.some(item => item.criterion === criterion && item.evidenceReference));

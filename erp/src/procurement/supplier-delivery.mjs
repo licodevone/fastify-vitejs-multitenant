@@ -34,6 +34,9 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
   WHERE purchase.updated_at >= bounds.start_at AND approval.at >= bounds.start_at AND approval.at < bounds.end_at
     AND purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED')
     AND ($5::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $5)
+    AND ($8::date IS NULL OR (purchase.snapshot->>'deliveryDueDate')::date >= $8)
+    AND ($9::date IS NULL OR (purchase.snapshot->>'deliveryDueDate')::date <= $9)
+    AND ($10::boolean IS NULL OR (purchase.snapshot->>'deliveryDueDate' IS NOT NULL) = $10)
 ), anchor AS (
   SELECT approved_at, id FROM cohort WHERE id = $7
 ), page AS (
@@ -43,6 +46,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
 )
 SELECT bounds.zone AS "timeZone", to_char(statement_timestamp() AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "asOf",
     ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    CASE WHEN $8::date IS NOT NULL OR $9::date IS NOT NULL OR $10::boolean IS NOT NULL
+      THEN (SELECT count(*)::text FROM cohort) END AS total,
     coalesce((SELECT jsonb_agg(jsonb_build_object('id', id, 'snapshot', snapshot, 'approvedAt', approved_at, 'approvedOn', approved_on)
       ORDER BY approved_at DESC, id DESC) FROM page), '[]'::jsonb) AS orders
 FROM bounds`;
@@ -183,12 +188,24 @@ function validateSupplier(supplierId) {
   }
 }
 
-async function readSupplierDeliveryPerformance(db, actor, { from, to, supplierId, cursor, limit = pageSize } = {}) {
+async function readSupplierDeliveryPerformance(db, actor, {
+  from, to, supplierId, cursor, limit = pageSize, dueFrom, dueTo, targetStatus,
+} = {}) {
   authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMillis) {
     fail(400, 'Informe um intervalo inclusivo de até 366 datas de aprovação.', 'INVALID_SUPPLIER_DELIVERY_RANGE');
   }
   validateSupplier(supplierId);
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo)) ||
+      (dueFrom !== undefined && dueTo !== undefined && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido para a data de entrega prevista.', 'INVALID_SUPPLIER_DELIVERY_DUE_RANGE');
+  }
+  if (targetStatus !== undefined && !['WITH_TARGET', 'NO_TARGET'].includes(targetStatus)) {
+    fail(400, 'Informe uma situação válida para o prazo previsto.', 'INVALID_SUPPLIER_DELIVERY_TARGET_STATUS');
+  }
+  if (targetStatus === 'NO_TARGET' && (dueFrom !== undefined || dueTo !== undefined)) {
+    fail(400, 'Retire o intervalo de datas para consultar pedidos sem prazo previsto.', 'INVALID_SUPPLIER_DELIVERY_DUE_RANGE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o desempenho de entregas.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
   }
@@ -197,16 +214,20 @@ async function readSupplierDeliveryPerformance(db, actor, { from, to, supplierId
     fail(400, 'Informe um limite entre 1 e 100 pedidos.', 'INVALID_SUPPLIER_DELIVERY_LIMIT');
   }
   const { rows: [report] } = await db.query(cohortQuery, [actor.companyId, actor.branchId, from, to,
-    supplierId?.toLowerCase() ?? null, size + 1, cursor ?? null]);
+    supplierId?.toLowerCase() ?? null, size + 1, cursor ?? null, dueFrom ?? null, dueTo ?? null,
+    targetStatus === undefined ? null : targetStatus === 'WITH_TARGET']);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   if (!report.cursorFound) fail(400, 'Informe um cursor de pedido que pertença ao recorte.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
   const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: report.timeZone });
   const page = report.orders.slice(0, size);
   const truncated = report.orders.length > size;
   const filters = { from, to, supplierId: supplierId?.toLowerCase() ?? null, limit: size,
+    ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),
+    ...(targetStatus === undefined ? {} : { targetStatus }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   return { filters, report: { from, to, timeZone: report.timeZone,
     orders: page.map(order => deliveryView(order, report.asOf, formatter)), truncated,
+    ...(report.total == null ? {} : { total: report.total }),
     ...(truncated ? { nextCursor: page.at(-1).id } : {}) } };
 }
 

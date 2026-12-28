@@ -44,7 +44,7 @@ function residualCredit(document, refunds) {
 
 function reviewedQuery(invoiceId, {
   returnId = 'NULL::text', refundId = 'NULL::text', refundFrom = 'NULL::date', refundTo = 'NULL::date',
-  pendingAging = false, bankEvidence,
+  sku = 'NULL::text', lotCode = 'NULL::text', pendingAging = false, bankEvidence,
 } = {}) {
   const refundDay = "(refund->>'occurredAt')::timestamptz AT TIME ZONE selected.zone";
   const pendingAtMinimumAge = `$15::integer IS NOT NULL AND bank.id IS NULL
@@ -80,6 +80,11 @@ function reviewedQuery(invoiceId, {
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
     AND (${returnId} IS NULL OR document->>'id' = ${returnId})
+    AND ((${sku} IS NULL AND ${lotCode} IS NULL) OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(document->'items') item
+      WHERE (${sku} IS NULL OR item->>'sku' = ${sku})
+        AND (${lotCode} IS NULL OR item->>'lotCode' = ${lotCode})
+    ))
     AND ((${refundId} IS NULL AND ${refundFrom} IS NULL AND ${refundTo} IS NULL) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(sale.snapshot->'refunds') refund
       WHERE refund->>'returnId' = document->>'id'
@@ -182,6 +187,7 @@ function returnLotEvidence(items, returnId) {
 
 const query = `${reviewedQuery('$12::text', {
   returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date', bankEvidence: '$22::boolean',
+  sku: '$25::text', lotCode: '$26::text',
 })}, invoice_allocations AS (
   SELECT order_id, occurred_at, document->>'id' AS return_id,
     CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
@@ -449,9 +455,18 @@ function validDocumentId(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 120 && value === value.trim() && !value.includes('\0');
 }
 
+function returnItemCode(value, label) {
+  if (value === undefined) return undefined;
+  const code = typeof value === 'string' ? value.trim().toUpperCase() : '';
+  if (!/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(code)) {
+    fail(400, `Informe ${label} com até 80 caracteres válidos.`, 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  }
+  return code;
+}
+
 export async function listSalesReturnsReview(db, actor, {
   from, to, currency, exception, orderId, returnId, refundId, refundFrom, refundTo,
-  refundProgress, refundReconciliationStatus, lotStockStatus, cursor, limit = 50,
+  refundProgress, refundReconciliationStatus, lotStockStatus, sku, lotCode, cursor, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -470,10 +485,13 @@ export async function listSalesReturnsReview(db, actor, {
       'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
+  const itemSku = returnItemCode(sku, 'o SKU');
+  const itemLot = returnItemCode(lotCode, 'o código do lote');
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
-    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null]);
+    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null,
+    itemSku ?? null, itemLot ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -484,6 +502,7 @@ export async function listSalesReturnsReview(db, actor, {
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(lotStockStatus === undefined ? {} : { lotStockStatus }),
+    ...(itemSku === undefined ? {} : { sku: itemSku }), ...(itemLot === undefined ? {} : { lotCode: itemLot }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
 }
@@ -589,7 +608,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null]);
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

@@ -19,6 +19,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, actor, { orderId: 'PED-1' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { returnId: ['DEV-1'] }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundId: 'REEMB-1\0' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { sku: ['A'] }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { lotCode: 'LOTE %' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-02-30' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundFrom: '2026-12-22', refundTo: '2026-12-21' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
@@ -116,6 +118,17 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
   assert.deepEqual(report.returns[0].lotStockEvidence, [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2',
     recordedQuantity: '2', differenceQuantity: '0', status: 'MATCHED', eventIds: [lotEvent] }]);
+  const itemFilters = { ...filters, sku: ' a ', lotCode: 'lote-1' };
+  const matchingItems = await listSalesReturnsReview(db, actor, itemFilters);
+  assert.deepEqual(matchingItems, { ...report, sku: 'A', lotCode: 'LOTE-1' });
+  const itemPage = await exportSalesReturnsReview(db, actor, { ...itemFilters, cursor: matchingItems.nextCursor });
+  assert.equal(itemPage.sku, 'A');
+  assert.equal(itemPage.lotCode, 'LOTE-1');
+  assert.deepEqual(itemPage.summary, matchingItems.summary);
+  assert.notEqual(itemPage.returns[0].orderId, matchingItems.returns[0].orderId);
+  const differentItems = await listSalesReturnsReview(db, actor, { ...itemFilters, sku: 'B' });
+  assert.deepEqual(differentItems.returns, []);
+  assert.deepEqual(differentItems.summary, []);
   const lotEvidence = await listSalesReturnsReview(db, actor, { ...filters, limit: 10 });
   assert.deepEqual(lotEvidence.returns.find(row => row.returnId === secondReturn.id).lotStockEvidence,
     [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2', recordedQuantity: '1', differenceQuantity: '-1',

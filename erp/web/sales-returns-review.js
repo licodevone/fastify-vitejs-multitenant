@@ -29,6 +29,8 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('refundFrom', 'Data inicial do reembolso', { type: 'date', optional: true }),
     field('refundTo', 'Data final do reembolso', { type: 'date', optional: true }),
+    field('sku', 'SKU devolvido (exato)', { maxLength: 80, optional: true }),
+    field('lotCode', 'Código do lote devolvido (exato)', { maxLength: 80, optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
     field('lotStockStatus', 'Conferência física dos lotes', { optional: true, choices: [['', 'Todas'], ['MATCHED', 'Lotes conferidos'],

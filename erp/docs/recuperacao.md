@@ -68,6 +68,10 @@ O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de 
 
 `syntheticScale` registra o volume solicitado e, para origem e recuperação, a contagem de produtos, posições e movimentos por fase, o saldo de estoque e a quantidade de posições inconsistentes.
 
+O log e o JSON registram a duração de cada fase. `sourcePhaseMs` mede a preparação da origem, o backup e as alterações usadas no ensaio. `restorePhaseMs` mede o tempo desde a execução do contêiner de recuperação até a conclusão da conferência do estado restaurado. Inclui a verificação do backup e a inicialização do PostgreSQL.
+
+Para verificar um limite no ambiente de teste, acrescente `-MaxRestoreMilliseconds` ao comando do ensaio. O limite, em milissegundos, aparece em `maxRestoreMs` no JSON, com valor nulo quando omitido. Se a fase de recuperação ultrapassar o limite, o comando falha, registra a duração no log e o relatório de sucesso fica indisponível. Esse tempo vale para o ambiente e o volume sintético selecionados.
+
 ## Critérios para produção
 
 Defina o tempo-alvo de recuperação e a perda de dados tolerável com o responsável pela operação. Faça um ensaio periódico com volumes representativos e valide acesso, integrações e operações após recuperar os dados. Teste retenção, proteção e acesso aos backups, restauração em outra instância e recuperação até um ponto no tempo. O temporizador deste script mede o backup e a restauração do conjunto sintético local.
