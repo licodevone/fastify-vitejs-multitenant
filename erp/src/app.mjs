@@ -58,6 +58,7 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentPostingEvidence,
   inspectInventoryAdjustmentValuationReadiness,
+  recordInventoryAdjustmentOfficialValuation,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
   reviewInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts }
   from './inventory/adjustment-posting-evidence.mjs';
@@ -972,6 +973,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       reply.header('Content-Disposition', 'attachment; filename="prontidao-integracao-valoracao.json"');
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/stock/inventory-adjustments/:id/official-valuation', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const valuation = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-official-valuation', id, payload },
+      client => recordInventoryAdjustmentOfficialValuation(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(valuation);
   });
   app.get('/api/stock/inventory-adjustments/:id/cost-sources', async (request, reply) => {
     const actor = requireActor(request);

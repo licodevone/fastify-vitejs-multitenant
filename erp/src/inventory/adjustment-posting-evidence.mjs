@@ -37,8 +37,50 @@ export async function inspectInventoryAdjustmentValuationReadiness(client, actor
     receiptSourceStatus: current.basis.receiptSourceStatus ?? null,
   } : null;
   const approval = approved ? { id: approved.id, reviewedBy: approved.reviewedBy, reviewedAt: approved.reviewedAt, changedFields } : null;
+  const valuation = await readRecordedValuation(client, current.countId);
   return { ...report, status: blockers.length ? 'BLOCKED' : 'EVIDENCE_COMPLETE', blockers, basis,
-    reconciliationId: current.reconciliation?.id ?? null, approval };
+    reconciliationId: current.reconciliation?.id ?? null, approval,
+    ...(valuation ? { officialValuation: 'RECORDED', valuation: { ...valuation,
+      validity: !blockers.length && valuation.evidenceId === approved?.id ? 'CURRENT' : 'OUTDATED' } } : {}) };
+}
+
+async function readRecordedValuation(client, countId) {
+  const { rows: [record] } = await client.query(`SELECT official.count_id AS "countId", official.evidence_id AS "evidenceId",
+    official.reason, official.recorded_by AS "recordedBy", official.recorded_at AS "recordedAt",
+    evidence.report->'postingDraft' AS "postingDraft", evidence.report->>'quantityDelta' AS "quantityDelta",
+    evidence.report #> '{basis,receiptSource}' AS "receiptSource", evidence.report #>> '{basis,unitCostMinor}' AS "unitCostMinor",
+    evidence.report #>> '{basis,valueDeltaMinor}' AS "valueDeltaMinor",
+    evidence.report #>> '{reconciliation,id}' AS "reconciliationId"
+    FROM erp_inventory_adjustment_official_valuation official
+    JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = official.evidence_id
+    WHERE official.count_id = $1`, [countId]);
+  return record ?? null;
+}
+
+export async function recordInventoryAdjustmentOfficialValuation(client, actor, countId, { evidenceId, reason } = {}) {
+  if (actor?.role !== 'controller' || !actor.id) {
+    fail(403, 'Somente a controladoria pode registrar a valoração oficial do ajuste.', 'INVENTORY_OFFICIAL_VALUATION_ACCESS_DENIED');
+  }
+  const justification = requiredReason(reason);
+  if (typeof evidenceId !== 'string' || !uuid.test(evidenceId)) {
+    fail(400, 'Informe a minuta aprovada usada na valoração.', 'INVALID_INVENTORY_OFFICIAL_VALUATION_EVIDENCE');
+  }
+  const readiness = await inspectInventoryAdjustmentValuationReadiness(client, actor, countId);
+  if (readiness.valuation) fail(409, 'O ajuste já tem valoração oficial registrada.', 'INVENTORY_OFFICIAL_VALUATION_EXISTS');
+  if (readiness.status !== 'EVIDENCE_COMPLETE' || readiness.approval.id !== evidenceId.toLowerCase()) {
+    fail(409, 'A valoração exige a última minuta aprovada e vigente.', 'INVENTORY_OFFICIAL_VALUATION_NOT_READY');
+  }
+  if (readiness.approval.reviewedBy === actor.id) {
+    fail(403, 'O registro exige autoria distinta de quem aprovou a minuta.', 'INVENTORY_OFFICIAL_VALUATION_SEGREGATION');
+  }
+  const { rows: [{ status } = {}] } = await client.query(`SELECT status FROM erp_accounting_period
+    WHERE company_id = $1 AND period = $2 FOR SHARE`, [actor.companyId, `${readiness.period}-01`]);
+  if (status !== 'OPEN') fail(409, 'A valoração exige competência aberta.', 'INVENTORY_OFFICIAL_VALUATION_NOT_READY');
+  const { rowCount } = await client.query(`INSERT INTO erp_inventory_adjustment_official_valuation
+    (count_id, evidence_id, reason, recorded_by) VALUES ($1, $2, $3, $4) ON CONFLICT (count_id) DO NOTHING`,
+  [readiness.countId, readiness.approval.id, justification, actor.id]);
+  if (!rowCount) fail(409, 'O ajuste já tem valoração oficial registrada.', 'INVENTORY_OFFICIAL_VALUATION_EXISTS');
+  return { schemaVersion: 1, valuation: { ...await readRecordedValuation(client, readiness.countId), validity: 'CURRENT' } };
 }
 
 async function inspectAdjustmentEvidence(client, actor, adjustment) {

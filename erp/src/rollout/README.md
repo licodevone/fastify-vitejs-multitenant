@@ -165,6 +165,8 @@ Use `metric` para selecionar observações que contêm um trecho literal do nome
 
 Os parâmetros opcionais `registeredFrom` e `registeredTo` selecionam pela data em que a observação foi registrada, em UTC, no formato `AAAA-MM-DD` com os dois limites inclusivos. Esses parâmetros podem ser usados junto de `from` e `to`, que selecionam a data de negócio declarada na comparação. A página e os totais refletem o recorte combinado, e a exportação JSON registra os parâmetros fornecidos.
 
+`reviewedFrom` e `reviewedTo` aplicam limites inclusivos à data UTC do parecer, com o mesmo formato. Cada limite pode ser usado sozinho e exclui observações pendentes de parecer. O painel exibe as datas do registro e do parecer em colunas separadas. Os filtros de parecer valem para a lista paginada, os totais e o JSON. A prontidão do corte continua considerando a última observação de cada dia em toda a onda.
+
 `GET /api/rollout/waves/:id/parallel-run/observations/:observationId/comparison` compara a observação selecionada com a revisão imediatamente anterior da mesma data de negócio. A primeira revisão retorna `previous: null`. O painel e `?download=1` mostram as referências alteradas, as métricas incluídas, removidas ou alteradas e suas variações exatas de contagem e diferença. A consulta preserva o escopo da filial e os registros históricos.
 
 A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cujas métricas coincidem e `reconciliation=DIVERGENT` para observações com pelo menos uma diferença. O filtro combina com data, situação e revisão. A lista identifica o resultado de cada conciliação e a prontidão mantém o escopo da onda inteira.

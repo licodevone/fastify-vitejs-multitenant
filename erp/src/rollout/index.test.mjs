@@ -507,6 +507,29 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.deepEqual(pendingCorrection.readiness.blockingDays, [{
       observationId: corrected.id, businessDate: '2025-11-14', revision: 2, status: 'PENDING', hasDifference: false,
     }]);
+    const reviewDates = pendingCorrection.observations.filter(row => row.reviewedAt)
+      .map(row => new Date(row.reviewedAt).toISOString().slice(0, 10)).sort();
+    const reviewFilters = { reviewedFrom: reviewDates[0], reviewedTo: reviewDates.at(-1), limit: 1 };
+    const firstReview = await getParallelRun(db, approver, id, reviewFilters);
+    assert.deepEqual(firstReview.observations.map(row => row.id), [second.id]);
+    assert.equal(firstReview.summary.total, '2');
+    assert.equal(firstReview.summary.pending, '0');
+    const reviewPage = { ...reviewFilters, cursor: firstReview.nextCursor };
+    const secondReview = await getParallelRun(db, approver, id, reviewPage);
+    assert.deepEqual(secondReview.observations.map(row => row.id), [mismatch.id]);
+    assert.equal(secondReview.nextCursor, null);
+    assert.deepEqual(secondReview.summary, firstReview.summary);
+    assert.deepEqual(secondReview.readiness, pendingCorrection.readiness);
+    assert.deepEqual(await exportParallelRun(db, approver, id, reviewPage), {
+      schemaVersion: 1, waveId: id, filters: { from: null, to: null, status: null, ...reviewPage }, ...secondReview,
+    });
+    const afterLastReview = new Date(Date.parse(reviewDates.at(-1)) + 86_400_000).toISOString().slice(0, 10);
+    const noReviews = await getParallelRun(db, approver, id, { reviewedFrom: afterLastReview });
+    assert.deepEqual(noReviews.observations, []);
+    assert.deepEqual(noReviews.readiness, pendingCorrection.readiness);
+    await assert.rejects(getParallelRun(null, approver, id, { reviewedFrom: afterLastReview, reviewedTo: reviewDates.at(-1) }),
+      { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+    await assert.rejects(exportParallelRun(db, other, id, reviewFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     const firstPage = await getParallelRun(db, approver, id, { limit: '1' });
     assert.deepEqual(firstPage.observations.map(row => row.id), [second.id]);
     assert.equal(firstPage.nextCursor, second.id);

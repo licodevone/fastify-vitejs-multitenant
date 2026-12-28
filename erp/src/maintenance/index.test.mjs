@@ -933,6 +933,58 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, { status: 'APPROVED', valuationStatus: 'APPROVED', limit: '1' }), {
       schemaVersion: 1, filters: { status: 'APPROVED', valuationStatus: 'APPROVED', limit: 1 }, ...approvedValuationQueue,
     });
+    const historicalDrafts = await db.connect();
+    try {
+      await historicalDrafts.query('BEGIN');
+      const history = [randomUUID(), randomUUID(), randomUUID()];
+      for (const [index, historicalId] of history.entries()) {
+        await historicalDrafts.query(`INSERT INTO erp_maintenance_part_posting_draft
+          (id, company_id, branch_id, order_id, sku, basis_id, mapping_id, posting_date, snapshot, reason, created_by, created_at)
+          SELECT $1, company_id, branch_id, order_id, sku, basis_id, mapping_id, posting_date, snapshot, reason, created_by,
+            $3::timestamptz FROM erp_maintenance_part_posting_draft WHERE id = $2`,
+        [historicalId, draft.id, ['2001-01-01T00:00:00Z', '2001-01-02T23:59:59.999999Z', '2001-01-03T00:00:00Z'][index]]);
+        await historicalDrafts.query(`UPDATE erp_maintenance_part_posting_draft SET status = 'REJECTED',
+          reviewed_at = '2001-01-04T00:00:00Z', reviewed_by = $2, review_reason = 'Revisão posterior ao corte' WHERE id = $1`,
+        [historicalId, controller.id]);
+      }
+      for (const [createdAt, reviewedAt] of [
+        ['2001-01-02T10:00:00Z', '2001-01-03T00:00:00Z'], ['2001-01-04T00:00:00Z', '2001-01-05T00:00:00Z'],
+      ]) {
+        const declarationId = randomUUID();
+        await historicalDrafts.query(`INSERT INTO erp_maintenance_part_valuation_declaration
+          (id, draft_id, valuation, differences, reason, created_by, created_at)
+          VALUES ($1, $2, '{}', '{}', 'Declaração de teste', $3, $4)`, [declarationId, history[0], planner.id, createdAt]);
+        await historicalDrafts.query(`UPDATE erp_maintenance_part_valuation_declaration SET status = 'REJECTED',
+          reviewed_at = $2, reviewed_by = $3, review_reason = 'Revisão posterior' WHERE id = $1`, [declarationId, reviewedAt, controller.id]);
+      }
+      const historicalScope = { orderId: draft.orderId, asOf: '2001-01-02', status: 'PENDING', valuationStatus: 'ALL', limit: 1 };
+      const first = await listMaintenancePartPostingDraftQueue(historicalDrafts, controller, historicalScope);
+      assert.deepEqual(first.drafts.map(row => [row.id, row.status, row.valuationStatus, row.reviewedAt, row.reviewedBy, row.reviewReason]),
+        [[history[0], 'PENDING', 'PENDING', null, null, null]]);
+      assert.equal(first.filteredCount, '2');
+      assert.equal(first.nextCursor, history[0]);
+      const secondScope = { ...historicalScope, cursor: first.nextCursor };
+      const second = await listMaintenancePartPostingDraftQueue(historicalDrafts, controller, secondScope);
+      assert.deepEqual(second.drafts.map(row => [row.id, row.valuationStatus]), [[history[1], 'UNDECLARED']]);
+      assert.equal(second.filteredCount, '2');
+      assert.equal(second.nextCursor, null);
+      assert.deepEqual(await exportMaintenancePartPostingDraftQueue(historicalDrafts, controller, secondScope),
+        { schemaVersion: 1, filters: secondScope, ...second });
+      const filtered = await listMaintenancePartPostingDraftQueue(historicalDrafts, controller,
+        { ...historicalScope, valuationStatus: 'PENDING' });
+      assert.equal(filtered.filteredCount, '1');
+      assert.equal(filtered.nextCursor, null);
+      const after = await listMaintenancePartPostingDraftQueue(historicalDrafts, controller,
+        { ...historicalScope, asOf: '2001-01-03', valuationStatus: 'REJECTED' });
+      assert.deepEqual(after.drafts.map(row => row.id), [history[0]]);
+      await assert.rejects(listMaintenancePartPostingDraftQueue(historicalDrafts, controller, { ...historicalScope, cursor: history[2] }),
+        { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR' });
+    } finally {
+      await historicalDrafts.query('ROLLBACK');
+      historicalDrafts.release();
+    }
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, controller, { asOf: '2026-02-29' }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CUTOFF' });
     const reviewedDeclarations = await declarations(planner);
     assert.deepEqual(reviewedDeclarations.declarations.map(row => row.status), ['APPROVED', 'REJECTED']);
     assert.deepEqual(reviewedDeclarations.postingReadiness.blockers, ['NO_INVENTORY_VALUATION_LINK']);

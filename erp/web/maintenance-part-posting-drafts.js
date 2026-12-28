@@ -20,17 +20,17 @@ const valuationFields = { companyId: 'Empresa', branchId: 'Filial', orderId: 'Or
   validity: 'Vigência na data contábil', currentEvidence: 'Evidência vigente' };
 
 function renderDraftTable(drafts, options) {
-  const { actor, element, button, makeTable, openOperationalForm, activityDate, inspect } = options;
+  const { actor, element, button, makeTable, openOperationalForm, activityDate, inspect, historical = false } = options;
   if (!drafts.length) return element('p', 'Nenhuma proposta contábil de peças neste recorte.');
   return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação',
-    ...(inspect ? ['Última declaração'] : []), 'Ações'], drafts.map(draft => {
+    ...(inspect ? ['Última declaração'] : []), ...(historical ? [] : ['Ações'])], drafts.map(draft => {
     const { accountingPeriod, row } = draft.snapshot;
     const actions = element('div', undefined, 'filter');
-    if (inspect && draft.status !== 'REJECTED') {
+    if (!historical && inspect && draft.status !== 'REJECTED') {
       const link = button('Conferir proposta', () => inspect(draft.orderId, draft.id));
       link.setAttribute('aria-label', `Conferir proposta de ${draft.sku} na ordem ${draft.orderId}`);
       actions.append(link);
-    } else if (actor.role === 'controller' && draft.status === 'PENDING' && draft.createdBy !== actor.id) {
+    } else if (!historical && actor.role === 'controller' && draft.status === 'PENDING' && draft.createdBy !== actor.id) {
       const decisions = draft.current === false ? [['reject', 'Rejeitar']] : [['approve', 'Aprovar'], ['reject', 'Rejeitar']];
       for (const [decision, label] of decisions) {
         actions.append(button(label, () => openOperationalForm(`${label} proposta contábil`,
@@ -52,9 +52,9 @@ function renderDraftTable(drafts, options) {
     if (draft.reviewedAt) history.append(element('p', `${draft.reviewedBy} · ${activityDate(draft.reviewedAt)} · ${draft.reviewReason}`));
     const freshness = draft.current === true ? ' · Evidência vigente'
       : draft.current === false ? ' · Dados desatualizados' : ' · Vigência a conferir';
-    const status = states[draft.status] + (draft.status === 'REJECTED' ? '' : freshness);
+    const status = states[draft.status] + (historical || draft.status === 'REJECTED' ? '' : freshness);
     return [draft.orderId.slice(0, 8).toUpperCase(), `${draft.sku} · ${formatQuantity(row.netQuantity)}`,
-      accountingPeriod.date, lines, history, status, ...(inspect ? [valuationStates[draft.valuationStatus]] : []), actions];
+      accountingPeriod.date, lines, history, status, ...(inspect ? [valuationStates[draft.valuationStatus]] : []), ...(historical ? [] : [actions])];
   }));
 }
 
@@ -266,7 +266,9 @@ function renderPanel(order, options) {
           { name: 'sku', label: 'SKU, quantidade e custo', options: { choices } }, reason,
         ], 'A proposta congela a base de custo, o mapeamento e a data contábil para revisão independente.')));
       }
-      output.append(renderDraftTable(drafts, lookup ? { ...options, inspect: lookup.inspect } : options));
+      const cutoff = lookup && params.get('asOf');
+      if (cutoff) output.append(element('p', `Situação ao fim de ${cutoff} em UTC.`));
+      output.append(renderDraftTable(drafts, lookup ? { ...options, inspect: lookup.inspect, historical: Boolean(cutoff) } : options));
       if (drafts.length) output.append(element('p', 'Valores em unidades monetárias mínimas. As partidas propostas aguardam uma etapa própria para lançamento no razão.'));
       if (order && truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
       if (lookup) {
@@ -297,7 +299,8 @@ function renderPanel(order, options) {
       field('valuationStatus', 'Situação da declaração de valoração', { choices: [['ALL', 'Todas'], ...Object.entries(valuationStates)] }),
       field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
       field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
-      field('period', 'Competência contábil', { type: 'month', optional: true }), submit);
+      field('period', 'Competência contábil', { type: 'month', optional: true }),
+      field('asOf', 'Data de corte em UTC', { type: 'date', optional: true }), submit);
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;

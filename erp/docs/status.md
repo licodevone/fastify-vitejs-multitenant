@@ -260,6 +260,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Inventário. A consulta de prontidão da valoração confere origem de custo no razão, conciliação documental e vigência da minuta aprovada.
 - Operação técnica. A revisão independente rejeitada na operação paralela pode gerar um alerta de integração vinculado à filial.
 
+- Inventário. A controladoria registra uma valoração oficial imutável por ajuste com base na minuta aprovada vigente e no custo conciliado com o razão.
+- Manutenção. A fila de propostas contábeis reconstitui a decisão da minuta e as declarações de valoração disponíveis até a data de corte UTC.
+- Implantação. O histórico da operação paralela filtra pela data UTC do parecer e preserva o cálculo de prontidão de toda a onda.
+- Planejamento. A fila de sugestões de compra reconstitui aprovações, conversões e substituições até o fim da data de corte UTC, com totais e JSON.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

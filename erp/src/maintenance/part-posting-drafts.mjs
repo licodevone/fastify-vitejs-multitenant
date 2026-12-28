@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { lockMaintenancePartMappings, validateMaintenancePartAccounts } from './part-account-mapping.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
@@ -205,11 +206,16 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
     truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
-async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period, cursor, limit, valuationStatus } = {}) {
+async function readMaintenancePartPostingDraftQueue(db, actor, {
+  status = 'PENDING', orderId, sku, period, cursor, limit, valuationStatus, asOf,
+} = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
   if (valuationStatus !== undefined && !queueValuationStatuses.has(valuationStatus)) {
     fail(400, 'Informe uma situação válida da declaração de valoração.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_VALUATION_STATUS');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC válida no formato AAAA-MM-DD.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CUTOFF');
   }
   if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
       || (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !queuePeriod.test(period)))) {
@@ -224,19 +230,29 @@ async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDI
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_LIMIT');
   }
-  const paginate = limit !== undefined || cursor !== undefined;
-  const { rows } = await db.query(`WITH scoped AS (
-      SELECT * FROM erp_maintenance_part_posting_draft
+  const paginate = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const { rows } = await db.query(`WITH bounds AS (
+      SELECT ($11::date + 1)::timestamp AT TIME ZONE 'UTC' AS cutoff
+    ), scoped AS (
+      SELECT id, order_id, sku, snapshot, created_at, created_by, reason, cutoff,
+        CASE WHEN reviewed_at >= cutoff THEN 'PENDING' ELSE status END AS status,
+        CASE WHEN cutoff IS NULL OR reviewed_at < cutoff THEN reviewed_by END AS reviewed_by,
+        CASE WHEN cutoff IS NULL OR reviewed_at < cutoff THEN reviewed_at END AS reviewed_at,
+        CASE WHEN cutoff IS NULL OR reviewed_at < cutoff THEN review_reason END AS review_reason
+      FROM erp_maintenance_part_posting_draft CROSS JOIN bounds
       WHERE company_id = $1 AND branch_id = $2 AND ($5::uuid IS NULL OR order_id = $5)
         AND ($6::text IS NULL OR sku = $6)
         AND ($7::date IS NULL OR (posting_date >= $7 AND posting_date < $7::date + interval '1 month'))
+        AND (cutoff IS NULL OR created_at < cutoff)
     ), anchor AS (
       SELECT created_at, id FROM scoped WHERE id = $8
     ), filtered AS (
       SELECT scoped.*, coalesce(declaration."valuationStatus", 'UNDECLARED') AS "valuationStatus"
       FROM scoped LEFT JOIN LATERAL (
-        SELECT status AS "valuationStatus" FROM erp_maintenance_part_valuation_declaration
+        SELECT CASE WHEN reviewed_at >= scoped.cutoff THEN 'PENDING' ELSE status END AS "valuationStatus"
+        FROM erp_maintenance_part_valuation_declaration
         WHERE draft_id = scoped.id AND $10::text IS NOT NULL
+          AND (scoped.cutoff IS NULL OR created_at < scoped.cutoff)
         ORDER BY created_at DESC, id DESC LIMIT 1
       ) declaration ON TRUE
       WHERE ($3 = 'ALL' OR scoped.status = $3)
@@ -250,15 +266,15 @@ async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDI
       CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
     FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
   [...keys, status, size + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`, cursor ?? null, paginate,
-    valuationStatus ?? null]);
+    valuationStatus ?? null, asOf ?? null]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) {
-    fail(400, 'Use um cursor da filial, ordem, SKU e competência consultados.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
+    fail(400, 'Use um cursor da filial, ordem, SKU, competência e data de corte consultados.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
   }
   const drafts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, valuationStatus: declaredStatus, ...draft }) =>
     ({ ...draft, ...(valuationStatus === undefined ? {} : { valuationStatus: declaredStatus }) })) : [];
   const truncated = rows.length > size;
-  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period, valuationStatus,
+  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period, valuationStatus, asOf,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { drafts, truncated, ...(paginate ? { filteredCount } : {}),
     ...(truncated || paginate ? { nextCursor: truncated ? drafts.at(-1).id : null } : {}) } };

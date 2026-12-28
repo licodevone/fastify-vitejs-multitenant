@@ -639,8 +639,11 @@ async function recordConversionRevision(client, proposal, scope) {
     WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope.slice(0, 3));
 }
 
-export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus, dueFrom, dueTo, cursor, limit } = {}) {
+export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus, dueFrom, dueTo, cursor, limit, asOf } = {}) {
   authorize(actor, ['requester']);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_REPLENISHMENT_PURCHASE_CUTOFF');
+  }
   const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
   if (conversionStatus !== undefined && !['PENDING', 'CONVERTED'].includes(conversionStatus)) {
     fail(400, 'Informe uma situação válida para a conversão da sugestão.', 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_STATUS');
@@ -657,14 +660,22 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
     fail(400, 'Informe um limite de 1 a 100 propostas.', 'INVALID_REPLENISHMENT_LIMIT');
   }
   const anchor = cursor?.toLowerCase();
-  const paged = cursor !== undefined || limit !== undefined;
+  const paged = cursor !== undefined || limit !== undefined || asOf !== undefined;
   const { rows } = await db.query(
-    `WITH anchor AS (
+    `WITH boundary AS (
+       SELECT (($10::date + 1)::timestamp AT TIME ZONE 'UTC') AS end_at
+     ), anchor AS (
        SELECT id, reviewed_at FROM erp_replenishment_proposal
+       CROSS JOIN boundary
        WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED' AND id = $7::uuid
+         AND (end_at IS NULL OR reviewed_at < end_at)
      ), matching AS (
      SELECT proposal.id, proposal.reference, proposal.reviewed_at, selected.lines, selected."purchaseConversions"
      FROM erp_replenishment_proposal proposal
+     CROSS JOIN boundary
+     LEFT JOIN erp_replenishment_proposal replacement ON boundary.end_at IS NOT NULL
+       AND replacement.company_id = proposal.company_id AND replacement.branch_id = proposal.branch_id
+       AND replacement.id = proposal.replacement_proposal_id
      CROSS JOIN LATERAL (
        SELECT array_agg(jsonb_build_object('lineNumber', line.number, 'sku', line.item->'sku',
            'quantity', line.item->'quantity', 'dueDate', line.item->'dueDate', 'releaseDate', line.item->'releaseDate')
@@ -675,13 +686,16 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
        FROM jsonb_array_elements(proposal.plan->'suggestions') WITH ORDINALITY AS line(item, number)
        LEFT JOIN erp_replenishment_purchase_conversion conversion ON conversion.company_id = proposal.company_id
          AND conversion.branch_id = proposal.branch_id AND conversion.proposal_id = proposal.id AND conversion.line_number = line.number
+         AND (boundary.end_at IS NULL OR conversion.created_at < boundary.end_at)
        WHERE line.item->>'action' = 'PURCHASE' AND ($3::text IS NULL OR line.item->>'sku' = $3)
          AND ($4::boolean IS NULL OR (conversion.purchase_id IS NOT NULL) = $4)
          AND ($5::text IS NULL OR line.item->>'dueDate' >= $5)
          AND ($6::text IS NULL OR line.item->>'dueDate' <= $6)
      ) selected
      WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.status = 'APPROVED'
-       AND proposal.replacement_proposal_id IS NULL AND (proposal.plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
+       AND (boundary.end_at IS NULL OR proposal.reviewed_at < boundary.end_at)
+       AND (proposal.replacement_proposal_id IS NULL OR replacement.created_at >= boundary.end_at)
+       AND (proposal.plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
        AND selected.lines IS NOT NULL
      ), page AS (
        SELECT * FROM matching WHERE $7::uuid IS NULL OR (reviewed_at, id) < (SELECT reviewed_at, id FROM anchor)
@@ -692,14 +706,14 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
      FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM matching) END AS total) totals
      LEFT JOIN page ON true ORDER BY page.reviewed_at DESC, page.id DESC`,
     [actor.companyId, actor.branchId, selectedSku ?? null, conversionStatus === undefined ? null : conversionStatus === 'CONVERTED',
-      dueFrom ?? null, dueTo ?? null, anchor ?? null, size + 1, paged],
+      dueFrom ?? null, dueTo ?? null, anchor ?? null, size + 1, paged, asOf ?? null],
   );
   const [{ total, cursorFound }] = rows;
   if (!cursorFound) fail(400, 'Informe um cursor aprovado da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
   const matches = rows.filter(row => row.id !== null);
   const proposals = matches.slice(0, size).map(({ id, reference, lines, purchaseConversions }) => ({ id, reference, lines, purchaseConversions }));
   const truncated = matches.length > size;
-  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, conversionStatus, dueFrom, dueTo,
+  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, conversionStatus, dueFrom, dueTo, asOf,
     cursor: anchor, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { proposals, truncated, ...(paged ? { total, nextCursor: truncated ? proposals.at(-1).id : null } : {}),
     ...(Object.keys(filters).length ? { filters } : {}) };

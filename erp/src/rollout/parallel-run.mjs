@@ -128,6 +128,8 @@ WITH wave AS (
    WHERE ($4::text IS NULL OR "businessDate" >= $4) AND ($5::text IS NULL OR "businessDate" <= $5)
      AND ($13::date IS NULL OR "createdAt" >= ($13::date::timestamp AT TIME ZONE 'UTC'))
      AND ($14::date IS NULL OR "createdAt" < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     AND ($15::date IS NULL OR "reviewedAt" >= ($15::date::timestamp AT TIME ZONE 'UTC'))
+     AND ($16::date IS NULL OR "reviewedAt" < (($16::date + 1)::timestamp AT TIME ZONE 'UTC'))
      AND ($6::text IS NULL OR status = $6)
      AND ($7::text IS NULL OR ($7 = 'LATEST' AND priority = 1) OR ($7 = 'SUPERSEDED' AND priority > 1))
      AND ($8::boolean IS NULL OR has_difference = $8)
@@ -216,12 +218,13 @@ export async function auditParallelCutover(db, actor, waveId) {
 
 async function snapshot(db, params, {
   from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric, metricResult, cursor, limit = maximumPageSize,
+  reviewedFrom, reviewedTo,
 } = {}) {
   const { rows: [result] } = await db.query(runSnapshot, [
     ...params, from ?? null, to ?? null, status ?? null, revision ?? null,
     reconciliation === undefined ? null : reconciliation === 'DIVERGENT', cursor ?? null, limit + 1,
     metric ?? null, metricResult === undefined ? null : metricResult === 'DIVERGENT',
-    registeredFrom ?? null, registeredTo ?? null,
+    registeredFrom ?? null, registeredTo ?? null, reviewedFrom ?? null, reviewedTo ?? null,
   ]);
   if (!result) waveNotFound();
   if (!result.cursorFound) fail(400, 'Informe um cursor do histórico desta onda.', 'INVALID_PARALLEL_RUN_CURSOR');
@@ -255,7 +258,7 @@ function pagination({ cursor, limit }) {
 }
 
 export async function getParallelRun(db, actor, waveId, {
-  from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric, metricResult, cursor, limit,
+  from, to, registeredFrom, registeredTo, reviewedFrom, reviewedTo, status, revision, reconciliation, metric, metricResult, cursor, limit,
 } = {}) {
   const keys = [...scope(actor), identifier(waveId)];
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
@@ -266,6 +269,10 @@ export async function getParallelRun(db, actor, waveId, {
   if ((registeredFrom !== undefined && !isBusinessDate(registeredFrom)) || (registeredTo !== undefined && !isBusinessDate(registeredTo))
     || (registeredFrom !== undefined && registeredTo !== undefined && registeredFrom > registeredTo)) {
     fail(400, 'Informe datas de registro em UTC no formato AAAA-MM-DD e em ordem.', 'INVALID_PARALLEL_RUN_FILTERS');
+  }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom !== undefined && reviewedTo !== undefined && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe datas de parecer em UTC no formato AAAA-MM-DD e em ordem.', 'INVALID_PARALLEL_RUN_FILTERS');
   }
   if (revision !== undefined && !['LATEST', 'SUPERSEDED'].includes(revision)) {
     fail(400, 'Informe LATEST ou SUPERSEDED para filtrar a revisão por data de negócio.', 'INVALID_PARALLEL_RUN_FILTERS');
@@ -279,18 +286,20 @@ export async function getParallelRun(db, actor, waveId, {
   const term = metric === undefined ? undefined : text(metric, 'o trecho da métrica', 120);
   const page = pagination({ cursor, limit });
   const { observationIds, ...result } = await snapshot(db, keys, {
-    from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric: term, metricResult, ...page,
+    from, to, registeredFrom, registeredTo, reviewedFrom, reviewedTo, status, revision, reconciliation, metric: term, metricResult, ...page,
   });
   return result;
 }
 
 export async function exportParallelRun(db, actor, waveId, filters = {}) {
   const result = await getParallelRun(db, actor, waveId, filters);
-  const { from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric, metricResult, cursor, limit } = filters;
+  const { from, to, registeredFrom, registeredTo, reviewedFrom, reviewedTo, status, revision,
+    reconciliation, metric, metricResult, cursor, limit } = filters;
   return {
     schemaVersion: 1, waveId: waveId.toLowerCase(),
     filters: { from: from ?? null, to: to ?? null, status: status ?? null, ...(revision === undefined ? {} : { revision }),
       ...(registeredFrom === undefined ? {} : { registeredFrom }), ...(registeredTo === undefined ? {} : { registeredTo }),
+      ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(reconciliation === undefined ? {} : { reconciliation }),
       ...(metric === undefined ? {} : { metric: metric.trim() }), ...(metricResult === undefined ? {} : { metricResult }),
       ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(limit === undefined ? {} : { limit: Number(limit) }) },

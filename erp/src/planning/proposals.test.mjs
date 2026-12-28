@@ -415,5 +415,35 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { dueFrom: '2040-02-30' }),
       { code: 'INVALID_REPLENISHMENT_PURCHASE_DUE_RANGE' });
     await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { limit: '101' }), { code: 'INVALID_REPLENISHMENT_LIMIT' });
+    const [replacementId, purchaseId] = [randomUUID(), randomUUID()];
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by, created_at)
+      SELECT $2, company_id, branch_id, 'SUBSTITUTA-HORIZONTE', reason, scenario,
+        plan || jsonb_build_object('selection', jsonb_build_object('replacesProposalId', id::text)),
+        created_by, '2040-04-02T00:00:00Z' FROM erp_replenishment_proposal WHERE id = $1`, [ids[0], replacementId]);
+    await pool.query('UPDATE erp_replenishment_proposal SET replacement_proposal_id = $2 WHERE id = $1', [ids[0], replacementId]);
+    await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+      SELECT $2, company_id, branch_id, '{}' FROM erp_replenishment_proposal WHERE id = $1`, [ids[1], purchaseId]);
+    await pool.query(`INSERT INTO erp_replenishment_purchase_conversion
+      (company_id, branch_id, proposal_id, line_number, purchase_id, created_by, created_at, reason)
+      SELECT company_id, branch_id, id, 2, $2, $3, '2040-04-02T00:00:00Z', 'Conversão'
+      FROM erp_replenishment_proposal WHERE id = $1`, [ids[1], purchaseId, requester.id]);
+    const selection = { ...window, asOf: '2040-04-01', limit: 1 };
+    const before = await listReplenishmentPurchaseProposals(pool, requester, selection);
+    assert.equal(before.total, '2');
+    assert.deepEqual(before.proposals[0].purchaseConversions, []);
+    const beforeNext = await exportReplenishmentPurchaseProposals(pool, requester, { ...selection, cursor: before.nextCursor });
+    assert.deepEqual(beforeNext.proposals.map(row => row.id), [ids[0]]);
+    assert.equal(beforeNext.total, '2');
+    const after = await listReplenishmentPurchaseProposals(pool, requester, {
+      ...window, asOf: '2040-04-02', conversionStatus: 'CONVERTED',
+    });
+    assert.equal(after.total, '1');
+    assert.deepEqual(after.proposals[0].purchaseConversions.map(link => link.purchaseId), [purchaseId]);
+    assert.equal((await listReplenishmentPurchaseProposals(pool, requester, { ...window, asOf: '2040-04-02' })).total, '1');
+    await assert.rejects(listReplenishmentPurchaseProposals(pool, requester, { ...selection, asOf: '2040-03-31', cursor: ids[1] }),
+      { code: 'INVALID_REPLENISHMENT_CURSOR' });
+    await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { asOf: '2040-02-30' }),
+      { code: 'INVALID_REPLENISHMENT_PURCHASE_CUTOFF' });
   });
 });

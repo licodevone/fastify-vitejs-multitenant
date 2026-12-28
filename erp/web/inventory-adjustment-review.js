@@ -26,7 +26,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const steps = { VERIFY_MOVEMENT: 'Conferir o movimento físico', REVIEW_CALENDAR: 'Verificar o calendário contábil',
     REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
     REVIEW_POSTING_AMOUNT: 'Conferir o valor por partida',
-    RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Aguardar a valoração oficial',
+    RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Consultar a valoração oficial',
     NO_ADJUSTMENT: 'Sem ajuste a preparar' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
@@ -236,7 +236,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       try {
         const report = await api(`${path}/${encodeURIComponent(countId)}/posting-preview`);
         const { status, maxLineAmountMinor } = report.adjustment.postingReadiness.ledgerAmount;
-        result.replaceChildren(element('p', `${report.period} · ${report.currency} · Valoração oficial pendente`));
+        result.replaceChildren(element('p', `${report.period} · ${report.currency} · Prévia de partidas`));
         if (status === 'OUT_OF_RANGE') {
           result.append(element('p', `O valor de ${report.amountMinor} excede o limite de ${maxLineAmountMinor} unidades monetárias mínimas por partida do razão.`));
         }
@@ -277,7 +277,6 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           list.append(...report.blockers.map(code => element('li', names[code] ?? code)));
           result.append(list);
         }
-        if (report.officialValuation === 'PENDING') result.append(element('p', 'Valoração oficial pendente.'));
         if (report.postingDraft) {
           result.append(element('p', `Minuta de partidas · ${report.postingDraft.period} · ${report.postingDraft.currency}`),
             postingLinesTable(report.postingDraft.lines));
@@ -286,7 +285,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (report.status === 'DOCUMENTARY_READY' && actor.role === 'controller') {
           result.append(button('Registrar prontidão documental', () => openOperationalForm('Registrar evidência do ajuste',
             `${url}/records`, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
-            'O registro preserva a conferência interna para a futura valoração oficial.')));
+            'O registro preserva a conferência interna que fundamenta a valoração oficial.')));
         }
       } catch (error) { result.textContent = error.message; }
       finally { inspect.disabled = false; }
@@ -312,6 +311,20 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         }
         if (report.approval) readinessOutput.append(element('p', `Minuta aprovada em ${activityDate(report.approval.reviewedAt)}.`));
         if (report.officialValuation === 'PENDING') readinessOutput.append(element('p', 'Valoração oficial pendente.'));
+        if (report.valuation) {
+          const { postingDraft, recordedAt, recordedBy, reason, validity } = report.valuation;
+          const label = validity === 'CURRENT' ? 'Evidências vigentes' : 'Evidências desatualizadas';
+          readinessOutput.append(element('p',
+            `Valoração oficial registrada em ${activityDate(recordedAt)} por ${recordedBy}. ${label}.`),
+          element('p', `Valor absoluto em unidades mínimas de ${postingDraft.currency} · ${postingDraft.amountMinor}`),
+          element('p', reason), postingLinesTable(postingDraft.lines));
+        } else if (report.status === 'EVIDENCE_COMPLETE' && actor.role === 'controller' && actor.id !== report.approval.reviewedBy) {
+          readinessOutput.append(button('Registrar valoração oficial', () => openOperationalForm('Registrar valoração oficial',
+            `${path}/${encodeURIComponent(countId)}/official-valuation`,
+            [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+            'A valoração usa os valores da minuta aprovada. O lançamento no razão é uma etapa posterior.',
+            { evidenceId: report.approval.id })));
+        }
         const download = element('a', 'Baixar evidências para integração em JSON', 'secondary');
         download.href = `${readinessUrl}?download=1`;
         readinessOutput.append(download);
