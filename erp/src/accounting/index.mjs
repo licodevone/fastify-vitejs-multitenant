@@ -1015,26 +1015,37 @@ function compareCashAmounts(earlier, later, fields) {
   return { from, to, variation };
 }
 
-export async function compareCashMovements(db, actor, { from, to, accounts, currency } = {}) {
+export async function compareCashMovements(db, actor, { from, to, accounts, currency, accountBreakdown } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const baseline = await readCashMovements(db, actor, { period: from, accounts, currency });
-  const current = from === to ? baseline : await readCashMovements(db, actor, { period: to, accounts, currency });
+  const selection = { accounts, currency, accountBreakdown };
+  const baseline = await readCashMovements(db, actor, { ...selection, period: from });
+  const current = from === to ? baseline : await readCashMovements(db, actor, { ...selection, period: to });
   const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
   const flow = ['inflowMinor', 'outflowMinor', 'netMinor', 'zeroNetEntryCount'];
   const totals = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', ...flow, 'closingMinor'];
+  const balanceFields = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'netMinor', 'closingMinor'];
   const currencies = [...new Set(indexes.flatMap(index => [...index.keys()]))].sort().map(code => {
     const [earlier, later] = indexes.map(index => index.get(code));
     const sources = [earlier, later].map(group => new Map((group?.origins ?? []).map(row => [row.module, row])));
     const modules = [...new Set(sources.flatMap(index => [...index.keys()]))].sort();
-    return { currency: code,
+    const group = { currency: code,
       totals: compareCashAmounts(earlier?.totals, later?.totals, totals),
       origins: modules.map(module => ({ module, ...compareCashAmounts(sources[0].get(module), sources[1].get(module), flow) })),
     };
+    if (accountBreakdown === '1') {
+      const balances = [earlier, later].map(group => new Map((group?.accountBalances ?? []).map(row => [row.account, row])));
+      const codes = [...new Set(balances.flatMap(index => [...index.keys()]))].sort();
+      group.accountBalances = codes.map(account => ({ account,
+        ...compareCashAmounts(balances[0].get(account), balances[1].get(account), balanceFields),
+      }));
+    }
+    return group;
   });
-  return { schemaVersion: 1, from, to, accounts: baseline.accounts, currency: baseline.currency, currencies };
+  return { schemaVersion: 1, from, to, accounts: baseline.accounts, currency: baseline.currency,
+    ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies };
 }
 
 function closingAmounts(netDebit) {

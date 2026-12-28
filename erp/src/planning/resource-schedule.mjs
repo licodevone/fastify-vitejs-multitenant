@@ -358,6 +358,11 @@ export async function scheduleProductionStep(client, actor, input = {}) {
   if (!['DRAFT', 'RELEASED'].includes(order.status)) fail(409, 'A ordem precisa estar em rascunho ou liberada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_ACTIVE');
   const step = order.routing_snapshot?.steps.find(item => item.sequence === stepSequence);
   if (!step) fail(409, 'Selecione uma etapa do roteiro congelado da ordem.', 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE');
+  const { rowCount: finished } = await client.query(
+    `SELECT 1 FROM erp_production_route_step_event WHERE order_id = $1 AND step_sequence = $2 AND action = 'finish'`,
+    [orderId, stepSequence],
+  );
+  if (finished) fail(409, 'A etapa do roteiro já foi encerrada.', 'PRODUCTION_SCHEDULE_STEP_FINISHED');
   await getResource(client, scope, resourceId, true);
   const zone = await resolvePlanningTimeZone(client, scope);
   const { rows: [interval] } = await client.query(
@@ -495,7 +500,10 @@ async function findProductionSlot(db, scope, input, tentative) {
     `SELECT status, routing_snapshot, EXISTS (
        SELECT 1 FROM erp_production_slot slot WHERE slot.company_id = orders.company_id AND slot.branch_id = orders.branch_id
          AND slot.order_id = orders.id AND slot.step_sequence = $4 AND slot.status = 'SCHEDULED'
-     ) AS scheduled
+     ) AS scheduled, EXISTS (
+       SELECT 1 FROM erp_production_route_step_event event
+       WHERE event.order_id = orders.id AND event.step_sequence = $4 AND event.action = 'finish'
+     ) AS finished
      FROM erp_production_order orders WHERE orders.company_id = $1 AND orders.branch_id = $2 AND orders.id = $3`,
     [...scope, orderId, stepSequence],
   );
@@ -504,6 +512,7 @@ async function findProductionSlot(db, scope, input, tentative) {
   if (!order.routing_snapshot?.steps.some(step => step.sequence === stepSequence)) {
     fail(409, 'Selecione uma etapa do roteiro congelado da ordem.', 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE');
   }
+  if (order.finished) fail(409, 'A etapa do roteiro já foi encerrada.', 'PRODUCTION_SCHEDULE_STEP_FINISHED');
   if (order.scheduled) fail(409, 'A etapa já está agendada.', 'PRODUCTION_SLOT_CONFLICT');
   const resources = await db.query(
     'SELECT id FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 AND id = ANY($3::uuid[])', [...scope, resourceIds],

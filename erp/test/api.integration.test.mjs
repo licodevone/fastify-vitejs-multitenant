@@ -2397,6 +2397,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capacityAfterInspection.statusCode, 200, capacityAfterInspection.payload);
   assert.equal(capacityAfterInspection.json().simulation.total.allocatedMinutes, 0);
   assert.equal(capacityAfterInspection.json().simulation.total.unscheduledMinutes, 0);
+  const closedStepReservation = await post(planner, agenda, { ...slotPayload, stepSequence: 2 });
+  assert.equal(closedStepReservation.statusCode, 409, closedStepReservation.payload);
+  assert.equal(closedStepReservation.json().code, 'PRODUCTION_SCHEDULE_STEP_FINISHED');
   assert.deepEqual((await get(executionUrl, productionManager)).completionGate, { required: true, ready: true, pendingStepSequences: [] });
   const completionKey = randomUUID();
   const completion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
@@ -4580,6 +4583,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(recurrencePage.recurrences, [approvedRule]);
   assert.deepEqual(await get(`${recurrenceExportPath}?${recurrencePageQuery}`, riskReviewer),
     { schemaVersion: 1, filters: { ...recurrencePageFilters, limit: 1 }, ...recurrencePage });
+  const alignedRecurrenceQuery = `${recurrencePageQuery}&intervalMonths=1&occurrencePeriod=2027-03`;
+  assert.deepEqual(await get(`${recurrenceRegistryPath}?${alignedRecurrenceQuery}`, riskReviewer), recurrencePage);
+  assert.deepEqual(await get(`${recurrenceExportPath}?${alignedRecurrenceQuery}`, riskReviewer), {
+    schemaVersion: 1, filters: { ...recurrencePageFilters, limit: 1, intervalMonths: 1, occurrencePeriod: '2027-03' }, ...recurrencePage,
+  });
   assert.deepEqual(await get(`${recurrenceExportPath}?status=APPROVED`, riskReviewer),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRecurrences });
   assert.equal((await get(`${recurrenceRegistryPath}?status=INVALID`, riskReviewer, 400)).code, 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
@@ -8281,6 +8289,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashComparisonDownload.statusCode, 200, cashComparisonDownload.payload);
   assert.equal(cashComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-movimentos-caixa.json"');
   assert.deepEqual(cashComparisonDownload.json(), cashComparison);
+  const cashAccountComparisonPath = `${cashComparisonPath}&accountBreakdown=1`;
+  const cashAccountComparison = await get(cashAccountComparisonPath, controller);
+  const [bankComparison] = cashAccountComparison.currencies[0].accountBalances;
+  assert.equal(cashAccountComparison.accountBreakdown, '1');
+  assert.equal(bankComparison.account, 'BANK');
+  assert.equal(bankComparison.to.closingMinor, cashAccountDetail.currencies[0].accountBalances[0].closingMinor);
+  assert.deepEqual(await get(`${cashAccountComparisonPath}&download=1`, controller), cashAccountComparison);
   const cashSeriesPath = '/api/accounting/cash-movements/series?from=2026-12&to=2027-02&accounts=BANK&currency=BRL';
   await get(cashSeriesPath, warehouse, 403);
   const cashSeries = await get(cashSeriesPath, controller);
@@ -10317,6 +10332,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const trackedDispatch = await post(warehouse, `${trackedTransferPath}/dispatch`, { reason: 'Unidade despachada com identificação' });
   assert.equal(trackedDispatch.statusCode, 200, trackedDispatch.payload);
   assert.equal((await get(lotQuery, warehouse)).lot.quantity, '0');
+  const inTransitQuery = 'minTransitHours=0&direction=INBOUND&reference=MT-LOTE-01&limit=1';
+  const inTransitPage = await get(`${transferPath}?${inTransitQuery}`, receivingWarehouse);
+  assert.deepEqual(inTransitPage.transfers.map(row => row.id), [trackedTransferId]);
+  assert.equal(inTransitPage.total, '1');
+  assert.deepEqual(await get(`${transferPath}/export?${inTransitQuery}`, receivingWarehouse), {
+    schemaVersion: 1, filters: { status: null, reference: 'MT-LOTE-01', direction: 'INBOUND', minTransitHours: 0, limit: 1 }, ...inTransitPage,
+  });
   const trackedReceipt = await post(receivingWarehouse, `${trackedTransferPath}/receive`, {
     receiptReference: 'CONF-LOTE-01', reason: 'Recebimento de unidade identificada', items: [trackedTransferItem],
   });

@@ -44,7 +44,7 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
     '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql', './070-production-resource-calendar.sql',
-    './095-production-weekly-calendar.sql']) {
+    './095-production-weekly-calendar.sql', '../production/134-route-step-lifecycle.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   const bill = randomUUID();
@@ -349,5 +349,19 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.equal(nextDay.summary.reservedMinutes, '20');
   const remoteSummary = await listProductionSchedule(db, { ...planner, branchId: 'other' }, { ...range, summary: '1' });
   assert.deepEqual(remoteSummary.summary, { scheduledCount: '0', cancelledCount: '0', reservedMinutes: '0', resources: [] });
+  await t.test('recusa novas reservas e simulações para etapa concluída em ordem ainda liberada', async () => {
+    const orderId = await order('main');
+    await db.query(`UPDATE erp_production_order SET status = 'RELEASED', released_by = 'manager', released_at = now(),
+      release_reason = 'Liberação para teste' WHERE id = $1`, [orderId]);
+    await db.query(`INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason)
+      VALUES ($1,1,'start','operator','Início'),($1,1,'finish','operator','Conclusão')`, [orderId]);
+    const slot = { orderId, stepSequence: 1, minutes: 30 };
+    const window = { resourceIds: [otherMachine.id], from: '2027-01-20', to: '2027-01-20', dayStartsAt: '09:00', dayEndsAt: '10:00' };
+    const finished = { statusCode: 409, code: 'PRODUCTION_SCHEDULE_STEP_FINISHED' };
+    await assert.rejects(book({ ...slot, resourceId: otherMachine.id, startsOn: window.from, startsAt: window.dayStartsAt }), finished);
+    await assert.rejects(suggestProductionSlot(db, planner, { ...window, ...slot }), finished);
+    await assert.rejects(simulateProductionSchedule(db, planner, { ...window, requests: [slot] }), finished);
+    assert.ok((await suggestProductionSlot(db, planner, { ...window, ...slot, stepSequence: 2 })).suggestion);
+  });
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
 });

@@ -5,6 +5,10 @@ const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
+const recurrenceIntervals = [1, 3, 6, 12];
+const matchesCadence = date => `${date} > rule.starts_in AND ${date} <= rule.ends_in
+    AND ((extract(year FROM age(${date}, rule.starts_in))::int * 12
+      + extract(month FROM age(${date}, rule.starts_in))::int) % rule.interval_months) = 0`;
 const projection = `SELECT rule.id, rule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
     risk.reviewer_id AS "reviewerId", rule.anchor_id AS "scheduleId", rule.control_code AS "controlCode",
     to_char(rule.starts_in, 'YYYY-MM') AS "startsIn", to_char(rule.ends_in, 'YYYY-MM') AS "endsIn",
@@ -58,7 +62,7 @@ async function findRecurrence(db, keys, id, lock = false) {
   return rule;
 }
 
-async function readControlTestRecurrences(db, actor, { status, riskId, controlCode, limit, cursor } = {}) {
+async function readControlTestRecurrences(db, actor, { status, riskId, controlCode, intervalMonths, occurrencePeriod, limit, cursor } = {}) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as recorrências.', 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
@@ -67,6 +71,11 @@ async function readControlTestRecurrences(db, actor, { status, riskId, controlCo
     fail(400, 'Informe um UUID de risco válido.', 'CONTROL_TEST_RECURRENCE_INVALID_RISK');
   }
   const code = controlCode === undefined ? undefined : requiredText(controlCode, 'o código do controle', 60).toUpperCase();
+  const interval = typeof intervalMonths === 'string' && /^[1-9]\d?$/.test(intervalMonths) ? Number(intervalMonths) : intervalMonths;
+  if (interval !== undefined && !recurrenceIntervals.includes(interval)) {
+    fail(400, 'Escolha uma cadência de 1, 3, 6 ou 12 meses.', 'CONTROL_TEST_RECURRENCE_INVALID_INTERVAL');
+  }
+  const occurrenceDate = occurrencePeriod === undefined ? null : periodDate(occurrencePeriod);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? pageSize : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 recorrências.', 'CONTROL_TEST_RECURRENCE_INVALID_LIMIT');
@@ -78,6 +87,8 @@ async function readControlTestRecurrences(db, actor, { status, riskId, controlCo
   const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
       ${projection} AND ($3::text IS NULL OR rule.status = $3)
         AND ($5::uuid IS NULL OR rule.risk_id = $5) AND ($6::text IS NULL OR rule.control_code = $6)
+        AND ($9::int IS NULL OR rule.interval_months = $9)
+        AND ($10::date IS NULL OR (${matchesCadence('$10::date')}))
     ), anchor AS (
       SELECT created_at, id FROM erp_control_test_recurrence WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
     ), page AS (
@@ -86,12 +97,13 @@ async function readControlTestRecurrences(db, actor, { status, riskId, controlCo
     ) SELECT page.*, meta.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
     LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
-  [...keys, status ?? null, size + 1, riskId ?? null, code ?? null, cursor ?? null, paged]);
+  [...keys, status ?? null, size + 1, riskId ?? null, code ?? null, cursor ?? null, paged, interval ?? null, occurrenceDate]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de recorrência desta filial.', 'CONTROL_TEST_RECURRENCE_INVALID_CURSOR');
   const recurrences = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...rule }) => rule) : [];
   const truncated = rows.length > size;
   const filters = Object.fromEntries(Object.entries({ status, riskId: riskId?.toLowerCase(), controlCode: code,
-    limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
+    intervalMonths: interval, occurrencePeriod, limit: limit === undefined ? undefined : size,
+    cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined));
   return { filters, report: { recurrences, truncated, ...(paged ? { total: rows[0].total,
     nextCursor: truncated ? recurrences.at(-1).id : null } : {}) } };
 }
@@ -108,7 +120,7 @@ export async function exportControlTestRecurrences(db, actor, selection) {
 export async function createControlTestRecurrence(client, actor, riskId, { scheduleId, intervalMonths, endsIn, reason } = {}) {
   const keys = riskScope(actor, riskId, 'risk_owner');
   identifier(scheduleId, 'Programação-base não encontrada.', 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_FOUND');
-  if (![1, 3, 6, 12].includes(intervalMonths)) {
+  if (!recurrenceIntervals.includes(intervalMonths)) {
     fail(400, 'Escolha uma cadência de 1, 3, 6 ou 12 meses.', 'CONTROL_TEST_RECURRENCE_INVALID_INTERVAL');
   }
   const end = periodDate(endsIn);
@@ -234,10 +246,7 @@ export async function generateRecurringControlTestBatch(client, actor, riskId, i
   return { from, to, occurrences };
 }
 
-const branchCadence = `AND risk.owner_id = $3 AND rule.status = 'APPROVED'
-    AND $4::date > rule.starts_in AND $4::date <= rule.ends_in
-    AND ((extract(year FROM age($4::date, rule.starts_in))::int * 12
-      + extract(month FROM age($4::date, rule.starts_in))::int) % rule.interval_months) = 0`;
+const branchCadence = `AND risk.owner_id = $3 AND rule.status = 'APPROVED' AND ${matchesCadence('$4::date')}`;
 
 const matchingSchedule = date => `SELECT schedule.id, schedule.recurrence_id FROM erp_control_test_schedule schedule
       WHERE schedule.company_id = rule.company_id AND schedule.branch_id = rule.branch_id

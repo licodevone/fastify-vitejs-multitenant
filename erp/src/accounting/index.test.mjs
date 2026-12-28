@@ -800,6 +800,20 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       to: { inflowMinor: '11', outflowMinor: '5', netMinor: '6', zeroNetEntryCount: '1' },
       variation: { inflowMinor: '-9007199254740982', outflowMinor: '5', netMinor: '-9007199254740987', zeroNetEntryCount: '1' },
     });
+    const comparedAccounts = await compareCashMovements(pool, actor, { ...selection, accountBreakdown: '1' });
+    assert.equal(comparedAccounts.accountBreakdown, '1');
+    const [{ accountBalances: balanceChanges, ...combined }] = comparedAccounts.currencies;
+    assert.deepEqual(combined, cash);
+    assert.deepEqual(balanceChanges.map(row => [row.account, row.from.closingMinor, row.to.closingMinor, row.variation.closingMinor]), [
+      ['BANK', '9007199254740993', '9007199254740986', '-7'], ['BANK_OLD', '0', '20', '20'],
+    ]);
+    for (const [period, totals] of Object.entries(cash.totals)) {
+      for (const key of Object.keys(balanceChanges[0][period])) {
+        assert.equal(String(balanceChanges.reduce((sum, row) => sum + BigInt(row[period][key]), 0n)), totals[key]);
+      }
+    }
+    await assert.rejects(compareCashMovements(null, actor, { ...selection, accountBreakdown: '0' }),
+      { code: 'INVALID_CASH_ACCOUNT_BREAKDOWN' });
     const gap = await compareCashMovements(pool, actor, { ...selection, from: '2026-08' });
     assert.equal(gap.currencies[0].totals.from.closingMinor, '0');
     assert.equal(gap.currencies[0].origins[0].from.inflowMinor, '0');

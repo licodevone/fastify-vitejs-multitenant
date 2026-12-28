@@ -72,6 +72,8 @@ A consulta e a exportação aceitam `riskId` e `controlCode` exatos, combinávei
 
 A consulta e a exportação aceitam `status=PENDING|APPROVED|REJECTED`. O filtro é aplicado antes do limite de 100 regras da filial. Quando uma situação é informada, o JSON da exportação inclui o campo `filters.status`.
 
+O cadastro também aceita `intervalMonths` (1, 3, 6 ou 12) e `occurrencePeriod` (`AAAA-MM`). A competência selecionada deve estar alinhada à cadência, ser posterior à base e ficar até a última competência da regra, inclusive. Os filtros são combináveis e se aplicam antes da contagem, do cursor e do limite. Uma regra pode corresponder mesmo quando a programação já foi gerada. Para consultar apenas regras aprovadas, combine com `status=APPROVED` e use a prévia de geração para conferir as programações existentes.
+
 O responsável gera explicitamente uma competência posterior à base e alinhada à cadência. A programação gerada fica pendente para revisão no fluxo existente e guarda o vínculo com a regra. Repetir a geração retorna o mesmo identificador e preserva a trilha da competência, inclusive se a programação tiver sido rejeitada depois. Uma programação manual pendente ou aprovada da mesma competência impede a geração de uma duplicata. A regra não inicia tarefas externas nem cria ocorrências em segundo plano.
 
 O responsável também pode pré-visualizar até 12 competências e confirmar a geração em lote. A consulta mostra as ocorrências alinhadas à cadência como disponíveis, já geradas ou em conflito. A confirmação reavalia o intervalo, mantém as programações existentes e gera apenas as competências ainda disponíveis. As novas programações começam pendentes para revisão.

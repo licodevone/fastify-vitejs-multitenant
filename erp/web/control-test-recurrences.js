@@ -10,7 +10,10 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
   submit.type = 'submit';
   form.append(field('status', 'Situação da recorrência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('riskId', 'UUID do risco', { optional: true, maxLength: 36 }),
-    field('controlCode', 'Código do controle', { optional: true, maxLength: 60 }), submit);
+    field('controlCode', 'Código do controle', { optional: true, maxLength: 60 }),
+    field('intervalMonths', 'Cadência da recorrência', { optional: true, choices: [
+      ['', 'Todas'], ['1', 'Mensal'], ['3', 'Trimestral'], ['6', 'Semestral'], ['12', 'Anual'],
+    ] }), field('occurrencePeriod', 'Competência de uma ocorrência', { optional: true, type: 'month' }), submit);
   let loaded = false;
 
   function selection() {

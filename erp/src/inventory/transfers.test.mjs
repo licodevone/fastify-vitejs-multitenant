@@ -98,6 +98,13 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(first.status, 'IN_TRANSIT');
     assert.deepEqual(first.receivedItems, [{ sku: 'A', quantity: 1 }]);
     assert.deepEqual(first.remainingItems, [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 2 }]);
+    const transitFilters = { minTransitHours: '0', direction: 'INBOUND', limit: '1' };
+    const pending = await listStockTransfers(db, target, transitFilters);
+    assert.deepEqual(pending.transfers, [first]);
+    assert.equal(pending.total, '1');
+    assert.deepEqual(await exportStockTransfers(db, target, transitFilters), {
+      schemaVersion: 1, filters: { status: null, direction: 'INBOUND', minTransitHours: 0, limit: 1 }, ...pending,
+    });
     assert.deepEqual(await exportStockTransfer(db, target, draft.id), { schemaVersion: 1, transfer: first });
     assert.deepEqual(await exportStockTransfer(db, controller, draft.id), { schemaVersion: 1, transfer: first });
     await assert.rejects(exportStockTransfer(db, other, draft.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
@@ -110,6 +117,7 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     await assert.rejects(db.query('DELETE FROM erp_stock_transfer_receipt WHERE transfer_id = $1', [draft.id]), { code: 'P7301' });
     const final = await act(target, draft.id, 'receive');
     assert.equal(final.status, 'RECEIVED');
+    assert.equal((await listStockTransfers(db, target, transitFilters)).total, '0');
     assert.deepEqual(final.remainingItems, []);
     assert.deepEqual(final.receivedItems, items);
     assert.deepEqual(final.history.filter(event => event.action === 'receive').map(({ receiptReference, items }) => [receiptReference, items]), [
@@ -214,5 +222,24 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     await assert.rejects(listStockTransfers(db, { ...main, role: 'requester' }, { status: 'DRAFT' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
     await assert.rejects(exportStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
     await assert.rejects(exportStockTransfers(db, { ...main, role: 'requester' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
+  });
+
+  await t.test('filtra pela idade da expedição antes de paginar', async () => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_stock_transfer
+      (id, company_id, origin_branch_id, destination_branch_id, reference, reason, items, created_by, created_at)
+      VALUES ($1, 'co', 'main', 'target', 'EXPEDIÇÃO-ANTIGA', $2, '[{"sku":"A","quantity":1}]', $3,
+        statement_timestamp() - interval '16 hours')`, [id, reason, main.id]);
+    await db.query(`INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id, occurred_at)
+      VALUES ($1, 'dispatch', $2, $3, statement_timestamp() - interval '13 hours 30 minutes')`, [id, reason, main.id]);
+    const filters = { minTransitHours: '13', status: 'IN_TRANSIT', direction: 'OUTBOUND', limit: '1' };
+    const report = await listStockTransfers(db, controller, filters);
+    assert.deepEqual(report.transfers.map(row => row.id), [id]);
+    assert.equal(report.total, '1');
+    assert.equal((await listStockTransfers(db, controller, { ...filters, minTransitHours: '14' })).total, '0');
+    assert.equal((await listStockTransfers(db, outside, { minTransitHours: '13', limit: '1' })).total, '0');
+    for (const minTransitHours of ['-1', '2.5', '87601', '0\n']) {
+      await assert.rejects(listStockTransfers(null, controller, { minTransitHours }), { code: 'INVALID_STOCK_TRANSFER_TRANSIT_HOURS' });
+    }
   });
 });

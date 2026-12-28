@@ -140,6 +140,8 @@ A data e a hora informadas são locais. A aplicação usa o fuso contábil da em
 
 O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.
 
+A gravação de novas reservas, a sugestão e a simulação rejeitam etapas já encerradas, mesmo quando a ordem ainda está liberada. As reservas anteriores seguem disponíveis para conferência e cancelamento.
+
 `GET /api/planning/schedule/export` baixa a página da agenda em JSON versionado. Informe `from` e `to` em datas locais inclusivas e, se necessário, `resourceId`. O arquivo registra os filtros, o fuso e as alocações agendadas e canceladas. O download consulta novamente a agenda com as mesmas permissões de leitura da filial.
 
 A consulta e o JSON também aceitam filtros combináveis por UUID da ordem (`orderId`), SKU completo (`sku`) e situação do horário (`status=SCHEDULED|CANCELLED`). O recorte é aplicado antes do limite.

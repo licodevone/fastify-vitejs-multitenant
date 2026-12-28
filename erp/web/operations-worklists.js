@@ -1229,6 +1229,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   search.type = "submit";
   filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("direction", "Sentido na filial", { optional: true, choices: [["", "Entrada e saída"], ["INBOUND", "Entrada"], ["OUTBOUND", "Saída"]] }),
+    field("minTransitHours", "Mínimo de horas em trânsito", { optional: true, type: "number", min: 0, max: 87600 }),
     field("sku", "SKU do item", { optional: true, maxLength: 80 }),
     field("lotCode", "Código do lote", { optional: true, maxLength: 80 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), search);

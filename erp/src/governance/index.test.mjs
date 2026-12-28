@@ -289,6 +289,19 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(await exportControlTestRecurrences(db, reviewer, afterRule), {
       schemaVersion: 1, filters: { ...afterRule, controlCode: 'REC-TEST', limit: 1 }, recurrences: [], total: '1', truncated: false, nextCursor: null,
     });
+    const aligned = { ...pageFilters, occurrencePeriod: '2027-10', intervalMonths: '3' };
+    assert.deepEqual(await listControlTestRecurrences(db, reviewer, aligned), recurrencePage);
+    assert.deepEqual(await exportControlTestRecurrences(db, reviewer, { ...aligned, cursor: recurrence.id }), {
+      schemaVersion: 1, filters: { ...aligned, controlCode: 'REC-TEST', intervalMonths: 3, limit: 1, cursor: recurrence.id },
+      recurrences: [], total: '1', truncated: false, nextCursor: null,
+    });
+    for (const occurrencePeriod of ['2026-10', '2027-02', '2028-01']) {
+      assert.equal((await listControlTestRecurrences(db, reviewer, { ...aligned, occurrencePeriod })).total, '0');
+    }
+    assert.equal((await listControlTestRecurrences(db, reviewer, { ...aligned, intervalMonths: '1' })).total, '0');
+    assert.equal((await listControlTestRecurrences(db, outsider, aligned)).total, '0');
+    await assert.rejects(listControlTestRecurrences(db, reviewer, { intervalMonths: '03' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_INTERVAL' });
+    await assert.rejects(listControlTestRecurrences(db, reviewer, { occurrencePeriod: '2027-13' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_PERIOD' });
     await assert.rejects(listControlTestRecurrences(db, outsider, afterRule), { code: 'CONTROL_TEST_RECURRENCE_INVALID_CURSOR' });
     assert.ok(!(await listControlTestRecurrences(db, reviewer, { status: 'PENDING' })).recurrences.some(row => row.id === recurrence.id));
     assert.deepEqual(await listControlTestRecurrences(db, outsider, { status: 'APPROVED' }), { recurrences: [], truncated: false });

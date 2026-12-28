@@ -42,6 +42,8 @@ A consulta de transferências combina `status` (`DRAFT`, `IN_TRANSIT`, `RECEIVED
 
 Use `direction=INBOUND|OUTBOUND` para selecionar as entradas ou saídas da filial. `limit` aceita de 1 a 100 registros. `total` conta todo o recorte antes da paginação. Use `nextCursor` em `cursor` para avançar pela data de criação e pelo UUID em ordem decrescente, com os mesmos filtros. O cursor precisa identificar uma transferência visível na filial. O painel baixa a página atual em JSON e preserva os filtros.
 
+Use `minTransitHours` para selecionar transferências com saldo a receber a partir de um mínimo de 0 a 87.600 horas completas desde a expedição, inclusive. Recebimentos parciais preservam a data original da expedição. O painel, a contagem paginada e o JSON aplicam o mesmo filtro à situação registrada no instante de cada consulta.
+
 O dossiê individual da transferência está disponível no painel e em `GET /api/stock/transfers/:id/export`. O JSON versionado contém os itens enviados, recebidos e pendentes, o histórico e as referências de recebimento. A origem pode consultar o dossiê desde o rascunho. O destino ganha acesso após a expedição.
 
 O estoque em trânsito permanece identificado pelo saldo a receber. Quando o saldo chega a zero, a transferência fica recebida. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. Documentos fiscais e devoluções de trânsito seguem processos próprios.

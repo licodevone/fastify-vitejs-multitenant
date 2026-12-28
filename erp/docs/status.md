@@ -180,6 +180,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Transporte. O cadastro de transportes individuais filtra por faixa inclusiva de entrega prometida e por presença de prazo, com exportação do recorte.
 - Manutenção. O painel e o JSON exibem intervalos e duração de indisponibilidade por filial, ativo e janela UTC, incluindo ordens ativas e canceladas após o início.
 
+- Produção. A agenda recusa novas reservas, sugestões e simulações para etapas já encerradas, inclusive em ordens ainda liberadas.
+- Contabilidade. A comparação de caixa entre competências detalha as variações por conta e moeda no painel e no JSON.
+- Estoque. O cadastro e a exportação de transferências filtram remessas pelas horas completas em trânsito, incluindo recebimentos parciais.
+- Governança. As recorrências de testes de controles podem ser filtradas pela cadência e pela competência prevista para ocorrência.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

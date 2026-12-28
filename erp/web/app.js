@@ -4231,6 +4231,8 @@ function renderBalanceAccountMovements(month, kind = "asset") {
   const flowHeaders = cash ? ["Entradas", "Saídas"] : ["Débitos", "Créditos"];
   const fields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", ...flowFields, "netMinor", "closingMinor"];
   const headers = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", ...flowHeaders, "Movimento líquido", "Saldo final"];
+  const cashBalanceFields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", "netMinor", "closingMinor"];
+  const cashBalanceHeaders = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", "Movimento líquido", "Saldo final"];
   const origins = ledgerOriginLabels;
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -4242,7 +4244,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const baseline = data.get("from");
     const series = cash && data.get("rangeView") === "series";
     const endpoint = series ? `${path}/series` : baseline ? `${path}/comparison` : path;
-    if (cash && !baseline && !series) params.set("accountBreakdown", "1");
+    if (cash && !series) params.set("accountBreakdown", "1");
     if (baseline || series) {
       params.set("from", baseline || params.get("period"));
       params.set("to", params.get("period"));
@@ -4267,6 +4269,10 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         const totals = currencies.flatMap(({ currency, totals }) => scopes.map(([key, label]) =>
           [currency, label, ...values(totals[key], currency)]));
         output.replaceChildren(makeTable(["Moeda", "Competência", ...headers], totals));
+        const balances = currencies.flatMap(({ currency, accountBalances = [] }) => accountBalances.flatMap(row =>
+          scopes.map(([key, label]) => [row.account, currency, label,
+            ...cashBalanceFields.map(field => accountingMoney(row[key][field], currency))])));
+        if (balances.length) output.append(makeTable(["Conta de caixa", "Moeda", "Competência", ...cashBalanceHeaders], balances));
         const rows = currencies.flatMap(({ currency, origins: groups }) => groups.flatMap(row => scopes.map(([key, label]) =>
           [origins[row.module] ?? row.module, currency, label,
             ...[...flowFields, "netMinor"].map(field => accountingMoney(row[key][field], currency)), row[key].zeroNetEntryCount])));
@@ -4283,10 +4289,9 @@ function renderBalanceAccountMovements(month, kind = "asset") {
       ]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Plano atual", ...headers], accounts));
       const cashBalances = currencies.flatMap(group => (group.accountBalances ?? []).map(row => [row.account, group.currency,
-        ...["previousMinor", "openingAdjustmentMinor", "openingMinor", "netMinor", "closingMinor"].map(key => accountingMoney(row[key], group.currency)),
+        ...cashBalanceFields.map(key => accountingMoney(row[key], group.currency)),
       ]));
-      if (cashBalances.length) output.append(makeTable(["Conta de caixa", "Moeda", "Saldo anterior", "Ajuste de abertura", "Saldo inicial",
-        "Movimento líquido", "Saldo final"], cashBalances));
+      if (cashBalances.length) output.append(makeTable(["Conta de caixa", "Moeda", ...cashBalanceHeaders], cashBalances));
       const modules = currencies.flatMap(group => group.origins.map(row => [origins[row.module] ?? row.module, group.currency,
         ...[...flowFields, "netMinor"].map(key => accountingMoney(row[key], group.currency)),
         ...(cash ? [row.zeroNetEntryCount] : [])]));

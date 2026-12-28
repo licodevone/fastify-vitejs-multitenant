@@ -27,6 +27,7 @@ const projection = `SELECT transfer.id, transfer.origin_branch_id AS "originBran
   JOIN erp_branch destination ON destination.company_id = transfer.company_id AND destination.id = transfer.destination_branch_id
   LEFT JOIN LATERAL (
     SELECT bool_or(action = 'dispatch') AS dispatched, bool_or(action = 'cancel') AS cancelled,
+      max(occurred_at) FILTER (WHERE action = 'dispatch') AS dispatched_at,
       jsonb_agg(jsonb_build_object('action', action, 'reason', reason, 'actorId', actor_id, 'occurredAt', occurred_at)
         || CASE WHEN action = 'receive' THEN jsonb_build_object('receiptReference', reference, 'items', items) ELSE '{}'::jsonb END
         ORDER BY sequence) AS history
@@ -81,13 +82,18 @@ function transferSearchCode(value, field) {
   return code;
 }
 
-async function readStockTransfers(db, actor, { status, sku, lotCode, reference, direction, cursor, limit } = {}) {
+async function readStockTransfers(db, actor, { status, sku, lotCode, reference, direction, cursor, limit, minTransitHours } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (status !== undefined && !transferStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a transferência.', 'INVALID_STOCK_TRANSFER_STATUS');
   }
   if (direction !== undefined && !['INBOUND', 'OUTBOUND'].includes(direction)) {
     fail(400, 'Selecione transferências de entrada ou saída da filial.', 'INVALID_STOCK_TRANSFER_DIRECTION');
+  }
+  const minimumHours = minTransitHours === undefined ? undefined : Number(minTransitHours);
+  if (minimumHours !== undefined && (String(minimumHours) !== minTransitHours || !Number.isInteger(minimumHours)
+      || minimumHours < 0 || minimumHours > 87600)) {
+    fail(400, 'Informe um mínimo entre 0 e 87600 horas completas em trânsito.', 'INVALID_STOCK_TRANSFER_TRANSIT_HOURS');
   }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -115,6 +121,8 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
       )) AND ($7::text IS NULL OR strpos(lower(transfer.reference), lower($7)) > 0)
       AND ($8::text IS NULL OR ($8 = 'INBOUND' AND transfer.destination_branch_id = $2)
         OR ($8 = 'OUTBOUND' AND transfer.origin_branch_id = $2))
+      AND ($11::int IS NULL OR (events.dispatched AND jsonb_array_length(balance.remaining) > 0
+        AND events.dispatched_at <= statement_timestamp() - $11::int * interval '1 hour'))
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
       ORDER BY "createdAt" DESC, id DESC LIMIT $4
@@ -122,13 +130,14 @@ async function readStockTransfers(db, actor, { status, sku, lotCode, reference, 
       FROM (SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
         CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
       LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
-    [...params, status ?? null, size + 1, itemSku ?? null, itemLot ?? null, term ?? null, direction ?? null, anchor ?? null, paged]),
+    [...params, status ?? null, size + 1, itemSku ?? null, itemLot ?? null, term ?? null, direction ?? null, anchor ?? null, paged,
+      minimumHours ?? null]),
   ]);
   if (!records.rows[0].cursorFound) fail(400, 'Use um cursor de transferência visível nesta filial.', 'INVALID_STOCK_TRANSFER_CURSOR');
   const transfers = records.rows[0].id ? records.rows.slice(0, size).map(({ cursorFound, total, ...transfer }) => transfer) : [];
   const truncated = records.rows.length > size;
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term,
-    direction, cursor: anchor, limit: limit === undefined ? undefined : size })
+    direction, cursor: anchor, limit: limit === undefined ? undefined : size, minTransitHours: minimumHours })
     .filter(([, value]) => value !== undefined)) };
   return { filters, registry: { branches: destinations.rows, transfers, truncated,
     ...(paged ? { total: records.rows[0].total, nextCursor: truncated ? transfers.at(-1).id : null } : {}) } };
