@@ -378,7 +378,14 @@ function compareMonthlyCashProjections(baseMonths, alternativeMonths) {
   });
 }
 
-function buildFundingSchedule(days, limitMinor = null) {
+function validateFundingAvailability(plan, fundingAvailableFrom) {
+  if (fundingAvailableFrom !== undefined && (!isBusinessDate(fundingAvailableFrom)
+      || fundingAvailableFrom < plan.asOf || fundingAvailableFrom > plan.through)) {
+    fail(400, 'Informe a primeira data de aporte dentro do horizonte do plano.', 'INVALID_LIQUIDITY_FUNDING_AVAILABILITY');
+  }
+}
+
+function buildFundingSchedule(days, limitMinor = null, availableFrom) {
   let total = 0n;
   const contributions = [];
   const limit = limitMinor === null ? null : BigInt(limitMinor);
@@ -388,7 +395,7 @@ function buildFundingSchedule(days, limitMinor = null) {
   for (const { date, shortfallMinor, closingMinor } of days) {
     const shortfall = BigInt(shortfallMinor);
     const funded = limit !== null && shortfall > limit ? limit : shortfall;
-    if (funded > total) {
+    if ((availableFrom === undefined || date >= availableFrom) && funded > total) {
       const amount = funded - total;
       total = funded;
       contributions.push({ date, amountMinor: String(amount), cumulativeMinor: String(total),
@@ -403,11 +410,12 @@ function buildFundingSchedule(days, limitMinor = null) {
   }
   return { totalMinor: String(total), contributions,
     closingAfterFundingMinor: String(BigInt(days.at(-1).closingMinor) + total),
-    ...(limit === null ? {} : { limitMinor, remainingLimitMinor: String(limit - total), firstUnfundedDate,
-      peakUnfundedMinor: String(peakUnfunded), unfundedDays }) };
+    ...(limit === null ? {} : { limitMinor, remainingLimitMinor: String(limit - total) }),
+    ...(availableFrom === undefined ? {} : { availableFrom }),
+    ...(limit === null && availableFrom === undefined ? {} : { firstUnfundedDate, peakUnfundedMinor: String(peakUnfunded), unfundedDays }) };
 }
 
-export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fundingSchedule, fundingLimitMinor } = {}) {
+export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fundingSchedule, fundingLimitMinor, fundingAvailableFrom } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
@@ -419,10 +427,12 @@ export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fu
     fail(400, 'Use fundingSchedule=1 para consultar o cronograma de aportes.', 'INVALID_LIQUIDITY_FUNDING_SCHEDULE');
   }
   const fundingLimit = fundingLimitMinor === undefined ? null : amount(fundingLimitMinor, false);
+  validateFundingAvailability(plan, fundingAvailableFrom);
   const projection = projectDays(plan, await projectionFlows(db, actor, plan));
   return { plan, projection, ...(summary === '1' ? { summary: summarizeProjection(projection.days, plan) } : {}),
     ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}),
-    ...(fundingSchedule === '1' || fundingLimit !== null ? { fundingSchedule: buildFundingSchedule(projection.days, fundingLimit) } : {}) };
+    ...(fundingSchedule === '1' || fundingLimit !== null || fundingAvailableFrom !== undefined
+      ? { fundingSchedule: buildFundingSchedule(projection.days, fundingLimit, fundingAvailableFrom) } : {}) };
 }
 
 export async function exportLiquidityPlanProjection(db, actor, id, selection) {
@@ -558,7 +568,7 @@ function scenarioAdjustmentList(plan, input, hasSingleAdjustment) {
 
 export async function compareLiquidityPlanScenario(db, actor, id, {
   openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays, shiftedLimit, shiftedOffset,
-  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments, monthly, fundingLimitMinor,
+  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments, monthly, fundingLimitMinor, fundingAvailableFrom,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (monthly !== undefined && monthly !== '1') {
@@ -566,6 +576,7 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
   }
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
   const fundingLimit = fundingLimitMinor === undefined ? null : amount(fundingLimitMinor, false);
+  validateFundingAvailability(plan, fundingAvailableFrom);
   const hasSingleAdjustment = [adjustmentDate, adjustmentDirection, adjustmentMinor].some(value => value !== undefined);
   const adjustment = hasSingleAdjustment && adjustments === undefined
     ? scenarioAdjustment(plan, adjustmentDate, adjustmentDirection, adjustmentMinor) : undefined;
@@ -594,9 +605,9 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
     ...(listedAdjustments ? { adjustments: listedAdjustments } : {}),
     ...(includeShifted ? { shiftedDocuments: documentPage(shiftedDocuments, size, start) } : {}) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) },
-    ...(fundingLimit === null ? {} : { fundingComparison: {
-      baseline: buildFundingSchedule(projection.days, fundingLimit),
-      alternative: buildFundingSchedule(alternative.days, fundingLimit),
+    ...(fundingLimit === null && fundingAvailableFrom === undefined ? {} : { fundingComparison: {
+      baseline: buildFundingSchedule(projection.days, fundingLimit, fundingAvailableFrom),
+      alternative: buildFundingSchedule(alternative.days, fundingLimit, fundingAvailableFrom),
     } }),
     ...(monthly === '1' ? { months: compareMonthlyCashProjections(
       monthlyCashProjection(projection.days, plan), monthlyCashProjection(alternative.days, alternativePlan),

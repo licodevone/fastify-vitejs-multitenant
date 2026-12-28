@@ -579,8 +579,33 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...await listSalesInvoiceRefundWorklist(db, actor, filters) };
 }
 
+async function readOrderReturnMovements(db, actor, orderId) {
+  const { rows } = await db.query(`WITH expected AS (
+    SELECT item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+    FROM erp_sales_order sale
+    CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
+    CROSS JOIN LATERAL jsonb_array_elements(document->'items') item
+    WHERE sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = $3
+    GROUP BY 1
+  ), recorded AS (
+    SELECT sku, sum(on_hand_delta) AS quantity, count(*)::text AS count
+    FROM erp_stock_movement
+    WHERE company_id = $1 AND branch_id = $2 AND source_type = 'sales' AND source_id = $3
+      AND on_hand_delta > 0 AND reserved_delta = 0
+    GROUP BY sku
+  ) SELECT sku, coalesce(expected.quantity, 0)::text AS "expectedQuantity",
+    coalesce(recorded.quantity, 0)::text AS "recordedQuantity",
+    (coalesce(recorded.quantity, 0) - coalesce(expected.quantity, 0))::text AS "differenceQuantity",
+    coalesce(recorded.count, '0') AS "movementCount",
+    CASE WHEN expected.quantity IS NULL THEN 'EXTRA' WHEN recorded.quantity IS NULL THEN 'MISSING'
+      WHEN expected.quantity = recorded.quantity THEN 'MATCHED' ELSE 'DIVERGENT' END AS status
+  FROM expected FULL JOIN recorded USING (sku) ORDER BY sku COLLATE "C"`, [actor.companyId, actor.branchId, orderId]);
+  return { scope: 'ORDER', rows };
+}
+
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
-  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue, limit = 50,
+  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue,
+  returnMovementEvidence, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -592,6 +617,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || (bankEvidence !== undefined && bankEvidence !== '1')
+    || (returnMovementEvidence !== undefined && returnMovementEvidence !== '1')
     || (bankIssue !== undefined && !bankEvidenceIssues.has(bankIssue))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -613,6 +639,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
   const totalAllocatedMinor = invoiceSummary.eligibleRefundMinor;
+  const returnMovements = returnMovementEvidence === '1' ? await readOrderReturnMovements(db, actor, normalizedOrderId) : undefined;
   return {
     schemaVersion: 1, orderId: normalizedOrderId, invoiceId, currency, timeZone: report.timeZone, invoice,
     summary: invoiceTotals(report.summary[0], invoice.refundableMinor),
@@ -624,6 +651,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
       unallocatedCeilingMinor: totalAllocatedMinor === null ? null : (BigInt(invoice.refundableMinor) - BigInt(totalAllocatedMinor)).toString(),
     },
     refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
+    ...(returnMovements === undefined ? {} : { returnMovements }),
     ...(exception === undefined ? {} : { exception }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),

@@ -33,6 +33,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { refundProgress: 'PENDING' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { returnMovementEvidence: '0' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -179,6 +181,28 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   ];
   assert.deepEqual(invoiceWithRefunds.refundSummaryByStatus, byStatus);
   assert.deepEqual(invoiceWithRefunds.invoiceRefundSummaryByStatus, byStatus);
+  assert.equal(invoiceWithRefunds.returnMovements, undefined);
+  await db.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand)
+    VALUES ('a','sp','C',1), ('a','mg','A',5)`);
+  await db.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+    VALUES ('a','sp','A','sales',$1,4,0), ('a','sp','C','sales',$1,1,0), ('a','sp','A','sales',$1,-9,0),
+      ('a','sp','A','purchase',$1,5,0), ('a','mg','A','sales',$1,5,0), ('a','sp','A','sales',$2,5,0)`, [originalOrder, otherBranchOrder]);
+  const movementOptions = { limit: 1, returnMovementEvidence: '1' };
+  const movements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, movementOptions);
+  assert.deepEqual(movements.returnMovements, { scope: 'ORDER', rows: [
+    { sku: 'A', expectedQuantity: '4', recordedQuantity: '4', differenceQuantity: '0', movementCount: '1', status: 'MATCHED' },
+    { sku: 'B', expectedQuantity: '2', recordedQuantity: '0', differenceQuantity: '-2', movementCount: '0', status: 'MISSING' },
+    { sku: 'C', expectedQuantity: '0', recordedQuantity: '1', differenceQuantity: '1', movementCount: '1', status: 'EXTRA' },
+  ] });
+  const filteredMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { ...movementOptions, before: '2026-12-18' });
+  assert.equal(filteredMovements.returns.length, 0);
+  assert.deepEqual(filteredMovements.returnMovements, movements.returnMovements);
+  await db.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+    VALUES ('a','sp','A','sales',$1,1,0)`, [originalOrder]);
+  const updatedMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, movementOptions);
+  assert.deepEqual(updatedMovements.returnMovements.rows[0],
+    { sku: 'A', expectedQuantity: '4', recordedQuantity: '5', differenceQuantity: '1', movementCount: '2', status: 'DIVERGENT' });
   const auditOptions = { limit: 1, bankEvidence: '1' };
   const audit = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, auditOptions);
   assert.equal(audit.bankEvidence, '1');

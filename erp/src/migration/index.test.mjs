@@ -145,6 +145,25 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   await assert.rejects(db.query('UPDATE erp_master_import_manifest_evidence SET report = \'{}\' WHERE id = $1', [evidence.id]),
     /evidence is immutable/);
   await assert.rejects(db.query('DELETE FROM erp_master_import_manifest_review WHERE evidence_id = $1', [evidence.id]), /evidence is immutable/);
+  const divergent = await createMasterImportManifestEvidence(db, actor, { ...selection, products: ['SKU-DIVERGENTE'] });
+  const inconclusiveId = randomUUID();
+  await db.query(`INSERT INTO erp_master_import_manifest_evidence
+    (id, company_id, branch_id, source_reference, report, created_by)
+    VALUES ($1, $2, $3, 'Extração inconclusiva', $4, $5)`, [inconclusiveId, actor.companyId, actor.branchId,
+    { ...divergent.report, collections: [{ collection: 'partners', status: 'INCONCLUSIVE' }, { collection: 'products', status: 'DIVERGENT' }] }, actor.id]);
+  for (const [result, expectedId] of [['DIVERGENT', divergent.id], ['INCONCLUSIVE', inconclusiveId]]) {
+    const filtered = await listMasterImportManifestEvidence(db, reviewer, { status: 'PENDING', result });
+    assert.equal(filtered.total, '1');
+    assert.deepEqual(filtered.evidence.map(row => [row.id, row.manifestResult]), [[expectedId, result]]);
+    const afterCursor = await listMasterImportManifestEvidence(db, reviewer, { status: 'PENDING', result, cursor: expectedId });
+    assert.equal(afterCursor.total, '1');
+    assert.deepEqual(afterCursor.evidence, []);
+  }
+  const historicalResult = await listMasterImportManifestEvidence(db, reviewer, { asOf, status: 'PENDING', result: 'MATCHES' });
+  assert.deepEqual(historicalResult.evidence.map(row => [row.id, row.manifestResult, row.decision]), [[historicalId, 'MATCHES', null]]);
+  assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, { result: 'ALL' })).total, '0');
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { result: 'APPROVED' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_RESULT' });
 });
 
 test('nega a importação sem o perfil e valida o limite total antes de consultar o banco', async () => {

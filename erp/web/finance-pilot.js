@@ -1436,6 +1436,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
       field("fundingLimitMinor", "Teto de aportes por cenário em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+      field("fundingAvailableFrom", "Primeira data disponível para aportes", { type: "date", optional: true, min: plan.asOf, max: plan.through }),
       field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       adjustments, addAdjustment, submit);
@@ -1469,10 +1470,14 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         if (fundingComparison) {
           const { baseline, alternative } = fundingComparison;
           const scenarios = [baseline, alternative];
-          result.prepend(element("h6", `Aportes com teto de ${amount(baseline.limitMinor)} por cenário`),
+          result.prepend(element("h6", "Aportes por cenário"),
             makeTable(["Indicador após os aportes", "Plano aprovado", "Cenário alternativo"], [
+              ...(baseline.availableFrom ? [["Disponíveis a partir de", ...scenarios.map(row => row.availableFrom)]] : []),
               ["Total de aportes", ...scenarios.map(row => amount(row.totalMinor))],
-              ["Limite disponível", ...scenarios.map(row => amount(row.remainingLimitMinor))],
+              ...(baseline.limitMinor === undefined ? [] : [
+                ["Teto de aportes", ...scenarios.map(row => amount(row.limitMinor))],
+                ["Limite disponível", ...scenarios.map(row => amount(row.remainingLimitMinor))],
+              ]),
               ["Saldo final", ...scenarios.map(row => amount(row.closingAfterFundingMinor))],
               ["Primeira insuficiência", ...scenarios.map(row => row.firstUnfundedDate ?? "—")],
               ["Maior insuficiência", ...scenarios.map(row => amount(row.peakUnfundedMinor))],
@@ -1533,7 +1538,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       }));
       for (const key of ["adjustmentDate", "adjustmentDirection", "adjustmentMinor"]) params.delete(key);
       if (movements.length) params.set("adjustments", JSON.stringify(movements));
-      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "fundingLimitMinor"]) {
+      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "fundingLimitMinor", "fundingAvailableFrom"]) {
         const value = params.get(key)?.trim();
         if (value) params.set(key, value);
         else params.delete(key);
@@ -1604,13 +1609,14 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     return section;
   }
 
-  async function loadProjection(id, fundingLimitMinor = "") {
+  async function loadProjection(id, { fundingLimitMinor = "", fundingAvailableFrom = "" } = {}) {
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
       const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
       const query = new URLSearchParams({ summary: "1", monthly: "1", fundingSchedule: "1" });
       if (fundingLimitMinor) query.set("fundingLimitMinor", fundingLimitMinor);
+      if (fundingAvailableFrom) query.set("fundingAvailableFrom", fundingAvailableFrom);
       const { plan, projection, summary, months, fundingSchedule } = await api(`${projectionPath}?${query}`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
@@ -1623,10 +1629,12 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const fundingInput = fundingField.querySelector("input");
       fundingInput.pattern = "0|[1-9][0-9]{0,29}";
       fundingInput.title = "Informe um número inteiro não negativo de até 30 dígitos.";
-      fundingForm.append(fundingField, fundingSubmit);
+      fundingForm.append(fundingField, field("fundingAvailableFrom", "Primeira data disponível para aportes", {
+        type: "date", optional: true, min: plan.asOf, max: plan.through, value: fundingAvailableFrom,
+      }), fundingSubmit);
       fundingForm.addEventListener("submit", event => {
         event.preventDefault();
-        void loadProjection(id, new FormData(fundingForm).get("fundingLimitMinor").trim());
+        void loadProjection(id, Object.fromEntries([...new FormData(fundingForm)].map(([key, value]) => [key, value.trim()])));
       });
       const evidence = element("section");
       evidence.setAttribute("aria-live", "polite");
@@ -1694,8 +1702,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       ])),
       ...(projection.shortfallPeriods.length ? [shortfallBreakdown("Períodos abaixo do mínimo", projection.shortfallPeriods, amount)] : []),
       fundingForm,
-      ...(fundingSchedule.limitMinor === undefined ? [] : [makeTable(["Indicador após os aportes", "Valor"], [
-        ["Teto de aportes", amount(fundingSchedule.limitMinor)], ["Limite de aportes disponível", amount(fundingSchedule.remainingLimitMinor)],
+      ...(fundingSchedule.unfundedDays === undefined ? [] : [makeTable(["Indicador após os aportes", "Valor"], [
+        ...(fundingSchedule.availableFrom ? [["Disponíveis a partir de", fundingSchedule.availableFrom]] : []),
+        ...(fundingSchedule.limitMinor === undefined ? [] : [
+          ["Teto de aportes", amount(fundingSchedule.limitMinor)], ["Limite de aportes disponível", amount(fundingSchedule.remainingLimitMinor)],
+        ]),
         ["Dias abaixo do mínimo", fundingSchedule.unfundedDays], ["Primeira insuficiência", fundingSchedule.firstUnfundedDate ?? "—"],
         ["Maior insuficiência", amount(fundingSchedule.peakUnfundedMinor)],
       ])]),

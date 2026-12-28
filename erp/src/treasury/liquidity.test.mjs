@@ -550,6 +550,31 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const zeroCap = await compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingLimitMinor: 0 });
     assert.deepEqual(zeroCap.fundingComparison.baseline, noFunding.fundingSchedule);
     assert.equal(zeroCap.fundingComparison.alternative.peakUnfundedMinor, '1');
+    const available = { fundingAvailableFrom: '2026-12-21' };
+    const fundingDelay = await projectLiquidityPlan(pool, treasury, funded.id, available);
+    assert.deepEqual(fundingDelay.projection, funding.projection);
+    assert.deepEqual(fundingDelay.fundingSchedule, {
+      availableFrom: '2026-12-21', totalMinor: '3', closingAfterFundingMinor: '9007199254740951',
+      firstUnfundedDate: '2026-12-20', peakUnfundedMinor: '2', unfundedDays: 1,
+      contributions: [{ date: '2026-12-21', amountMinor: '3', cumulativeMinor: '3', closingAfterFundingMinor: funded.minimumMinor }],
+    });
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, funded.id, available), { schemaVersion: 1, ...fundingDelay });
+    const delayedScenario = { ...fundingScenario, ...available };
+    const comparedDelay = await compareLiquidityPlanScenario(pool, treasury, funded.id, delayedScenario);
+    assert.deepEqual(comparedDelay.fundingComparison.baseline, fundingDelay.fundingSchedule);
+    assert.equal(comparedDelay.fundingComparison.alternative.firstUnfundedDate, null);
+    assert.equal(comparedDelay.fundingComparison.alternative.availableFrom, available.fundingAvailableFrom);
+    assert.deepEqual(await exportLiquidityPlanScenario(pool, treasury, funded.id, delayedScenario), { schemaVersion: 1, ...comparedDelay });
+    const delayedWithCap = await projectLiquidityPlan(pool, treasury, funded.id, { ...available, fundingLimitMinor: '2' });
+    assert.deepEqual(delayedWithCap.fundingSchedule.contributions.map(row => [row.date, row.amountMinor]), [['2026-12-21', '2']]);
+    assert.equal(delayedWithCap.fundingSchedule.remainingLimitMinor, '0');
+    assert.equal(delayedWithCap.fundingSchedule.unfundedDays, 2);
+    for (const date of ['2026-12-19', '2027-01-03', '2026-02-29']) {
+      await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingAvailableFrom: date }),
+        { code: 'INVALID_LIQUIDITY_FUNDING_AVAILABILITY' });
+    }
+    await assert.rejects(compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingAvailableFrom: null }),
+      { code: 'INVALID_LIQUIDITY_FUNDING_AVAILABILITY' });
     await assert.rejects(compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingLimitMinor: '-1' }),
       { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });

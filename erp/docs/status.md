@@ -235,6 +235,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Patrimônio. A consulta de depreciação reconstitui solicitações e pareceres conhecidos até a data de corte em UTC.
 - Transporte. O cadastro e a comparação de estimativas de frete reconstituem as revisões e os pareceres disponíveis até o corte em UTC.
 
+- Planejamento. A agenda reconstitui reservas, cancelamentos e minutos comprometidos até a data de corte em UTC.
+- Vendas. O dossiê de devoluções compara quantidades devolvidas com o registro físico de entradas por SKU, inclusive itens sem lote.
+- Migração. A fila de evidências de manifesto filtra pela conclusão da comparação original e preserva a paginação.
+- Tesouraria. A projeção de liquidez pode adiar o primeiro aporte e mostra insuficiências até a data da disponibilidade.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

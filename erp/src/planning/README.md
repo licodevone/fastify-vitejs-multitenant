@@ -152,6 +152,8 @@ A agenda ordena por instante inicial e UUID do horário. O limite padrão é de 
 
 Com `summary=1`, a agenda e o JSON incluem contagens de horários agendados e cancelados e minutos reservados, no total e por recurso. Os indicadores consideram todo o recorte filtrado, antes do cursor. Os minutos correspondem à duração decorrida de horários ativos dentro do intervalo local consultado. Horários cancelados entram apenas na contagem e os valores numéricos são enviados como texto.
 
+Use `asOf=AAAA-MM-DD` para reconstituir a agenda registrada ao fim dessa data em UTC. Reservas criadas depois do corte ficam fora do recorte. Cancelamentos posteriores deixam a reserva agendada na visão histórica, com os dados do cancelamento vazios. O filtro de situação e o resumo usam a situação na data de corte. Os filtros `from` e `to` continuam indicando os dias do planejamento no fuso da filial.
+
 ### Sugestão de horário
 
 A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.

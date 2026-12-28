@@ -1002,6 +1002,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const filteredManifestJson = await app.inject({ url: `${manifestReviewWindow}&download=1`, headers: { cookie: masterData } });
   assert.equal(filteredManifestJson.headers['content-disposition'], 'attachment; filename="registro-manifestos-legado.json"');
   assert.deepEqual(filteredManifestJson.json(), filteredManifest);
+  const manifestResultPath = `${manifestReviewWindow}&result=DIVERGENT`;
+  const divergentManifest = await get(manifestResultPath, controller);
+  assert.equal(divergentManifest.total, '1');
+  assert.deepEqual(divergentManifest.evidence.map(row => [row.id, row.manifestResult]), [[manifestEvidence.id, 'DIVERGENT']]);
+  assert.deepEqual(await get(`${manifestResultPath}&download=1`, controller), divergentManifest);
   assert.equal((await get(manifestReviewWindow, remoteController)).total, '0');
   await get(`${manifestDossierPath}?asOf=2000-01-01`, controller, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
@@ -1468,6 +1473,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cappedLiquidity.fundingSchedule.unfundedDays, liquidityFunding.summary.daysBelowMinimum);
   assert.equal(cappedLiquidity.fundingSchedule.peakUnfundedMinor, liquidityFunding.summary.additionalOpeningMinor);
   assert.deepEqual(await get(`${liquidityExportPath}?${cappedFundingQuery}`, treasury), { schemaVersion: 1, ...cappedLiquidity });
+  const delayedFundingQuery = 'fundingAvailableFrom=2026-12-21';
+  const liquidityWithDeferredFunding = await get(`${liquidityRecordPath}/projection?${delayedFundingQuery}`, treasury);
+  assert.equal(liquidityWithDeferredFunding.fundingSchedule.availableFrom, '2026-12-21');
+  assert.equal(liquidityWithDeferredFunding.fundingSchedule.firstUnfundedDate, '2026-12-20');
+  assert.ok(liquidityWithDeferredFunding.fundingSchedule.contributions.every(row => row.date >= '2026-12-21'));
+  assert.deepEqual(await get(`${liquidityExportPath}?${delayedFundingQuery}`, treasury), { schemaVersion: 1, ...liquidityWithDeferredFunding });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -1532,6 +1543,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scenarioFunding.baseline.unfundedDays, scenarioComparison.shortfall.baseline.daysBelowMinimum);
   assert.equal(scenarioFunding.alternative.unfundedDays, 0);
   assert.deepEqual(await get(`${scenarioExportPath}&fundingLimitMinor=0`, controller), { schemaVersion: 1, ...fundingScenarioReport });
+  const scenarioWithDeferredFunding = await get(`${scenarioPath}&${delayedFundingQuery}`, treasury);
+  assert.deepEqual(scenarioWithDeferredFunding.fundingComparison.baseline, liquidityWithDeferredFunding.fundingSchedule);
+  assert.equal(scenarioWithDeferredFunding.fundingComparison.alternative.availableFrom, '2026-12-21');
+  assert.deepEqual(await get(`${scenarioExportPath}&${delayedFundingQuery}`, controller), { schemaVersion: 1, ...scenarioWithDeferredFunding });
   const monthlyLiquidityScenario = await get(`${scenarioPath}&monthly=1`, treasury);
   assert.equal(monthlyLiquidityScenario.months[0].month, '2026-12');
   assert.equal(monthlyLiquidityScenario.months[0].variation.openingMinor, '2000');
@@ -2233,6 +2248,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(cancelledAgendaSlots.slots.map(slot => slot.id), [scheduledSlot.json().slot.id]);
   assert.deepEqual(await get(`${agenda}/export?${agendaSlotQuery}`, planner), {
     schemaVersion: 1, filters: agendaSlotFilters, ...cancelledAgendaSlots,
+  });
+  const productionScheduleCutoff = canceledSlot.json().slot.cancelledAt.slice(0, 10);
+  const historicalAgendaQuery = `${agendaSlotQuery}&asOf=${productionScheduleCutoff}`;
+  const historicalAgenda = await get(`${agenda}?${historicalAgendaQuery}`, planner);
+  assert.deepEqual(historicalAgenda, { ...cancelledAgendaSlots, asOf: productionScheduleCutoff });
+  assert.deepEqual(await get(`${agenda}/export?${historicalAgendaQuery}`, planner), {
+    schemaVersion: 1, filters: { ...agendaSlotFilters, asOf: productionScheduleCutoff }, ...historicalAgenda,
   });
   const agendaPageFilters = { ...agendaSlotFilters, limit: 1, cursor: scheduledSlot.json().slot.id };
   const agendaPageQuery = new URLSearchParams(agendaPageFilters);
@@ -6361,6 +6383,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(invoiceReturns.returns[0].allocatedRefundMinor, '0');
   assert.deepEqual(invoiceExceptions.refundAllocation, invoiceReturns.refundAllocation);
   assert.ok(invoiceReturns.returns[0].refunds[0].reconciliationHistory.length > 0);
+  assert.equal(invoiceReturns.returnMovements, undefined);
+  const returnMovementPath = `${invoiceReturnsPath}?returnMovementEvidence=1`;
+  await get(returnMovementPath, warehouse, 403);
+  const returnMovementDossier = await get(returnMovementPath, treasury);
+  assert.deepEqual(returnMovementDossier.returnMovements, { scope: 'ORDER', rows: [
+    { sku: 'CAIXA', expectedQuantity: '60', recordedQuantity: '60', differenceQuantity: '0', movementCount: '1', status: 'MATCHED' },
+  ] });
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export?returnMovementEvidence=1`, treasury), returnMovementDossier);
   const refundEvidence = await get(`${invoiceReturnsPath}?bankEvidence=1`, treasury);
   const confirmedRefundEvidence = refundEvidence.returns.flatMap(row => row.refunds)
     .find(refund => refund.refundId === relinkedRefund.refunds[0].id);

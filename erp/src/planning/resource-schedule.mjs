@@ -14,10 +14,11 @@ const calendarColumns = `resource_id AS "resourceId", to_char(work_date, 'YYYY-M
 const weeklyColumns = `resource_id AS "resourceId", to_char(effective_from, 'YYYY-MM-DD') AS "effectiveFrom",
   weekday, status, left(opens_at::text, 5) AS "opensAt", left(closes_at::text, 5) AS "closesAt", revision,
   reason, created_by AS "createdBy", created_at AS "createdAt"`;
-const slotColumns = `slot.id, slot.order_id AS "orderId", slot.sku, slot.step_sequence AS "stepSequence",
+const slotFields = `slot.id, slot.order_id AS "orderId", slot.sku, slot.step_sequence AS "stepSequence",
   slot.step_description AS "stepDescription", slot.resource_id AS "resourceId", resource.code AS "resourceCode",
   resource.name AS "resourceName", slot.minutes, slot.starts_at AS "startsAt", slot.ends_at AS "endsAt",
-  slot.time_zone AS "timeZone", slot.status, slot.reason, slot.created_by AS "createdBy", slot.created_at AS "createdAt",
+  slot.time_zone AS "timeZone", slot.reason, slot.created_by AS "createdBy", slot.created_at AS "createdAt"`;
+const slotColumns = `${slotFields}, slot.status,
   slot.cancelled_by AS "cancelledBy", slot.cancelled_at AS "cancelledAt", slot.cancellation_reason AS "cancellationReason"`;
 const zoneQuery = `SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
   ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -261,7 +262,7 @@ export async function setProductionCalendarDay(client, actor, input = {}) {
   return day;
 }
 
-async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status, cursor, limit, summary } = {}) {
+async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status, cursor, limit, summary, asOf } = {}) {
   const scope = authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
@@ -281,19 +282,30 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para incluir o resumo de reservas.', 'INVALID_PRODUCTION_SCHEDULE_SUMMARY');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da agenda no formato AAAA-MM-DD.', 'INVALID_PRODUCTION_SCHEDULE_CUTOFF');
+  }
   const code = sku === undefined ? undefined : text(sku, 'o SKU completo', 80).toUpperCase();
   const order = orderId?.toLowerCase();
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows } = await db.query(
-    `WITH anchor AS (
-       SELECT starts_at, id FROM erp_production_slot WHERE company_id = $1 AND branch_id = $2 AND id = $10
+    `WITH cutoff AS (SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), anchor AS (
+       SELECT starts_at, id FROM erp_production_slot CROSS JOIN cutoff WHERE company_id = $1 AND branch_id = $2 AND id = $10
+         AND (cutoff.ends_at IS NULL OR created_at < cutoff.ends_at)
      ), filtered AS NOT MATERIALIZED (
-       SELECT ${slotColumns} FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
+       SELECT ${slotFields}, lifecycle.status,
+         CASE WHEN lifecycle.status = 'CANCELLED' THEN slot.cancelled_by END AS "cancelledBy",
+         CASE WHEN lifecycle.status = 'CANCELLED' THEN slot.cancelled_at END AS "cancelledAt",
+         CASE WHEN lifecycle.status = 'CANCELLED' THEN slot.cancellation_reason END AS "cancellationReason"
+       FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
+       CROSS JOIN cutoff CROSS JOIN LATERAL (SELECT CASE WHEN slot.cancelled_at >= cutoff.ends_at THEN 'SCHEDULED'
+         ELSE slot.status END AS status) lifecycle
        WHERE slot.company_id = $1 AND slot.branch_id = $2 AND ($3::uuid IS NULL OR slot.resource_id = $3)
+         AND (cutoff.ends_at IS NULL OR slot.created_at < cutoff.ends_at)
          AND slot.starts_at < (($5::date + 1)::timestamp AT TIME ZONE $6)
          AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $6)
          AND ($7::uuid IS NULL OR slot.order_id = $7) AND ($8::text IS NULL OR slot.sku = $8)
-         AND ($9::text IS NULL OR slot.status = $9)
+         AND ($9::text IS NULL OR lifecycle.status = $9)
      ), page AS (
        SELECT * FROM filtered WHERE $10::uuid IS NULL OR ("startsAt", id) > (SELECT starts_at, id FROM anchor)
        ORDER BY "startsAt", id LIMIT $11
@@ -316,16 +328,17 @@ async function readProductionSchedule(db, actor, { from, to, resourceId, orderId
            ) ORDER BY "resourceCode", "resourceId"), '[]'::jsonb)
          ) FROM resource_totals) END AS summary
      ) validation LEFT JOIN page ON true ORDER BY page."startsAt", page.id`,
-    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null, size + 1, summary === '1'],
+    [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null, cursor ?? null, size + 1, summary === '1', asOf ?? null],
   );
   if (!rows[0].cursorFound) fail(400, 'Use um cursor da agenda de produção desta filial.', 'INVALID_PRODUCTION_SCHEDULE_CURSOR');
   const slots = rows.filter(row => row.id);
   const truncated = slots.length > size;
   const filters = { from, to, resourceId: resourceId?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, summary, cursor: cursor?.toLowerCase(),
+    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status, summary, asOf, cursor: cursor?.toLowerCase(),
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { slots: slots.slice(0, size).map(({ cursorFound, summary: aggregate, ...slot }) => serialize(slot)),
     timeZone: zone, truncated, ...(truncated ? { nextCursor: slots[size - 1].id } : {}),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(summary === '1' ? { summary: rows[0].summary } : {}) } };
 }
 

@@ -349,6 +349,31 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.equal(nextDay.summary.reservedMinutes, '20');
   const remoteSummary = await listProductionSchedule(db, { ...planner, branchId: 'other' }, { ...range, summary: '1' });
   assert.deepEqual(remoteSummary.summary, { scheduledCount: '0', cancelledCount: '0', reservedMinutes: '0', resources: [] });
+  await t.test('reconstitui reservas e cancelamentos no limite do dia UTC', async () => {
+    const [prior, later] = [randomUUID(), randomUUID()];
+    await db.query(`INSERT INTO erp_production_slot (id, company_id, branch_id, resource_id, order_id, step_sequence, step_description,
+      sku, starts_at, ends_at, minutes, time_zone, status, reason, created_by, created_at, cancelled_by, cancelled_at, cancellation_reason)
+      SELECT dated.id, 'co', 'main', $3, $4, 1, 'Montagem', 'AA', '2000-01-03T12:00:00Z', '2000-01-03T12:30:00Z', 30,
+        'America/Sao_Paulo', 'CANCELLED', 'Reserva de teste', 'planner', dated.created_at, 'planner', dated.cancelled_at, 'Replanejar'
+      FROM (VALUES ($1::uuid, '2000-01-01T23:59:59.999999Z'::timestamptz, '2000-01-02T00:00:00Z'::timestamptz),
+        ($2::uuid, '2000-01-02T00:00:00Z'::timestamptz, '2000-01-03T00:00:00Z'::timestamptz)) dated(id, created_at, cancelled_at)`,
+    [prior, later, otherMachine.id, first]);
+    const historicalSelection = { from: '2000-01-03', to: '2000-01-03', asOf: '2000-01-01', summary: '1', status: 'SCHEDULED' };
+    const historical = await listProductionSchedule(db, manager, historicalSelection);
+    assert.deepEqual(historical.slots.map(row => [row.id, row.status, row.cancelledAt, row.cancelledBy, row.cancellationReason]),
+      [[prior, 'SCHEDULED', null, null, null]]);
+    assert.equal(historical.summary.reservedMinutes, '30');
+    assert.deepEqual(await exportProductionSchedule(db, manager, historicalSelection), {
+      schemaVersion: 1, filters: { ...historicalSelection, resourceId: null }, ...historical,
+    });
+    const nextDay = await listProductionSchedule(db, manager, { ...historicalSelection, asOf: '2000-01-02', status: 'CANCELLED' });
+    assert.deepEqual(nextDay.slots.map(row => [row.id, row.status, row.cancellationReason]), [[prior, 'CANCELLED', 'Replanejar']]);
+    assert.equal(nextDay.summary.reservedMinutes, '0');
+    await assert.rejects(listProductionSchedule(db, manager, { ...historicalSelection, cursor: later }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
+    await assert.rejects(listProductionSchedule(null, manager, { ...historicalSelection, asOf: '2000-02-30' }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_CUTOFF' });
+  });
   await t.test('recusa novas reservas e simulações para etapa concluída em ordem ainda liberada', async () => {
     const orderId = await order('main');
     await db.query(`UPDATE erp_production_order SET status = 'RELEASED', released_by = 'manager', released_at = now(),

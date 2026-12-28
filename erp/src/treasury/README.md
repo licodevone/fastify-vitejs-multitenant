@@ -50,6 +50,8 @@ Use `fundingLimitMinor` para simular um teto acumulado de aportes como inteiro n
 
 Na comparação de cenários, `fundingLimitMinor` aplica um teto independente de mesmo valor à projeção do plano aprovado e à alternativa, inclusive com movimentos extraordinários e deslocamento de vencimentos. Quando informado, `fundingComparison.baseline` e `fundingComparison.alternative` registram os cronogramas, saldo final e insuficiência residual de cada cenário. O resumo de insuficiência original continua exibido com os valores anteriores aos aportes.
 
+Use `fundingAvailableFrom=AAAA-MM-DD` na projeção ou na comparação para adiar o primeiro aporte possível até uma data dentro do horizonte do plano. O cronograma usa esse limite de data com ou sem teto monetário e registra a data em `availableFrom`. Dias de insuficiência anteriores à disponibilidade continuam nos indicadores residuais. A comparação usa a mesma data para o plano aprovado e o cenário alternativo. O painel e o JSON preservam a premissa e os valores da projeção base.
+
 `summary=1` acrescenta na projeção e na exportação um resumo do horizonte. O resumo soma entradas e saídas de todos os dias projetados, mostra o movimento líquido, o saldo final e o menor fechamento com sua data. Também mostra dias com movimento, dias abaixo do mínimo e o reforço necessário na abertura. Os valores excluídos da projeção seguem nos campos da carteira fora do horizonte ou sem data.
 
 `monthly=1` agrupa os dias projetados por mês do calendário. Cada mês informa os limites efetivos do recorte, inclusive nos meses parciais, e abre com o fechamento do mês anterior ou com a abertura do plano. O painel e o JSON incluem valores exatos de entradas, saídas, saldos e insuficiências.
