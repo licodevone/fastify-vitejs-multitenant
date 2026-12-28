@@ -438,7 +438,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get(`${stockSerialPath}/:id/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportStockSerialDossier(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportStockSerialDossier(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-numero-serie.json"')
       .header('Cache-Control', 'private, no-store').send(report);

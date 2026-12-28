@@ -260,6 +260,10 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     await db.query(`INSERT INTO erp_stock_serial_return_review
       (return_id, issue_id, requested_by, status, reason, reviewed_by, reviewed_at)
       VALUES ($1, $2, 'warehouse', 'APPROVED', 'Revisão', 'controller', '2000-04-07 00:00:00+00')`, [returnId, issueId]);
+    await db.query(`INSERT INTO erp_stock_movement
+      (company_id, branch_id, sku, source_type, source_id, occurred_at, on_hand_delta, reserved_delta)
+      VALUES ('co', 'main', 'A', 'stock_serial_issue', $1, '2000-04-05 00:00:00+00', -1, 0),
+        ('co', 'main', 'A', 'stock_serial_return', $2, '2000-04-07 00:00:00+00', 1, 0)`, [issueId, returnId]);
 
     const state = async (recordedThrough, extra) => (await listStockSerials(db, warehouse,
       { serial: 'HISTORICO', recordedThrough, ...extra })).serials.map(row => [row.status, row.physicalStatus, row.retiredBy]);
@@ -278,6 +282,23 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     assert.deepEqual(await exportStockSerials(db, controller, selection), {
       schemaVersion: 1, filters: { sku: null, serial: null, ...selection }, ...page,
     });
+    const beforeIssue = await exportStockSerialDossier(db, controller, serialId, selection);
+    assert.equal(beforeIssue.recordedThrough, selection.recordedThrough);
+    assert.deepEqual(beforeIssue.serial, page.serials[0]);
+    assert.deepEqual(beforeIssue.issueHistory.issues.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+      [[issueId, 'PENDING', null, null, null], [failedIssueId, 'REJECTED', 'controller', new Date('2000-04-03T00:00:00Z'), 'Revisão']]);
+    assert.deepEqual(beforeIssue.returnHistory.returns, []);
+    assert.deepEqual(beforeIssue.movementHistory.movements, []);
+    const beforeReturn = await exportStockSerialDossier(db, controller, serialId, { recordedThrough: '2000-04-06' });
+    assert.equal(beforeReturn.serial.physicalStatus, 'RETURN_PENDING');
+    assert.deepEqual(beforeReturn.returnHistory.returns.map(row => [row.id, row.status, row.reviewedAt]), [[returnId, 'PENDING', null]]);
+    assert.deepEqual(beforeReturn.movementHistory.movements.map(row => row.sourceId), [issueId]);
+    const afterReturn = await exportStockSerialDossier(db, controller, serialId, { recordedThrough: '2000-04-07' });
+    assert.deepEqual(afterReturn.movementHistory.movements.map(row => row.sourceId), [returnId, issueId]);
+    await assert.rejects(exportStockSerialDossier(db, controller, laterId, selection), { code: 'STOCK_SERIAL_NOT_FOUND' });
+    await assert.rejects(exportStockSerialDossier(db, target, serialId, selection), { code: 'STOCK_SERIAL_NOT_FOUND' });
+    await assert.rejects(exportStockSerialDossier(db, controller, serialId, { recordedThrough: '2001-02-29' }),
+      { code: 'INVALID_STOCK_SERIAL_RECORDED_THROUGH' });
     assert.equal((await listStockSerials(db, target, selection)).total, '0');
     assert.equal((await listStockSerials(db, outside, selection)).total, '0');
     await assert.rejects(listStockSerials(db, warehouse, { ...selection, cursor: laterId }), { code: 'INVALID_STOCK_SERIAL_CURSOR' });

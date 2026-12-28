@@ -128,6 +128,23 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.deepEqual(await exportSupplierDeliveryPerformance(db, actor, receiptWindow), {
     schemaVersion: 1, ...receiptFirstPage, filters: receiptWindow,
   });
+  const reversalWindow = { ...receiptWindow, receiptReversal: 'WITH_REVERSAL' };
+  const firstReversed = await getSupplierDeliveryPerformance(db, actor, reversalWindow);
+  const nextReversed = await getSupplierDeliveryPerformance(db, actor, { ...reversalWindow, cursor: firstReversed.nextCursor });
+  assert.equal(firstReversed.total, '2');
+  assert.equal(nextReversed.total, '2');
+  assert.deepEqual([...firstReversed.orders, ...nextReversed.orders].map(order => [order.id, order.reversedReceiptCount]).sort(),
+    [[late, '2'], [onTime, '2']].sort());
+  assert.deepEqual(await exportSupplierDeliveryPerformance(db, actor, reversalWindow), {
+    schemaVersion: 1, ...firstReversed, filters: reversalWindow,
+  });
+  await assert.rejects(getSupplierDeliveryPerformance(db, actor, { ...reversalWindow, cursor: incomplete }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_CURSOR' });
+  const noReversed = await getSupplierDeliveryPerformance(db, actor, { ...window, supplierId, receiptReversal: 'WITHOUT_REVERSAL' });
+  assert.equal(noReversed.total, '1');
+  assert.deepEqual(noReversed.orders.map(order => [order.id, order.reversedReceiptCount]), [[incomplete, '0']]);
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, receiptReversal: 'REVERSED' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_RECEIPT_REVERSAL' });
   const earlyReceipt = await getSupplierDeliveryPerformance(db, actor, { ...window, lastReceiptTo: '2026-01-01' });
   assert.deepEqual(earlyReceipt.orders.map(order => [order.id, order.lastReceiptOn]), [[incomplete, '2026-01-01']]);
   await assert.rejects(getSupplierDeliveryPerformance(db, actor, { ...receiptWindow, lastReceiptTo: '2026-01-01' }),

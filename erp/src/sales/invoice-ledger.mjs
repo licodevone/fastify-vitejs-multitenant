@@ -6,6 +6,7 @@ const entryStatuses = new Set(['MATCHED', 'MISSING', 'EXTRA', 'MISMATCH']);
 const entryKinds = new Set(['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
 const supportedMismatchFields = ['period', 'occurredAt', 'currency', 'sourceType', 'sourceReference', 'reversalOf', 'lines'];
 const pageSize = 100;
+const amountBoundFormat = /^(?:0|[1-9][0-9]{0,29})$/;
 
 export function requireInvoiceLedgerReader(actor) {
   if (!['controller', 'accounting_manager'].includes(actor?.role)) {
@@ -55,22 +56,34 @@ const reconciliationQuery = `WITH policy AS (
       WHERE expected->field IS DISTINCT FROM ledger->field ORDER BY field_order
     ) ELSE ARRAY[]::text[] END AS "mismatchFields"
   FROM compared
-), anchor AS (
-  SELECT position FROM numbered WHERE "sourceEntryId" = $8::text
 ), filtered AS (
   SELECT * FROM numbered WHERE ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR kind = $7)
     AND ($10::text IS NULL OR $10 = ANY("mismatchFields"))
-    AND (($12::text IS NULL AND $13::text IS NULL AND $14::date IS NULL AND $15::date IS NULL AND $16::text IS NULL) OR EXISTS (
+    AND (($12::text IS NULL AND $13::text IS NULL AND $14::date IS NULL AND $15::date IS NULL AND $16::text IS NULL
+      AND $18::text IS NULL) OR EXISTS (
       SELECT 1 FROM (VALUES ('EXPECTED', expected), ('LEDGER', ledger)) AS book(side, entry)
       WHERE book.entry IS NOT NULL AND ($16::text IS NULL OR book.side = $16)
         AND ($12::text IS NULL OR book.entry->>'period' = $12)
         AND ($14::date IS NULL OR left(book.entry->>'occurredAt', 10)::date >= $14)
         AND ($15::date IS NULL OR left(book.entry->>'occurredAt', 10)::date <= $15)
+        AND ($18::text IS NULL OR book.entry->>'currency' = $18)
+        AND (($19::numeric IS NULL AND $20::numeric IS NULL) OR EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(book.entry->'lines') AS line(value)
+          CROSS JOIN LATERAL (SELECT CASE WHEN line.value->>'debitMinor' ~ '^[0-9]{1,30}$'
+            THEN (line.value->>'debitMinor')::numeric END AS debit) amount
+          HAVING count(amount.debit) > 0 AND count(amount.debit) = count(*)
+            AND ($19::numeric IS NULL OR sum(amount.debit) >= $19)
+            AND ($20::numeric IS NULL OR sum(amount.debit) <= $20)
+        ))
         AND ($13::text IS NULL OR EXISTS (
           SELECT 1 FROM jsonb_array_elements(book.entry->'lines') AS line(value)
           WHERE line.value->>'account' = $13
         ))
     ))
+), anchor AS (
+  SELECT position FROM numbered WHERE "sourceEntryId" = $8::text
+    AND ($18::text IS NULL OR EXISTS (SELECT 1 FROM filtered WHERE filtered.position = numbered.position))
 ), page AS (
   SELECT * FROM filtered WHERE ($8::text IS NULL OR position > (SELECT position FROM anchor)) ORDER BY position LIMIT $9
 ), kind_counts AS (
@@ -93,6 +106,7 @@ FROM compared
 
 export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   entryStatus, kind, mismatchField, detail, period, account, occurredFrom, occurredTo, evidenceSide, kindBreakdown, cursor, limit,
+  currency, minDebitMinor, maxDebitMinor,
 } = {}) {
   requireInvoiceLedgerReader(actor);
   if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
@@ -121,6 +135,15 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   if (evidenceSide !== undefined && !['EXPECTED', 'LEDGER'].includes(evidenceSide)) {
     fail(400, 'Selecione o diário esperado ou o razão para filtrar as partidas.', 'INVALID_SALES_INVOICE_LEDGER_EVIDENCE_SIDE');
   }
+  const hasRange = minDebitMinor !== undefined || maxDebitMinor !== undefined;
+  if ((currency !== undefined || hasRange) && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe uma moeda válida de três letras para consultar os lançamentos.', 'INVALID_SALES_INVOICE_LEDGER_CURRENCY');
+  }
+  const validBound = value => value === undefined || (typeof value === 'string' && value.trim() === value && amountBoundFormat.test(value));
+  if (!validBound(minDebitMinor) || !validBound(maxDebitMinor)
+    || (minDebitMinor !== undefined && maxDebitMinor !== undefined && BigInt(minDebitMinor) > BigInt(maxDebitMinor))) {
+    fail(400, 'Informe limites válidos para o débito total, em unidades mínimas.', 'INVALID_SALES_INVOICE_LEDGER_DEBIT_RANGE');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 lançamentos.', 'INVALID_SALES_INVOICE_LEDGER_LIMIT');
@@ -130,7 +153,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   }
   const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined
     || mismatchField !== undefined || period !== undefined || account !== undefined
-    || occurredFrom !== undefined || occurredTo !== undefined || evidenceSide !== undefined || kindBreakdown !== undefined;
+    || occurredFrom !== undefined || occurredTo !== undefined || evidenceSide !== undefined || kindBreakdown !== undefined || currency !== undefined;
   const { invoice, receipts, returns, refunds, journal } = exportSalesInvoiceDossier(order, invoiceId);
   const origins = [
     { kind: 'INVOICE', reference: invoice.id },
@@ -141,7 +164,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount, kindCounts }] } = await db.query(reconciliationQuery,
     [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins), entryStatus ?? null, kind ?? null,
       cursor ?? null, paged ? size + 1 : null, mismatchField ?? null, supportedMismatchFields, period ?? null, accountCode,
-      occurredFrom ?? null, occurredTo ?? null, evidenceSide ?? null, kindBreakdown === '1']);
+      occurredFrom ?? null, occurredTo ?? null, evidenceSide ?? null, kindBreakdown === '1', currency ?? null, minDebitMinor ?? null, maxDebitMinor ?? null]);
   if (!configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   if (!cursorFound) fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   const originKeys = new Set(journal.map(row => JSON.stringify([row.kind, row.reference])));
@@ -161,5 +184,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
         ...(period === undefined ? {} : { period }), ...(account === undefined ? {} : { account: accountCode }),
         ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
         ...(evidenceSide === undefined ? {} : { evidenceSide }), ...(kindBreakdown === undefined ? {} : { kindBreakdown }),
+        ...(currency === undefined ? {} : { currency }), ...(minDebitMinor === undefined ? {} : { minDebitMinor }),
+        ...(maxDebitMinor === undefined ? {} : { maxDebitMinor }),
         ...(mismatchField === undefined ? {} : { mismatchField }), ...(detail === undefined ? {} : { detail }) } } : {}) };
 }

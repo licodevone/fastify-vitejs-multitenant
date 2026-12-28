@@ -23,7 +23,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
   FROM scope
 ), cohort AS NOT MATERIALIZED (
   SELECT purchase.snapshot, approval.at AS approved_at, to_char(approval.at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS approved_on,
-    purchase.id, to_char(latest.day, 'YYYY-MM-DD') AS last_receipt_on
+    purchase.id, to_char(receipts.day, 'YYYY-MM-DD') AS last_receipt_on, receipts.reversed_count
   FROM bounds JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
   CROSS JOIN LATERAL (
     SELECT (event->>'occurredAt')::timestamptz AS at
@@ -32,19 +32,22 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
     ORDER BY position DESC LIMIT 1
   ) approval
   LEFT JOIN LATERAL (
-    SELECT (max((receipt->>'occurredAt')::timestamptz) AT TIME ZONE bounds.zone)::date AS day
+    SELECT (max((receipt->>'occurredAt')::timestamptz) FILTER (
+      WHERE receipt->>'status' = 'RECORDED' AND ($11::date IS NOT NULL OR $12::date IS NOT NULL)
+    ) AT TIME ZONE bounds.zone)::date AS day,
+      CASE WHEN $13::boolean IS NOT NULL THEN count(*) FILTER (WHERE receipt->>'status' = 'REVERSED')::text END AS reversed_count
     FROM jsonb_array_elements(purchase.snapshot->'receipts') delivery(receipt)
-    WHERE receipt->>'status' = 'RECORDED'
-      AND ($11::date IS NOT NULL OR $12::date IS NOT NULL)
-  ) latest ON true
+    WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL OR $13::boolean IS NOT NULL
+  ) receipts ON true
   WHERE purchase.updated_at >= bounds.start_at AND approval.at >= bounds.start_at AND approval.at < bounds.end_at
     AND purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED')
     AND ($5::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $5)
     AND ($8::date IS NULL OR (purchase.snapshot->>'deliveryDueDate')::date >= $8)
     AND ($9::date IS NULL OR (purchase.snapshot->>'deliveryDueDate')::date <= $9)
     AND ($10::boolean IS NULL OR (purchase.snapshot->>'deliveryDueDate' IS NOT NULL) = $10)
-    AND ($11::date IS NULL OR latest.day >= $11)
-    AND ($12::date IS NULL OR latest.day <= $12)
+    AND ($11::date IS NULL OR receipts.day >= $11)
+    AND ($12::date IS NULL OR receipts.day <= $12)
+    AND ($13::boolean IS NULL OR (receipts.reversed_count <> '0') = $13)
 ), anchor AS (
   SELECT approved_at, id FROM cohort WHERE id = $7
 ), page AS (
@@ -54,10 +57,11 @@ WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
 )
 SELECT bounds.zone AS "timeZone", to_char(statement_timestamp() AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "asOf",
     ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
-    CASE WHEN $8::date IS NOT NULL OR $9::date IS NOT NULL OR $10::boolean IS NOT NULL OR $11::date IS NOT NULL OR $12::date IS NOT NULL
+    CASE WHEN $8::date IS NOT NULL OR $9::date IS NOT NULL OR $10::boolean IS NOT NULL OR $11::date IS NOT NULL
+      OR $12::date IS NOT NULL OR $13::boolean IS NOT NULL
       THEN (SELECT count(*)::text FROM cohort) END AS total,
     coalesce((SELECT jsonb_agg(jsonb_build_object('id', id, 'snapshot', snapshot, 'approvedAt', approved_at, 'approvedOn', approved_on,
-        'lastReceiptOn', last_receipt_on)
+        'lastReceiptOn', last_receipt_on, 'reversedReceiptCount', reversed_count)
       ORDER BY approved_at DESC, id DESC) FROM page), '[]'::jsonb) AS orders
 FROM bounds`;
 
@@ -156,7 +160,7 @@ SELECT zone AS "timeZone", day AS "asOf",
     FROM filtered) END AS "skuSummary"
 FROM local_clock`;
 
-function deliveryView({ snapshot, approvedAt, approvedOn, lastReceiptOn }, today, formatter) {
+function deliveryView({ snapshot, approvedAt, approvedOn, lastReceiptOn, reversedReceiptCount }, today, formatter) {
   const receivedBySku = new Map();
   let first = null;
   let last = null;
@@ -184,6 +188,7 @@ function deliveryView({ snapshot, approvedAt, approvedOn, lastReceiptOn }, today
     id: snapshot.id, supplierId: snapshot.supplierPartner?.id ?? null, supplierName: snapshot.supplier,
     approvedOn, deliveryDueDate, firstReceiptMinutes: first === null ? null : elapsedMinutes(first),
     ...(lastReceiptOn == null ? {} : { lastReceiptOn }),
+    ...(reversedReceiptCount == null ? {} : { reversedReceiptCount }),
     completeReceiptMinutes: complete ? elapsedMinutes(last) : null, deliveryStatus, items,
   };
 }
@@ -201,7 +206,7 @@ function validateSupplier(supplierId) {
 }
 
 async function readSupplierDeliveryPerformance(db, actor, {
-  from, to, supplierId, cursor, limit = pageSize, dueFrom, dueTo, targetStatus, lastReceiptFrom, lastReceiptTo,
+  from, to, supplierId, cursor, limit = pageSize, dueFrom, dueTo, targetStatus, lastReceiptFrom, lastReceiptTo, receiptReversal,
 } = {}) {
   authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMillis) {
@@ -222,6 +227,9 @@ async function readSupplierDeliveryPerformance(db, actor, {
       (lastReceiptFrom !== undefined && lastReceiptTo !== undefined && lastReceiptFrom > lastReceiptTo)) {
     fail(400, 'Informe um intervalo válido para a data do último recebimento.', 'INVALID_SUPPLIER_DELIVERY_LAST_RECEIPT_RANGE');
   }
+  if (receiptReversal !== undefined && !receiptReversalStates.has(receiptReversal)) {
+    fail(400, 'Selecione uma opção válida para o histórico de estornos.', 'INVALID_SUPPLIER_DELIVERY_RECEIPT_REVERSAL');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o desempenho de entregas.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
   }
@@ -231,7 +239,8 @@ async function readSupplierDeliveryPerformance(db, actor, {
   }
   const { rows: [report] } = await db.query(cohortQuery, [actor.companyId, actor.branchId, from, to,
     supplierId?.toLowerCase() ?? null, size + 1, cursor ?? null, dueFrom ?? null, dueTo ?? null,
-    targetStatus === undefined ? null : targetStatus === 'WITH_TARGET', lastReceiptFrom ?? null, lastReceiptTo ?? null]);
+    targetStatus === undefined ? null : targetStatus === 'WITH_TARGET', lastReceiptFrom ?? null, lastReceiptTo ?? null,
+    receiptReversalStates.get(receiptReversal) ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   if (!report.cursorFound) fail(400, 'Informe um cursor de pedido que pertença ao recorte.', 'INVALID_SUPPLIER_DELIVERY_CURSOR');
   const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone: report.timeZone });
@@ -241,6 +250,7 @@ async function readSupplierDeliveryPerformance(db, actor, {
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),
     ...(targetStatus === undefined ? {} : { targetStatus }),
     ...(lastReceiptFrom === undefined ? {} : { lastReceiptFrom }), ...(lastReceiptTo === undefined ? {} : { lastReceiptTo }),
+    ...(receiptReversal === undefined ? {} : { receiptReversal }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   return { filters, report: { from, to, timeZone: report.timeZone,
     orders: page.map(order => deliveryView(order, report.asOf, formatter)), truncated,

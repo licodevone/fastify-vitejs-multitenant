@@ -9344,6 +9344,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(reversedClosingProposals.proposals.map(row => row.id), [closingDraftId]);
   assert.deepEqual(await get(`${proposalExportPath}${reversedClosingQuery}`, controller),
     { schemaVersion: 1, filters: { period: '2027-01', status: 'APPROVED', postingStatus: 'REVERSED' }, ...reversedClosingProposals });
+  const historicalClosingQuery = '&asOf=2000-01-01&limit=1';
+  const historicalClosing = await get(`${closingProposalsPath}?period=2027-01${historicalClosingQuery}`, controller);
+  assert.deepEqual(historicalClosing, { asOf: '2000-01-01', proposals: [], truncated: false, total: '0', nextCursor: null });
+  assert.deepEqual(await get(`${proposalExportPath}${historicalClosingQuery}`, controller), {
+    schemaVersion: 1, filters: { period: '2027-01', asOf: '2000-01-01', limit: 1 }, ...historicalClosing,
+  });
   const closingReviewDay = reversedClosingProposals.proposals[0].reviewedAt.slice(0, 10);
   const closingReviewQuery = `${reversedClosingQuery}&reviewedFrom=${closingReviewDay}&reviewedTo=${closingReviewDay}&limit=1`;
   const datedClosingPage = await get(`${closingProposalsPath}?period=2027-01${closingReviewQuery}`, controller);

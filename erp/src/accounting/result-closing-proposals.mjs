@@ -62,9 +62,12 @@ async function requireOpenPeriod(client, companyId, date) {
   }
 }
 
-async function readResultClosingProposals(db, actor, { period, status, postingStatus, reviewedFrom, reviewedTo, limit, cursor } = {}) {
+async function readResultClosingProposals(db, actor, { period, status, postingStatus, reviewedFrom, reviewedTo, asOf, limit, cursor } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_RESULT_CLOSING_PROPOSAL_CUTOFF');
+  }
   if (status !== undefined && !proposalStatuses.has(status)) {
     fail(400, 'Informe uma situação de revisão válida.', 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS');
   }
@@ -83,15 +86,26 @@ async function readResultClosingProposals(db, actor, { period, status, postingSt
     fail(400, 'Informe um cursor válido de proposta.', 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR');
   }
   const paged = limit !== undefined || cursor !== undefined;
-  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
-    SELECT proposal.* FROM erp_result_closing_proposal proposal
+  const { rows } = await db.query(`WITH boundary AS (
+    SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+  ), scoped AS NOT MATERIALIZED (
+    SELECT proposal.id, period, equity_account, snapshot, created_by, created_at, reason, ends_at,
+      CASE WHEN review.visible THEN status ELSE 'PENDING' END AS status,
+      CASE WHEN review.visible THEN reviewed_by END AS reviewed_by,
+      CASE WHEN review.visible THEN reviewed_at END AS reviewed_at,
+      CASE WHEN review.visible THEN review_reason END AS review_reason
+    FROM erp_result_closing_proposal proposal CROSS JOIN boundary
+    CROSS JOIN LATERAL (SELECT ends_at IS NULL OR reviewed_at < ends_at AS visible) review
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
-      AND ($4::text IS NULL OR status = $4)
+      AND (ends_at IS NULL OR created_at < ends_at)
+  ), filtered AS NOT MATERIALIZED (
+    SELECT proposal.* FROM scoped proposal WHERE ($4::text IS NULL OR status = $4)
       AND ($5::text IS NULL OR $5 = coalesce((
         SELECT CASE WHEN reversal.id IS NULL THEN 'POSTED' ELSE 'REVERSED' END
         FROM erp_result_closing_posting posting
         LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
-        WHERE posting.proposal_id = proposal.id
+          AND (ends_at IS NULL OR reversal.reversed_at < ends_at)
+        WHERE posting.proposal_id = proposal.id AND (ends_at IS NULL OR posting.posted_at < ends_at)
       ), 'UNPOSTED'))
       AND ($7::date IS NULL OR reviewed_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
       AND ($8::date IS NULL OR reviewed_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
@@ -105,19 +119,21 @@ async function readResultClosingProposals(db, actor, { period, status, postingSt
       SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
         SELECT ${reversalColumns}, to_char(posting.period, 'YYYY-MM') AS period,
           to_char(posting.accounting_date, 'YYYY-MM-DD') AS "accountingDate"
-        FROM erp_result_closing_reversal WHERE posting_id = posting.id
+        FROM erp_result_closing_reversal WHERE posting_id = posting.id AND (proposal.ends_at IS NULL OR reversed_at < proposal.ends_at)
       ) reversed) AS reversal FROM erp_result_closing_posting posting WHERE proposal_id = proposal.id
+        AND (proposal.ends_at IS NULL OR posting.posted_at < proposal.ends_at)
     ) posted) AS posting, counts.total, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
     LEFT JOIN page proposal ON true ORDER BY proposal.period DESC, proposal.created_at DESC, proposal.id DESC`,
-  [...keys, date, status ?? null, postingStatus ?? null, size + 1, reviewedFrom ?? null, reviewedTo ?? null, cursor ?? null, paged]);
+  [...keys, date, status ?? null, postingStatus ?? null, size + 1, reviewedFrom ?? null, reviewedTo ?? null, cursor ?? null, paged, asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor do recorte de propostas consultado.', 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR');
   const proposals = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
   const truncated = rows.length > size;
   const filters = { period: period ?? null, ...Object.fromEntries(Object.entries({
-    status, postingStatus, reviewedFrom, reviewedTo, limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase(),
+    status, postingStatus, reviewedFrom, reviewedTo, asOf, limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase(),
   }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { proposals, truncated,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(paged ? { total: rows[0].total, nextCursor: truncated ? proposals.at(-1).id : null } : {}) } };
 }
 

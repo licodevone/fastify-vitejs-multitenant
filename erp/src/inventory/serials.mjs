@@ -9,8 +9,11 @@ const codePattern = /^[A-Z0-9][A-Z0-9._/-]*$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const serialStatus = "CASE WHEN decision.serial_id IS NULL THEN 'REGISTERED' ELSE 'RETIRED' END";
 const physicalStatuses = new Set(['NO_MOVEMENT', 'ISSUE_PENDING', 'ISSUED', 'RETURN_PENDING', 'RETURNED']);
-function serialsQuery(cutoff = false) {
-  const before = column => cutoff ? `AND ($10::date IS NULL OR ${column} < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))` : '';
+const beforeCutoff = (column, cutoff) => cutoff
+  ? `AND (${cutoff}::date IS NULL OR ${column} < ((${cutoff}::date + 1)::timestamp AT TIME ZONE 'UTC'))` : '';
+
+function serialsQuery(cutoff) {
+  const before = column => beforeCutoff(column, cutoff);
   return `SELECT item.id, item.sku, item.serial, item.evidence_reference AS "evidenceReference", item.reason,
     item.created_by AS "createdBy", item.created_at AS "createdAt",
     ${serialStatus} AS status, lifecycle.status AS "physicalStatus",
@@ -52,24 +55,26 @@ function serialsQuery(cutoff = false) {
   ) lifecycle
   WHERE item.company_id = $1 AND item.branch_id = $2 ${before('item.created_at')}`;
 }
-const issuesQuery = `SELECT request.id, request.serial_id AS "serialId", item.sku, item.serial,
+const projectIssues = cutoff => `SELECT request.id, request.serial_id AS "serialId", item.sku, item.serial,
     request.evidence_reference AS "evidenceReference", request.reason,
     request.requested_by AS "requestedBy", request.requested_at AS "requestedAt",
     COALESCE(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy",
     review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_stock_serial_issue request
   JOIN erp_stock_serial item ON (item.company_id, item.branch_id, item.id) = (request.company_id, request.branch_id, request.serial_id)
-  LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
-  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3`;
-const returnsQuery = `SELECT request.id, request.serial_id AS "serialId", request.issue_id AS "issueId", item.sku, item.serial,
+  LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id ${beforeCutoff('review.reviewed_at', cutoff)}
+  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3 ${beforeCutoff('request.requested_at', cutoff)}`;
+const projectReturns = cutoff => `SELECT request.id, request.serial_id AS "serialId", request.issue_id AS "issueId", item.sku, item.serial,
     request.evidence_reference AS "evidenceReference", request.reason,
     request.requested_by AS "requestedBy", request.requested_at AS "requestedAt",
     COALESCE(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy",
     review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_stock_serial_return request
   JOIN erp_stock_serial item ON (item.company_id, item.branch_id, item.id) = (request.company_id, request.branch_id, request.serial_id)
-  LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id
-  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3`;
+  LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id ${beforeCutoff('review.reviewed_at', cutoff)}
+  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3 ${beforeCutoff('request.requested_at', cutoff)}`;
+const issuesQuery = projectIssues();
+const returnsQuery = projectReturns();
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -93,9 +98,9 @@ function code(value, label, max) {
   return normalized;
 }
 
-async function getSerial(db, params, id) {
+async function getSerial(db, params, id, recordedThrough) {
   if (typeof id !== 'string' || id.length !== 36 || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
-  const { rows: [record] } = await db.query(`${serialsQuery()} AND item.id = $3`, [...params, id]);
+  const { rows: [record] } = await db.query(`${serialsQuery('$4')} AND item.id = $3`, [...params, id, recordedThrough ?? null]);
   if (!record) fail(404, 'Número de série não encontrado nesta filial.', 'STOCK_SERIAL_NOT_FOUND');
   return record;
 }
@@ -114,11 +119,15 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-async function readStockSerials(db, actor, { sku, serial, status, physicalStatus, recordedThrough, limit, cursor } = {}) {
-  const params = scope(actor);
+function validateRecordedThrough(recordedThrough) {
   if (recordedThrough !== undefined && !isBusinessDate(recordedThrough)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_STOCK_SERIAL_RECORDED_THROUGH');
   }
+}
+
+async function readStockSerials(db, actor, { sku, serial, status, physicalStatus, recordedThrough, limit, cursor } = {}) {
+  const params = scope(actor);
+  validateRecordedThrough(recordedThrough);
   if (status !== undefined && !['REGISTERED', 'RETIRED'].includes(status)) {
     fail(400, 'Informe uma situação cadastral válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_STATUS');
   }
@@ -136,7 +145,7 @@ async function readStockSerials(db, actor, { sku, serial, status, physicalStatus
   }
   const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
-    ${serialsQuery(true)} AND ($3::text IS NULL OR item.sku = $3)
+    ${serialsQuery('$10')} AND ($3::text IS NULL OR item.sku = $3)
     AND ($4::text IS NULL OR item.serial = $4) AND ($5::text IS NULL OR ${serialStatus} = $5)
     AND ($6::text IS NULL OR lifecycle.status = $6)
   ), anchor AS (
@@ -210,9 +219,9 @@ export async function listStockSerialIssues(db, actor, serialId) {
   return readStockSerialIssues(db, params, serialId);
 }
 
-async function readStockSerialIssues(db, params, serialId) {
-  const { rows } = await db.query(`${issuesQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
-    [...params, serialId, pageSize + 1]);
+async function readStockSerialIssues(db, params, serialId, recordedThrough) {
+  const { rows } = await db.query(`${projectIssues('$5')} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
+    [...params, serialId, pageSize + 1, recordedThrough ?? null]);
   return { issues: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
@@ -270,9 +279,9 @@ export async function listStockSerialReturns(db, actor, serialId) {
   return readStockSerialReturns(db, params, serialId);
 }
 
-async function readStockSerialReturns(db, params, serialId) {
-  const { rows } = await db.query(`${returnsQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
-    [...params, serialId, pageSize + 1]);
+async function readStockSerialReturns(db, params, serialId, recordedThrough) {
+  const { rows } = await db.query(`${projectReturns('$5')} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
+    [...params, serialId, pageSize + 1, recordedThrough ?? null]);
   return { returns: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
@@ -281,26 +290,28 @@ export async function exportStockSerialReturns(db, actor, serialId) {
   return { schemaVersion: 1, serialId: serialId.toLowerCase(), ...report };
 }
 
-export async function exportStockSerialDossier(db, actor, id) {
+export async function exportStockSerialDossier(db, actor, id, { recordedThrough } = {}) {
   const params = scope(actor);
-  const serial = await getSerial(db, params, id);
-  const issueHistory = await readStockSerialIssues(db, params, serial.id);
-  const returnHistory = await readStockSerialReturns(db, params, serial.id);
+  validateRecordedThrough(recordedThrough);
+  const serial = await getSerial(db, params, id, recordedThrough);
+  const issueHistory = await readStockSerialIssues(db, params, serial.id, recordedThrough);
+  const returnHistory = await readStockSerialReturns(db, params, serial.id, recordedThrough);
   const { rows } = await db.query(`WITH sources AS (
       SELECT id, 'stock_serial_issue' AS type FROM erp_stock_serial_issue
-      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3
+      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3 ${beforeCutoff('requested_at', '$6')}
       UNION ALL
       SELECT id, 'stock_serial_return' FROM erp_stock_serial_return
-      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3
+      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3 ${beforeCutoff('requested_at', '$6')}
     ) SELECT movement.id::text, movement.source_type AS "sourceType", movement.source_id AS "sourceId",
       movement.occurred_at AS "occurredAt", movement.on_hand_delta::text AS "onHandDelta",
       movement.reserved_delta::text AS "reservedDelta"
     FROM erp_stock_movement movement JOIN sources ON (movement.source_type, movement.source_id) = (sources.type, sources.id)
     WHERE movement.company_id = $1 AND movement.branch_id = $2 AND movement.sku = $4
-    ORDER BY movement.id DESC LIMIT $5`, [...params, serial.id, serial.sku, pageSize + 1]);
+      ${beforeCutoff('movement.occurred_at', '$6')}
+    ORDER BY movement.id DESC LIMIT $5`, [...params, serial.id, serial.sku, pageSize + 1, recordedThrough ?? null]);
   return { schemaVersion: 1, serial, issueHistory, returnHistory, movementHistory: {
     movements: rows.slice(0, pageSize), truncated: rows.length > pageSize,
-  } };
+  }, ...(recordedThrough === undefined ? {} : { recordedThrough }) };
 }
 
 async function getReturn(db, params, serialId, id) {

@@ -6,6 +6,8 @@ No relatório de desempenho, `dueFrom` e `dueTo` filtram a data prevista de entr
 
 Os parâmetros `lastReceiptFrom` e `lastReceiptTo` recortam o relatório pela data local do último recebimento vigente do pedido, com limites inclusivos e independentes. A seleção inclui pedidos parcialmente recebidos ou concluídos e exclui pedidos sem recebimento vigente datado. Recebimentos estornados ficam fora do cálculo. A data vem em `lastReceiptOn`, e `total` conta todo o recorte antes do cursor no painel e no JSON.
 
+No desempenho de entregas, `receiptReversal=WITH_REVERSAL` seleciona pedidos com recebimento estornado, inclusive pedidos concluídos. Use `WITHOUT_REVERSAL` para selecionar pedidos sem estorno. Com esse filtro, o painel e o JSON exibem `reversedReceiptCount` por pedido e o total do recorte antes da paginação. A quantidade recebida e os tempos de atendimento usam os recebimentos vigentes.
+
 `GET /api/procurement/supplier-delivery/worklist` acompanha pedidos aprovados ou recebidos parcialmente da filial. O prazo do pedido é comparado à data local da filial. A fila distingue prazo vencido, vencimento no dia, prazo futuro e ausência de prazo informado. Os pedidos aparecem por data de entrega, com os pedidos sem prazo ao final.
 
 A fila aceita filtros combináveis por `supplierId`, `status`, UUID do pedido (`orderId`) e SKU exato ainda pendente (`sku`) antes do `limit` de 1 a 100 pedidos. A busca por SKU preserva todos os itens pendentes de cada pedido encontrado. A quantidade pendente desconta os recebimentos em situação `RECORDED`. Estornos são preservados no histórico da compra e não reduzem o saldo pendente. O resultado usa os mesmos perfis de leitura e escopo territorial do relatório de entregas.

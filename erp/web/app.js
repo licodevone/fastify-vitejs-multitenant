@@ -3089,7 +3089,10 @@ function renderSupplierDelivery(container) {
     field("to", "Aprovação até", { type: "date", value: today }),
     field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), target, dueFrom, dueTo,
     field("lastReceiptFrom", "Último recebimento a partir de", { type: "date", optional: true }),
-    field("lastReceiptTo", "Último recebimento até", { type: "date", optional: true }), submit);
+    field("lastReceiptTo", "Último recebimento até", { type: "date", optional: true }),
+    field("receiptReversal", "Estorno de recebimento", { optional: true, choices: [
+      ["", "Todos"], ["WITH_REVERSAL", "Com estorno"], ["WITHOUT_REVERSAL", "Sem estorno"],
+    ] }), submit);
   container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output,
     renderSupplierDeliveryWorklist({ api, element, field, makeTable }));
   const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
@@ -3101,17 +3104,20 @@ function renderSupplierDelivery(container) {
     try {
       const { report } = await api(`${path}?${query}`);
       const showLastReceipt = query.has("lastReceiptFrom") || query.has("lastReceiptTo");
+      const showReversals = query.has("receiptReversal");
       const rows = report.orders.map(order => {
         const items = element("details");
         items.append(element("summary", "Ver quantidades"), makeTable(["SKU", "Pedido", "Recebido"],
           order.items.map(item => [item.sku, item.orderedQuantity, item.receivedQuantity])));
         return [purchaseNumber(order), order.supplierName, order.approvedOn, order.deliveryDueDate ?? "—", status[order.deliveryStatus],
-          elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), ...(showLastReceipt ? [order.lastReceiptOn ?? "—"] : []), items];
+          elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), ...(showLastReceipt ? [order.lastReceiptOn ?? "—"] : []),
+          ...(showReversals ? [order.reversedReceiptCount] : []), items];
       });
       output.replaceChildren(element("p", `Datas de aprovação e recebimento no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
         ...(report.total === undefined ? [] : [element("p", `Pedidos no recorte: ${report.total}.`)]),
         rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
-          "Até completar o recebimento", ...(showLastReceipt ? ["Último recebimento vigente"] : []), "Itens"], rows)
+          "Até completar o recebimento", ...(showLastReceipt ? ["Último recebimento vigente"] : []),
+          ...(showReversals ? ["Recebimentos estornados"] : []), "Itens"], rows)
           : element("p", "Nenhum pedido aprovado neste recorte."));
       const navigation = element("div", undefined, "filter");
       if (query.has("cursor")) {
@@ -3756,7 +3762,8 @@ function renderResultClosingProposals(month) {
   }), field("postingStatus", "Situação da contabilização", {
     optional: true, choices: [["", "Todas"], ...Object.entries(postingStatuses)],
   }), field("reviewedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
-  field("reviewedTo", "Parecer até (UTC)", { optional: true, type: "date" }), submit);
+  field("reviewedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
+  field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
   let loading = false;
   function firstPage() {
     const query = new URLSearchParams({ period: month, limit: "50" });
@@ -3771,7 +3778,7 @@ function renderResultClosingProposals(month) {
     submit.disabled = true;
     output.textContent = "Consultando propostas de encerramento…";
     try {
-      const { proposals, total, nextCursor } = await api(`${resultClosingProposalsPath}?${query}`);
+      const { proposals, total, nextCursor, asOf } = await api(`${resultClosingProposalsPath}?${query}`);
       output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Revisão", "Contabilização", "Evidência", "Ações"], proposals.map(proposal => {
         const evidence = element("details");
         const actions = element("div", undefined, "filter");
@@ -3783,28 +3790,28 @@ function renderResultClosingProposals(month) {
               accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)])));
         }
         if (proposal.reviewedAt) evidence.append(element("p", `${proposal.reviewedBy} · ${activityDate(proposal.reviewedAt)} · ${proposal.reviewReason}`));
-        if (!proposal.posting && proposal.status !== "REJECTED") evidence.append(renderResultClosingComparison(proposal.id));
+        if (!asOf && !proposal.posting && proposal.status !== "REJECTED") evidence.append(renderResultClosingComparison(proposal.id));
         if (proposal.posting) {
           const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
           if (proposal.posting.supersedesPostingId) evidence.append(element("p", `Substitui a efetivação estornada ${proposal.posting.supersedesPostingId}.`));
-          evidence.append(renderResultClosingPostingAudit(proposal.id), renderClosingLaterMovements(proposal.id));
+          if (!asOf) evidence.append(renderResultClosingPostingAudit(proposal.id), renderClosingLaterMovements(proposal.id));
           if (reversal) evidence.append(element("p", `Estorno em ${reversal.accountingDate} · ${reversal.reversedBy} · ${activityDate(reversal.reversedAt)} · ${reversal.reason}`));
-          else if (state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {
+          else if (!asOf && state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {
             actions.append(button("Estornar encerramento", () => openOperationalForm("Estornar encerramento do resultado",
               `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/reverse`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
               "O estorno registra as partidas inversas na mesma competência aberta.")));
           }
         }
-        if (state.actor.role === "accounting_manager" && proposal.status === "PENDING" && proposal.createdBy !== state.actor.id) {
+        if (!asOf && state.actor.role === "accounting_manager" && proposal.status === "PENDING" && proposal.createdBy !== state.actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
             actions.append(button(label, () => openOperationalForm(`${label} proposta de encerramento`,
               `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/review`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
           }
         }
-        if (state.actor.role === "accounting_manager" && proposal.status === "APPROVED" && !proposal.posting && proposal.createdBy !== state.actor.id) {
+        if (!asOf && state.actor.role === "accounting_manager" && proposal.status === "APPROVED" && !proposal.posting && proposal.createdBy !== state.actor.id) {
           actions.append(button("Contabilizar", () => openOperationalForm("Contabilizar encerramento",
             `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/post`,
             [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
@@ -3814,6 +3821,7 @@ function renderResultClosingProposals(month) {
         return [proposal.equityAccount, statuses[proposal.status], postingStatuses[postingStatus], evidence, actions];
       })) : element("p", "Nenhuma proposta no recorte consultado."));
       output.prepend(element("p", `${total} propostas no recorte.`));
+      if (asOf) output.prepend(element("p", `Propostas, pareceres e lançamentos registrados até o fim de ${asOf} (UTC).`));
       const download = element("a", "Baixar propostas de encerramento em JSON", "secondary");
       download.href = `${resultClosingProposalsPath}/export?${query}`;
       output.append(download);
@@ -6856,7 +6864,10 @@ function renderInvoiceLedgerReview(path) {
     field("account", "Código completo da conta contábil", { optional: true, maxLength: 120 }),
     field("occurredFrom", "Data inicial da ocorrência em UTC", { optional: true, type: "date" }),
     field("occurredTo", "Data final da ocorrência em UTC", { optional: true, type: "date" }),
-    field("evidenceSide", "Origem para os filtros de competência, conta e data", { optional: true, choices:
+    field("currency", "Moeda para a faixa de débito", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("minDebitMinor", "Débito total mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+    field("maxDebitMinor", "Débito total máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+    field("evidenceSide", "Origem para os filtros de competência, conta, data e valor", { optional: true, choices:
       [["", "Qualquer lado"], ["EXPECTED", "Diário esperado"], ["LEDGER", "Razão"]] }),
     field("mismatchField", "Campo divergente", { optional: true, choices: [["", "Todos"], ...Object.entries(mismatchLabels)] }), submit);
   const output = element("div");
@@ -6864,6 +6875,7 @@ function renderInvoiceLedgerReview(path) {
   details.append(element("summary", "Conferir partidas no razão"), form, output);
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (query.has("currency")) query.set("currency", query.get("currency").toUpperCase());
     query.set("limit", "50");
     query.set("detail", "1");
     query.set("kindBreakdown", "1");

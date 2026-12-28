@@ -394,6 +394,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Regulatório. O dossiê e a comparação de ciclos reconstituem cadastro e situação a partir dos eventos conhecidos no corte UTC.
 - Implantação. A fila de suporte pós-corte por onda reconstitui as ocorrências, a triagem e os prazos no fim da data UTC consultada.
 
+- Contabilidade. A fila de encerramento reconstitui propostas, pareceres, contabilizações e estornos até a data de corte UTC.
+- Vendas. A conciliação da fatura filtra pela faixa de débito total na mesma moeda e no mesmo lado da evidência.
+- Compras. O desempenho de fornecedores filtra pedidos com ou sem estornos de recebimento, inclusive os concluídos.
+- Estoque. O dossiê de número de série preserva o corte UTC da fila para o cadastro, as solicitações, os pareceres e os movimentos.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

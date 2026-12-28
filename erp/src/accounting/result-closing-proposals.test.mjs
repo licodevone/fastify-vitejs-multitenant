@@ -345,4 +345,38 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
       (company_id, branch_id, period, proposal_id, id, accounting_date, posted_by, reason, journal, supersedes_posting_id)
     SELECT company_id, branch_id, period, $2, $3, accounting_date, posted_by, reason, journal, id
     FROM erp_result_closing_posting WHERE id = $1`, [posting.id, unused.id, randomUUID()]), { code: '23505' });
+
+  await t.test('reconstitui parecer, efetivação e estorno no fim do dia UTC', async () => {
+    const [proposalId, postingId, reversalId] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.query("INSERT INTO erp_accounting_period (company_id, period) VALUES ('demo', '2000-01-01')");
+    await db.query(`INSERT INTO erp_result_closing_proposal
+      (id, company_id, branch_id, period, equity_account, snapshot, created_by, reason, created_at)
+      VALUES ($1, 'demo', 'sp', '2000-01-01', 'RESULT', '{}', 'controller', 'Registro', '2000-01-01T23:59:59.999999Z')`, [proposalId]);
+    await db.query(`UPDATE erp_result_closing_proposal SET status = 'APPROVED', reviewed_by = 'manager',
+      review_reason = 'Parecer', reviewed_at = '2000-01-02T00:00:00Z' WHERE id = $1`, [proposalId]);
+    await db.query(`INSERT INTO erp_result_closing_posting
+      (id, company_id, branch_id, period, proposal_id, accounting_date, journal, posted_by, posted_at, reason)
+      VALUES ($1, 'demo', 'sp', '2000-01-01', $2, '2000-01-31', '[{}]', 'manager', '2000-01-03T00:00:00Z', 'Efetivação')`,
+    [postingId, proposalId]);
+    await db.query(`INSERT INTO erp_result_closing_reversal (id, posting_id, journal, reversed_by, reversed_at, reason)
+      VALUES ($1, $2, '[{}]', 'manager', '2000-01-04T00:00:00Z', 'Estorno')`, [reversalId, postingId]);
+    const key = { period: '2000-01', limit: '1' };
+    const pendingSelection = { ...key, asOf: '2000-01-01', status: 'PENDING' };
+    const pendingReport = await listResultClosingProposals(db, manager, pendingSelection);
+    const [pending] = pendingReport.proposals;
+    assert.deepEqual([pending.id, pending.status, pending.reviewedAt, pending.reviewReason, pending.posting],
+      [proposalId, 'PENDING', null, null, null]);
+    assert.deepEqual(await exportResultClosingProposals(db, manager, pendingSelection),
+      { schemaVersion: 1, filters: { ...pendingSelection, limit: 1 }, ...pendingReport });
+    assert.equal((await listResultClosingProposals(db, manager, { ...pendingSelection, reviewedFrom: '2000-01-02' })).total, '0');
+    const approved = await listResultClosingProposals(db, manager, { ...key, asOf: '2000-01-02', postingStatus: 'UNPOSTED' });
+    assert.equal(approved.proposals[0].reviewReason, 'Parecer');
+    const posted = await listResultClosingProposals(db, manager, { ...key, asOf: '2000-01-03', postingStatus: 'POSTED' });
+    assert.equal(posted.proposals[0].posting.id, postingId);
+    assert.equal(posted.proposals[0].posting.reversal, null);
+    const reversed = await listResultClosingProposals(db, manager, { ...key, asOf: '2000-01-04', postingStatus: 'REVERSED' });
+    assert.equal(reversed.proposals[0].posting.reversal.id, reversalId);
+    await assert.rejects(listResultClosingProposals(db, manager, { ...key, asOf: '1999-12-31', cursor: proposalId }),
+      { code: 'INVALID_RESULT_CLOSING_PROPOSAL_CURSOR' });
+  });
 });

@@ -10,6 +10,8 @@ Para paginar, use `limit` de 1 a 100 e reaplique os filtros enviando `nextCursor
 
 Use `recordedThrough=AAAA-MM-DD` para reconstruir a situação cadastral e física ao fim da data escolhida em UTC. O filtro considera apenas os cadastros, encerramentos, solicitações e pareceres registrados até esse momento, inclusive para totais, cursores e exportação. No painel, o recorte histórico oferece consulta e download da lista.
 
+O link de dossiê individual no painel histórico preserva o corte. `GET /api/stock/serials/:id/export?recordedThrough=AAAA-MM-DD` exporta o cadastro, as solicitações de saída e retorno, os pareceres e os movimentos registrados até o fim da data UTC. Uma solicitação já registrada com parecer posterior aparece pendente. Uma série cadastrada após a data consultada permanece fora do recorte.
+
 O filtro `physicalStatus` combina com os demais antes do limite e aparece no JSON quando informado. A lista e o dossiê identificam o ciclo físico como `NO_MOVEMENT` (sem movimento efetivado ou pendente), `ISSUE_PENDING` (saída em revisão), `ISSUED` (saída registrada), `RETURN_PENDING` (retorno em revisão) ou `RETURNED` (retorno registrado). Uma solicitação rejeitada conserva o estado físico anterior. Um retorno aprovado repõe uma unidade no estoque genérico e mantém a série encerrada.
 
 `GET /api/stock/serials/:id/export` baixa o dossiê individual da série a partir do painel. No mesmo retrato da filial, o arquivo reúne cadastro, encerramento, saídas, retornos e movimentos físicos vinculados às solicitações, com quantidades em texto e identificação da origem. Cada grupo de histórico exibe até 100 registros e tem indicador próprio de truncamento.

@@ -1772,12 +1772,18 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
       const { serials, total, nextCursor } = await api(`${path}?${params}`);
       const recordedThrough = params.get("recordedThrough");
       controls.hidden = Boolean(recordedThrough);
+      function historicalDossier(row) {
+        const link = element("a", "Baixar dossiê da série em JSON", "secondary");
+        const cutoff = new URLSearchParams({ recordedThrough });
+        link.href = `${path}/${encodeURIComponent(row.id)}/export?${cutoff}`;
+        return link;
+      }
       const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", physicalLabels[row.physicalStatus], row.evidenceReference,
         activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
-        ...(recordedThrough ? [] : [renderIssueHistory(row)]),
+        recordedThrough ? historicalDossier(row) : renderIssueHistory(row),
       ]);
       output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação cadastral", "Situação física", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa",
-        ...(recordedThrough ? [] : ["Ação"])], rows)
+        recordedThrough ? "Dossiê" : "Ação"], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
       output.prepend(element("p", `${total} números de série no recorte.`));
       if (recordedThrough) output.prepend(element("p", `Situação registrada até o fim de ${recordedThrough} (UTC).`));

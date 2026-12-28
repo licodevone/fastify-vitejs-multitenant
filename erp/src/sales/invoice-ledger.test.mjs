@@ -70,6 +70,28 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   assert.equal(next.filteredCount, first.filteredCount);
   assert.deepEqual(next.summary, report.summary);
   assert.deepEqual(next.unmappedOrigins, report.unmappedOrigins);
+  const amountQuery = { currency: 'BRL', minDebitMinor: '15', maxDebitMinor: '22', limit: '1' };
+  const firstAmount = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', amountQuery);
+  assert.deepEqual(firstAmount.entries, [report.entries[1]]);
+  assert.equal(firstAmount.filteredCount, 2);
+  assert.equal(firstAmount.filters.minDebitMinor, '15');
+  const nextAmount = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...amountQuery, cursor: firstAmount.nextCursor });
+  assert.deepEqual(nextAmount.entries, [report.entries[2]]);
+  assert.equal(nextAmount.filters.maxDebitMinor, '22');
+  assert.deepEqual(nextAmount.summary, report.summary);
+  const exactDebit = { currency: 'BRL', minDebitMinor: '22', maxDebitMinor: '22' };
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...exactDebit, evidenceSide: 'LEDGER' })).entries,
+    [report.entries[1]]);
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...exactDebit, evidenceSide: 'EXPECTED' })).entries, []);
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...exactDebit, currency: 'USD' })).entries, []);
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { currency: 'BRL',
+    minDebitMinor: '9007199254740991', maxDebitMinor: '9007199254740991' })).entries, [report.entries[0]]);
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { ...amountQuery, cursor: 'J-1' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_CURSOR' });
+  await assert.rejects(inspectSalesInvoiceLedger(null, actor, order, 'FAT-1', { minDebitMinor: '15' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_CURRENCY' });
+  await assert.rejects(inspectSalesInvoiceLedger(null, actor, order, 'FAT-1', { ...amountQuery, maxDebitMinor: '10' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_DEBIT_RANGE' });
   const kindBreakdown = { kind: 'INVOICE', limit: '1', kindBreakdown: '1' };
   const byKind = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', kindBreakdown);
   assert.deepEqual(byKind.entries, first.entries);
@@ -113,7 +135,8 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   const splitOrder = { ...order, id: randomUUID(), journal: [splitEntry] };
   await transaction(db, client => postJournalDelta(client, actor, { module: 'sales', documentId: splitOrder.id,
     entries: [{ ...splitEntry, occurredAt: '2026-05-02T00:00:00.000Z',
-      lines: [{ ...splitEntry.lines[0], account: 'CLEARING' }, splitEntry.lines[1]] }] }));
+      lines: [{ ...splitEntry.lines[0], account: 'CLEARING' }, { account: 'FEES', debitMinor: 20, creditMinor: 0 },
+        { ...splitEntry.lines[1], creditMinor: 120 }] }] }));
   for (const [period, account, count] of [['2026-04', 'AR', 1], ['2026-05', 'CLEARING', 1], ['2026-04', 'CLEARING', 0]]) {
     const selection = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { period, account, detail: '1' });
     assert.equal(selection.filteredCount, count);
@@ -128,6 +151,10 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   assert.equal(expectedSide.filters.occurredTo, '2026-05-01');
   const ledgerSide = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { ...ledgerDate, period: '2026-05', account: 'CLEARING' });
   assert.deepEqual(ledgerSide.entries, expectedSide.entries);
+  const ledgerAmount = { currency: 'BRL', minDebitMinor: '120', maxDebitMinor: '120' };
+  assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { ...ledgerAmount, account: 'CLEARING' })).entries,
+    ledgerSide.entries);
+  assert.equal((await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { ...ledgerAmount, account: 'AR' })).filteredCount, 0);
   for (const filters of [{ ...expectedDate, evidenceSide: 'LEDGER' }, { ...ledgerDate, account: 'AR' },
     { occurredTo: '2026-05-01', account: 'CLEARING' }]) {
     const selection = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', filters);
