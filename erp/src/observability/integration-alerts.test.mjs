@@ -224,6 +224,25 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.deepEqual(recordedTimingSummary.detail.timingSummary, [
     { source: 'NFE_PREVIEW', status: 'MATERIALIZED', lessThan1: '0', from1To23: '0', from24To71: '0', from72: '1' },
   ]);
+  const targetSelection = { detailTargetHours: '144', limit: 1 };
+  const targetFirst = await getIntegrationAlertCoverage(db, actor, targetSelection);
+  assert.equal(targetFirst.detail.filters.targetHours, 144);
+  assert.deepEqual(targetFirst.detail.targetSummary, [
+    { source: 'NFE_PREVIEW', status: 'MATERIALIZED', withinTarget: '0', overTarget: '1' },
+    { source: 'OPENING_STOCK_RECONCILIATION', status: 'MATERIALIZED', withinTarget: '1', overTarget: '0' },
+  ]);
+  const targetNext = await getIntegrationAlertCoverage(db, actor, { ...targetSelection, detailCursor: targetFirst.detail.nextCursor });
+  assert.deepEqual(targetNext.detail.targetSummary, targetFirst.detail.targetSummary);
+  assert.equal(targetNext.detail.entries[0].elapsedHours, 144);
+  assert.equal(targetNext.detail.entries[0].targetStatus, 'EXCEEDED');
+  const historyTarget = await getIntegrationAlertCoverage(db, actor, { ...dates, detailTargetHours: '1', dailySource: 'NFE_PREVIEW' });
+  assert.equal(historyTarget.detail.entries[0].targetStatus, 'EXCEEDED');
+  assert.deepEqual(historyTarget.detail.targetSummary, [
+    { source: 'NFE_PREVIEW', status: 'PENDING', withinTarget: '0', overTarget: '1' },
+  ]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, { ...dates, detailTargetHours: 1 })).detail.targetSummary, []);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailTargetHours: '1.5' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_TARGET_HOURS' });
   const openLifecycle = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'OPEN', limit: 1 });
   assert.equal(openLifecycle.detail.filteredCount, '2');
   assert.equal(openLifecycle.detail.entries[0].alertStatus, 'OPEN');

@@ -412,7 +412,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     const filters = new FormData(form);
     const period = filters.get('period');
     periodChanged(period);
-    const query = new URLSearchParams({ period });
+    const query = new URLSearchParams({ period, reviewFlow: '1' });
     const inputQuery = new URLSearchParams([...filters].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (inputQuery.has('categoryCode')) inputQuery.set('categoryCode', inputQuery.get('categoryCode').toUpperCase());
     submit.disabled = true;
@@ -518,7 +518,12 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       }
       result.append(element('h4', 'Conferência da competência'),
         element('p', readinessLabels[preview.readiness.status]), summary,
-        element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
+        element('h4', 'Conferência por categoria'), categorySummary);
+      if (preview.reviewFlow?.length) result.append(element('h4', 'Ciclos de revisão por categoria'),
+        makeTable(['Categoria', 'Aguardando revisão', 'Aprovações', 'Rejeições', 'Mínimo (h)', 'Média (h)', 'Máximo (h)'],
+          preview.reviewFlow.map(row => [row.categoryCode, row.pending, row.approved, row.rejected,
+            row.minimumHours ?? '—', row.averageHours ?? '—', row.maximumHours ?? '—'])));
+      result.append(monthDownload,
         renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }),
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }
@@ -902,6 +907,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   const submit = element('button', 'Consultar evidências', 'secondary');
   submit.type = 'submit';
   form.append(field('status', 'Situação da evidência', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }),
+    field('asOf', 'Situação até (UTC)', { optional: true, type: 'date' }),
     field('sourceKind', 'Tipo de documento', { optional: true, choices: [['', 'Todos'], ['purchase', 'Compra'], ['sales', 'Venda']] }),
     field('sourceId', 'UUID do documento', { optional: true, maxLength: 36 }),
     field('evidenceId', 'UUID da evidência', { optional: true, maxLength: 36 }),
@@ -916,7 +922,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('reviewedTo', 'Data final do parecer (UTC)', { optional: true, type: 'date' }), submit);
   const output = element('div');
   output.tabIndex = -1;
-  const evidenceRow = record => {
+  const evidenceRow = (record, historical) => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
     const comparison = element('details');
@@ -963,7 +969,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       finally { loadingComparison = false; }
     });
     controls.append(comparison);
-    if (actor.role === 'accounting_manager' && record.status === 'DRAFT') {
+    if (!historical && actor.role === 'accounting_manager' && record.status === 'DRAFT') {
       const decisions = record.snapshot.ready ? [['approve', 'Aprovar'], ['return', 'Devolver']] : [['return', 'Devolver']];
       for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,
         [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
@@ -988,12 +994,15 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   };
   function show({ records, nextCursor, summary, issueSummary = [] }, params) {
     output.replaceChildren();
+    const asOf = params.get('asOf');
+    if (asOf) output.append(element('p', `Capturas e pareceres registrados até ${asOf} (UTC).`));
     if (summary.length) output.append(makeTable(['Situação', 'Conferência', 'Evidências no recorte'],
       summary.map(row => [status[row.status], row.ready ? 'Consistente' : 'Com pendências', row.count])));
     if (issueSummary.length) output.append(makeTable(['Pendência registrada', 'Evidências no recorte'],
       issueSummary.map(row => [crossBorderIssues[row.code] ?? row.code, row.count])));
     output.append(records.length ? makeTable(
-      ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
+      ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'],
+      records.map(record => evidenceRow(record, Boolean(asOf))),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
     const controls = element('div', undefined, 'filter');
     const download = element('a', 'Baixar metadados desta página em JSON', 'secondary');

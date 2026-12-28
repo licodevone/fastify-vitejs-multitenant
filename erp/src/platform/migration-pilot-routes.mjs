@@ -1667,9 +1667,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="dossie-apontamento-folha.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/payroll/preview', async request => ({ preview: await previewPayrollMonth(pool, requireActor(request, { payroll: true }), { period: request.query.period }) }));
+  app.get('/api/payroll/preview', async request => ({ preview: await previewPayrollMonth(pool, requireActor(request, { payroll: true }), request.query) }));
   app.get('/api/payroll/preview/export', async (request, reply) => {
-    const report = await exportPayrollMonthSummary(pool, requireActor(request, { payroll: true }), { period: request.query.period });
+    const report = await exportPayrollMonthSummary(pool, requireActor(request, { payroll: true }), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="conferencia-mensal-folha.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

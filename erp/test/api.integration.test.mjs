@@ -5614,6 +5614,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(datedInvoiceCoverage.records[0].statement.postedOn, bankPostedDay);
   assert.deepEqual(datedInvoiceCoverage.summary, invoiceBankCoverage.summary);
   assert.deepEqual(await get(`${invoiceBankCoveragePath}?${bankPostedQuery}&download=1`, treasury), datedInvoiceCoverage);
+  const datedInvoiceSummaryPath = `${invoiceBankCoveragePath}?${bankPostedQuery}&filteredSummary=1`;
+  const datedInvoiceSummary = await get(datedInvoiceSummaryPath, treasury);
+  assert.deepEqual(datedInvoiceSummary.filteredSummary, [{ kind: 'RECEIPT', status: 'MATCHED', count: 1,
+    amountMinor: datedInvoiceCoverage.records[0].amountMinor }]);
+  assert.deepEqual(datedInvoiceSummary.summary, invoiceBankCoverage.summary);
+  assert.deepEqual(await get(`${datedInvoiceSummaryPath}&download=1`, treasury), datedInvoiceSummary);
   const receiptBankCoverage = await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1`, treasury);
   assert.deepEqual(receiptBankCoverage.records.map(row => row.id), ['RC-1']);
   assert.deepEqual(await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1&download=1`, treasury), receiptBankCoverage);
@@ -7352,6 +7358,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedInput.statusCode, 200, reviewedInput.payload);
   const payrollReport = await get(payrollUrl + '/preview?period=2026-12', payrollOfficer);
+  const payrollReviewFlowQuery = '?period=2026-12&reviewFlow=1';
+  const payrollReviewFlow = (await get(`${payrollUrl}/preview${payrollReviewFlowQuery}`, payrollOfficer)).preview.reviewFlow;
+  assert.ok(payrollReviewFlow.some(row => row.categoryCode === 'H01' && row.approved === '1'));
+  assert.deepEqual((await get(`${payrollUrl}/preview/export${payrollReviewFlowQuery}`, payrollOfficer)).reviewFlow, payrollReviewFlow);
   const payrollReadinessPath = `${payrollUrl}/readiness?period=2026-12&blocker=DRAFT_INPUTS`;
   await get(payrollReadinessPath, controller, 403);
   const payrollReadiness = await get(payrollReadinessPath, payrollPreparer);
@@ -9559,6 +9569,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const datedReviewFile = await get(`${evidenceBase}/export?${datedReviewQuery}`, controller);
   assert.equal(datedReviewFile.filters.reviewedFrom, exchangeReviewDay);
   assert.deepEqual(datedReviewFile.summary, scopedExchange.summary);
+  assert.deepEqual(await get(`${evidenceBase}?${exchangeQuery}&asOf=${exchangeReviewDay}`, controller), scopedExchange);
+  const historicalExchange = await get(`${evidenceBase}/export?${exchangeQuery}&asOf=2000-01-01`, controller);
+  assert.deepEqual(historicalExchange.filters, { ...exchangeFilters, asOf: '2000-01-01' });
+  assert.deepEqual(historicalExchange.records, []);
+  assert.deepEqual(historicalExchange.summary, []);
   const capturedCorridor = scopedExchange.records[0].snapshot;
   const capturedCountries = { partnerId: capturedCorridor.partner.id, originCountry: capturedCorridor.endpoints.origin.country,
     destinationCountry: capturedCorridor.endpoints.destination.country };
@@ -10367,6 +10382,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const stockAlertReference = `INVENTORY-POSTING-EVIDENCE:${secondEvidence.id}`;
   const stockAlertQuery = new URLSearchParams({
     detailSource: stockAlertSource, detailReference: stockAlertReference.toLowerCase(), detailTiming: '1', detailTimingSummary: '1',
+    detailTargetHours: '1',
   });
   const stockAlertCoverage = await get(`${integrationCoveragePath}/export?${stockAlertQuery}`, controller);
   assert.deepEqual(stockAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
@@ -10378,6 +10394,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(stockAlertCoverage.detail.filters.timingSummary, '1');
   assert.deepEqual(stockAlertCoverage.detail.timingSummary,
     [{ source: stockAlertSource, status: 'MATERIALIZED', lessThan1: '1', from1To23: '0', from24To71: '0', from72: '0' }]);
+  assert.deepEqual(stockAlertCoverage.detail.targetSummary,
+    [{ source: stockAlertSource, status: 'MATERIALIZED', withinTarget: '1', overTarget: '0' }]);
+  assert.equal(stockAlertCoverage.detail.entries[0].targetStatus, 'WITHIN');
   assert.deepEqual((await get(`${integrationCoveragePath}?${stockAlertQuery}`, controller)).detail, stockAlertCoverage.detail);
   assert.equal(stockAlertCoverage.detail.entries[0].elapsedHours, 0);
   assert.ok(Date.parse(stockAlertCoverage.detail.entries[0].alertCreatedAt)

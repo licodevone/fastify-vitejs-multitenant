@@ -302,8 +302,11 @@ export async function applyPayrollAction(client, actor, inputId, action, input) 
   return insertRevision(client, actor, previous.id, previous.period, previous.version + 1, event, status, action, reason);
 }
 
-export async function previewPayrollMonth(db, actor, { period } = {}) {
+export async function previewPayrollMonth(db, actor, { period, reviewFlow } = {}) {
   requireRead(actor);
+  if (reviewFlow !== undefined && reviewFlow !== '1') {
+    fail(400, 'Use reviewFlow=1 para consultar os ciclos de revisão.', 'INVALID_PAYROLL_REVIEW_FLOW');
+  }
   const { rows: [result] } = await db.query(
     `WITH current_inputs AS MATERIALIZED (
        SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
@@ -320,12 +323,31 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
          count(*) FILTER (WHERE status = 'APPROVED' AND "assignmentValid")::int AS "validApproved",
          trim_scale(coalesce(sum(quantity::numeric) FILTER (WHERE status = 'APPROVED' AND "assignmentValid"), 0))::text AS "approvedQuantity"
        FROM current_inputs GROUP BY "categoryCode", "categoryName", unit
+     ), review_cycles AS (
+       SELECT entry.category_code AS code, decision.status,
+         greatest(0, extract(epoch FROM decision.acted_at - submission.acted_at) / 3600) AS hours
+       FROM erp_payroll_input entry
+       JOIN erp_payroll_revision decision ON decision.input_id = entry.id AND decision.action = 'review'
+       JOIN erp_payroll_revision submission ON submission.input_id = entry.id
+         AND submission.version = decision.version - 1 AND submission.action = 'submit'
+       WHERE $5::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+       UNION ALL
+       SELECT "categoryCode", status, NULL::numeric FROM current_inputs WHERE $5::boolean AND status = 'SUBMITTED'
+     ), review_totals AS (
+       SELECT code AS "categoryCode", count(*) FILTER (WHERE status = 'SUBMITTED')::text AS pending,
+         count(*) FILTER (WHERE status = 'APPROVED')::text AS approved,
+         count(*) FILTER (WHERE status = 'REJECTED')::text AS rejected,
+         floor(min(hours))::text AS "minimumHours", floor(avg(hours))::text AS "averageHours",
+         floor(max(hours))::text AS "maximumHours"
+       FROM review_cycles GROUP BY code
      )
      SELECT coalesce((SELECT jsonb_object_agg(status, jsonb_build_object('valid', valid, 'invalid', invalid))
          FROM status_totals), '{}') AS "statusTotals",
        coalesce((SELECT jsonb_agg(to_jsonb(detail) ORDER BY id) FROM detail), '[]') AS inputs,
-       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals"`,
-    [actor.companyId, actor.branchId, month(period), pageSize],
+       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals",
+       CASE WHEN $5::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(review_totals) ORDER BY "categoryCode") FROM review_totals), '[]')
+       END AS "reviewFlow"`,
+    [actor.companyId, actor.branchId, month(period), pageSize, reviewFlow === '1'],
   );
   const { statusTotals, inputs, categoryTotals } = result;
   const byStatus = [...inputStatuses].map(status => ({ status, ...(statusTotals[status] ?? { valid: 0, invalid: 0 }) }));
@@ -338,12 +360,14 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
   });
   const readiness = { status: total === 0 ? 'EMPTY' : blockers.length ? 'PENDING' : 'REVIEWED', byStatus, blockers };
   return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
-    counts, total, invalidAssignments, categoryTotals, readiness, inputs, truncated: total > inputs.length };
+    counts, total, invalidAssignments, categoryTotals, readiness, inputs, truncated: total > inputs.length,
+    ...(reviewFlow === '1' ? { reviewFlow: result.reviewFlow } : {}) };
 }
 
 export async function exportPayrollMonthSummary(db, actor, selection) {
-  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness } = await previewPayrollMonth(db, actor, selection);
-  return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness };
+  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness, reviewFlow } = await previewPayrollMonth(db, actor, selection);
+  return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness,
+    ...(reviewFlow === undefined ? {} : { reviewFlow }) };
 }
 
 export async function listPayrollReadiness(db, actor, {

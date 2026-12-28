@@ -81,6 +81,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Tesouraria. A projeção diária mostra os aportes indicativos para sustentar o saldo mínimo, por moeda, com aporte acumulado e saldo do cenário.
 - Patrimônio. A cobertura de depreciação mede o tempo de revisão e filtra propostas pendentes pela idade mínima antes dos totais e da paginação.
 - Regulação. O registro filtra pelo resultado do último parecer, além do intervalo em UTC, e exibe o parecer separadamente da etapa vigente.
+- Folha. A prévia interna resume apontamentos em revisão, aprovações, rejeições e tempo entre envio e parecer por categoria da competência.
+- Localização. A fila de evidências Brasil–Portugal recompõe as capturas e pareceres disponíveis até uma data de corte UTC.
+- Vendas. A conferência bancária da fatura totaliza registros e valores por tipo e situação em todo o recorte filtrado antes da paginação.
+- Operação. A cobertura dos detectores compara a espera de registro com uma meta opcional e apresenta contagens por fonte e situação de materialização.
 
 ## Próximas frentes independentes
 

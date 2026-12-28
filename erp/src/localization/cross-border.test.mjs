@@ -301,6 +301,34 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
         { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE' });
       await assert.rejects(listCrossBorderEvidence(null, reviewer, { reviewedTo: '2000-02-30' }),
         { code: 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE' });
+      const historicalSelection = { asOf: '2000-01-02', limit: '1', summarizeIssues: '1' };
+      await transaction(db, async client => {
+        await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+        const historical = await listCrossBorderEvidence(client, reviewer, historicalSelection);
+        const draft = historical.records[0];
+        assert.ok(fixtures.some(({ id }) => id === draft.id));
+        assert.deepEqual([draft.status, draft.reviewedAt, draft.reviewedBy, draft.reviewReason], ['DRAFT', null, null, null]);
+        assert.deepEqual(historical.summary, [
+          { status: 'APPROVED', ready: true, count: '2' },
+          { status: 'DRAFT', ready: true, count: '1' },
+        ]);
+        assert.deepEqual(historical.issueSummary, []);
+        const next = { ...historicalSelection, cursor: historical.nextCursor };
+        const second = await listCrossBorderEvidence(client, reviewer, next);
+        assert.equal(second.records[0].status, 'APPROVED');
+        assert.deepEqual(second.summary, historical.summary);
+        assert.deepEqual(await exportCrossBorderEvidenceRegistry(client, reviewer, next), {
+          schemaVersion: 1, filters: { status: null, ...next, limit: 1 }, ...second, records: second.records.map(metadata),
+        });
+        assert.deepEqual((await listCrossBorderEvidence(client, reviewer, {
+          ...historicalSelection, evidenceId: draft.id, reviewedFrom: '2000-01-02',
+        })).records, []);
+        const afterReview = await listCrossBorderEvidence(client, reviewer, { asOf: '2000-01-03', evidenceId: draft.id });
+        assert.equal(afterReview.records[0].reviewReason, 'Parecer sintético');
+      });
+      assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, historicalSelection)).records, []);
+      await assert.rejects(listCrossBorderEvidence(null, reviewer, { asOf: '2000-02-30' }),
+        { code: 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF' });
     });
   });
 

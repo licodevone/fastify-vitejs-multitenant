@@ -107,6 +107,9 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   const actions = (actor, action, input) => transaction(db, client => applyPayrollAction(client, actor, initial.id, action, input));
   await assert.rejects(actions(officer, 'review', { version: 1, decision: 'approve', reason: 'Antes do envio' }), { code: 'PAYROLL_INVALID_STATE' });
   await actions(preparer, 'submit', { version: 1 });
+  const pendingFlow = await previewPayrollMonth(db, officer, { period, reviewFlow: '1' });
+  assert.deepEqual(pendingFlow.reviewFlow, [{ categoryCode: category.code, pending: '1', approved: '0', rejected: '0',
+    minimumHours: null, averageHours: null, maximumHours: null }]);
   await assert.rejects(actions({ ...officer, id: preparer.id }, 'review', {
     version: 2, decision: 'approve', reason: 'Autorrevisão',
   }), { code: 'PAYROLL_SEGREGATION_REQUIRED' });
@@ -121,6 +124,16 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(approvals.filter(item => item.status === 'fulfilled').length, 1);
   assert.equal(approvals.find(item => item.status === 'rejected').reason.code, 'STALE_PAYROLL_VERSION');
   const preview = await previewPayrollMonth(db, officer, { period });
+  const reviewSelection = { period, reviewFlow: '1' };
+  const reviewedFlow = await previewPayrollMonth(db, officer, reviewSelection);
+  const [cycle] = reviewedFlow.reviewFlow;
+  assert.deepEqual([cycle.categoryCode, cycle.pending, cycle.approved, cycle.rejected], [category.code, '0', '1', '1']);
+  for (const duration of [cycle.minimumHours, cycle.averageHours, cycle.maximumHours]) assert.match(duration, /^[0-9]+$/);
+  const reviewExport = await exportPayrollMonthSummary(db, officer, reviewSelection);
+  assert.deepEqual(reviewExport.reviewFlow, reviewedFlow.reviewFlow);
+  assert.doesNotMatch(JSON.stringify(reviewExport), /collaboratorCode|assignmentId|reviewReason/);
+  assert.deepEqual((await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, reviewSelection)).reviewFlow, []);
+  await assert.rejects(previewPayrollMonth(null, officer, { period, reviewFlow: '0' }), { code: 'INVALID_PAYROLL_REVIEW_FLOW' });
   assert.deepEqual(preview.counts, { APPROVED: 1, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
   assert.equal(preview.readyForSubmission, false);
   assert.equal(preview.inputs[0].quantity, '2.75');

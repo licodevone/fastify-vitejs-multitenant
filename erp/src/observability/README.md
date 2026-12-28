@@ -52,6 +52,8 @@ O detalhamento aceita `limit` de 1 a 100. Quando houver mais evidências, envie 
 
 Use `detailTimingSummary=1` ou selecione **Mostrar distribuição** para agrupar as esperas por fonte e situação. A distribuição conta as evidências nos intervalos de menos de 1 hora, 1 a 23 horas, 24 a 71 horas e 72 horas ou mais. O painel e o JSON aplicam os filtros do detalhe, incluindo o mínimo de horas, antes de contar todas as páginas. Nas evidências com alerta, o relógio para no momento do registro. Nas pendentes, a contagem segue até a consulta.
 
+Use `detailTargetHours` de 0 a 876000 para comparar a espera com a meta de registro. A duração exata até o alerta, ou até a consulta para evidências pendentes, classifica cada linha como `WITHIN` ou `EXCEEDED`. A meta inclui o seu limite exato. O campo `detail.targetSummary` totaliza as duas classes por fonte e situação, após os filtros do detalhe e antes da paginação. O painel e o JSON usam a mesma classificação.
+
 Use `daily=1` com `from` e `to` para obter a série diária no fuso da filial, inclusive em dias sem evidência. A série agrupa pelo dia em que a evidência surgiu e mostra quantas já têm alerta e quantas aguardam registro no momento da consulta. O quadro diário conserva toda a janela da filial, mesmo quando há filtros ou paginação no detalhe. O painel e a exportação JSON usam a mesma série.
 
 Com as datas inicial e final, envie `dailySource` com o código de uma fonte para consultar a série diária dessa integração. O campo `sources` continua com os totais de todas as fontes da filial. No painel, **Consultar dia** abre as evidências da data local escolhida e mantém a fonte selecionada na série.

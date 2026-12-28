@@ -70,6 +70,13 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   assert.equal(next.filteredCount, first.filteredCount);
   assert.deepEqual(next.issueSummary, first.issueSummary);
   assert.deepEqual(next.filters, { ...filters, issue: null, cursor: first.nextCursor, limit: 1 });
+  const filteredSelection = { recordStatus: 'UNMATCHED', kind: 'RECEIPT', filteredSummary: '1', limit: '1' };
+  const filteredFirst = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', filteredSelection);
+  const filteredNext = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...filteredSelection, cursor: filteredFirst.nextCursor });
+  assert.deepEqual([filteredFirst.records[0].id, filteredNext.records[0].id], ['REC-4', 'REC-5']);
+  assert.deepEqual(filteredFirst.filteredSummary, [{ kind: 'RECEIPT', status: 'UNMATCHED', count: 2, amountMinor: '18014398509481982' }]);
+  assert.deepEqual(filteredNext.filteredSummary, filteredFirst.filteredSummary);
+  assert.deepEqual(filteredNext.summary, report.summary);
   const amounts = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...filters, issue: 'AMOUNT_MISMATCH' });
   assert.deepEqual(amounts.records.map(row => row.id), ['REC-2']);
   assert.equal(amounts.filteredCount, 1);
@@ -88,6 +95,13 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   assert.deepEqual(postedNext.records.map(row => row.id), ['REC-2']);
   assert.equal(postedNext.filteredCount, 2);
   assert.equal(postedNext.nextCursor, null);
+  const datedSummary = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...postedFilters, filteredSummary: '1' });
+  assert.deepEqual(datedSummary.filteredSummary, [
+    { kind: 'RECEIPT', status: 'MATCHED', count: 1, amountMinor: '20' },
+    { kind: 'RECEIPT', status: 'DIVERGENT', count: 1, amountMinor: '40' },
+  ]);
+  assert.deepEqual((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { kind: 'REFUND', issue: 'CURRENCY_MISMATCH',
+    filteredSummary: '1' })).filteredSummary, []);
   const after = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { postedFrom: '2026-12-21' });
   assert.deepEqual(after.records.map(row => row.id), ['REF-1']);
   assert.equal(after.filteredCount, 1);
@@ -104,6 +118,8 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
     { code: 'INVALID_SALES_INVOICE_BANK_FILTER' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { limit: '101' }),
     { code: 'INVALID_SALES_INVOICE_BANK_LIMIT' });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { filteredSummary: '0' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_FILTERED_SUMMARY' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, branchId: 'mg' }, order, 'FAT-1'), { code: 'SALES_ORDER_NOT_FOUND' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, role: 'billing' }, order, 'FAT-1'), { code: 'SALES_INVOICE_BANK_ACCESS_DENIED' });
 });

@@ -3114,19 +3114,29 @@ function renderIntegrationAlertCoverage() {
     }
     if (detail) {
       if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
+      if (detail.targetSummary?.length) {
+        output.append(element("h4", `Meta de registro · ${detail.filters.targetHours} h`),
+          makeTable(["Fonte", "Situação", "Dentro da meta", "Acima da meta"], detail.targetSummary.map(row => [
+            labels[row.source] ?? row.source, row.status === "MATERIALIZED" ? "Alerta registrado" : "Aguardando alerta",
+            row.withinTarget, row.overTarget,
+          ])));
+      }
       if (detail.timingSummary?.length) {
         output.append(makeTable(["Fonte", "Situação", "Menos de 1 h", "1 a 23 h", "24 a 71 h", "72 h ou mais"],
           detail.timingSummary.map(row => [labels[row.source] ?? row.source,
             row.status === "MATERIALIZED" ? "Alerta registrado" : "Aguardando alerta",
             row.lessThan1, row.from1To23, row.from24To71, row.from72])));
       }
-      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1";
+      const target = detail.filters.targetHours !== undefined;
+      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1" || target;
       output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência",
-        ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), "Estado do alerta", "Alerta"], detail.entries.map(row => {
+        ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), ...(target ? ["Meta de registro"] : []),
+        "Estado do alerta", "Alerta"], detail.entries.map(row => {
         const alert = row.alertId ? element("a", "Baixar dossiê do alerta em JSON") : "Aguardando registro";
         if (row.alertId) alert.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
         return [labels[row.source], row.evidenceReference, activityDate(row.observedAt),
           ...(timing ? [row.alertCreatedAt ? activityDate(row.alertCreatedAt) : "—", row.elapsedHours] : []),
+          ...(target ? [row.targetStatus === "WITHIN" ? "Dentro da meta" : "Acima da meta"] : []),
           alertStatuses[row.alertStatus] ?? "—", alert];
       })) : element("p", "Nenhuma evidência nos filtros de detalhamento."));
       const paging = new URLSearchParams(query);
@@ -3175,6 +3185,7 @@ function renderIntegrationAlertCoverage() {
     field("detailTimingSummary", "Distribuição por tempo de espera", { optional: true, choices: [["", "Ocultar distribuição"],
       ["1", "Mostrar distribuição"]] }),
     field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
+    field("detailTargetHours", "Meta de registro em horas", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");
@@ -6439,6 +6450,7 @@ function renderInvoiceBankCoverage(path) {
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     query.set("limit", "50");
+    if (query.size) query.set("filteredSummary", "1");
     return query;
   }
   async function load(query = selection()) {
@@ -6446,12 +6458,16 @@ function renderInvoiceBankCoverage(path) {
     submit.disabled = true;
     output.textContent = "Conferindo registros no extrato…";
     try {
-      const { currency, summary, records, filteredCount, issueSummary, nextCursor } = await api(`${path}?${query}`);
+      const { currency, summary, filteredSummary, records, filteredCount, issueSummary, nextCursor } = await api(`${path}?${query}`);
       const download = element("a", "Baixar conferência bancária em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
       output.replaceChildren(element("p", `${filteredCount} registro(s) no recorte.`));
       if (summary.length) output.append(element("p", "Totais da fatura"), makeTable(["Tipo", "Situação", "Registros", "Valor"],
         summary.map(row => [kinds[row.kind], statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
+      if (filteredSummary?.length) {
+        output.append(element("p", "Totais do recorte"), makeTable(["Tipo", "Situação", "Registros", "Valor"],
+          filteredSummary.map(row => [kinds[row.kind], statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
+      }
       const foundIssues = issueSummary.filter(row => row.count > 0);
       if (foundIssues.length) output.append(makeTable(["Causa na fatura", "Registros"], foundIssues.map(row => [issues[row.issue], row.count])));
       if (records.length) output.append(makeTable(["Tipo", "Registro", "Valor", "Situação", "Lançamento no extrato", "Diferenças"],

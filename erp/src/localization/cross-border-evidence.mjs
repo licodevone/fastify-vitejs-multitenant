@@ -18,9 +18,10 @@ const comparisonFields = {
   ORIGIN: ['country', 'jurisdiction', 'timeZone'],
   DESTINATION: ['country', 'jurisdiction', 'timeZone'],
 };
-const scopedRecords = `FROM erp_cross_border_evidence evidence
-  LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
-  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+const evidenceSource = `FROM erp_cross_border_evidence evidence
+  LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id`;
+const evidenceScope = 'WHERE evidence.company_id = $1 AND evidence.branch_id = $2';
+const scopedRecords = `${evidenceSource} ${evidenceScope}`;
 
 function scope(actor, allowed = roles) {
   if (!allowed.includes(actor?.role)) {
@@ -53,7 +54,7 @@ async function getScopedRecord(db, keys) {
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
   status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor, issueCode, summarizeIssues,
-  reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry,
+  reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry, asOf,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -70,6 +71,9 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas de revisão em UTC.', 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de referência histórica válida em UTC.', 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF');
   }
   if (evidenceId !== undefined && (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId))) {
     fail(400, 'Informe o UUID completo da evidência.', 'INVALID_CROSS_BORDER_EVIDENCE_ID');
@@ -111,10 +115,15 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   const ready = readiness === undefined ? null : readiness === 'READY';
   const includeIssueSummary = summarizeIssues === '1' || issueCode !== undefined;
   const { rows } = await db.query(
-    `WITH filtered AS (
+    `WITH cutoff AS (
+      SELECT (($21::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), filtered AS (
      SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready,
        CASE WHEN $15::boolean AND jsonb_typeof(evidence.snapshot->'issues') = 'array' THEN evidence.snapshot->'issues'
-         ELSE '[]'::jsonb END AS captured_issues ${scopedRecords}
+         ELSE '[]'::jsonb END AS captured_issues ${evidenceSource}
+     AND ($21::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
+     ${evidenceScope}
+     AND ($21::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
      AND ($4::text IS NULL OR evidence.snapshot #>> '{source,kind}' = $4)
      AND ($5::text IS NULL OR evidence.snapshot #>> '{source,id}' = $5)
@@ -146,14 +155,14 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
       SELECT coalesce(jsonb_agg(to_jsonb(counts) ORDER BY status, ready DESC), '[]') AS values FROM counts
     ) summary LEFT JOIN page ON true
     ${includeDetails ? `LEFT JOIN erp_cross_border_evidence evidence ON evidence.id = page.id
-    LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = page.id` : ''}
+    LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = page.id AND review.reviewed_at = page."reviewedAt"` : ''}
     ORDER BY (NOT $13::boolean AND page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
     [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
       selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated, issueCode ?? null, includeIssueSummary,
-      reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null, asOf ?? null],
   );
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, reviewedFrom, reviewedTo,
+    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, reviewedFrom, reviewedTo, asOf,
       evidenceId: selectedEvidence, partnerId: selectedPartner, originCountry, destinationCountry, readiness, issueCode, summarizeIssues })
       .filter(([, value]) => value !== undefined)),
     ...(paginated ? { limit: pageSize } : {}),

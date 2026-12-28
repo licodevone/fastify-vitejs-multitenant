@@ -20,8 +20,20 @@ function readDocument(kind, record) {
     expectedDirection: kind === 'RECEIPT' ? 'CREDIT' : 'DEBIT', statementEntryId };
 }
 
+function accumulate(groups, { kind, status, amountMinor }) {
+  const key = `${kind}/${status}`;
+  const group = groups.get(key) ?? { kind, status, count: 0, amountMinor: 0n };
+  group.count += 1;
+  group.amountMinor += BigInt(amountMinor);
+  groups.set(key, group);
+}
+
+function serializeSummary(groups) {
+  return [...groups.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) }));
+}
+
 export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, {
-  recordStatus, kind, issue, postedFrom, postedTo, limit, cursor,
+  recordStatus, kind, issue, postedFrom, postedTo, filteredSummary, limit, cursor,
 } = {}) {
   requireInvoiceBankCoverageReader(actor);
   if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
@@ -37,12 +49,15 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe um intervalo válido de lançamento no extrato.', 'INVALID_SALES_INVOICE_BANK_DATE_RANGE');
   }
+  if (filteredSummary !== undefined && filteredSummary !== '1') {
+    fail(400, 'Use filteredSummary=1 para totalizar os registros do recorte.', 'INVALID_SALES_INVOICE_BANK_FILTERED_SUMMARY');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 registros.', 'INVALID_SALES_INVOICE_BANK_LIMIT');
   }
   const hasDateFilter = postedFrom !== undefined || postedTo !== undefined;
-  const paged = hasDateFilter || [recordStatus, kind, issue, limit, cursor].some(value => value !== undefined);
+  const paged = hasDateFilter || [recordStatus, kind, issue, filteredSummary, limit, cursor].some(value => value !== undefined);
   const documents = [
     ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
     ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
@@ -85,20 +100,16 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
       if (observed.direction !== document.expectedDirection) issues.push('DIRECTION_MISMATCH');
     }
     const status = issues.length ? 'DIVERGENT' : statement ? 'MATCHED' : 'UNMATCHED';
-    const key = `${document.kind}/${status}`;
-    const group = groups.get(key) ?? { kind: document.kind, status, count: 0, amountMinor: 0n };
-    group.count += 1;
-    group.amountMinor += BigInt(document.amountMinor);
-    groups.set(key, group);
+    accumulate(groups, { ...document, status });
     return { ...document, status, issues, statementEntryId, linkedStatementId: link?.id ?? null,
       statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
         direction: observed.direction, postedOn: observed.postedOn } : null };
   });
-  const summary = [...groups.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) }));
-  const report = { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, currency: order.currency, summary };
+  const report = { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, currency: order.currency, summary: serializeSummary(groups) };
   if (!paged) return { ...report, records };
 
   const issueCounts = new Map();
+  const filteredGroups = new Map();
   const page = [];
   let filteredCount = 0;
   let hasMore = false;
@@ -109,12 +120,15 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
       || (issue !== undefined && !record.issues.includes(issue))
       || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))) continue;
     filteredCount += 1;
+    if (filteredSummary === '1') accumulate(filteredGroups, record);
     if (position <= offset) continue;
     if (page.length < size) page.push(record);
     else hasMore = true;
   }
   return { ...report, records: page, filteredCount, nextCursor: hasMore ? cursorFor(page.at(-1)) : null,
+    ...(filteredSummary === '1' ? { filteredSummary: serializeSummary(filteredGroups) } : {}),
     issueSummary: issueCodes.map(code => ({ issue: code, count: issueCounts.get(code) ?? 0 })),
     filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size,
+      ...(filteredSummary === undefined ? {} : { filteredSummary }),
       ...(postedFrom === undefined ? {} : { postedFrom }), ...(postedTo === undefined ? {} : { postedTo }) } };
 }
