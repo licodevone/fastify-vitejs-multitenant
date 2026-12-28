@@ -135,6 +135,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. A fila de minutas de contabilização permite filtrar por moeda e faixa de valor com os totais do recorte antes da paginação.
 - Recuperação. O ensaio a ponto no tempo verifica contagens e saldos de estoque com volume sintético configurável e distingue as mudanças antes e depois do alvo.
 
+- Acessos. A lista e o JSON reconstituem as revisões, os pareceres e a situação das evidências de retirada e conferência até a data de corte em UTC.
+- Contabilidade. O demonstrativo de caixa mensal detalha saldos, ajustes de abertura e movimentos líquidos por conta e moeda.
+- Conciliação bancária. A busca de candidatos filtra documentos exclusivos ou compartilhados com outras linhas livres da filial.
+- Portal do cliente. Pedidos e chamados paginam separadamente com cursores restritos à visibilidade do vínculo vigente.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

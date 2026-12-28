@@ -14,6 +14,8 @@ test('portal exige a identidade de demonstração dedicada e restringe a gestão
   const noDb = { query: async () => assert.fail('não deveria consultar o banco') };
   await assert.rejects(getCustomerPortal(noDb, manager), { code: 'CRM_PORTAL_ACCESS_DENIED' });
   await assert.rejects(getCustomerPortal(noDb, { ...portalUser, id: 'other-customer_portal' }), { code: 'CRM_PORTAL_ACCESS_DENIED' });
+  await assert.rejects(getCustomerPortal(noDb, portalUser, { limit: '101' }), { code: 'CRM_PORTAL_INVALID_LIMIT' });
+  await assert.rejects(getCustomerPortal(noDb, portalUser, { ordersCursor: '' }), { code: 'CRM_PORTAL_INVALID_CURSOR' });
   await assert.rejects(getCustomerPortalOrder(noDb, manager, randomUUID()), { code: 'CRM_PORTAL_ACCESS_DENIED' });
   await assert.rejects(getCustomerPortalOrder(noDb, portalUser, 'invalid'), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   await assert.rejects(getCustomerPortalGrant(noDb, portalUser), { code: 'CRM_PORTAL_ACCESS_DENIED' });
@@ -89,7 +91,33 @@ test('portal filtra dados no servidor, preserva a evidência da concessão e rev
   for (const hidden of [draft, otherSale, otherBranchSale]) {
     await assert.rejects(getCustomerPortalOrder(db, portalUser, hidden), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   }
+  const secondVisibleSale = randomUUID();
+  await db.query(`INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot, updated_at)
+    VALUES ($1, 'co', 'main', $2, '2026-01-01T00:00:00.123456Z')`, [secondVisibleSale, snapshot(first, 'SHIPPED')]);
+  await db.query(`UPDATE erp_sales_order SET updated_at = '2026-01-01T00:00:00.123456Z' WHERE id = $1`, [sale]);
+  const firstPage = await getCustomerPortal(db, portalUser, { limit: '1' });
+  const [earlierOrder, laterOrder] = [sale, secondVisibleSale].sort().reverse();
+  assert.equal(firstPage.nextOrdersCursor, earlierOrder);
+  assert.equal(firstPage.nextTicketsCursor, firstPage.tickets[0].id);
+  const secondOrderPage = await getCustomerPortal(db, portalUser, { limit: 1, ordersCursor: firstPage.nextOrdersCursor });
+  assert.deepEqual(secondOrderPage.orders.map(row => row.id), [laterOrder]);
+  assert.equal(secondOrderPage.ordersTruncated, false);
+  assert.deepEqual(secondOrderPage.tickets, firstPage.tickets);
+  const secondTicketPage = await getCustomerPortal(db, portalUser, { limit: 1, ticketsCursor: firstPage.nextTicketsCursor });
+  assert.deepEqual(secondTicketPage.orders, firstPage.orders);
+  assert.notEqual(secondTicketPage.tickets[0].id, firstPage.tickets[0].id);
+  assert.equal(secondTicketPage.ticketsTruncated, false);
+  const bothNext = await getCustomerPortal(db, portalUser, { limit: 1, ordersCursor: earlierOrder, ticketsCursor: firstPage.nextTicketsCursor });
+  assert.deepEqual(bothNext.orders, secondOrderPage.orders);
+  assert.deepEqual(bothNext.tickets, secondTicketPage.tickets);
+  for (const ordersCursor of [draft, otherSale, otherBranchSale, ticket]) {
+    await assert.rejects(getCustomerPortal(db, portalUser, { ordersCursor }), { code: 'CRM_PORTAL_INVALID_CURSOR' });
+  }
+  for (const ticketsCursor of [otherTicket, otherBranchTicket, sale]) {
+    await assert.rejects(getCustomerPortal(db, portalUser, { ticketsCursor }), { code: 'CRM_PORTAL_INVALID_CURSOR' });
+  }
   await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [first]);
+  await assert.rejects(getCustomerPortal(db, portalUser, { ordersCursor: earlierOrder }), { code: 'CRM_PORTAL_INVALID_CURSOR' });
   assert.equal((await getCustomerPortal(db, portalUser)).customer, null);
   await assert.rejects(getCustomerPortalOrder(db, portalUser, sale), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   assert.equal((await getCustomerPortalGrant(db, manager)).grant.active, false);

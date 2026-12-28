@@ -754,6 +754,20 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const bankOnly = await readCashMovements(pool, actor, { ...filters, accounts: 'BANK' });
     assert.equal(bankOnly.currencies[0].totals.outflowMinor, '25');
     assert.equal(bankOnly.currencies[0].totals.zeroNetEntryCount, '0');
+    const cashDetail = await readCashMovements(pool, actor, { ...filters, accountBreakdown: '1' });
+    assert.equal(cashDetail.accountBreakdown, '1');
+    const { accountBalances, totals: cashTotals } = cashDetail.currencies[0];
+    assert.deepEqual(accountBalances, [
+      { account: 'BANK', previousMinor: '9007199254740993', openingAdjustmentMinor: '7', openingMinor: '9007199254741000',
+        netMinor: '-14', closingMinor: '9007199254740986' },
+      { account: 'BANK_OLD', previousMinor: '0', openingAdjustmentMinor: '0', openingMinor: '0', netMinor: '20', closingMinor: '20' },
+    ]);
+    for (const key of ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'netMinor', 'closingMinor']) {
+      assert.equal(String(accountBalances.reduce((total, balance) => total + BigInt(balance[key]), 0n)), cashTotals[key]);
+    }
+    assert.equal(cashTotals.zeroNetEntryCount, '1');
+    assert.deepEqual((await readCashMovements(pool, { ...actor, branchId: 'mg' }, { ...filters, accountBreakdown: '1' })).currencies, []);
+    await assert.rejects(readCashMovements(null, actor, { ...filters, accountBreakdown: '0' }), { code: 'INVALID_CASH_ACCOUNT_BREAKDOWN' });
     const first = await listCashMovementEntries(pool, actor, { ...filters, limit: '2' });
     assert.deepEqual(first.entries.map(({ sourceEntryId, effect, netMinor }) => [sourceEntryId, effect, netMinor]),
       [['opening', 'OPENING', '7'], ['in', 'INFLOW', '11']]);

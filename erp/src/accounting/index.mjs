@@ -854,10 +854,14 @@ function cashMovementEntries(includePreviousPeriods) {
     GROUP BY entry.id`;
 }
 
-export async function readCashMovements(db, actor, { period, accounts, currency } = {}) {
+export async function readCashMovements(db, actor, { period, accounts, currency, accountBreakdown } = {}) {
   requireRead(actor);
   const date = periodDate(period);
+  if (accountBreakdown !== undefined && accountBreakdown !== '1') {
+    fail(400, 'Use accountBreakdown=1 para detalhar os saldos por conta de caixa.', 'INVALID_CASH_ACCOUNT_BREAKDOWN');
+  }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
+  const parameters = [actor.companyId, actor.branchId, date, codes, currency ?? null];
   const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)})
   SELECT currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END AS module,
     coalesce(sum(net) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
@@ -867,7 +871,7 @@ export async function readCashMovements(db, actor, { period, accounts, currency 
     (count(*) FILTER (WHERE period = $3 AND module <> 'opening_balance' AND net = 0))::text AS "zeroNetEntryCount"
   FROM entry_movements
   GROUP BY currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END
-  ORDER BY currency, module NULLS FIRST`, [actor.companyId, actor.branchId, date, codes, currency ?? null]);
+  ORDER BY currency, module NULLS FIRST`, parameters);
   const groups = new Map();
   const amountKeys = ['previousMinor', 'openingAdjustmentMinor', 'inflowMinor', 'outflowMinor', 'zeroNetEntryCount'];
   for (const { currency: code, module, ...amounts } of rows) {
@@ -890,7 +894,26 @@ export async function readCashMovements(db, actor, { period, accounts, currency 
       openingMinor: String(opening), netMinor: String(net), closingMinor: String(opening + net),
     } };
   });
-  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, currencies };
+  if (accountBreakdown === '1') {
+    const { rows: balances } = await db.query(`WITH balances AS (
+      SELECT entry.currency, line.account,
+        coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.period < $3), 0) AS previous,
+        coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.period = $3 AND entry.module = 'opening_balance'), 0) AS adjustment,
+        coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.period = $3 AND entry.module <> 'opening_balance'), 0) AS net
+      FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+        AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+      GROUP BY entry.currency, line.account
+    ) SELECT currency, account, previous::text AS "previousMinor", adjustment::text AS "openingAdjustmentMinor",
+      (previous + adjustment)::text AS "openingMinor", net::text AS "netMinor",
+      (previous + adjustment + net)::text AS "closingMinor"
+    FROM balances ORDER BY currency, account`, parameters);
+    const balancesByCurrency = new Map(currencies.map(group => [group.currency, []]));
+    for (const { currency: code, ...balance } of balances) balancesByCurrency.get(code)?.push(balance);
+    for (const group of currencies) group.accountBalances = balancesByCurrency.get(group.currency);
+  }
+  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null,
+    ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies };
 }
 
 export async function readCashMovementSeries(db, actor, { from, to, accounts, currency } = {}) {

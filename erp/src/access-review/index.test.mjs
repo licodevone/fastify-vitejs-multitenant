@@ -470,6 +470,24 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     VALUES ($1, 'IAM-CORTE', $2, '2004-01-03T00:00Z')`, [historicReviewId, requester.id]);
   await db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by, verified_at)
     VALUES ($1, 'Conferência histórica', $2, '2004-01-04T00:00Z')`, [historicReviewId, backup.id]);
+  const openingCut = { asOf: '2004-01-01', limit: '1', status: 'PENDING' };
+  const openingRegistry = await listAccessReviews(db, reviewer, openingCut);
+  assert.equal(openingRegistry.total, '1');
+  assert.deepEqual(openingRegistry.reviews.map(row => [row.id, row.status, row.decision, row.decidedAt, row.decidedBy, row.decisionReason]),
+    [[historicReviewId, 'PENDING', null, null, null, null]]);
+  const pendingAtCut = await listAccessReviews(db, reviewer, { asOf: '2004-01-02', removalEvidence: 'PENDING', limit: 1 });
+  assert.deepEqual(pendingAtCut.removalSummary, { pending: '1', recorded: '0' });
+  const awaitingCut = { asOf: '2004-01-03', removalEvidence: 'AWAITING_VERIFICATION', limit: 1 };
+  const awaitingRegistry = await listAccessReviews(db, reviewer, awaitingCut);
+  assert.equal(awaitingRegistry.reviews[0].removalVerifiedAt, undefined);
+  assert.equal(awaitingRegistry.reviews[0].removalRecordedAt.toISOString(), '2004-01-03T00:00:00.000Z');
+  const awaitingFile = await exportAccessReviewRegistry(db, reviewer, awaitingCut);
+  assert.deepEqual(awaitingFile.filters, { status: null, ...awaitingCut });
+  assert.doesNotMatch(JSON.stringify(awaitingFile), /IAM-CORTE|verifiedBy|decisionReason/);
+  assert.equal((await listAccessReviews(db, reviewer, { ...awaitingCut, asOf: '2004-01-04', removalEvidence: 'VERIFIED' })).total, '1');
+  assert.equal((await listAccessReviews(db, remote, awaitingCut)).total, '0');
+  await assert.rejects(listAccessReviews(db, reviewer, { ...openingCut, cursor: historicRetainId }), { code: 'INVALID_ACCESS_REVIEW_PAGE_CURSOR' });
+  await assert.rejects(listAccessReviews(null, reviewer, { asOf: '2004-02-30' }), { code: 'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF' });
   const beforeDecision = await readAccessReviewFollowUp(db, reviewer, { asOf: '2004-01-01', reason: 'PENDING_REVIEW' });
   assert.equal(beforeDecision.entries[0].pendingReviewId, historicReviewId);
   assert.equal(beforeDecision.entries[0].latestDecision, null);

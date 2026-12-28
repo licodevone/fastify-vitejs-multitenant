@@ -253,7 +253,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.code(201).send({ package: record });
   });
 
-  app.get('/api/customer-portal', async request => getCustomerPortal(pool, requireActor(request, { customerPortal: true })));
+  app.get('/api/customer-portal', async (request, reply) => {
+    const report = await getCustomerPortal(pool, requireActor(request, { customerPortal: true }), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/customer-portal/orders/:id', async (request, reply) => {
     const order = await getCustomerPortalOrder(pool, requireActor(request, { customerPortal: true }), request.params.id);
     return reply.header('Cache-Control', 'private, no-store').send({ order });

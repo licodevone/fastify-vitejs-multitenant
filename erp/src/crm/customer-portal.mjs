@@ -54,13 +54,28 @@ export async function setCustomerPortalGrant(client, actor, input) {
   return grant;
 }
 
-export async function getCustomerPortal(db, actor) {
+export async function getCustomerPortal(db, actor, { ordersCursor, ticketsCursor, limit } = {}) {
   const scope = authorize(actor, 'customer_portal');
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 registros por lista.', 'CRM_PORTAL_INVALID_LIMIT');
+  }
+  for (const cursor of [ordersCursor, ticketsCursor]) {
+    if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !portalOrderId.test(cursor))) {
+      fail(400, 'Informe um cursor válido do portal.', 'CRM_PORTAL_INVALID_CURSOR');
+    }
+  }
   const { rows: [snapshot] } = await db.query(`
-    WITH bound AS (${boundCustomer}), orders AS (
+    WITH bound AS (${boundCustomer}), order_anchor AS (
+      SELECT sale.updated_at, sale.id ${boundOrders} AND sale.id = $4
+    ), ticket_anchor AS (
+      SELECT ticket.updated_at, ticket.id FROM bound JOIN erp_crm_service_ticket ticket ON ticket.partner_id = bound.id
+      WHERE ticket.company_id = $1 AND ticket.branch_id = $2 AND ticket.id = $5
+    ), orders AS (
       SELECT sale.id, sale.snapshot->>'status' AS status, sale.snapshot->>'currency' AS currency,
         sale.snapshot->>'totalMinor' AS "totalMinor", sale.updated_at AS "updatedAt"
       ${boundOrders}
+      AND ($4::uuid IS NULL OR (sale.updated_at, sale.id) < (SELECT updated_at, id FROM order_anchor))
       ORDER BY sale.updated_at DESC, sale.id DESC LIMIT $3
     ), tickets AS (
       SELECT ticket.id, sale.id AS "salesOrderId", ticket.subject, ticket.status,
@@ -70,13 +85,22 @@ export async function getCustomerPortal(db, actor) {
         AND sale.branch_id = ticket.branch_id AND sale.snapshot->'customerPartner'->>'id' = bound.id::text
         AND ${visibleOrder}
       WHERE ticket.company_id = $1 AND ticket.branch_id = $2
+        AND ($5::uuid IS NULL OR (ticket.updated_at, ticket.id) < (SELECT updated_at, id FROM ticket_anchor))
       ORDER BY ticket.updated_at DESC, ticket.id DESC LIMIT $3
     )
     SELECT (SELECT row_to_json(bound) FROM bound) AS customer,
+      ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM order_anchor)) AND
+        ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM ticket_anchor)) AS "cursorsFound",
       ARRAY(SELECT row_to_json(tickets) FROM tickets) AS tickets,
-      ARRAY(SELECT row_to_json(orders) FROM orders) AS orders`, [...scope, pageSize + 1]);
-  return { customer: snapshot.customer, tickets: snapshot.tickets.slice(0, pageSize), orders: snapshot.orders.slice(0, pageSize),
-    ticketsTruncated: snapshot.tickets.length > pageSize, ordersTruncated: snapshot.orders.length > pageSize };
+      ARRAY(SELECT row_to_json(orders) FROM orders) AS orders`, [...scope, size + 1, ordersCursor ?? null, ticketsCursor ?? null]);
+  if (!snapshot.cursorsFound) fail(400, 'Use um cursor do cliente vinculado no portal.', 'CRM_PORTAL_INVALID_CURSOR');
+  const orders = snapshot.orders.slice(0, size);
+  const tickets = snapshot.tickets.slice(0, size);
+  const ordersTruncated = snapshot.orders.length > size;
+  const ticketsTruncated = snapshot.tickets.length > size;
+  return { customer: snapshot.customer, tickets, orders, ticketsTruncated, ordersTruncated,
+    ...(ordersTruncated ? { nextOrdersCursor: orders.at(-1).id } : {}),
+    ...(ticketsTruncated ? { nextTicketsCursor: tickets.at(-1).id } : {}) };
 }
 
 export async function getCustomerPortalOrder(db, actor, orderId) {

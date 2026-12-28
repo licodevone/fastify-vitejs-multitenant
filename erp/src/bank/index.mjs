@@ -1172,7 +1172,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines,
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines, competition,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -1200,7 +1200,16 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (competingLines !== undefined && competingLines !== '1') {
     fail(400, 'Use competingLines=1 para consultar linhas concorrentes.', 'INVALID_BANK_MATCH_CANDIDATE_COMPETING_LINES');
   }
-  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || competingLines === '1';
+  if (competition !== undefined && !['EXCLUSIVE', 'SHARED'].includes(competition)) {
+    fail(400, 'Selecione candidatos exclusivos ou compartilhados.', 'INVALID_BANK_MATCH_CANDIDATE_COMPETITION');
+  }
+  const includeCompetition = competingLines === '1' || competition !== undefined;
+  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || includeCompetition;
+  const competingPredicate = `other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
+    AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
+    AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
+    AND ($8::integer IS NULL OR abs(candidate."documentOn"::date - other.posted_on) <= $8)
+    AND ($9::date IS NULL OR other.posted_on <= $9)`;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -1244,16 +1253,21 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
           AND pg_input_is_valid(selected."occurredAt", 'timestamp with time zone')
           THEN (selected."occurredAt"::timestamptz AT TIME ZONE target.zone)::date END AS value
       ) document_date
+    ), eligible AS (
+      SELECT * FROM dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
+        AND ($9::date IS NULL OR "documentOn"::date <= $9)
     )` : ''}, numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY
         ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position
-      FROM ${includeDates ? `dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
-        AND ($9::date IS NULL OR "documentOn"::date <= $9)` : 'selected'}
+      FROM ${includeDates ? 'eligible' : 'selected'} candidate
+      ${competition === undefined ? '' : `WHERE EXISTS (
+        SELECT 1 FROM erp_bank_statement_entry other CROSS JOIN target WHERE ${competingPredicate}
+      ) = $10::boolean`}
     ), page AS (
-      SELECT numbered.*${competingLines ? `, coalesce(competing.lines, '[]') AS "competingLines",
+      SELECT candidate.*${includeCompetition ? `, coalesce(competing.lines, '[]') AS "competingLines",
         coalesce(competing.total, '0') AS "competingLineCount"` : ''}
-      FROM numbered
-      ${competingLines ? `CROSS JOIN target
+      FROM numbered candidate
+      ${includeCompetition ? `CROSS JOIN target
       LEFT JOIN LATERAL (
         SELECT jsonb_agg(to_jsonb(line) - 'total' ORDER BY line."postedOn", line.id) AS lines,
           max(line.total)::text AS total
@@ -1264,15 +1278,11 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
           FROM erp_bank_statement_entry other
           JOIN erp_bank_statement_account account ON account.company_id = other.company_id AND account.branch_id = other.branch_id
             AND account.id = other.account_id
-          WHERE other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
-            AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
-            AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
-            AND ($8::integer IS NULL OR abs(numbered."documentOn"::date - other.posted_on) <= $8)
-            AND ($9::date IS NULL OR other.posted_on <= $9)
+          WHERE ${competingPredicate}
           ORDER BY other.posted_on, other.id LIMIT 10
         ) line
       ) competing ON true` : ''}
-      WHERE numbered.position <= 100
+      WHERE candidate.position <= 100
     )
     SELECT id AS "statementEntryId", matched, coalesce((
       SELECT jsonb_agg(to_jsonb(page) - 'position' ORDER BY source, position) FROM page
@@ -1281,9 +1291,9 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
       'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)
       ${through === undefined ? '' : ", 'through', to_char($9::date, 'YYYY-MM-DD')"}) AS "dateEvidence"` : ''}
     FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT',
-    ...(includeDates ? [maxDays ?? null, through ?? null] : [])]);
+    ...(includeDates ? [maxDays ?? null, through ?? null] : []), ...(competition === undefined ? [] : [competition === 'SHARED'])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
-  return report;
+  return competition === undefined ? report : { ...report, competition };
 }
 
 async function recordReconciliationEvent(client, actor, statementEntryId, action, documentType, orderId, documentId) {

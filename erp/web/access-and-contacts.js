@@ -16,9 +16,9 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const decisionLabels = { retain: "Manter acesso", remove: "Remover acesso", investigate: "Investigar acesso" };
   const comparisonLabels = { MATCHED: "A concessão corresponde ao catálogo atual", CHANGED: "A concessão difere do catálogo atual",
     UNAVAILABLE: "Concessão ausente no catálogo atual da filial" };
-  const reviewRow = review => {
+  const reviewRow = (review, historical) => {
     const controls = element("div", undefined, "filter");
-    if (canReview && review.status === "PENDING" &&
+    if (!historical && canReview && review.status === "PENDING" &&
         review.createdBy !== actor.id && review.grant.personaId !== actor.id) {
       controls.append(button("Registrar decisão", () => openOperationalForm("Registrar decisão sobre acesso", `${base}/${encodeURIComponent(review.id)}/decision`, [
         { name: "decision", label: "Decisão", options: { choices: Object.entries(decisionLabels) } },
@@ -32,24 +32,24 @@ export function renderAccessReviews(container, { actor, grants, registry, person
           controls.append(element("p", `Evidência conferida em ${new Date(review.removalVerifiedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} UTC`));
         } else {
           controls.append(element("p", "Aguardando conferência independente"));
-          if (canReview && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
+          if (!historical && canReview && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
             controls.append(button("Conferir evidência de retirada", () => openOperationalForm("Conferir evidência de retirada",
               `${base}/${encodeURIComponent(review.id)}/removal-evidence/verification`, [
                 { name: "note", label: "Nota de conferência", options: { maxLength: 500 } },
               ], "Consulte a referência no dossiê da revisão e registre o que foi conferido.")));
           }
         }
-      } else if (actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
+      } else if (!historical && actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
         controls.append(button("Registrar evidência de retirada", () => openOperationalForm("Registrar evidência de retirada",
           `${base}/${encodeURIComponent(review.id)}/removal-evidence`, [
             { name: "reference", label: "Referência da evidência externa", options: { maxLength: 120 } },
           ], "Informe a referência que documenta a retirada no sistema responsável.")));
       }
     }
-    const download = element("a", "Baixar dossiê em JSON", "secondary");
+    const download = element("a", historical ? "Baixar dossiê atual em JSON" : "Baixar dossiê em JSON", "secondary");
     download.href = `${base}/${encodeURIComponent(review.id)}/export`;
     download.download = "dossie-revisao-acesso.json";
-    download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON`);
+    download.setAttribute("aria-label", `Baixar dossiê ${historical ? "atual " : ""}da revisão ${review.reference} em JSON`);
     controls.append(download);
     const comparison = element("details");
     const comparisonOutput = element("div");
@@ -78,7 +78,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       } catch (error) { comparisonOutput.textContent = error.message; }
       finally { delete comparison.dataset.loading; }
     });
-    controls.append(comparison);
+    if (!historical) controls.append(comparison);
     const decision = review.decision ? `${decisionLabels[review.decision] ?? review.decision} · ${personLabel(review.decidedBy)} · ${review.decisionReason}` : "Pendente";
     return [review.reference, personLabel(review.grant.personaId), roleLabel(review.grant.role), personLabel(review.createdBy), review.reason, decision, controls];
   };
@@ -130,17 +130,19 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     field("openedFrom", "Abertas a partir de (UTC)", { optional: true, type: "date" }),
     field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }),
     field("decidedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
-    field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }), submit);
+    field("decidedTo", "Parecer até (UTC)", { optional: true, type: "date" }),
+    field("asOf", "Situação ao fim de (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ reviews, total, nextCursor, removalSummary }, params) {
+  function show({ reviews, total, nextCursor, removalSummary, asOf }, params) {
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(reviews.length
-      ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(reviewRow))
+      ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(review => reviewRow(review, Boolean(asOf))))
       : element("p", "Nenhuma revisão neste recorte da filial."), download);
     notice.textContent = `${total} revisões no recorte.`;
+    if (asOf) notice.textContent += ` Situação ao fim de ${asOf} (UTC).`;
     if (removalSummary) {
       notice.textContent += ` Entre as recomendações de retirada que atendem aos demais filtros, ${removalSummary.pending} aguardam evidência e ${removalSummary.recorded} têm evidência registrada.`;
     }
@@ -894,13 +896,58 @@ export function renderCustomerPortalGrant(grant, { element, button, openOperatio
   return section;
 }
 
-export function renderCustomerPortal(container, data, { api, element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText }) {
+export function renderCustomerPortal(container, data, options, cursors = {}) {
+  const { api, element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText } = options;
   const header = element("h2", data.customer?.name ?? "Portal do cliente");
   if (!data.customer) {
     container.replaceChildren(header, element("p", "O perfil de demonstração ainda não tem acesso a um cliente ativo nesta filial."));
     return;
   }
   const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const pageButtons = [];
+  let loadingPage = false;
+  async function loadPage(selection) {
+    if (loadingPage) return;
+    loadingPage = true;
+    pageButtons.forEach(control => { control.disabled = true; });
+    notice.textContent = "Consultando o portal…";
+    try {
+      const page = await api(`/api/customer-portal?${new URLSearchParams(selection)}`);
+      if (container.firstElementChild !== header) return;
+      renderCustomerPortal(container, page, options, selection);
+      container.firstElementChild.tabIndex = -1;
+      container.firstElementChild.focus();
+    } catch (error) {
+      notice.textContent = error.message;
+      const reset = element("button", "Voltar ao início do portal", "secondary");
+      reset.type = "button";
+      reset.addEventListener("click", () => void loadPage({}));
+      notice.append(" ", reset);
+    } finally {
+      loadingPage = false;
+      pageButtons.forEach(control => { control.disabled = false; });
+    }
+  }
+  function navigation(cursorName, nextCursor, subject) {
+    const controls = element("div", undefined, "filter");
+    function add(label, cursor) {
+      const control = element("button", label, "secondary");
+      control.type = "button";
+      control.addEventListener("click", () => {
+        const selection = { ...cursors };
+        if (cursor) selection[cursorName] = cursor;
+        else delete selection[cursorName];
+        void loadPage(selection);
+      });
+      controls.append(control);
+      pageButtons.push(control);
+    }
+    if (cursors[cursorName]) add(`Primeira página de ${subject}`);
+    if (nextCursor) add(`Mais ${subject}`, nextCursor);
+    return controls;
+  }
   function shipmentDetails(orderId) {
     const details = element("details");
     const output = element("div");
@@ -927,11 +974,10 @@ export function renderCustomerPortal(container, data, { api, element, makeTable,
   container.replaceChildren(header, element("h3", "Pedidos"),
     data.orders.length ? makeTable(["Pedido", "Situação", "Valor", "Atualizado em", "Expedição"], data.orders.map(order => [
       purchaseNumber(order), statusText(order.status), accountingMoney(order.totalMinor, order.currency), activityDate(order.updatedAt), shipmentDetails(order.id),
-    ])) : element("p", "Nenhum pedido disponível."),
+    ])) : element("p", "Nenhum pedido disponível."), navigation("ordersCursor", data.nextOrdersCursor, "pedidos"),
     element("h3", "Chamados"),
     data.tickets.length ? makeTable(["Assunto", "Pedido", "Situação", "Atualizado em", "Prazo de resolução"], data.tickets.map(ticket => [
       ticket.subject, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status],
       activityDate(ticket.updatedAt), ticket.dueAt ? activityDate(ticket.dueAt) : "—",
-    ])) : element("p", "Nenhum chamado disponível."));
-  if (data.ordersTruncated || data.ticketsTruncated) container.append(element("p", "Exibindo os registros mais recentes."));
+    ])) : element("p", "Nenhum chamado disponível."), navigation("ticketsCursor", data.nextTicketsCursor, "chamados"), notice);
 }

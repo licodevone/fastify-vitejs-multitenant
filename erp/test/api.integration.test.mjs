@@ -5422,6 +5422,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(competingCandidateDownload.headers['content-disposition'], 'attachment; filename="candidatos-conciliacao-bancaria.json"');
   assert.deepEqual(competingCandidateDownload.json(), competingCandidates);
+  const sharedCandidates = await get(`${competingCandidatePath}&competition=SHARED`, controller);
+  assert.equal(sharedCandidates.competition, 'SHARED');
+  assert.deepEqual(sharedCandidates.candidates, competingCandidates.candidates.filter(row => row.competingLineCount !== '0'));
+  assert.deepEqual(await get(`${competingCandidatePath}&competition=SHARED&download=1`, controller), sharedCandidates);
+  const exclusiveCandidates = await get(`${competingCandidatePath}&competition=EXCLUSIVE`, controller);
+  assert.equal(exclusiveCandidates.competition, 'EXCLUSIVE');
+  assert.deepEqual(exclusiveCandidates.candidates, competingCandidates.candidates.filter(row => row.competingLineCount === '0'));
   const overlapExport = await get(overlapPath.replace('worklist?', 'worklist/export?'), controller);
   assert.equal(overlapExport.filters.candidateOverlap, 'ALL');
   assert.deepEqual(overlapExport.candidateOverlapSummary, overlap.candidateOverlapSummary);
@@ -8075,6 +8082,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashMovementsDownload.statusCode, 200, cashMovementsDownload.payload);
   assert.equal(cashMovementsDownload.headers['content-disposition'], 'attachment; filename="movimentos-caixa.json"');
   assert.deepEqual(cashMovementsDownload.json(), cashMovements);
+  const cashAccountDetailPath = `${cashMovementsPath}&accountBreakdown=1`;
+  const cashAccountDetail = await get(cashAccountDetailPath, controller);
+  const [bankAccountBalance] = cashAccountDetail.currencies[0].accountBalances;
+  assert.equal(cashAccountDetail.accountBreakdown, '1');
+  assert.equal(bankAccountBalance.account, 'BANK');
+  assert.equal(bankAccountBalance.closingMinor, cashBalance.closingMinor);
+  assert.deepEqual(await get(`${cashAccountDetailPath}&download=1`, controller), cashAccountDetail);
+  await get(`${cashMovementsPath}&accountBreakdown=0`, controller, 400);
   const cashEntriesPath = '/api/accounting/cash-movements/entries?period=2027-01&accounts=BANK&currency=BRL';
   await get(cashEntriesPath, warehouse, 403);
   const cashEntries = await get(cashEntriesPath, controller);
@@ -8945,6 +8960,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
 
   const accessUrl = '/api/access-review/reviews';
+  const accessHistoricalQuery = 'asOf=2000-01-01&limit=1';
+  const accessHistorical = await get(`${accessUrl}?${accessHistoricalQuery}`, accessReviewer);
+  assert.deepEqual(accessHistorical, { asOf: '2000-01-01', reviews: [], truncated: false, total: '0', nextCursor: null });
+  assert.deepEqual(await get(`${accessUrl}/export?${accessHistoricalQuery}`, accessReviewer), {
+    schemaVersion: 1, filters: { status: null, asOf: '2000-01-01', limit: 1 }, ...accessHistorical,
+  });
   const { grants } = await get('/api/access-review/grants', accessRequester);
   const approverGrant = grants.find(grant => grant.role === 'approver');
   assert.equal(approverGrant.personaId, 'horizonte-sp-approver');
@@ -9764,6 +9785,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(portalResult.orders.some(order => order.id === saleForLoad.id));
   assert.ok(!portalResult.orders.some(order => order.id === domesticId));
   const portalOrderPath = `/api/customer-portal/orders/${saleForLoad.id}`;
+  const portalPageResponse = await app.inject({ url: '/api/customer-portal?limit=1', headers: { cookie: portal } });
+  assert.equal(portalPageResponse.statusCode, 200, portalPageResponse.payload);
+  assert.equal(portalPageResponse.headers['cache-control'], 'private, no-store');
+  const portalPage = portalPageResponse.json();
+  assert.equal(portalPage.orders.length, 1);
+  assert.equal(portalPage.tickets.length, 1);
+  const portalNextPage = await get(`/api/customer-portal?limit=1&ordersCursor=${portalPage.orders[0].id}`, portal);
+  assert.ok(portalNextPage.orders.every(order => order.id !== portalPage.orders[0].id));
+  assert.deepEqual(portalNextPage.tickets, portalPage.tickets);
+  assert.equal((await get(`/api/customer-portal?ordersCursor=${domesticId}`, portal, 400)).code, 'CRM_PORTAL_INVALID_CURSOR');
   const portalOrder = await app.inject({ url: portalOrderPath, headers: { cookie: portal } });
   assert.equal(portalOrder.statusCode, 200, portalOrder.payload);
   assert.equal(portalOrder.headers['cache-control'], 'private, no-store');

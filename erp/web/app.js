@@ -4200,6 +4200,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const baseline = data.get("from");
     const series = cash && data.get("rangeView") === "series";
     const endpoint = series ? `${path}/series` : baseline ? `${path}/comparison` : path;
+    if (cash && !baseline && !series) params.set("accountBreakdown", "1");
     if (baseline || series) {
       params.set("from", baseline || params.get("period"));
       params.set("to", params.get("period"));
@@ -4239,6 +4240,11 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         row.account, group.currency, row.active ? "Ativa" : "Inativa", ...values(row, group.currency),
       ]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Plano atual", ...headers], accounts));
+      const cashBalances = currencies.flatMap(group => (group.accountBalances ?? []).map(row => [row.account, group.currency,
+        ...["previousMinor", "openingAdjustmentMinor", "openingMinor", "netMinor", "closingMinor"].map(key => accountingMoney(row[key], group.currency)),
+      ]));
+      if (cashBalances.length) output.append(makeTable(["Conta de caixa", "Moeda", "Saldo anterior", "Ajuste de abertura", "Saldo inicial",
+        "Movimento líquido", "Saldo final"], cashBalances));
       const modules = currencies.flatMap(group => group.origins.map(row => [origins[row.module] ?? row.module, group.currency,
         ...[...flowFields, "netMinor"].map(key => accountingMoney(row[key], group.currency)),
         ...(cash ? [row.zeroNetEntryCount] : [])]));

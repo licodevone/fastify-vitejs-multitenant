@@ -543,7 +543,10 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }),
     field("maxDays", "Distância máxima em dias da data do extrato",
-      { optional: true, type: "number", min: 0, max: 366, value: candidateMaxDays ?? "" }), search);
+      { optional: true, type: "number", min: 0, max: 366, value: candidateMaxDays ?? "" }),
+    field("competition", "Disputa por linhas do extrato", { optional: true, choices: [
+      ["", "Todos os candidatos"], ["EXCLUSIVE", "Exclusivos deste lançamento"], ["SHARED", "Com linhas concorrentes"],
+    ] }), search);
   form.addEventListener("submit", event => {
     event.preventDefault();
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));

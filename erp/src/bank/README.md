@@ -80,6 +80,8 @@ Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamento
 
 A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para consultar documentos compatíveis com um lançamento da filial. A consulta considera pendências vigentes de mesma moeda, valor exato e direção compatível, com até 100 candidatos por tipo. Se houver mais candidatos, `truncated` indica o limite. A conciliação continua exigindo seleção do documento e revalida a disponibilidade ao confirmar.
 
+O painel e o JSON aceitam `competition=EXCLUSIVE|SHARED` na busca de documentos. O filtro seleciona candidatos exclusivos do lançamento ou candidatos que também podem conciliar outra linha livre da filial. A disputa inclui todas as contas da filial e respeita `maxDays` e `through`. O filtro vem antes da contagem e do limite por origem e inclui as linhas concorrentes na resposta.
+
 Com `competingLines=1`, cada documento informa o total `competingLineCount` e até dez outras linhas bancárias livres da filial em `competingLines`. A disputa respeita a moeda, a direção, o valor exato, a data final `through` e a distância `maxDays` em relação à data local do documento. O painel abre os dossiês dessas linhas, e `download=1` exporta a mesma consulta em JSON.
 
 Com `dateEvidence=1`, os candidatos são ordenados por proximidade da data do extrato dentro de cada origem. O relatório mostra a data do documento no fuso contábil, a diferença em dias corridos com sinal e a quantidade exata de candidatos antes do limite. `maxDays` ativa a comparação e aplica uma distância absoluta inclusiva de 0 a 366 dias antes do limite. Documentos sem data válida aparecem ao fim da consulta sem distância máxima.

@@ -1097,6 +1097,19 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     assert.deepEqual(competing.candidates.map(row => [row.reference, row.competingLineCount]), [['P-MULTI', '1']]);
     const [line] = competing.candidates[0].competingLines;
     assert.deepEqual(line, { id: nextOverlap.lines[0].statementEntryId, accountCode: 'B01', postedOn, reference: 'D-02' });
+    const sharedDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
+      { through: asOf, maxDays: '1', competition: 'SHARED' });
+    assert.deepEqual(sharedDetails, { ...competing, competition: 'SHARED' });
+    const exclusiveDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
+      { through: asOf, maxDays: '1', competition: 'EXCLUSIVE' });
+    assert.deepEqual(exclusiveDetails.candidates, []);
+    assert.equal(exclusiveDetails.dateEvidence.candidateCount, '0');
+    const creditDetails = await listBankStatementMatchCandidates(client, controller, sameDay.lines[0].statementEntryId,
+      { through: asOf, maxDays: '0', competition: 'EXCLUSIVE' });
+    assert.deepEqual(creditDetails.candidates.map(row => [row.competingLineCount, row.competingLines]), [['0', []]]);
+    assert.equal(creditDetails.dateEvidence.candidateCount, '1');
+    await assert.rejects(listBankStatementMatchCandidates(client, controller, firstPending.id, { competition: 'ALL' }),
+      { code: 'INVALID_BANK_MATCH_CANDIDATE_COMPETITION' });
     await assert.rejects(listBankStatementMatchCandidates(client, remote, firstPending.id, { competingLines: '1' }),
       { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
     const oneDay = await listBankReconciliationWorklist(client, treasury,

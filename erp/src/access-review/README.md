@@ -8,6 +8,8 @@ O perfil solicitante abre a revisão. Os perfis revisores podem recomendar mante
 
 `decidedFrom` e `decidedTo` limitam a consulta à data do parecer em UTC, com extremos inclusivos e opcionais. Revisões pendentes ficam fora desse recorte. O painel e o JSON aplicam a janela às linhas e à contagem antes da paginação.
 
+Use `asOf=AAAA-MM-DD` para reconstituir o registro ao fim desse dia em UTC. A lista e o JSON aplicam os filtros e os totais às aberturas, pareceres, evidências de retirada e conferências disponíveis no corte. O painel histórico oferece consulta e download da página, com link identificado para o dossiê atual.
+
 `GET /api/access-review/reviews/export` baixa um resumo JSON versionado da última consulta do painel. O arquivo inclui o filtro, o indicador de truncamento e apenas identificador da revisão, situação, decisão e datas de abertura e decisão. O resumo omite identificação de pessoas, dados da concessão e campos de texto livre.
 
 Lista e exportação aceitam `limit` (1–100) e `cursor` (UUID de revisão da filial). Ao paginar, o painel usa a data de abertura e o UUID para manter a posição mesmo quando uma revisão recebe parecer. O total textual abrange o recorte inteiro, e `nextCursor` aponta a próxima página. As chamadas sem parâmetros de paginação mantêm a ordenação inicial que prioriza pendências.
