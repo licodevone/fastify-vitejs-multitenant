@@ -178,6 +178,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(skuReceiptReview.filters, { sku: 'CAIXA' });
   assert.deepEqual(skuReceiptReview.items.map(row => row.sku), ['CAIXA']);
   assert.deepEqual(await get(`${receiptReviewExportPath}?sku=CAIXA`, accounts), { schemaVersion: 1, purchaseId: id, ...skuReceiptReview });
+  const invoiceIssueQuery = '?sku=CAIXA&invoiceStatus=BLOCKED&invoiceIssue=QUANTITY';
+  const issueReceiptReview = await get(`${receiptReviewPath}${invoiceIssueQuery}`, accounts);
+  assert.deepEqual(issueReceiptReview, { ...skuReceiptReview, filters: { sku: 'CAIXA', invoiceStatus: 'BLOCKED', invoiceIssue: 'QUANTITY' } });
+  assert.deepEqual(await get(`${receiptReviewExportPath}${invoiceIssueQuery}`, accounts), { schemaVersion: 1, purchaseId: id, ...issueReceiptReview });
+  assert.deepEqual((await get(`${receiptReviewPath}?sku=CAIXA&invoiceIssue=NONE`, accounts)).invoiceReview.invoices, []);
+  assert.equal((await get(`${receiptReviewPath}?invoiceIssue=INVALID`, accounts, 400)).code, 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_ISSUE');
   await get(`${receiptReviewPath}?sku=CAIXA`, otherBranch, 404);
   assert.equal((await get(`${receiptReviewPath}?sku=%00`, accounts, 400)).code, 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
   const postedInvoiceFilter = '?sku=CAIXA&invoiceStatus=ACTIVE';
@@ -5958,6 +5964,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reconciledReturns = await get(`${returnsReviewPath}${returnStateQuery}`, treasury);
   assert.deepEqual(reconciledReturns.returns, [reviewedReturn]);
   assert.deepEqual(await get(`${returnsExportPath}${returnStateQuery}`, treasury), { schemaVersion: 1, ...reconciledReturns });
+  const returnsWithoutLotsQuery = `${returnStateQuery}&lotStockStatus=NO_LOT`;
+  const returnsWithoutLots = await get(`${returnsReviewPath}${returnsWithoutLotsQuery}`, treasury);
+  assert.equal(returnsWithoutLots.lotStockStatus, 'NO_LOT');
+  assert.deepEqual(returnsWithoutLots.returns, [reviewedReturn]);
+  assert.deepEqual(await get(`${returnsExportPath}${returnsWithoutLotsQuery}`, treasury), { schemaVersion: 1, ...returnsWithoutLots });
   const refundDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' })
     .format(new Date(reviewedReturn.refunds[0].occurredAt));
   const refundDateQuery = `${returnStateQuery}&refundFrom=${refundDay}&refundTo=${refundDay}`;
@@ -9906,6 +9917,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const corridorEvidenceFile = await get(`${evidenceBase}/export?${capturedCorridorQuery}`, controller);
   assert.deepEqual(corridorEvidenceFile.filters, { ...exchangeFilters, ...capturedCountries });
   assert.deepEqual(corridorEvidenceFile.summary, scopedExchange.summary);
+  const exchangeCurrencyQuery = `${capturedCorridorQuery}&currency=${capturedCorridor.source.currency}`;
+  const exchangeAmounts = await get(`${evidenceBase}?${exchangeCurrencyQuery}`, controller);
+  assert.deepEqual(exchangeAmounts.amountSummary, [{ currency: capturedCorridor.source.currency,
+    captureCount: '1', valuedCount: '1', capturedTotalMinor: capturedCorridor.source.totalMinor }]);
+  assert.deepEqual((await get(`${evidenceBase}/export?${exchangeCurrencyQuery}`, controller)).amountSummary, exchangeAmounts.amountSummary);
   assert.deepEqual(await get(`${evidenceBase}/export?${exchangeQuery}`, controller), {
     schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
     summary: scopedExchange.summary,

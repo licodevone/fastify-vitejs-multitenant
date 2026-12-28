@@ -140,6 +140,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Conciliação bancária. A busca de candidatos filtra documentos exclusivos ou compartilhados com outras linhas livres da filial.
 - Portal do cliente. Pedidos e chamados paginam separadamente com cursores restritos à visibilidade do vínculo vigente.
 
+- Localização. A conferência interna Brasil–Portugal tem filtro e resumo por moeda dos valores capturados, incluindo contagem de capturas com valor válido.
+- Compras. A conferência histórica de notas filtra por divergência de preço, quantidade ou ausência de divergência, preservando os totais da compra.
+- Vendas. A fila de devoluções filtra pela qualidade da evidência física de retorno por lote.
+- Capacidade. O benchmark de compras aceita tamanho de pool ajustável e metas p95 e p99 por operação, com violação identificada por rodada.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

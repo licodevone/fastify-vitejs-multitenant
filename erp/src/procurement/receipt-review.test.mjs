@@ -32,6 +32,20 @@ test('conferência recorta valores e divergências registradas no SKU selecionad
   });
   assert.deepEqual(exportPurchaseReceiptReview(purchase, filters), { schemaVersion: 1, purchaseId: purchase.id, ...report });
   assert.equal(purchase.invoices[0].issues.length, 2);
+
+  const byPrice = { ...filters, invoiceIssue: 'PRICE' };
+  assert.deepEqual(summarizePurchaseReceipts(purchase, byPrice), { ...report, filters: byPrice });
+  const byQuantity = { ...filters, invoiceIssue: 'QUANTITY' };
+  assert.deepEqual(summarizePurchaseReceipts(purchase, byQuantity), {
+    ...report, filters: byQuantity, invoiceReview: { ...report.invoiceReview, invoices: [] },
+  });
+  assert.equal(summarizePurchaseReceipts(purchase, { ...byQuantity, sku: 'B' }).invoiceReview.invoices[0].issues[0].code, 'QUANTITY');
+  const allLines = summarizePurchaseReceipts(purchase, { invoiceIssue: 'PRICE' });
+  assert.deepEqual(allLines.invoiceReview.invoices[0].issues.map(issue => issue.code), ['PRICE', 'QUANTITY']);
+  const withClean = { ...purchase, invoices: [...purchase.invoices, { id: 'N-LIMPA', status: 'OPEN', occurredAt, items: [b] }] };
+  assert.deepEqual(summarizePurchaseReceipts(withClean, { invoiceIssue: 'NONE' }).invoiceReview.invoices.map(invoice => invoice.id), ['N-LIMPA']);
+  assert.throws(() => summarizePurchaseReceipts(purchase, { invoiceIssue: ['PRICE'] }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_ISSUE' });
 });
 
 test('conferência monetária separa estados, conserva valores exatos e sinaliza linhas históricas sem valor', () => {

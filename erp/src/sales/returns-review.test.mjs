@@ -123,6 +123,27 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(lotEvidence.returns.find(row => row.orderId !== originalOrder).lotStockEvidence,
     [{ sku: 'A', lotCode: 'LOTE-1', expectedQuantity: '2', recordedQuantity: '0', differenceQuantity: '-2',
       status: 'MISSING', eventIds: [] }]);
+  assert.deepEqual((await listSalesReturnsReview(db, actor, { ...filters, lotStockStatus: 'MATCHED' })).returns, report.returns);
+  const divergentLots = await listSalesReturnsReview(db, actor, { ...filters, lotStockStatus: 'DIVERGENT', refundProgress: 'FULL' });
+  assert.deepEqual(divergentLots.returns.map(row => row.returnId), [secondReturn.id]);
+  assert.equal(divergentLots.summary[0].returnCount, '1');
+  const missingLots = { ...filters, currency: undefined, lotStockStatus: 'MISSING' };
+  const missingFirst = await listSalesReturnsReview(db, actor, missingLots);
+  assert.equal(missingFirst.truncated, true);
+  assert.deepEqual(missingFirst.summary.map(row => [row.currency, row.returnCount]), [['BRL', '1'], ['USD', '1']]);
+  const missingNext = await exportSalesReturnsReview(db, actor, { ...missingLots, cursor: missingFirst.nextCursor });
+  assert.equal(missingNext.lotStockStatus, 'MISSING');
+  assert.deepEqual(missingNext.summary, missingFirst.summary);
+  assert.notEqual(missingNext.returns[0].orderId, missingFirst.returns[0].orderId);
+  assert.equal(missingNext.returns[0].lotStockEvidence[0].status, 'MISSING');
+  assert.equal(missingNext.truncated, false);
+  const withoutLot = { ...document, occurredAt: '2001-02-01T10:00:00Z', items: document.items.slice(1) };
+  const noLotOrder = await addSale(actor, 'BRL', [withoutLot]);
+  const noLot = await listSalesReturnsReview(db, actor, { from: '2001-02-01', to: '2001-02-01', lotStockStatus: 'NO_LOT' });
+  assert.deepEqual(noLot.returns.map(row => [row.orderId, row.lotStockEvidence]), [[noLotOrder, []]]);
+  assert.deepEqual((await listSalesReturnsReview(db, { ...actor, branchId: 'mg' }, { ...missingLots, orderId: noLotOrder })).returns, []);
+  await assert.rejects(listSalesReturnsReview(null, actor, { ...filters, lotStockStatus: 'UNKNOWN' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
   const stateFilters = { ...filters, refundProgress: 'PARTIAL', refundReconciliationStatus: 'PARTIAL' };
   const statePage = await listSalesReturnsReview(db, actor, stateFilters);

@@ -31,6 +31,8 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     field('refundTo', 'Data final do reembolso', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
+    field('lotStockStatus', 'Conferência física dos lotes', { optional: true, choices: [['', 'Todas'], ['MATCHED', 'Lotes conferidos'],
+      ['MISSING', 'Evento de retorno ausente'], ['DIVERGENT', 'Quantidade divergente'], ['NO_LOT', 'Sem lote ou evento associado']] }),
     ...refundStatusFields(field), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');

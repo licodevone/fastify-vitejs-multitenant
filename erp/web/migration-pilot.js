@@ -930,6 +930,8 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('partnerId', 'UUID do parceiro registrado', { optional: true, maxLength: 36 }),
     field('originCountry', 'País de origem registrado', { optional: true, maxLength: 2 }),
     field('destinationCountry', 'País de destino registrado', { optional: true, maxLength: 2 }),
+    field('currency', 'Moeda registrada', { optional: true, maxLength: 3 }),
+    field('summarizeAmounts', 'Resumo dos valores capturados', { optional: true, choices: [['', 'Omitir'], ['1', 'Mostrar']] }),
     field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
     field('issueCode', 'Pendência registrada na captura', { optional: true, choices: [['', 'Todas'], ...Object.entries(crossBorderIssues)] }),
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
@@ -1008,7 +1010,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
-  function show({ records, nextCursor, summary, issueSummary = [] }, params) {
+  function show({ records, nextCursor, summary, issueSummary = [], amountSummary = [] }, params) {
     output.replaceChildren();
     const asOf = params.get('asOf');
     if (asOf) output.append(element('p', `Capturas e pareceres registrados até ${asOf} (UTC).`));
@@ -1016,6 +1018,9 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       summary.map(row => [status[row.status], row.ready ? 'Consistente' : 'Com pendências', row.count])));
     if (issueSummary.length) output.append(makeTable(['Pendência registrada', 'Evidências no recorte'],
       issueSummary.map(row => [crossBorderIssues[row.code] ?? row.code, row.count])));
+    if (amountSummary.length) output.append(makeTable(['Moeda registrada', 'Capturas', 'Capturas com valor válido', 'Total em unidades mínimas'],
+      amountSummary.map(row => [row.currency ?? 'Sem código válido', row.captureCount, row.valuedCount,
+        row.valuedCount === '0' ? '—' : row.capturedTotalMinor])));
     output.append(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'],
       records.map(record => evidenceRow(record, Boolean(asOf))),
@@ -1055,7 +1060,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     const params = new URLSearchParams(initialSelection);
     for (const [key, input] of new FormData(form)) {
       const value = input.trim();
-      if (value) params.set(key, ['originCountry', 'destinationCountry'].includes(key) ? value.toUpperCase() : value);
+      if (value) params.set(key, ['originCountry', 'destinationCountry', 'currency'].includes(key) ? value.toUpperCase() : value);
     }
     void load(params);
   });

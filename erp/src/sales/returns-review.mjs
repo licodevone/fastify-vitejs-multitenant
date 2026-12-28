@@ -7,6 +7,7 @@ const refundProgressStates = new Set(['NO_REFUND', 'PARTIAL', 'FULL']);
 const refundReconciliationStates = new Set(['NO_REFUND', 'PENDING', 'PARTIAL', 'RECONCILED']);
 const bankEvidenceIssues = new Set(['NO_RECORDED_LINK', 'STATEMENT_ENTRY_UNAVAILABLE', 'REFUND_LINK_MISMATCH',
   'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH', 'AMOUNT_MISMATCH']);
+const lotStockStatuses = new Set(['MATCHED', 'MISSING', 'DIVERGENT', 'NO_LOT']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
@@ -151,6 +152,34 @@ function reviewedQuery(invoiceId, {
 )`;
 }
 
+function returnLotEvidence(items, returnId) {
+  return `WITH expected AS (
+    SELECT item->>'sku' AS sku, item->>'lotCode' AS lot_code, sum((item->>'quantity')::numeric) AS quantity
+    FROM jsonb_array_elements(${items}) item WHERE item->>'lotCode' IS NOT NULL
+    GROUP BY 1, 2
+  ), recorded AS (
+    SELECT report.lot_sku AS sku, report.lot_code, sum(event.quantity) AS quantity,
+      jsonb_agg(event.id ORDER BY event.id) AS events
+    FROM (
+      SELECT DISTINCT effect->>'id' AS id
+      FROM jsonb_array_elements(sale.snapshot->'stockEffects') effect
+      WHERE effect->>'kind' = 'RETURN' AND effect->>'reference' = ${returnId}
+    ) effects
+    JOIN erp_production_lot_stock_event event ON event.sale_order_id = sale.id
+      AND event.sale_stock_effect_id = effects.id AND event.action = 'sale_return'
+    JOIN erp_production_report report ON report.id = event.report_id
+      AND report.company_id = $1 AND report.lot_branch_id = $2
+    GROUP BY 1, 2
+  )
+  SELECT coalesce(jsonb_agg(jsonb_build_object('sku', sku, 'lotCode', lot_code,
+    'expectedQuantity', coalesce(expected.quantity, 0)::text, 'recordedQuantity', coalesce(recorded.quantity, 0)::text,
+    'differenceQuantity', (coalesce(recorded.quantity, 0) - coalesce(expected.quantity, 0))::text,
+    'status', CASE WHEN recorded.quantity IS NULL THEN 'MISSING'
+      WHEN expected.quantity = recorded.quantity THEN 'MATCHED' ELSE 'DIVERGENT' END,
+    'eventIds', coalesce(recorded.events, '[]'::jsonb)) ORDER BY sku, lot_code), '[]'::jsonb)
+  FROM expected FULL JOIN recorded USING (sku, lot_code)`;
+}
+
 const query = `${reviewedQuery('$12::text', {
   returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date', bankEvidence: '$22::boolean',
 })}, invoice_allocations AS (
@@ -175,8 +204,18 @@ const query = `${reviewedQuery('$12::text', {
       SELECT 1 FROM jsonb_array_elements(scoped.rows) refund WHERE (refund->'bankEvidence'->'issues') ? $23
     )) AS selected
   FROM scoped
+), selected_lot_evidence AS (
+  SELECT candidate.*, CASE WHEN $24::text IS NOT NULL THEN (${returnLotEvidence("candidate.document->'items'", "candidate.document->>'id'")}) END AS lot_evidence
+  FROM issue_scope candidate
+  LEFT JOIN erp_sales_order sale ON $24::text IS NOT NULL AND sale.id = candidate.order_id AND sale.company_id = $1 AND sale.branch_id = $2
+  WHERE candidate.selected
 ), filtered AS (
-  SELECT * FROM issue_scope WHERE selected
+  SELECT * FROM selected_lot_evidence
+  WHERE $24::text IS NULL
+    OR ($24 = 'NO_LOT' AND lot_evidence = '[]'::jsonb)
+    OR ($24 = 'MATCHED' AND lot_evidence <> '[]'::jsonb AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(lot_evidence) evidence WHERE evidence->>'status' <> 'MATCHED'))
+    OR ($24 IN ('MISSING', 'DIVERGENT') AND lot_evidence @> jsonb_build_array(jsonb_build_object('status', $24::text)))
 ), bank_issue_summary AS (
   SELECT issue.code, count(*)::text AS "refundCount", sum((refund->>'amountMinor')::numeric)::text AS "amountMinor"
   FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.rows) refund
@@ -217,7 +256,7 @@ const query = `${reviewedQuery('$12::text', {
     document->>'amountMinor' AS "creditMinor", document->>'reason' AS reason,
     progress AS "refundProgress", reconciliation_status AS "refundReconciliationStatus", residual::text AS "residualCreditMinor",
     eligible::text AS "eligibleRefundMinor", allocation.allocated::text AS "allocatedRefundMinor",
-    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, filtered.rows AS refunds
+    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, filtered.rows AS refunds, lot_evidence
   FROM filtered LEFT JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
     AND allocation.occurred_at = filtered.occurred_at AND allocation.return_id = document->>'id'
   CROSS JOIN LATERAL (
@@ -229,36 +268,11 @@ const query = `${reviewedQuery('$12::text', {
     OR (filtered.occurred_at = $9 AND (filtered.order_id, document->>'id') > ($10::uuid, $11::text))
   ORDER BY filtered.occurred_at DESC, filtered.order_id, document->>'id' LIMIT $6
 ), page_with_stock AS (
-  SELECT page.*, evidence.rows AS "lotStockEvidence"
+  SELECT to_jsonb(page) - 'lot_evidence' || jsonb_build_object('lotStockEvidence',
+    coalesce(page.lot_evidence, (${returnLotEvidence('page.items', 'page."returnId"')}))) AS row,
+    page."occurredAt", page."orderId", page."returnId"
   FROM page
   JOIN erp_sales_order sale ON sale.id = page."orderId" AND sale.company_id = $1 AND sale.branch_id = $2
-  CROSS JOIN LATERAL (
-    WITH expected AS (
-      SELECT item->>'sku' AS sku, item->>'lotCode' AS lot_code, sum((item->>'quantity')::numeric) AS quantity
-      FROM jsonb_array_elements(page.items) item WHERE item->>'lotCode' IS NOT NULL
-      GROUP BY 1, 2
-    ), recorded AS (
-      SELECT report.lot_sku AS sku, report.lot_code, sum(event.quantity) AS quantity,
-        jsonb_agg(event.id ORDER BY event.id) AS events
-      FROM (
-        SELECT DISTINCT effect->>'id' AS id
-        FROM jsonb_array_elements(sale.snapshot->'stockEffects') effect
-        WHERE effect->>'kind' = 'RETURN' AND effect->>'reference' = page."returnId"
-      ) effects
-      JOIN erp_production_lot_stock_event event ON event.sale_order_id = sale.id
-        AND event.sale_stock_effect_id = effects.id AND event.action = 'sale_return'
-      JOIN erp_production_report report ON report.id = event.report_id
-        AND report.company_id = $1 AND report.lot_branch_id = $2
-      GROUP BY 1, 2
-    )
-    SELECT coalesce(jsonb_agg(jsonb_build_object('sku', sku, 'lotCode', lot_code,
-      'expectedQuantity', coalesce(expected.quantity, 0)::text, 'recordedQuantity', coalesce(recorded.quantity, 0)::text,
-      'differenceQuantity', (coalesce(recorded.quantity, 0) - coalesce(expected.quantity, 0))::text,
-      'status', CASE WHEN recorded.quantity IS NULL THEN 'MISSING'
-        WHEN expected.quantity = recorded.quantity THEN 'MATCHED' ELSE 'DIVERGENT' END,
-      'eventIds', coalesce(recorded.events, '[]'::jsonb)) ORDER BY sku, lot_code), '[]'::jsonb) AS rows
-    FROM expected FULL JOIN recorded USING (sku, lot_code)
-  ) evidence
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   (SELECT info FROM invoice_dossier) AS "invoiceInfo",
@@ -274,7 +288,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(summary) - 'orderId' ORDER BY currency) FROM summary WHERE "orderId" IS NULL), '[]') AS summary,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "orderId") FROM summary
     WHERE "orderId" IN (SELECT "orderId" FROM page ORDER BY "occurredAt" DESC, "orderId", "returnId" LIMIT ($6 - 1))), '[]') AS "orderSummary",
-  coalesce((SELECT jsonb_agg(to_jsonb(page_with_stock) ORDER BY "occurredAt" DESC, "orderId", "returnId")
+  coalesce((SELECT jsonb_agg(row ORDER BY "occurredAt" DESC, "orderId", "returnId")
     FROM page_with_stock), '[]') AS returns
 FROM bounds`;
 
@@ -437,7 +451,7 @@ function validDocumentId(value) {
 
 export async function listSalesReturnsReview(db, actor, {
   from, to, currency, exception, orderId, returnId, refundId, refundFrom, refundTo,
-  refundProgress, refundReconciliationStatus, cursor, limit = 50,
+  refundProgress, refundReconciliationStatus, lotStockStatus, cursor, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -450,6 +464,7 @@ export async function listSalesReturnsReview(db, actor, {
     || (refundFrom && refundTo && refundFrom > refundTo)
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
+    || (lotStockStatus !== undefined && !lotStockStatuses.has(lotStockStatus))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros de devolução válidos. Use o UUID do pedido e IDs de devolução ou reembolso de até 120 caracteres.',
       'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -458,7 +473,7 @@ export async function listSalesReturnsReview(db, actor, {
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
-    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null]);
+    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -468,6 +483,7 @@ export async function listSalesReturnsReview(db, actor, {
     ...(refundFrom === undefined ? {} : { refundFrom }), ...(refundTo === undefined ? {} : { refundTo }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
+    ...(lotStockStatus === undefined ? {} : { lotStockStatus }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
 }
@@ -573,7 +589,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null]);
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

@@ -20,7 +20,7 @@ function invoiceGroup(invoice) {
   return null;
 }
 
-function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId, inHistoryRange) {
+function summarizePurchaseInvoices(documents, items, { selectedStatus, invoiceId, invoiceIssue, inHistoryRange }) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
   const invoices = [];
@@ -41,6 +41,9 @@ function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId, 
         && inHistoryRange(invoice)) {
       const skus = new Set(lines.map(line => line.sku));
       const issues = reviewIssues(invoice.issues, skus);
+      if (invoiceIssue === 'NONE' ? issues.length > 0 : invoiceIssue !== undefined && !issues.some(issue => issue.code === invoiceIssue)) {
+        continue;
+      }
       const resolution = invoice.resolution;
       invoices.push({ id: invoice.id, status: invoice.status, occurredAt: invoice.occurredAt ?? null,
         reversedAt: invoice.reversal?.occurredAt ?? null, items: lines,
@@ -121,7 +124,7 @@ function historyRange(from, to, { kind = 'registro', code = 'INVALID_PURCHASE_RE
 }
 
 export function summarizePurchaseReceipts(purchase, {
-  sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo,
+  sku, invoiceStatus, invoiceIssue, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo,
 } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
@@ -129,6 +132,9 @@ export function summarizePurchaseReceipts(purchase, {
   }
   if (invoiceStatus !== undefined && !['ACTIVE', 'BLOCKED', 'REVERSED'].includes(invoiceStatus)) {
     fail(400, 'Informe uma situação válida para o histórico das notas.', 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_STATUS');
+  }
+  if (invoiceIssue !== undefined && !['PRICE', 'QUANTITY', 'NONE'].includes(invoiceIssue)) {
+    fail(400, 'Selecione um tipo válido de divergência registrada na nota.', 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_ISSUE');
   }
   if (receiptStatus !== undefined && !['RECORDED', 'REVERSED'].includes(receiptStatus)) {
     fail(400, 'Informe uma situação válida para o histórico dos recebimentos.', 'INVALID_PURCHASE_RECEIPT_REVIEW_RECEIPT_STATUS');
@@ -171,12 +177,14 @@ export function summarizePurchaseReceipts(purchase, {
       reversedQuantity: reversed.toString(), pendingQuantity: (pending > 0n ? pending : 0n).toString() };
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
-  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, receiptStatus,
+  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, invoiceIssue, receiptStatus,
     receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo })
     .filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
-    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId, inHistoryRange),
+    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, {
+      selectedStatus: invoiceStatus?.toLowerCase(), invoiceId: selectedInvoiceId, invoiceIssue, inHistoryRange,
+    }),
     ...(amounts === '1' ? { amountReview: summarizeRecordedAmounts(items, purchase.receipts, invoices) } : {}) };
 }
 

@@ -121,6 +121,12 @@ node scripts/bench-purchases.mjs 48 8 mixed 3 --max-p95-ms=120 --max-p99-ms=200
 
 Cada limite é comparado ao percentil da fase mista de cada rodada, na precisão de centésimos de milissegundo que o relatório exibe. O valor no limite é aceito. A seção `acceptance` registra `limits`, `passed` e `violations`. Cada violação identifica a rodada, o percentil, o valor observado e o limite. Os percentis são calculados nas amostras de cada rodada.
 
+Para avaliar operações separadamente, acrescente o nome `create`, `read` ou `cross-scope` antes do percentil. `create` inclui a criação e a repetição da chave idempotente, `read` mede a leitura autorizada e `cross-scope` mede a consulta que deve retornar HTTP 404 em outra filial ou empresa. Combine os limites por operação com os limites da fase mista. O relatório registra os limites em `acceptance.operationLimits` e identifica a operação nas respectivas violações. O parâmetro `--pool-size` aceita de 1 a 32 conexões, com padrão 8, nos dois modos. O valor usado aparece em `environment.poolSize`.
+
+```powershell
+node scripts/bench-purchases.mjs 48 8 mixed 3 --pool-size=4 --max-p95-ms=120 --max-create-p99-ms=200 --max-read-p95-ms=80 --max-cross-scope-p95-ms=60
+```
+
 O código de saída é 1 se houver uma violação de latência ou falha funcional. Violações de latência deixam o ensaio percorrer todas as rodadas para reunir as ocorrências. Falhas funcionais continuam interrompendo a sequência. Os limites mostrados no exemplo são sintéticos.
 
 Em 21 de dezembro de 2026, a verificação com PostgreSQL descartável executou dois ensaios de três rodadas com 48 requisições por rodada e concorrência 8. Com os dois limites em 1.000 ms, a saída foi 0. Com os dois em 0,01 ms, foi 1 e o relatório registrou seis violações. As verificações funcionais passaram em todas as rodadas dos dois ensaios.

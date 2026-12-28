@@ -20,8 +20,11 @@ function integer(value, option, maximum) {
 
 const positional = [];
 const limits = {};
+const operationLimits = {};
+const operationNames = { create: 'create', read: 'read', 'cross-scope': 'crossScope' };
 let durationSeconds;
 let seedPerBranch;
+let configuredPoolSize;
 for (const arg of process.argv.slice(2)) {
   if (!arg.startsWith('--')) {
     positional.push(arg);
@@ -37,14 +40,21 @@ for (const arg of process.argv.slice(2)) {
     seedPerBranch = integer(arg.slice('--seed-per-branch='.length), 'Compras iniciais por filial', 10000);
     continue;
   }
-  const option = /^--max-(p95|p99)-ms=([0-9]+(?:\.[0-9]{1,2})?)$/.exec(arg);
-  if (!option) throw new Error('Use --duration-seconds=SEGUNDOS, --seed-per-branch=QUANTIDADE, --max-p95-ms=VALOR ou --max-p99-ms=VALOR.');
-  const metric = `${option[1]}Ms`;
-  const value = Number(option[2]);
-  if (!Number.isFinite(value) || value <= 0 || Object.hasOwn(limits, metric)) {
-    throw new Error('Informe um limite positivo e finito por percentil, sem repetir a opção.');
+  if (arg.startsWith('--pool-size=')) {
+    if (configuredPoolSize !== undefined) throw new Error('Informe o tamanho do pool apenas uma vez.');
+    configuredPoolSize = integer(arg.slice('--pool-size='.length), 'Tamanho do pool', 32);
+    continue;
   }
-  limits[metric] = value;
+  const option = /^--max-(?:(create|read|cross-scope)-)?(p95|p99)-ms=([0-9]+(?:\.[0-9]{1,2})?)$/.exec(arg);
+  if (!option) throw new Error('Use --duration-seconds, --seed-per-branch, --pool-size ou --max-[create-|read-|cross-scope-]p95-ms / p99-ms.');
+  const [, operation, percentile, amount] = option;
+  const selectedLimits = operation === undefined ? limits : (operationLimits[operationNames[operation]] ??= {});
+  const metric = `${percentile}Ms`;
+  const value = Number(amount);
+  if (!Number.isFinite(value) || value <= 0 || Object.hasOwn(selectedLimits, metric)) {
+    throw new Error('Informe um limite positivo e finito por operação e percentil, sem repetir a opção.');
+  }
+  selectedLimits[metric] = value;
 }
 if (positional.length > 4) throw new Error('Informe até quatro argumentos posicionais.');
 const requests = integer(positional[0] ?? '100', 'Quantidade por fase', 1000);
@@ -57,7 +67,7 @@ if (!['reference', 'mixed'].includes(scenario) || (scenario === 'mixed' && (requ
 if (scenario === 'reference' && rounds !== 1) {
   throw new Error('O ensaio com várias rodadas requer o modo mixed.');
 }
-if (scenario === 'reference' && Object.keys(limits).length) {
+if (scenario === 'reference' && (Object.keys(limits).length || Object.keys(operationLimits).length)) {
   throw new Error('Os limites por rodada requerem o modo mixed.');
 }
 if (durationSeconds !== undefined && (scenario !== 'mixed' || positional.length === 4)) {
@@ -66,7 +76,7 @@ if (durationSeconds !== undefined && (scenario !== 'mixed' || positional.length 
 if (seedPerBranch !== undefined && scenario !== 'mixed') {
   throw new Error('A quantidade inicial por filial requer o modo mixed.');
 }
-const poolSize = 8;
+const poolSize = configuredPoolSize ?? 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
 const setup = new pg.Pool({ connectionString: url.href, max: 1 });
 const pool = new pg.Pool({ connectionString: url.href, options: `-c search_path=${schema}`, max: poolSize });
@@ -221,12 +231,17 @@ async function mixedScenario(environment) {
     rounds: history,
   };
   if (seedPerBranch !== undefined) report.seed = { purchasesPerBranch: seedPerBranch, ...metrics(seed) };
-  if (Object.keys(limits).length) {
-    const violations = history.flatMap(({ round, mixed }) => Object.entries(limits)
-      .filter(([metric, limitMs]) => mixed[metric] > limitMs)
-      .map(([metric, limitMs]) => ({ round, metric, observedMs: mixed[metric], limitMs })));
+  const hasOperationLimits = Object.keys(operationLimits).length > 0;
+  if (Object.keys(limits).length || hasOperationLimits) {
+    const violations = history.flatMap(({ round, mixed, byOperation }) => {
+      const failed = (measurements, thresholds) => Object.entries(thresholds)
+        .filter(([metric, limitMs]) => measurements[metric] > limitMs)
+        .map(([metric, limitMs]) => ({ round, metric, observedMs: measurements[metric], limitMs }));
+      return [...failed(mixed, limits), ...Object.entries(operationLimits).flatMap(([operation, thresholds]) =>
+        failed(byOperation[operation], thresholds).map(violation => ({ operation, ...violation })))];
+    });
     const passed = targetReached && violations.length === 0;
-    report.acceptance = { limits, passed, violations };
+    report.acceptance = { limits, ...(hasOperationLimits ? { operationLimits } : {}), passed, violations };
     if (!passed) process.exitCode = 1;
   }
   console.log(JSON.stringify(report, null, 2));

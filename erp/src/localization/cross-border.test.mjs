@@ -170,6 +170,12 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     const corridorExport = await exportCrossBorderEvidenceRegistry(db, reviewer, corridor);
     assert.deepEqual(corridorExport.filters, { ...corridor, partnerId: record.snapshot.partner.id, limit: 1 });
     assert.deepEqual(corridorExport.summary, approvedSummary);
+    const { currency, totalMinor } = record.snapshot.source;
+    const capturedAmounts = await listCrossBorderEvidence(db, reviewer, { ...corridor, currency });
+    assert.deepEqual(capturedAmounts.amountSummary, [{ currency, captureCount: '1', valuedCount: '1', capturedTotalMinor: totalMinor }]);
+    assert.deepEqual((await exportCrossBorderEvidenceRegistry(db, reviewer, { ...corridor, currency })).amountSummary, capturedAmounts.amountSummary);
+    assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...corridor, currency: 'USD' })).amountSummary, []);
+    await assert.rejects(listCrossBorderEvidence(null, reviewer, { currency: 'BRL\n' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_CURRENCY' });
     assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...corridor, originCountry: corridor.destinationCountry })).records, []);
     assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, corridor)).records, []);
     await assert.rejects(listCrossBorderEvidence(null, reviewer, { destinationCountry: 'PT\n' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_COUNTRY' });
@@ -196,6 +202,11 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.deepEqual(issuesFirst.issueSummary, expectedIssues);
     const issuesPage = await listCrossBorderEvidence(db, reviewer, { summarizeIssues: '1', limit: '1', cursor: issuesFirst.nextCursor });
     assert.deepEqual(issuesPage.issueSummary, expectedIssues);
+    const withAmounts = await listCrossBorderEvidence(db, reviewer, { limit: '1', summarizeAmounts: '1' });
+    const nextAmounts = await exportCrossBorderEvidenceRegistry(db, reviewer, { limit: '1', summarizeAmounts: '1', cursor: withAmounts.nextCursor });
+    assert.deepEqual(nextAmounts.amountSummary, withAmounts.amountSummary);
+    assert.equal(nextAmounts.filters.summarizeAmounts, '1');
+    assert.ok(withAmounts.amountSummary.some(row => BigInt(row.captureCount) > 1n));
     const issueSelection = { issueCode: 'DATE_BEFORE_SOURCE', limit: '1' };
     const byIssue = await listCrossBorderEvidence(db, reviewer, issueSelection);
     assert.deepEqual(byIssue.records.map(row => row.id), [incomplete.id]);

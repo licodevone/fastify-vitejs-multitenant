@@ -54,7 +54,7 @@ async function getScopedRecord(db, keys) {
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
   status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor, issueCode, summarizeIssues,
-  reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry, asOf,
+  reviewedFrom, reviewedTo, partnerId, originCountry, destinationCountry, asOf, currency, summarizeAmounts,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -94,6 +94,12 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   if (summarizeIssues !== undefined && summarizeIssues !== '1') {
     fail(400, 'Use summarizeIssues=1 para consultar as contagens de pendências.', 'INVALID_CROSS_BORDER_EVIDENCE_ISSUE_SUMMARY');
   }
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe a moeda registrada com três letras maiúsculas.', 'INVALID_CROSS_BORDER_EVIDENCE_CURRENCY');
+  }
+  if (summarizeAmounts !== undefined && summarizeAmounts !== '1') {
+    fail(400, 'Use summarizeAmounts=1 para resumir os valores capturados.', 'INVALID_CROSS_BORDER_EVIDENCE_AMOUNT_SUMMARY');
+  }
   const pageSize = limit === undefined ? registryLimit : Number(limit);
   if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit)) {
     fail(400, 'Informe um limite de 1 a 100 evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_LIMIT');
@@ -114,14 +120,20 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   const selectedPartner = partnerId?.toLowerCase();
   const ready = readiness === undefined ? null : readiness === 'READY';
   const includeIssueSummary = summarizeIssues === '1' || issueCode !== undefined;
+  const includeAmountSummary = summarizeAmounts === '1' || currency !== undefined;
   const { rows } = await db.query(
     `WITH cutoff AS (
       SELECT (($21::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), filtered AS (
      SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready,
+       CASE WHEN $23::boolean AND captured.currency ~ '^[A-Z]{3}$' THEN captured.currency END AS currency,
+       CASE WHEN $23::boolean AND captured.currency ~ '^[A-Z]{3}$' AND captured.amount ~ '^[1-9][0-9]{0,29}$'
+         THEN captured.amount::numeric END AS amount,
        CASE WHEN $15::boolean AND jsonb_typeof(evidence.snapshot->'issues') = 'array' THEN evidence.snapshot->'issues'
          ELSE '[]'::jsonb END AS captured_issues ${evidenceSource}
      AND ($21::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
+     CROSS JOIN LATERAL (SELECT evidence.snapshot #>> '{source,currency}' AS currency,
+       evidence.snapshot #>> '{source,totalMinor}' AS amount) captured
      ${evidenceScope}
      AND ($21::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
@@ -137,6 +149,7 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
      AND ($18::text IS NULL OR evidence.snapshot #>> '{partner,id}' = $18)
      AND ($19::text IS NULL OR evidence.snapshot #>> '{endpoints,origin,country}' = $19)
      AND ($20::text IS NULL OR evidence.snapshot #>> '{endpoints,destination,country}' = $20)
+     AND ($22::text IS NULL OR captured.currency = $22)
     ), page AS (
       SELECT id, status, "createdAt", "reviewedAt", ready FROM filtered
       WHERE ($10::timestamptz IS NULL OR ("createdAt", id) < ($10::timestamptz, $11::uuid))
@@ -147,9 +160,14 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
       SELECT issue.value->>'code' AS code, count(DISTINCT filtered.id)::text AS count
       FROM filtered CROSS JOIN LATERAL jsonb_array_elements(captured_issues) issue(value)
       WHERE jsonb_typeof(issue.value->'code') = 'string' GROUP BY 1
+    ), amounts AS (
+      SELECT currency, count(*)::text AS "captureCount", count(amount)::text AS "valuedCount",
+        coalesce(sum(amount), 0)::text AS "capturedTotalMinor"
+      FROM filtered WHERE $23::boolean GROUP BY currency
     )
     SELECT page.*, summary.values AS summary,
       CASE WHEN $15::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(issues) ORDER BY code), '[]') FROM issues) END AS "issueSummary",
+      CASE WHEN $23::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(amounts) ORDER BY currency NULLS LAST), '[]') FROM amounts) END AS "amountSummary",
       to_char(page."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
       ${includeDetails ? `, ${evidenceDetails}` : ''} FROM (
       SELECT coalesce(jsonb_agg(to_jsonb(counts) ORDER BY status, ready DESC), '[]') AS values FROM counts
@@ -159,20 +177,23 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
     ORDER BY (NOT $13::boolean AND page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
     [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
       selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated, issueCode ?? null, includeIssueSummary,
-      reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null, asOf ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, selectedPartner ?? null, originCountry ?? null, destinationCountry ?? null, asOf ?? null,
+      currency ?? null, includeAmountSummary],
   );
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, reviewedFrom, reviewedTo, asOf,
-      evidenceId: selectedEvidence, partnerId: selectedPartner, originCountry, destinationCountry, readiness, issueCode, summarizeIssues })
+      evidenceId: selectedEvidence, partnerId: selectedPartner, originCountry, destinationCountry, readiness, issueCode, summarizeIssues,
+      currency, summarizeAmounts })
       .filter(([, value]) => value !== undefined)),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
-  const records = rows[0].id ? rows.slice(0, pageSize).map(({ summary, issueSummary, ready, cursor_at, ...record }) => record) : [];
+  const records = rows[0].id ? rows.slice(0, pageSize).map(({ summary, issueSummary, amountSummary, ready, cursor_at, ...record }) => record) : [];
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
   return { filters, report: { records, truncated, summary: rows[0].summary,
     ...(includeIssueSummary ? { issueSummary: rows[0].issueSummary } : {}),
+    ...(includeAmountSummary ? { amountSummary: rows[0].amountSummary } : {}),
     ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) } };
 }
 
