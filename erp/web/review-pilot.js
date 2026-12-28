@@ -45,6 +45,8 @@ export function renderBank(container, context) {
     }
     if (actor.role === "controller" && !matched) {
       control = renderBankMatchCandidates(entry, context, targetDocument, candidateDates);
+    } else if (actor.role === "treasury" && !matched) {
+      control = renderBankProjectedDocuments(entry, context);
     }
     const dossier = element("div");
     const history = element("details");
@@ -540,6 +542,48 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
   return section;
 }
 
+function renderBankProjectedDocuments(entry, { api, element, field, makeTable, accountingMoney }) {
+  const path = `/api/bank/statements/${encodeURIComponent(entry.id)}/projected-documents`;
+  const labels = { payableMinor: "Pagamento previsto", blockedPayableMinor: "Pagamento bloqueado",
+    collectibleMinor: "Recebimento previsto", refundableMinor: "Reembolso previsto" };
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  const submit = element("button", "Conferir valores projetados", "secondary");
+  submit.type = "submit";
+  form.append(field("dueFrom", "Vencimento a partir de", { type: "date", optional: true }),
+    field("dueTo", "Vencimento até", { type: "date", optional: true }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    submit.disabled = true;
+    status.textContent = "Consultando saldos em aberto…";
+    output.replaceChildren();
+    try {
+      const report = await api(`${path}?${query}`);
+      const count = Object.values(report.summary).reduce((total, value) => total + value, 0);
+      status.textContent = report.entry.matched ? "Lançamento já conciliado." : count
+        ? `Exibindo ${report.documents.length} de ${count} documentos de mesmo valor.`
+        : "Nenhum documento projetado de mesmo valor neste recorte.";
+      if (report.documents.length) output.append(makeTable(["Tipo", "Contraparte", "Pedido", "Nota ou fatura", "Vencimento", "Saldo"],
+        report.documents.map(row => [labels[row.field], row.counterparty ?? "—", row.documentId, row.invoiceId, row.dueDate ?? "—",
+          accountingMoney(row.amountMinor, row.currency)])));
+      const download = element("a", "Baixar conferência em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${path}?${query}`;
+      output.append(download);
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", "Conferir documentos projetados em aberto"),
+    element("p", "A consulta compara os saldos atuais em aberto. Para conciliar, use um pagamento, recebimento ou reembolso registrado."),
+    form, status, output);
+  return details;
+}
+
 function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument,
   { through, maxDays, datePosition } = {}) {
   const kinds = [
@@ -636,7 +680,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
     actions.open = true;
     actions.append(targetSearch);
   }
-  actions.append(form, status, results);
+  actions.append(form, status, results, renderBankProjectedDocuments(entry, { api, element, field, makeTable, accountingMoney }));
   return actions;
 }
 

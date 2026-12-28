@@ -2554,6 +2554,7 @@ function renderProjectLaborCosts(project) {
   submit.type = "submit";
   filters.append(field("periodFrom", "Competência inicial", { type: "month", optional: true }),
     field("periodTo", "Competência final", { type: "month", optional: true }),
+    field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
     field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
   details.append(element("summary", "Apuração de mão de obra"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
@@ -2566,7 +2567,9 @@ function renderProjectLaborCosts(project) {
     try {
       const { costs, nextCursor, summary } = await api(path + query);
       output.replaceChildren();
-      if (state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
+      const asOf = params.get("asOf");
+      if (asOf) output.append(element("p", `Situação ao fim de ${asOf} em UTC.`));
+      if (!asOf && state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
         "Apurar custo de mão de obra", path, [
           { name: "period", label: "Competência", options: { type: "month", value: currentAccountingMonth() } },
           { name: "hourlyRateMinor", label: `Custo por hora em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
@@ -2575,7 +2578,7 @@ function renderProjectLaborCosts(project) {
         summary.map(row => [row.currency, status[row.status], row.count, row.approvedMinutes, accountingMoney(row.costMinor, row.currency)])));
       const rows = costs.map(cost => {
         const controls = element("div", undefined, "filter");
-        if (state.actor.role === "controller" && cost.status === "PENDING" && cost.createdBy !== state.actor.id) {
+        if (!asOf && state.actor.role === "controller" && cost.status === "PENDING" && cost.createdBy !== state.actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
             () => openOperationalForm(`${label} apuração`, `${path}/${encodeURIComponent(cost.id)}/review`, [reason], "", { decision })));
         }
@@ -3800,7 +3803,7 @@ function renderTrialBalanceByType(month) {
 
 const ledgerOriginLabels = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
   asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
-  project_indirect_cost: "Custo indireto de projeto" };
+  project_indirect_cost: "Custo indireto de projeto", inventory_adjustment: "Ajuste de inventário" };
 
 function appendIncomeStatementOrigins(output, currencies) {
   const originLabel = module => ledgerOriginLabels[module] ?? module;
@@ -4669,7 +4672,7 @@ function renderLedgerEntries(month, initialLedger) {
   const path = "/api/accounting/ledger";
   const modules = { purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação",
     depreciation: "Depreciação", result_closing: "Encerramento do resultado", asset_acquisition: "Capitalização por aporte",
-    asset_disposal: "Baixa contábil de ativo", project_indirect_cost: "Custo indireto de projeto" };
+    asset_disposal: "Baixa contábil de ativo", project_indirect_cost: "Custo indireto de projeto", inventory_adjustment: "Ajuste de inventário" };
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar lançamentos", "secondary");

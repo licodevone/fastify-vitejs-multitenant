@@ -102,7 +102,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql',
     './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql', './216-inventory-valuation-basis-withdrawal.sql',
     './221-inventory-posting-evidence-records.sql', './227-inventory-posting-evidence-review.sql',
-    './232-inventory-adjustment-official-valuation.sql']) {
+    './232-inventory-adjustment-official-valuation.sql', './233-inventory-adjustment-postings.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');

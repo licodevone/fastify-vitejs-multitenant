@@ -187,6 +187,38 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
       issues: ['RECEIPT_OVER_DISPATCH', 'CUSTODY_RECEIPT_MISMATCH'],
     });
     assert.deepEqual(await exportTransferredLotTrace(db, destination, options), { schemaVersion: 1, ...divergent });
+    const divergentFilter = { ...lot, dispatchStatus: 'DIVERGENT' };
+    const filtered = await getTransferredLotTrace(db, destination, divergentFilter);
+    assert.deepEqual(filtered.filters, { dispatchStatus: 'DIVERGENT' });
+    assert.deepEqual(filtered.lots[0].dispatches, divergent.lots[0].dispatches);
+    assert.deepEqual(filtered.lots[0].dispatchSummary, { matched: '0', divergent: '1' });
+    assert.deepEqual(await exportTransferredLotTrace(db, destination, divergentFilter), { schemaVersion: 1, ...filtered });
+    const noMatch = await getTransferredLotTrace(db, destination, { ...lot, dispatchStatus: 'MATCHED' });
+    assert.deepEqual(noMatch.lots[0].dispatches, []);
+    assert.deepEqual(noMatch.lots[0].dispatchSummary, filtered.lots[0].dispatchSummary);
+    assert.deepEqual(noMatch.lots[0].receipts, divergent.lots[0].receipts);
+    assert.equal(noMatch.lots[0].receivedQuantity, divergent.lots[0].receivedQuantity);
+    await assert.rejects(getTransferredLotTrace(db, destination, { ...lot, dispatchStatus: 'PENDING' }),
+      { code: 'INVALID_CUSTODY_TRACE_DISPATCH_STATUS' });
+    await db.query(`WITH newer AS (
+      INSERT INTO erp_stock_transfer (id, company_id, origin_branch_id, destination_branch_id, reference, reason, items, created_by)
+      SELECT gen_random_uuid(), 'horizonte', 'horizonte-sp', 'horizonte-mg', 'SEM-DIVERGENCIA-' || n,
+        'Expedição posterior', '[{"sku":"AAA","lotCode":"LOT-01","quantity":1}]', 'expedidor'
+      FROM generate_series(1, 51) n RETURNING id
+    ), events AS (
+      INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id, occurred_at)
+      SELECT id, 'dispatch', 'Despacho posterior', 'expedidor', statement_timestamp() + interval '1 minute' FROM newer
+    )
+    INSERT INTO erp_transferred_lot_dispatch (transfer_id, report_id, sku, lot_code, quantity)
+    SELECT id, '30000000-0000-4000-8000-000000000001', 'AAA', 'LOT-01', 1 FROM newer`);
+    const visible = await getTransferredLotTrace(db, destination, divergentFilter);
+    assert.deepEqual(visible.lots[0].dispatchSummary, { matched: '51', divergent: '1' });
+    assert.deepEqual(visible.lots[0].dispatches, filtered.lots[0].dispatches);
+    assert.equal(visible.lots[0].historyTruncated, false);
+    const allNewer = await getTransferredLotTrace(db, destination, { ...lot, dispatchStatus: 'MATCHED' });
+    assert.equal(allNewer.lots[0].dispatches.length, 50);
+    assert.equal(allNewer.lots[0].historyTruncated, true);
+    assert.equal(allNewer.lots[0].dispatches[0].reconciliation.pendingReceiptQuantity, '1');
   });
 
   await t.test('classifica a validade no destino e combina bloqueio de qualidade no painel e no JSON', async () => {

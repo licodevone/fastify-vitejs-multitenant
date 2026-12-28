@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { validatePostingAccounts } from '../accounting/chart.mjs';
+import { lockBranchLedger, maxLedgerAmount, postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { projectInventoryAdjustmentPosting, readInventoryAdjustment, requireAdjustmentAccess, validateInventoryAdjustmentScope } from './adjustment-review.mjs';
@@ -38,10 +40,64 @@ export async function inspectInventoryAdjustmentValuationReadiness(client, actor
   } : null;
   const approval = approved ? { id: approved.id, reviewedBy: approved.reviewedBy, reviewedAt: approved.reviewedAt, changedFields } : null;
   const valuation = await readRecordedValuation(client, current.countId);
+  const posting = valuation && await readInventoryAdjustmentPosting(client, current.countId);
   return { ...report, status: blockers.length ? 'BLOCKED' : 'EVIDENCE_COMPLETE', blockers, basis,
     reconciliationId: current.reconciliation?.id ?? null, approval,
     ...(valuation ? { officialValuation: 'RECORDED', valuation: { ...valuation,
-      validity: !blockers.length && valuation.evidenceId === approved?.id ? 'CURRENT' : 'OUTDATED' } } : {}) };
+      validity: !blockers.length && valuation.evidenceId === approved?.id ? 'CURRENT' : 'OUTDATED' } } : {}),
+    ...(posting ? { posting } : {}) };
+}
+
+async function readInventoryAdjustmentPosting(client, countId) {
+  const { rows: [posting] } = await client.query(`SELECT ledger.id::text AS "ledgerEntryId", to_char(ledger.period, 'YYYY-MM') AS period,
+      ledger.currency, ledger.occurred_at AS "occurredAt", captured.posted_by AS "postedBy", captured.posted_at AS "postedAt",
+      captured.reason
+    FROM erp_inventory_adjustment_posting captured JOIN erp_ledger_entry ledger
+      ON (ledger.company_id, ledger.branch_id, ledger.module, ledger.document_id, ledger.source_entry_id)
+        = (captured.company_id, captured.branch_id, captured.module, captured.count_id, captured.source_entry_id)
+    WHERE captured.count_id = $1`, [countId]);
+  return posting ?? null;
+}
+
+export async function postRecordedInventoryAdjustment(client, actor, countId, { evidenceId, reason } = {}) {
+  if (actor?.role !== 'accounting_manager' || !actor.id) {
+    fail(403, 'Somente a gestão contábil pode lançar a valoração do ajuste.', 'INVENTORY_ADJUSTMENT_POSTING_ACCESS_DENIED');
+  }
+  const justification = requiredReason(reason);
+  if (typeof evidenceId !== 'string' || !uuid.test(evidenceId)) {
+    fail(400, 'Informe a minuta usada na valoração oficial.', 'INVALID_INVENTORY_OFFICIAL_VALUATION_EVIDENCE');
+  }
+  const { countId: id, valuation, posting } = await inspectInventoryAdjustmentValuationReadiness(client, actor, countId);
+  if (posting) fail(409, 'O ajuste já foi lançado no razão.', 'INVENTORY_ADJUSTMENT_ALREADY_POSTED');
+  if (valuation?.validity !== 'CURRENT' || valuation.evidenceId !== evidenceId.toLowerCase()) {
+    fail(409, 'O lançamento exige valoração oficial vigente para a minuta informada.', 'INVENTORY_ADJUSTMENT_POSTING_NOT_READY');
+  }
+  if (valuation.recordedBy === actor.id) {
+    fail(403, 'O lançamento exige autoria distinta de quem registrou a valoração.', 'INVENTORY_ADJUSTMENT_POSTING_SEGREGATION');
+  }
+  const { period, currency, lines, amountMinor } = valuation.postingDraft;
+  if (typeof amountMinor !== 'string' || !/^[1-9][0-9]{0,15}$/.test(amountMinor) || BigInt(amountMinor) > maxLedgerAmount) {
+    fail(409, 'O valor da minuta precisa ser positivo e caber no limite do razão.', 'INVENTORY_ADJUSTMENT_POSTING_AMOUNT');
+  }
+  await lockBranchLedger(client, actor);
+  const { rows: [calendar] } = await client.query(`SELECT p.status, to_char(c.decided_at AT TIME ZONE 'UTC',
+      'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
+    FROM erp_inventory_count c
+    JOIN erp_accounting_policy policy ON policy.company_id = c.company_id
+    JOIN erp_accounting_period p ON p.company_id = c.company_id
+      AND p.period = date_trunc('month', c.decided_at AT TIME ZONE policy.time_zone)::date
+    WHERE c.id = $1 AND c.company_id = $2 AND c.branch_id = $3 AND p.period = $4::date FOR SHARE OF p, policy`,
+  [id, actor.companyId, actor.branchId, `${period}-01`]);
+  if (calendar?.status !== 'OPEN') fail(409, 'O lançamento exige competência aberta.', 'INVENTORY_ADJUSTMENT_POSTING_NOT_READY');
+  await validatePostingAccounts(client, actor, lines);
+  const { rowCount } = await client.query(`INSERT INTO erp_inventory_adjustment_posting
+    (count_id, company_id, branch_id, posted_by, reason) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (count_id) DO NOTHING`,
+  [id, actor.companyId, actor.branchId, actor.id, justification]);
+  if (!rowCount) fail(409, 'O ajuste já foi lançado no razão.', 'INVENTORY_ADJUSTMENT_ALREADY_POSTED');
+  await postJournalDelta(client, actor, { module: 'inventory_adjustment', documentId: id, entries: [{
+    id, currency, lines, occurredAt: calendar.occurredAt, sourceType: 'inventory_count', sourceId: id,
+  }] });
+  return { schemaVersion: 1, posting: await readInventoryAdjustmentPosting(client, id) };
 }
 
 async function readRecordedValuation(client, countId) {

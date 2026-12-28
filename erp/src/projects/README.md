@@ -30,6 +30,8 @@ A controladoria aprova ou rejeita a solicitação com justificativa e identidade
 
 `GET /api/projects/:id/labor-costs/export` baixa a mesma página em JSON versionado. O arquivo registra o identificador do projeto, a situação aplicada ou `null` quando omitida, a competência e o cursor quando informados e o indicador de truncamento. As quantidades e os valores monetários em unidades mínimas são preservados como texto. A exportação mantém o escopo do projeto na filial e o acesso da gestão de projetos e da controladoria.
 
+`asOf` reconstitui as apurações ao fim de uma data UTC. Registros posteriores ficam fora do recorte. Apurações com parecer posterior aparecem pendentes e os dados do parecer ficam ocultos. Os totais por situação e moeda usam todo o recorte antes da paginação e o painel permite consultar e exportar o histórico.
+
 Use `periodFrom` ou `periodTo` (`AAAA-MM`) para consultar um intervalo inclusivo, com os dois limites ou apenas um deles. A seleção por `period` continua disponível para consultar uma competência exata. Com o intervalo, o painel e o JSON mostram `summary` com contagens, minutos e custos de todas as apurações do recorte, agrupados por moeda e situação antes da paginação. Cada apuração registrada conta separadamente, inclusive quando existe mais de uma apuração para a mesma competência.
 ## Contrato interno e medição de entregas
 

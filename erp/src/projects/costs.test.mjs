@@ -136,4 +136,31 @@ test('apuração de trabalho congela horas aprovadas e exige revisão independen
   const stored = await db.query('SELECT entry_ids FROM erp_project_labor_cost WHERE id = $1', [cost.id]);
   assert.deepEqual(stored.rows[0].entry_ids, [firstTime.id, lastTime.id]);
   await assert.rejects(db.query('UPDATE erp_project_labor_cost SET reason = $2 WHERE id = $1', [cost.id, 'Alterado']), { code: '55000' });
+  const [visibleId, pendingId, futureId] = [randomUUID(), randomUUID(), randomUUID()];
+  await db.query(`INSERT INTO erp_project_labor_cost
+    (id, company_id, branch_id, project_id, period, currency, hourly_rate_minor, entry_ids, approved_minutes,
+     cost_minor, reason, created_by, created_at, status, reviewed_by, reviewed_at, review_reason)
+    SELECT historical.id, company_id, branch_id, project_id, historical.period, currency, hourly_rate_minor, entry_ids,
+      approved_minutes, cost_minor, reason, created_by, historical.created_at, 'APPROVED', $5, historical.reviewed_at, 'Conferida'
+    FROM erp_project_labor_cost CROSS JOIN (VALUES
+      ($2::uuid, DATE '2040-02-01', '2040-03-01T12:00:00Z'::timestamptz, '2040-03-01T23:59:59.999999Z'::timestamptz),
+      ($3::uuid, DATE '2040-03-01', '2040-03-01T23:59:59Z'::timestamptz, '2040-03-02T00:00:00Z'::timestamptz),
+      ($4::uuid, DATE '2040-04-01', '2040-03-02T00:00:00Z'::timestamptz, '2040-03-02T12:00:00Z'::timestamptz)
+    ) historical(id, period, created_at, reviewed_at) WHERE erp_project_labor_cost.id = $1`,
+  [cost.id, visibleId, pendingId, futureId, reviewer.id]);
+  const history = { asOf: '2040-03-01', periodFrom: '2040-02' };
+  const historical = await listProjectLaborCosts(db, reviewer, project.id, history);
+  assert.deepEqual(historical.costs.map(row => [row.id, row.status, row.reviewedBy, row.reviewReason]),
+    [[pendingId, 'PENDING', null, null], [visibleId, 'APPROVED', reviewer.id, 'Conferida']]);
+  assert.equal(historical.costs[0].reviewedAt, null);
+  assert.deepEqual(historical.summary.map(row => [row.status, row.count, row.costMinor]),
+    [['APPROVED', '1', cost.costMinor], ['PENDING', '1', cost.costMinor]]);
+  assert.deepEqual(await exportProjectLaborCosts(db, reviewer, project.id, history),
+    { schemaVersion: 1, projectId: project.id, filters: { status: null, ...history }, ...historical });
+  assert.deepEqual((await listProjectLaborCosts(db, reviewer, project.id, { ...history, status: 'APPROVED' })).costs.map(row => row.id),
+    [visibleId]);
+  await assert.rejects(listProjectLaborCosts(db, reviewer, project.id, { ...history, cursor: futureId }),
+    { code: 'PROJECT_LABOR_COST_INVALID_CURSOR' });
+  await assert.rejects(listProjectLaborCosts(db, reviewer, project.id, { asOf: '2040-02-30' }),
+    { code: 'PROJECT_LABOR_COST_INVALID_CUTOFF' });
 });

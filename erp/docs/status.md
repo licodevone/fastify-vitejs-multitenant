@@ -265,10 +265,15 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O histórico da operação paralela filtra pela data UTC do parecer e preserva o cálculo de prontidão de toda a onda.
 - Planejamento. A fila de sugestões de compra reconstitui aprovações, conversões e substituições até o fim da data de corte UTC, com totais e JSON.
 
+- Inventário. A gestão contábil lança a valoração oficial vigente no razão, com competência aberta, contas revalidadas e registro único. A reconciliação compara as partidas com a minuta congelada.
+- Banco. A conferência de linha livre de extrato consulta documentos projetados compatíveis por moeda, direção e valor, com recorte de vencimento.
+- Estoque. A rastreabilidade de lotes transferidos filtra pela situação da conferência do despacho e informa os totais de toda a origem.
+- Projetos. A apuração de mão de obra reconstitui pareceres e totais por moeda até a data de corte UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
 2. Contabilidade. Implementar regras de contabilização configuráveis por entidade e ampliar as demonstrações.
-3. Vendas e estoque. Aprofundar devolução e custeio, contabilizar ajustes de inventário e integrar os documentos projetados à conciliação bancária.
+3. Vendas e estoque. Aprofundar devolução e custeio, definir o estorno de ajustes lançados e avançar do diagnóstico de documentos projetados para o vínculo bancário.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
 5. Operação técnica. Validar recuperação a ponto no tempo com volumes do piloto e armazenamento independente. Ampliar alertas para falhas das integrações, planejar SSO corporativo e calibrar a capacidade com o volume previsto.

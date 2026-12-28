@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { getCashForecast } from '../treasury/index.mjs';
 import { candidateDatePositions, matchesCandidateDatePosition } from './candidate-dates.mjs';
 
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
@@ -1324,6 +1325,39 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     ...(competition === undefined ? [] : [competition === 'SHARED'])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return competition === undefined ? report : { ...report, competition };
+}
+
+export async function compareBankStatementProjectedDocuments(db, actor, id, { dueFrom, dueTo } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
+    fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+      || (dueFrom && dueTo && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido de vencimentos dos documentos projetados.', 'INVALID_BANK_PROJECTED_DUE_WINDOW');
+  }
+  const { rows: [entry] } = await db.query(`SELECT id, to_char(posted_on, 'YYYY-MM-DD') AS "postedOn", currency, direction,
+    amount_minor::text AS "amountMinor", matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
+    FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [actor.companyId, actor.branchId, id]);
+  if (!entry) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+
+  const basis = 'OPEN_DOCUMENTS_CURRENT_BALANCES';
+  const filters = { dueFrom: dueFrom ?? null, dueTo: dueTo ?? null };
+  const summary = { payable: 0, blockedPayable: 0, collectible: 0, refundable: 0 };
+  if (entry.matched) return { schemaVersion: 1, basis, entry, filters, summary, documents: [], truncated: false };
+  const { documents } = await getCashForecast(db, actor, {
+    asOf: entry.postedOn, currency: entry.currency, dueFrom, dueTo,
+    field: entry.direction === 'CREDIT' ? 'collectibleMinor' : undefined,
+  });
+  const fields = { payableMinor: 'payable', blockedPayableMinor: 'blockedPayable', collectibleMinor: 'collectible', refundableMinor: 'refundable' };
+  const exact = documents.filter(document => document.amountMinor === entry.amountMinor
+    && (entry.direction === 'CREDIT' || document.field !== 'collectibleMinor'));
+  for (const document of exact) summary[fields[document.field]]++;
+  exact.sort((left, right) => (left.dueDate ?? '9999-12-31').localeCompare(right.dueDate ?? '9999-12-31')
+    || left.documentId.localeCompare(right.documentId) || String(left.invoiceId).localeCompare(String(right.invoiceId))
+    || left.field.localeCompare(right.field));
+  return { schemaVersion: 1, basis, entry, filters, summary, documents: exact.slice(0, 100), truncated: exact.length > 100 };
 }
 
 async function recordReconciliationEvent(client, actor, statementEntryId, action, documentType, orderId, documentId) {

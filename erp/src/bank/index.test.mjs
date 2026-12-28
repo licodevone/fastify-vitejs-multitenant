@@ -7,7 +7,8 @@ import { postJournalDelta } from '../accounting/index.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  compareBankBalanceEvidence, compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry,
+  compareBankBalanceEvidence, compareBankStatementClosingBalances, compareBankStatementProjectedDocuments, createBankBalanceEvidence,
+  exportBankStatementImportReceipts, exportBankStatementRegistry,
   getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, listBankBalanceEvidence,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
@@ -39,6 +40,46 @@ async function bankFixture(t) {
   const external = { ...controller, companyId: 'other' };
   return { db, treasury, controller, remote, external };
 }
+
+test('compara saldos projetados com linhas bancárias por direção, valor, moeda, vencimento e filial', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const postedOn = '2026-12-20';
+  const { entries: [debit, credit] } = await transaction(db, client => importBankStatement(client, treasury, {
+    accountCode: 'B01', accountLabel: 'Conta de teste',
+    entries: [
+      { postedOn, currency: 'BRL', amountMinor: 2000, direction: 'DEBIT', reference: 'PAGAMENTO' },
+      { postedOn, currency: 'BRL', amountMinor: 2000, direction: 'CREDIT', reference: 'RECEBIMENTO' },
+    ],
+  }));
+  const purchase = { currency: 'BRL', supplier: 'Fornecedor', invoices: [
+    { id: 'ABERTA', status: 'PARTIALLY_PAID', totalMinor: 2500, paidMinor: 500, dueDate: postedOn },
+    { id: 'BLOQUEADA', status: 'BLOCKED', totalMinor: 2000, dueDate: '2026-12-21' },
+    { id: 'INTEGRAL', status: 'PAID', totalMinor: 2000, paidMinor: 2000, dueDate: postedOn },
+    { id: 'OUTRO-SALDO', status: 'OPEN', totalMinor: 1900, dueDate: postedOn },
+  ] };
+  await db.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+    VALUES ($1,'co','main',$4), ($2,'co','other',$4), ($3,'co','main',$5)`,
+  [randomUUID(), randomUUID(), randomUUID(), purchase, { ...purchase, currency: 'EUR' }]);
+  await db.query(`INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot)
+    VALUES ($1,'co','main',$2)`, [randomUUID(), { currency: 'BRL', customer: 'Cliente', invoices: [
+    { id: 'FATURA', outstandingMinor: '2000', refundableMinor: '2000', dueDate: postedOn, refundDueDate: '2026-12-19' },
+  ] }]);
+  const outgoing = await compareBankStatementProjectedDocuments(db, treasury, debit.id);
+  assert.equal(outgoing.basis, 'OPEN_DOCUMENTS_CURRENT_BALANCES');
+  assert.deepEqual(outgoing.summary, { payable: 1, blockedPayable: 1, collectible: 0, refundable: 1 });
+  assert.deepEqual(outgoing.documents.map(row => [row.field, row.invoiceId, row.amountMinor]), [
+    ['refundableMinor', 'FATURA', '2000'], ['payableMinor', 'ABERTA', '2000'], ['blockedPayableMinor', 'BLOQUEADA', '2000'],
+  ]);
+  const filtered = await compareBankStatementProjectedDocuments(db, controller, debit.id, { dueFrom: postedOn, dueTo: postedOn });
+  assert.deepEqual(filtered.documents.map(row => row.invoiceId), ['ABERTA']);
+  assert.deepEqual(filtered.filters, { dueFrom: postedOn, dueTo: postedOn });
+  const incoming = await compareBankStatementProjectedDocuments(db, treasury, credit.id);
+  assert.deepEqual(incoming.summary, { payable: 0, blockedPayable: 0, collectible: 1, refundable: 0 });
+  assert.deepEqual(incoming.documents.map(row => row.field), ['collectibleMinor']);
+  await assert.rejects(compareBankStatementProjectedDocuments(db, remote, debit.id), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+  await assert.rejects(compareBankStatementProjectedDocuments(null, controller, debit.id, { dueTo: '2026-02-30' }),
+    { code: 'INVALID_BANK_PROJECTED_DUE_WINDOW' });
+});
 
 test('recibos de importação preservam autoria, precisão, escopo e idempotência', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);

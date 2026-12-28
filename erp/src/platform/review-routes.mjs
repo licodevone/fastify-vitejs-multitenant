@@ -1,4 +1,4 @@
-import { compareBankBalanceEvidence, compareBankStatementClosingBalances, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
+import { compareBankBalanceEvidence, compareBankStatementClosingBalances, compareBankStatementProjectedDocuments, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
@@ -99,6 +99,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="candidatos-conciliacao-bancaria.json"');
     }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/bank/statements/:id/projected-documents', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareBankStatementProjectedDocuments(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="documentos-projetados-extrato.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id, request.query);

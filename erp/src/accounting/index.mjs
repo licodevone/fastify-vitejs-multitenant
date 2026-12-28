@@ -5,7 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const readRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition',
-  'asset_disposal', 'result_closing', 'project_indirect_cost']);
+  'asset_disposal', 'result_closing', 'project_indirect_cost', 'inventory_adjustment']);
 const ledgerEntryKinds = new Set(['UNREVERSED', 'REVERSED', 'REVERSAL']);
 const documentIdFormat = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
@@ -71,7 +71,8 @@ export async function postJournalDelta(client, actor, { module, documentId, prev
     fail(500, 'O histórico contábil deve ser preservado.', 'JOURNAL_HISTORY_CHANGE');
   }
 
-  const pending = entries.slice(previousEntries.length).map(entry => normalizeEntry(entry, module === 'result_closing'));
+  const acceptsText = module === 'result_closing' || module === 'inventory_adjustment';
+  const pending = entries.slice(previousEntries.length).map(entry => normalizeEntry(entry, acceptsText));
   if (pending.length === 0) return;
 
   await lockBranchLedger(client, actor);

@@ -164,6 +164,10 @@ Na perspectiva do extrato, combine `candidateMaxDays` ou `candidateDatePosition`
 
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
+## Conferência de documentos projetados
+
+`GET /api/bank/statements/:id/projected-documents` compara uma linha livre com os saldos atuais em aberto da projeção de tesouraria. A correspondência exige moeda, direção e valor exatos. O relatório separa pagamentos disponíveis, pagamentos bloqueados, recebimentos e reembolsos. Use `dueFrom` e `dueTo` para selecionar vencimentos com limites inclusivos. Os totais consideram o recorte completo e a lista mostra até 100 documentos. `download=1` baixa o mesmo JSON. Para conciliar a linha, registre primeiro o pagamento, recebimento ou reembolso.
+
 ## Conferência de saldo do extrato
 
 Em **Conferir saldo do extrato**, a tesouraria ou a controladoria informa os saldos inicial e final do extrato de origem, a conta, a moeda e o período inclusivo. A consulta soma créditos e subtrai débitos da mesma conta e moeda na filial. O JSON de `GET /api/bank/statements/balance-check` aceita `accountCode`, `currency`, `from`, `to`, `openingMinor`, `declaredClosingMinor` e `download=1`. Valores informados e calculados usam inteiros com sinal em texto e unidades monetárias mínimas. A diferença é calculada como saldo calculado menos saldo final informado.

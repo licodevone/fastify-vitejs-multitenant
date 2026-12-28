@@ -27,6 +27,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
     REVIEW_POSTING_AMOUNT: 'Conferir o valor por partida',
     RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Consultar a valoração oficial',
+    AWAIT_POSTING: 'Conferir lançamento', POSTED: 'Lançado no razão',
     NO_ADJUSTMENT: 'Sem ajuste a preparar' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
@@ -322,8 +323,21 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           readinessOutput.append(button('Registrar valoração oficial', () => openOperationalForm('Registrar valoração oficial',
             `${path}/${encodeURIComponent(countId)}/official-valuation`,
             [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
-            'A valoração usa os valores da minuta aprovada. O lançamento no razão é uma etapa posterior.',
+            'A valoração usa os valores da minuta aprovada. A gestão contábil realiza o lançamento em uma etapa posterior.',
             { evidenceId: report.approval.id })));
+        }
+        if (report.posting) {
+          const { ledgerEntryId, period, postedAt, postedBy, reason } = report.posting;
+          readinessOutput.append(element('p',
+            `Lançamento ${ledgerEntryId} no razão de ${period}, registrado por ${postedBy} em ${activityDate(postedAt)}.`),
+          element('p', reason));
+        } else if (report.valuation?.validity === 'CURRENT' && actor.role === 'accounting_manager'
+          && actor.id !== report.valuation.recordedBy) {
+          readinessOutput.append(button('Lançar ajuste no razão', () => openOperationalForm('Lançar ajuste no razão',
+            `${path}/${encodeURIComponent(countId)}/post`,
+            [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+            'O lançamento segue a competência do ajuste e as partidas da valoração oficial.',
+            { evidenceId: report.valuation.evidenceId })));
         }
         const download = element('a', 'Baixar evidências para integração em JSON', 'secondary');
         download.href = `${readinessUrl}?download=1`;

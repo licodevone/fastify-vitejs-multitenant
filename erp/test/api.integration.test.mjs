@@ -3332,6 +3332,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${inventoryValuationReadinessPath}?download=1`, controller), readyForValuation);
   const officialValuationPath = `/api/stock/inventory-adjustments/${count.id}/official-valuation`;
   const officialValuationInput = { evidenceId: postingEvidenceRecord.id, reason: 'Valoração baseada no recebimento conciliado' };
+  const inventoryPostingPath = `/api/stock/inventory-adjustments/${count.id}/post`;
+  const inventoryPostingInput = { evidenceId: postingEvidenceRecord.id, reason: 'Lançar ajuste após a valoração conferida' };
+  assert.equal((await post(localAccountingManager, inventoryPostingPath, inventoryPostingInput)).json().code,
+    'INVENTORY_ADJUSTMENT_POSTING_NOT_READY');
+  assert.equal((await post(controller, inventoryPostingPath, inventoryPostingInput)).statusCode, 403);
+  assert.equal((await post(await login('horizonte-mg-accounting_manager'), inventoryPostingPath, inventoryPostingInput)).statusCode, 404);
   assert.equal((await post(localAccountingManager, officialValuationPath, officialValuationInput)).statusCode, 403);
   assert.equal((await post(remoteController, officialValuationPath, officialValuationInput)).statusCode, 404);
   assert.equal((await post(controller, officialValuationPath, { ...officialValuationInput, evidenceId: historicalEvidenceId })).json().code,
@@ -3376,6 +3382,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.deepEqual(outdatedValuation.valuation, { ...officialValuation.valuation, validity: 'OUTDATED' });
     assert.ok(outdatedValuation.blockers.includes('APPROVED_POSTING_DRAFT_OUTDATED'));
     assert.ok(outdatedValuation.approval.changedFields.includes('periodStatus'));
+    assert.equal((await post(localAccountingManager, inventoryPostingPath, inventoryPostingInput)).json().code,
+      'INVENTORY_ADJUSTMENT_POSTING_NOT_READY');
     const triage = await get(triagePath, controller);
     assert.equal(triage.filters.changedField, 'periodStatus');
     assert.equal(triage.records[0].id, postingEvidenceRecord.id);
@@ -3555,10 +3563,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_review WHERE evidence_id = $1',
     [postingEvidenceRecord.id]), { code: 'P0001' });
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_record WHERE id = $1', [postingEvidenceRecord.id]), { code: 'P0001' });
-  const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
+  const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_POSTING', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
-  assert.deepEqual(adjustmentStep.adjustments.map(({ countId, reviewStep }) => [countId, reviewStep]), [[count.id, 'AWAIT_OFFICIAL_VALUATION']]);
-  assert.deepEqual(adjustmentStep.workflow, [{ reviewStep: 'AWAIT_OFFICIAL_VALUATION', count: '1' }]);
+  assert.deepEqual(adjustmentStep.adjustments.map(({ countId, reviewStep }) => [countId, reviewStep]), [[count.id, 'AWAIT_POSTING']]);
+  assert.deepEqual(adjustmentStep.workflow, [{ reviewStep: 'AWAIT_POSTING', count: '1' }]);
   assert.deepEqual(await get(`/api/stock/inventory-adjustments/export?${adjustmentStepQuery}`, controller),
     { schemaVersion: 1, ...adjustmentStep });
   const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
@@ -3868,6 +3876,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, projectId: projectRes.json().project.id,
     filters: { status: 'APPROVED', periodFrom: '2026-11', periodTo: '2026-12' }, ...laborCostRange,
   });
+  const laborCostCutoff = reviewedProjectCost.json().cost.reviewedAt.slice(0, 10);
+  const laborCostHistoryQuery = `${laborCostRangeQuery}&asOf=${laborCostCutoff}`;
+  assert.deepEqual(await get(`${laborCostPath}?${laborCostHistoryQuery}`, controller), laborCostRange);
+  assert.deepEqual((await get(`${laborCostPath}/export?${laborCostHistoryQuery}`, controller)).filters,
+    { status: 'APPROVED', periodFrom: '2026-11', periodTo: '2026-12', asOf: laborCostCutoff });
   const afterApprovedCost = `status=APPROVED&period=2026-12&cursor=${requestedCost.json().cost.id}`;
   assert.deepEqual(await get(`${laborCostPath}?${afterApprovedCost}`, controller), { costs: [], truncated: false, nextCursor: null });
   assert.deepEqual((await get(`${laborCostPath}/export?${afterApprovedCost}`, controller)).filters,
@@ -5849,6 +5862,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const wrongEntry = bankEntries.find(row => row.amountMinor === 2001);
   const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
   const matchCandidatesPath = entry => `${bankUrl}/${entry.id}/match-candidates`;
+  const projectedBankPath = `${bankUrl}/${correctEntry.id}/projected-documents`;
+  await get(projectedBankPath, warehouse, 403);
+  const projectedBank = await get(projectedBankPath, treasury);
+  assert.equal(projectedBank.entry.amountMinor, '2000');
+  assert.equal(projectedBank.basis, 'OPEN_DOCUMENTS_CURRENT_BALANCES');
+  assert.deepEqual(await get(`${projectedBankPath}?download=1`, controller), projectedBank);
+  assert.equal((await get(`${projectedBankPath}?dueFrom=2026-02-30`, controller, 400)).code, 'INVALID_BANK_PROJECTED_DUE_WINDOW');
   await get(matchCandidatesPath(correctEntry), treasury, 403);
   await get(matchCandidatesPath({ id: randomUUID() }), controller, 404);
   const purchaseCandidates = await get(matchCandidatesPath(correctEntry), controller);
@@ -6019,6 +6039,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const unmatched = await linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: wrongEntry.id });
   assert.equal(unmatched.statusCode, 409, unmatched.payload);
   const bankMatched = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
+  const projectedAfterMatch = await get(projectedBankPath, treasury);
+  assert.equal(projectedAfterMatch.entry.matched, true);
+  assert.deepEqual(projectedAfterMatch.documents, []);
   assert.deepEqual(await get(matchCandidatesPath(correctEntry), controller), {
     statementEntryId: correctEntry.id, matched: true, candidates: [], truncated: false,
   });
@@ -10943,6 +10966,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]);
   assert.deepEqual(await get(`${custodyTraceExportPath}&${custodyDispatchQuery}`, receivingWarehouse),
     { schemaVersion: 1, ...custodyDispatchTrace });
+  const custodyDivergenceQuery = `${custodyOriginQuery}&dispatchStatus=DIVERGENT`;
+  const custodyDivergences = await get(`${custodyTracePath}&${custodyDivergenceQuery}`, receivingWarehouse);
+  assert.deepEqual(custodyDivergences.lots[0].dispatches, []);
+  assert.deepEqual(custodyDivergences.lots[0].dispatchSummary, { matched: '1', divergent: '0' });
+  assert.deepEqual(custodyDivergences.lots[0].receipts, custodyDispatchTrace.lots[0].receipts);
+  assert.deepEqual(await get(`${custodyTraceExportPath}&${custodyDivergenceQuery}`, receivingWarehouse),
+    { schemaVersion: 1, ...custodyDivergences });
   const releasedCustodyPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT');
   assert.equal(releasedCustodyPosition.onHand, 1);
   assert.equal(releasedCustodyPosition.lotTracked ?? 0, 0);
@@ -11973,4 +12003,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(companyClose.statusCode, 200, companyClose.payload);
   assert.equal(companyClose.json().period.status, 'CLOSED');
+
+  const inventoryPostingKeys = [randomUUID(), randomUUID()];
+  const inventoryPostingAttempts = await Promise.all(inventoryPostingKeys.map(key =>
+    post(localAccountingManager, inventoryPostingPath, inventoryPostingInput, key)));
+  assert.deepEqual(inventoryPostingAttempts.map(response => response.statusCode).sort(), [201, 409],
+    inventoryPostingAttempts.map(response => response.payload).join('\n'));
+  const inventoryPostingIndex = inventoryPostingAttempts.findIndex(response => response.statusCode === 201);
+  const postedInventory = inventoryPostingAttempts[inventoryPostingIndex].json();
+  assert.deepEqual((await post(localAccountingManager, inventoryPostingPath, inventoryPostingInput,
+    inventoryPostingKeys[inventoryPostingIndex])).json(), postedInventory);
+  assert.equal((await post(localAccountingManager, inventoryPostingPath, inventoryPostingInput)).json().code,
+    'INVENTORY_ADJUSTMENT_ALREADY_POSTED');
+  const { posting: inventoryPosting } = postedInventory;
+  assert.equal(inventoryPosting.period, documentedPostingEvidence.period);
+  const postedAdjustmentReport = await get(`${inventoryValuationReadinessPath}?download=1`, controller);
+  assert.deepEqual(postedAdjustmentReport.posting, inventoryPosting);
+  const inventoryLedgerFilters = new URLSearchParams({ period: inventoryPosting.period, module: 'inventory_adjustment', documentId: count.id });
+  const inventoryLedger = await get(`/api/accounting/ledger?${inventoryLedgerFilters}`, controller);
+  assert.equal(inventoryLedger.entries.length, 1);
+  assert.equal(String(inventoryLedger.entries[0].id), inventoryPosting.ledgerEntryId);
+  assert.deepEqual(inventoryLedger.entries[0].lines, documentedPostingEvidence.postingDraft.lines);
+  assert.deepEqual((await get(`/api/accounting/reconciliation?${inventoryLedgerFilters}`, controller)).differences, []);
+  assert.equal((await get(`/api/stock/inventory-adjustments?countId=${count.id}&reviewStep=POSTED`, controller)).adjustments.length, 1);
+  await assert.rejects(pool.query('DELETE FROM erp_inventory_adjustment_posting WHERE count_id = $1', [count.id]), { code: 'P0001' });
 });
