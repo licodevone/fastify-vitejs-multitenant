@@ -56,8 +56,27 @@ function requireClosedReport(report) {
   if (!report.closed) fail(400, 'Escolha uma competência completa, anterior ao mês atual da filial.', 'DEMAND_FORECAST_MONTH_NOT_CLOSED');
 }
 
-export async function previewDemandForecast(db, actor, input) {
+function stockCoverage({ observedAt, onHandQuantity, reservedQuantity }, forecastQuantity) {
+  const base = { observedAt: observedAt.toISOString(), onHandQuantity, reservedQuantity };
+  if (onHandQuantity === null) {
+    return { ...base, status: 'NO_STOCK_POSITION', availableQuantity: null, shortageQuantity: null };
+  }
+  const available = BigInt(onHandQuantity) - BigInt(reservedQuantity);
+  if (forecastQuantity === null) {
+    return { ...base, status: 'NO_FORECAST', availableQuantity: available.toString(), shortageQuantity: null };
+  }
+  const shortage = BigInt(forecastQuantity) - available;
+  return { ...base, status: shortage > 0n ? 'SHORTAGE' : 'COVERED',
+    availableQuantity: available.toString(), shortageQuantity: (shortage > 0n ? shortage : 0n).toString() };
+}
+
+export async function previewDemandForecast(db, actor, input = {}) {
   const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
+  const { coverage } = input;
+  if (coverage !== undefined && coverage !== '1') {
+    fail(400, 'Use coverage=1 para consultar a cobertura com o estoque atual.', 'INVALID_DEMAND_FORECAST_COVERAGE');
+  }
+  const showCoverage = coverage === '1';
   const scope = [actor.companyId, actor.branchId];
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows: [report] } = await db.query(`WITH bounds AS (
@@ -69,7 +88,8 @@ export async function previewDemandForecast(db, actor, input) {
       WHERE bounds.closed
     )
     SELECT product.unit, bounds.closed, to_char(bounds.end_month, 'YYYY-MM') AS "forecastMonth",
-           history.months AS history
+           history.months AS history, statement_timestamp() AS "observedAt",
+           position.on_hand::text AS "onHandQuantity", position.reserved::text AS "reservedQuantity"
     FROM erp_product product CROSS JOIN bounds
     CROSS JOIN LATERAL (
       SELECT jsonb_agg(jsonb_build_object('month', to_char(calendar.month, 'YYYY-MM'),
@@ -78,11 +98,14 @@ export async function previewDemandForecast(db, actor, input) {
       FROM calendar
       CROSS JOIN LATERAL (${shipmentsInMonth}) shipments
     ) history
-    WHERE product.company_id = $1 AND product.sku = $3`, [...scope, normalizedSku, `${throughMonth}-01`, periods, zone, seasonal]);
+    LEFT JOIN erp_stock_position position ON $8::boolean AND bounds.closed
+      AND position.company_id = product.company_id AND position.branch_id = $2 AND position.sku = product.sku
+    WHERE product.company_id = $1 AND product.sku = $3`, [...scope, normalizedSku, `${throughMonth}-01`, periods, zone, seasonal, showCoverage]);
   requireClosedReport(report);
   const { usablePeriods, ...calculation } = estimate(report.history, seasonal);
   return { sku: normalizedSku, unit: report.unit, timeZone: zone, throughMonth, forecastMonth: report.forecastMonth,
-    method, history: report.history, ...calculation, ...(seasonal ? { years: periods, usablePeriods } : { months: periods }) };
+    method, history: report.history, ...calculation, ...(seasonal ? { years: periods, usablePeriods } : { months: periods }),
+    ...(showCoverage ? { stockCoverage: stockCoverage(report, calculation.forecastQuantity) } : {}) };
 }
 
 export async function backtestDemandForecast(db, actor, input = {}) {

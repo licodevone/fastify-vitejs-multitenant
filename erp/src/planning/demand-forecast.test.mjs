@@ -19,6 +19,7 @@ test('previsão rejeita perfis e parâmetros inválidos antes de consultar a bas
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, months: '1e1' }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, months: null }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, method: 'UNKNOWN' }), { code: 'INVALID_DEMAND_FORECAST_METHOD' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...selection, coverage: ['1', '1'] }), { code: 'INVALID_DEMAND_FORECAST_COVERAGE' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, years: 1 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, months: 3 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0003-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
@@ -47,8 +48,10 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
   }
   await db.query(`INSERT INTO erp_company VALUES ('co', 'Empresa'), ('other', 'Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG'), ('other','main','Outra empresa','PT');
-    INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('co','AC-01','Peça','UN'), ('other','AC-01','Outra peça','CX');
-    INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES ('co','main','AC-01'), ('co','other','AC-01'), ('other','main','AC-01');`);
+    INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('co','AC-01','Peça','UN'), ('other','AC-01','Outra peça','CX'),
+      ('co','NO-STOCK','Peça sem estoque','UN');
+    INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand, reserved)
+    VALUES ('co','main','AC-01',9007199254740991,9007199254740990), ('co','other','AC-01',60,10), ('other','main','AC-01',0,0);`);
   const sourceId = randomUUID();
   await db.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta, occurred_at)
     VALUES ('co','main','AC-01','sales',$1,-9007199254740991,-9007199254740991,'2025-02-01 02:59:59+00'),
@@ -87,6 +90,36 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
   assert.equal(other.totalShippedQuantity, '71');
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, sku: 'UNKNOWN' }), { statusCode: 404 });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, throughMonth: '9999-12' }), { code: 'DEMAND_FORECAST_MONTH_NOT_CLOSED' });
+
+  await t.test('compara a previsão com a posição de estoque atual da empresa e filial', async () => {
+    const input = { ...seasonalSelection, coverage: '1' };
+    const { stockCoverage: { observedAt, ...shortage } } = await previewDemandForecast(db, planner, input);
+    assert.equal(new Date(observedAt).toISOString(), observedAt);
+    assert.deepEqual(shortage, { status: 'SHORTAGE', onHandQuantity: '9007199254740991', reservedQuantity: '9007199254740990',
+      availableQuantity: '1', shortageQuantity: '9007199254740992' });
+    const otherBranch = { ...planner, branchId: 'other' };
+    const { stockCoverage: covered } = await previewDemandForecast(db, otherBranch, { ...selection, coverage: '1' });
+    assert.equal(covered.status, 'COVERED');
+    assert.equal(covered.availableQuantity, '50');
+    assert.equal(covered.shortageQuantity, '0');
+    const { stockCoverage: zeroStock } = await previewDemandForecast(db, { ...planner, companyId: 'other' },
+      { ...selection, coverage: '1', months: 1 });
+    assert.equal(zeroStock.availableQuantity, '0');
+    assert.equal(zeroStock.shortageQuantity, '71');
+    const { stockCoverage: noForecast } = await previewDemandForecast(db, otherBranch, input);
+    assert.equal(noForecast.availableQuantity, '50');
+    assert.equal(noForecast.status, 'NO_FORECAST');
+    assert.equal(noForecast.shortageQuantity, null);
+    const { stockCoverage: missing } = await previewDemandForecast(db, planner, { ...input, sku: 'NO-STOCK' });
+    assert.equal(missing.status, 'NO_STOCK_POSITION');
+    assert.equal(missing.availableQuantity, null);
+    assert.equal(missing.shortageQuantity, null);
+    const { schemaVersion, forecast: { stockCoverage: { observedAt: exportedAt, ...exportedStock } } } =
+      await exportDemandForecast(db, planner, input);
+    assert.equal(schemaVersion, 1);
+    assert.ok(exportedAt >= observedAt);
+    assert.deepEqual(exportedStock, shortage);
+  });
 
   await t.test('usa somente o mês-alvo de anos anteriores com expedição registrada', async () => {
     const seasonal = await previewDemandForecast(db, planner, { ...seasonalSelection, years: '3' });

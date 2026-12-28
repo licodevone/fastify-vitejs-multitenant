@@ -25,6 +25,9 @@ test('valida escopo, entradas exatas e ambiente de homologação antes de consul
   await assert.rejects(simulateTaxRule(null, writer, randomUUID(), { ...simulation, baseMinor: 1 }), { code: 'INVALID_TAX_RULE_BASE' });
   await assert.rejects(simulateTaxRule(null, writer, randomUUID(), { ...simulation, environment: 'production' }), { code: 'INVALID_TAX_RULE_INPUT' });
   await assert.rejects(compareTaxRuleVersion(null, writer, randomUUID(), { baseMinor: '1\n' }), { code: 'INVALID_TAX_RULE_BASE' });
+  for (const baselineVersion of ['', '0', '1\n', '1e2', '2147483648', ['1', '2']]) {
+    await assert.rejects(compareTaxRuleVersion(null, writer, randomUUID(), { baselineVersion }), { code: 'INVALID_TAX_RULE_BASELINE_VERSION' });
+  }
   await assert.rejects(compareTaxRuleVersion(null, { ...writer, role: 'requester' }, randomUUID()), { code: 'TAX_RULE_ACCESS_DENIED' });
 });
 
@@ -123,6 +126,15 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     assert.equal(comparison.validityRelation, 'CONTIGUOUS_AFTER');
     assert.deepEqual(comparison.changes, ['rateBasisPoints', 'effectiveFrom', 'effectiveUntil', 'sourceReference']);
     assert.deepEqual(comparison.impact, { baseMinor, currentTaxMinor: '0', previousTaxMinor: baseMinor, differenceMinor: `-${baseMinor}` });
+    const selected = await compareTaxRuleVersion(db, reviewer, pending.id, { baseMinor: '1001', baselineVersion: String(v1.version) });
+    assert.equal(selected.baseline.id, v1.id);
+    assert.deepEqual(selected.impact, { baseMinor: '1001', currentTaxMinor: '0', previousTaxMinor: '501', differenceMinor: '-501' });
+    await assert.rejects(compareTaxRuleVersion(db, reviewer, pending.id, { baselineVersion: String(v3.version) }),
+      { code: 'TAX_RULE_BASELINE_NOT_FOUND' });
+    await assert.rejects(compareTaxRuleVersion(db, reviewer, pending.id, { baselineVersion: String(pending.version) }),
+      { code: 'TAX_RULE_BASELINE_NOT_FOUND' });
+    await assert.rejects(compareTaxRuleVersion(db, reviewer, v1.id, { baselineVersion: String(v2.version) }),
+      { code: 'TAX_RULE_BASELINE_NOT_FOUND' });
     await assert.rejects(compareTaxRuleVersion(db, { ...reviewer, companyId: 'b' }, pending.id), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
     await assert.rejects(simulateTaxRule(db, reviewer, pending.id, simulation), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
   });

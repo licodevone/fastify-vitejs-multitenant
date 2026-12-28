@@ -2201,6 +2201,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(forecast.status, 'NO_DATA');
   assert.equal(forecast.forecastQuantity, null);
   assert.deepEqual(forecast.history, [{ month: '2025-10', shippedQuantity: '0' }, { month: '2025-11', shippedQuantity: '0' }]);
+  await t.test('a cobertura usa o estoque atual e acompanha os filtros da exportação', async () => {
+    const coveragePath = `${forecastPath}&coverage=1`;
+    await get(coveragePath, warehouse, 403);
+    await get(`${forecastPath}&coverage=0`, planner, 400);
+    const response = await app.inject({ url: coveragePath, headers: { cookie: planner } });
+    assert.equal(response.statusCode, 200, response.payload);
+    assert.equal(response.headers['cache-control'], 'private, no-store');
+    const { forecast: { stockCoverage: { observedAt, ...stock }, ...forecastWithCoverage } } = response.json();
+    assert.deepEqual(forecastWithCoverage, forecast);
+    assert.equal(new Date(observedAt).toISOString(), observedAt);
+    assert.equal(stock.status, 'NO_STOCK_POSITION');
+    assert.equal(stock.availableQuantity, null);
+    assert.equal(stock.shortageQuantity, null);
+    const { schemaVersion, forecast: { stockCoverage: { observedAt: exportedAt, ...exportedStock } } } =
+      await get(coveragePath.replace('demand-forecast?', 'demand-forecast/export?'), planner);
+    assert.equal(schemaVersion, 1);
+    assert.ok(exportedAt >= observedAt);
+    assert.deepEqual(exportedStock, stock);
+  });
   const { forecast: seasonalForecast } = await get('/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&method=SEASONAL_MONTHLY_SHIPMENTS&years=2', planner);
   assert.equal(seasonalForecast.status, 'INSUFFICIENT_HISTORY');
   assert.equal(seasonalForecast.forecastQuantity, null);
@@ -2347,6 +2366,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(specificationDownload.headers['content-disposition'], 'attachment; filename="especificacoes-qualidade.json"');
   assert.equal(specificationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(specificationDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...skuSpecifications });
+  const specificationCutoff = '2000-01-01';
+  const historicalSpecifications = await get(`${specificationUrl}?sku=KIT&asOf=${specificationCutoff}`, inspector);
+  assert.deepEqual(historicalSpecifications, { specifications: [], truncated: false });
+  assert.deepEqual(await get(`${specificationExportPath}&asOf=${specificationCutoff}`, inspector), {
+    schemaVersion: 1, filters: { sku: 'KIT', asOf: specificationCutoff }, ...historicalSpecifications,
+  });
+  await get(`${specificationUrl}?asOf=2024-02-30`, inspector, 400);
   const specificationPageFilters = { sku: 'KIT', status: 'ACTIVE', cursor: specificationId, limit: 1 };
   const specificationPageQuery = new URLSearchParams(specificationPageFilters);
   const specificationPage = await get(`${specificationUrl}?${specificationPageQuery}`, inspector);
@@ -6249,6 +6275,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(taxComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-versao-tributaria.json"');
   assert.equal(taxComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(taxComparisonDownload.json(), taxComparison);
+  const pinnedTaxComparisonPath = `${taxComparisonPath}&baselineVersion=${newTaxRule.json().rule.version}`;
+  assert.deepEqual(await get(`${pinnedTaxComparisonPath}&download=1`, taxChecker), taxComparison);
+  assert.equal((await get(`${taxComparisonPath}&baselineVersion=2147483648`, taxChecker, 400)).code, 'INVALID_TAX_RULE_BASELINE_VERSION');
+  assert.equal((await get(`${taxComparisonPath}&baselineVersion=${revisedTaxRule.json().rule.version}`, taxChecker, 404)).code,
+    'TAX_RULE_BASELINE_NOT_FOUND');
+  assert.deepEqual(await get(pinnedTaxComparisonPath, remoteController), taxComparison);
+  assert.equal((await get(pinnedTaxComparisonPath, externalController, 404)).code, 'TAX_RULE_VERSION_NOT_FOUND');
 
   const brazilianCustomer = await post(masterData, partnerRevisions, { version: 2, kind: 'both' });
   assert.equal(brazilianCustomer.statusCode, 200, brazilianCustomer.payload);
@@ -6750,6 +6783,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${parallelRunPath}/export?${metricParallelQuery}`, rolloutApprover), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: metricParallelFilters, ...metricParallelPage,
   });
+  const registeredDate = new Date(slicedParallel.observations[0].createdAt).toISOString().slice(0, 10);
+  const registeredParallelFilters = { ...parallelFilters, registeredFrom: registeredDate, registeredTo: registeredDate };
+  const registeredParallelQuery = new URLSearchParams(registeredParallelFilters);
+  const registeredParallelPage = await get(`${parallelRunPath}?${registeredParallelQuery}`, rolloutApprover);
+  assert.deepEqual(registeredParallelPage, slicedParallel);
+  assert.deepEqual(await get(`${parallelRunPath}/export?${registeredParallelQuery}`, rolloutApprover), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: registeredParallelFilters, ...registeredParallelPage,
+  });
+  assert.equal((await get(`${parallelRunPath}?registeredTo=2026-02-29`, rolloutApprover, 400)).code, 'INVALID_PARALLEL_RUN_FILTERS');
   const divergentParallel = await get(`${parallelRunPath}?reconciliation=DIVERGENT`, rolloutApprover);
   assert.deepEqual(divergentParallel.observations, []);
   assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);

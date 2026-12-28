@@ -360,6 +360,52 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.equal(concluded.checklist.at(-1).evidenceReference, 'REF-ROLLBACK-2');
   await assert.rejects(act(approver, 'resume'), { code: 'ROLLOUT_STATE_CONFLICT' });
 
+  await t.test('recorta registros por dias inclusivos em UTC e preserva o estado da onda', async () => {
+    const { id } = await create(planner, { ...input, name: 'Registro das observações' });
+    const [earlier, midnight, late, following] = Array.from({ length: 4 }, () => randomUUID());
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      await client.query(`INSERT INTO erp_rollout_parallel_observation
+        (id, wave_id, business_date, revision, legacy_reference, erp_reference, checks, has_difference, reason, created_by, created_at)
+        SELECT entry.id, $1, entry.business_date, entry.revision, 'LEG', 'ERP',
+          '[{"metric":"Pedidos","legacyCount":"1","erpCount":"1","difference":"0"}]', false, 'Verificação', 'planner', entry.created_at
+        FROM (VALUES
+          ($2::uuid, '2025-11-14'::date, 1, '2025-12-01T23:59:59.999Z'::timestamptz),
+          ($3::uuid, '2025-11-14'::date, 2, '2025-12-02T00:00:00Z'::timestamptz),
+          ($4::uuid, '2025-11-15'::date, 1, '2025-12-02T23:59:59.999Z'::timestamptz),
+          ($5::uuid, '2025-11-14'::date, 3, '2025-12-03T00:00:00Z'::timestamptz)
+        ) entry(id, business_date, revision, created_at)`, [id, earlier, midnight, late, following]);
+
+      const unfiltered = await getParallelRun(client, approver, id);
+      const range = { registeredFrom: '2025-12-02', registeredTo: '2025-12-02' };
+      const firstPage = await getParallelRun(client, approver, id, { ...range, limit: 1 });
+      assert.deepEqual(firstPage.observations.map(row => row.id), [late]);
+      assert.equal(firstPage.summary.total, '2');
+      assert.equal(firstPage.nextCursor, late);
+      assert.deepEqual(firstPage.readiness, unfiltered.readiness);
+      const nextPage = await getParallelRun(client, approver, id, { ...range, limit: 1, cursor: late });
+      assert.deepEqual(nextPage.observations.map(row => row.id), [midnight]);
+      assert.equal(nextPage.nextCursor, null);
+      assert.equal(nextPage.summary.total, '2');
+      const filters = { ...range, from: '2025-11-14', to: '2025-11-14', revision: 'SUPERSEDED' };
+      const report = await exportParallelRun(client, approver, id, filters);
+      assert.deepEqual(report.observations.map(row => row.id), [midnight]);
+      assert.equal(report.summary.total, '1');
+      assert.deepEqual(report.readiness, unfiltered.readiness);
+      assert.deepEqual(report.filters, { status: null, ...filters });
+      await assert.rejects(getParallelRun(client, other, id, range), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+    await assert.rejects(getParallelRun(null, approver, id, { registeredFrom: '2025-02-29' }),
+      { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+    await assert.rejects(getParallelRun(null, approver, id, { registeredFrom: '2025-12-03', registeredTo: '2025-12-02' }),
+      { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+  });
+
   await t.test('autorização preserva revisões e exige duas datas reconciliadas antes da virada', async parallelTest => {
     const { id } = await create(planner);
     const waveAction = (actor, action, fields = {}) => transaction(db, client =>

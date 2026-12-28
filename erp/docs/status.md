@@ -97,6 +97,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal. A fila e o dossiê de preparações internas de NF-e de saída reconstroem o estado até um corte UTC, com os mesmos filtros na exportação.
 - Portal do cliente. O detalhe do pedido confere a concessão vigente e mostra quantidades pedidas, expedidas e pendentes, com o último despacho.
 - Estoque. A fila de lotes em custódia classifica a validade no fuso da filial de destino e permite combinar o prazo com a situação de qualidade.
+- Qualidade. A consulta e o JSON reconstroem a situação e os eventos das revisões de especificações até o fim da data de corte em UTC.
+- Operação paralela. O painel e o JSON filtram observações pelo intervalo de registro em UTC, em combinação com a data de negócio. O indicador de prontidão considera toda a onda.
+- Planejamento. A previsão pode confrontar a demanda estimada para o mês seguinte ao histórico com o estoque livre atual do SKU na filial.
+- Regras fiscais sintéticas. O painel e o JSON permitem selecionar uma versão aprovada anterior da mesma regra como base de comparação.
 
 ## Próximas frentes independentes
 

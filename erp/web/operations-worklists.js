@@ -835,21 +835,29 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
   header.append(element("h3", "Especificações de qualidade"));
-  if (actor.role === "quality_inspector") header.append(button("Criar revisão", () => openOperationalForm("Criar especificação", base, [
+  const create = button("Criar revisão", () => openOperationalForm("Criar especificação", base, [
     { name: "sku", label: "SKU cadastrado" },
     { name: "minSampleQuantity", label: "Amostra mínima", options: { type: "number", min: 1 } },
     { name: "maxDefectiveQuantity", label: "Máximo de unidades com defeito", options: { type: "number", min: 0 } },
     { name: "reason", label: "Justificativa" },
-  ])));
+  ]));
+  if (actor.role === "quality_inspector") header.append(create);
   const labels = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar revisões", "secondary");
   submit.type = "submit";
   form.append(field("sku", "SKU completo", { optional: true, maxLength: 80 }),
-    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("asOf", "Data de corte (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const result = element("div");
+  const eventRows = revision => [
+    ["Criação", revision.createdBy, revision.createdAt, revision.creationReason],
+    ...(revision.activatedAt ? [["Ativação", revision.activatedBy, revision.activatedAt, revision.activationReason]] : []),
+    ...(revision.retiredAt ? [["Retirada", revision.retiredBy, revision.retiredAt, revision.retirementReason]] : []),
+  ];
+  const eventsTable = revision => makeTable(["Evento", "Responsável", "Data", "Justificativa"], eventRows(revision));
   const renderRow = specification => {
     const controls = element("div", undefined, "filter");
     const dossierPath = `${base}/${encodeURIComponent(specification.id)}/dossier`;
@@ -863,12 +871,9 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
       evidence.textContent = "Consultando revisão…";
       try {
         const { specification: current, previousRevision, variation, usage } = await api(dossierPath);
-        const events = [["Criação", current.createdBy, current.createdAt, current.creationReason]];
-        if (current.activatedAt) events.push(["Ativação", current.activatedBy, current.activatedAt, current.activationReason]);
-        if (current.retiredAt) events.push(["Retirada", current.retiredBy, current.retiredAt, current.retirementReason]);
         const download = element("a", "Baixar dossiê da revisão em JSON", "secondary");
         download.href = `${dossierPath}?download=1`;
-        evidence.replaceChildren(makeTable(["Evento", "Responsável", "Data", "Justificativa"], events),
+        evidence.replaceChildren(eventsTable(current),
           previousRevision ? makeTable(["Critério", `Revisão ${previousRevision.revision}`, `Revisão ${current.revision}`, "Diferença"], [
             ["Amostra mínima", previousRevision.minSampleQuantity, current.minSampleQuantity, variation.minSampleQuantity],
             ["Limite de defeituosas", previousRevision.maxDefectiveQuantity, current.maxDefectiveQuantity, variation.maxDefectiveQuantity],
@@ -888,6 +893,8 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
       specification.maxDefectiveQuantity, controls];
   };
   function show(page, filters = new URLSearchParams()) {
+    const asOf = filters.get("asOf");
+    create.hidden = Boolean(asOf);
     const navigation = element("div", undefined, "filter");
     const download = element("a", "Baixar página de especificações em JSON", "secondary");
     download.href = `${base}/export?${filters}`;
@@ -902,8 +909,14 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
       next.set("cursor", page.nextCursor);
       navigation.append(button("Próximas revisões", () => load(next)));
     }
-    result.replaceChildren(page.specifications.length
-      ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", "Ações"], page.specifications.map(renderRow))
+    const rows = asOf ? page.specifications.map(specification => {
+      const events = element("details");
+      events.append(element("summary", "Ver eventos até o corte"), eventsTable(specification));
+      return [specification.sku, specification.revision, labels[specification.status], specification.minSampleQuantity,
+        specification.maxDefectiveQuantity, events];
+    }) : page.specifications.map(renderRow);
+    result.replaceChildren(...(asOf ? [element("p", `Situação ao fim de ${asOf} (UTC)`)] : []), rows.length
+      ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", asOf ? "Histórico" : "Ações"], rows)
       : element("p", "Nenhuma especificação neste recorte."), navigation);
   }
   async function load(filters) {
@@ -1795,6 +1808,26 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
     ["SEASONAL_MONTHLY_SHIPMENTS", "Mesmo mês em anos anteriores"]] });
   const months = field("months", "Quantidade de meses", { type: "number", min: 1, max: 12, value: 3 });
   const years = field("years", "Quantidade de anos", { type: "number", min: 2, max: 5, value: 3 });
+  const coverage = element("label", undefined, "filter");
+  const includeCoverage = element("input");
+  includeCoverage.type = "checkbox";
+  includeCoverage.name = "coverage";
+  includeCoverage.value = "1";
+  coverage.append(includeCoverage, element("span", "Comparar com o estoque atual da filial"));
+  function renderCoverage(stock, unit, timeZone) {
+    const panel = element("div");
+    const observedAt = new Date(stock.observedAt).toLocaleString("pt-BR", { timeZone });
+    panel.append(element("h5", "Cobertura pelo estoque atual"), element("p",
+      `Posição em ${observedAt} (${timeZone}). O cálculo usa o estoque físico menos as reservas da filial.`));
+    if (stock.status === "NO_STOCK_POSITION") {
+      panel.append(element("p", "Este SKU ainda não tem posição de estoque na filial."));
+      return panel;
+    }
+    panel.append(makeTable(["Físico", "Reservado", "Disponível", "Déficit estimado"],
+      [[stock.onHandQuantity, stock.reservedQuantity, stock.availableQuantity, stock.shortageQuantity]
+        .map(quantity => quantity === null ? "Sem previsão" : `${quantity} ${unit}`)]));
+    return panel;
+  }
   function selectMethod() {
     const seasonal = method.querySelector("select").value === "SEASONAL_MONTHLY_SHIPMENTS";
     years.hidden = !seasonal;
@@ -1805,7 +1838,7 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
   method.addEventListener("change", selectMethod);
   selectMethod();
   form.append(field("sku", "SKU da demanda", { maxLength: 80 }), field("throughMonth", "Último mês do histórico", { type: "month", value: lastMonth }),
-    method, months, years, submit);
+    method, months, years, coverage, submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -1825,7 +1858,9 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
       download.href = `${path}/export?${params}`;
       download.download = "previsao-demanda.json";
       output.replaceChildren(element("h4", `${forecast.sku} · ${forecast.forecastMonth}`),
-        element("p", message), makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity ?? "Sem expedição registrada"])), download);
+        element("p", message), makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity ?? "Sem expedição registrada"])));
+      if (forecast.stockCoverage) output.append(renderCoverage(forecast.stockCoverage, forecast.unit, forecast.timeZone));
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

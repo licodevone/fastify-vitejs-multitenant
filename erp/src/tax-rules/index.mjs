@@ -181,9 +181,14 @@ function validityRelation(previous, current) {
   return 'OVERLAP';
 }
 
-export async function compareTaxRuleVersion(db, actor, id, { baseMinor } = {}) {
+export async function compareTaxRuleVersion(db, actor, id, { baseMinor, baselineVersion } = {}) {
   allowRead(actor);
   if (baseMinor !== undefined) validateBaseMinor(baseMinor);
+  const requestedBaseline = typeof baselineVersion === 'string' ? Number(baselineVersion) : null;
+  if (baselineVersion !== undefined && (!Number.isInteger(requestedBaseline) || requestedBaseline < 1
+      || requestedBaseline > 2147483647 || String(requestedBaseline) !== baselineVersion)) {
+    fail(400, 'Informe um número de versão de referência válido.', 'INVALID_TAX_RULE_BASELINE_VERSION');
+  }
   const { rows: [version, baseline] } = await db.query(
     `WITH target AS (
       SELECT * FROM erp_tax_rule_version WHERE company_id = $1 AND id = $2
@@ -194,14 +199,18 @@ export async function compareTaxRuleVersion(db, actor, id, { baseMinor } = {}) {
         SELECT * FROM erp_tax_rule_version
         WHERE company_id = target.company_id AND rule_key = target.rule_key
           AND version < target.version AND status = 'APPROVED'
+          AND ($3::integer IS NULL OR version = $3::integer)
         ORDER BY version DESC LIMIT 1
       ) previous
     )
     SELECT ${fields} FROM comparison revision JOIN erp_tax_rule rule USING (company_id, rule_key)
     ORDER BY revision.version DESC`,
-    [actor.companyId, validateId(id)],
+    [actor.companyId, validateId(id), requestedBaseline],
   );
   if (!version) fail(404, 'Versão de regra não encontrada.', 'TAX_RULE_VERSION_NOT_FOUND');
+  if (baselineVersion !== undefined && !baseline) {
+    fail(404, 'A versão de referência deve ser anterior, aprovada e pertencer à mesma regra.', 'TAX_RULE_BASELINE_NOT_FOUND');
+  }
   const changedFields = ['rateBasisPoints', 'effectiveFrom', 'effectiveUntil', 'sourceReference'];
   const changes = baseline ? changedFields.filter(field => version[field] !== baseline[field]) : [];
   let impact = null;

@@ -124,31 +124,35 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     const view = ++detailVersion;
     const path = `${base}/${encodeURIComponent(rule.id)}/comparison`;
     const form = element("form", undefined, "filter");
-    const submit = element("button", "Comparar na mesma base", "secondary");
+    const submit = element("button", "Comparar versões", "secondary");
     submit.type = "submit";
+    if (rule.version > 1) form.append(field("baselineVersion", "Número da versão aprovada de referência", {
+      optional: true, maxLength: 10, inputMode: "numeric",
+    }));
     form.append(field("baseMinor", "Base hipotética em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
     const result = element("div");
     result.setAttribute("aria-live", "polite");
-    detail.replaceChildren(element("h3", `${rule.ruleKey} · Comparação da versão ${rule.version}`), form, result);
+    detail.replaceChildren(element("h3", `${rule.ruleKey} · Comparação da versão ${rule.version}`));
+    if (rule.version > 1) detail.append(element("p", "Deixe a versão de referência em branco para usar a última versão anterior aprovada."));
+    detail.append(form, result);
     async function load() {
       const selection = new URLSearchParams();
-      const baseMinor = new FormData(form).get("baseMinor").trim();
-      if (baseMinor) selection.set("baseMinor", baseMinor);
+      for (const [name, value] of new FormData(form)) if (value.trim()) selection.set(name, value.trim());
       submit.disabled = true;
       result.textContent = "Consultando versões do catálogo sintético…";
       try {
         const { version, baseline, changes, validityRelation, impact } = await api(`${path}?${selection}`);
         if (detailVersion !== view) return;
         const relations = { OVERLAP: "Vigências sobrepostas", CONTIGUOUS_AFTER: "Vigências consecutivas",
-          CONTIGUOUS_BEFORE: "A versão consultada termina quando começa a anterior aprovada",
-          GAP_AFTER: "Lacuna entre as vigências", GAP_BEFORE: "A vigência consultada termina antes da anterior aprovada, com lacuna" };
+          CONTIGUOUS_BEFORE: "A versão consultada termina quando começa a versão de referência",
+          GAP_AFTER: "Lacuna entre as vigências", GAP_BEFORE: "A vigência consultada termina antes da versão de referência, com lacuna" };
         const fields = [["rateBasisPoints", "Taxa em pontos-base"], ["effectiveFrom", "Início da vigência"],
           ["effectiveUntil", "Fim exclusivo da vigência"], ["sourceReference", "Fonte sintética"]];
         const heading = baseline ? `Versão ${baseline.version} · ${states[baseline.status]}` : "Versão anterior aprovada";
         result.replaceChildren(element("p", relations[validityRelation] ?? "Versão anterior aprovada indisponível."),
           makeTable(["Campo", heading, `Versão ${version.version} · ${states[version.status]}`, "Alteração"],
             fields.map(([key, label]) => [label, baseline?.[key] ?? "—", version[key] ?? "—", changes.includes(key) ? "Alterado" : "—"])));
-        if (impact) result.append(makeTable(["Cenário", "Base", "Resultado anterior", "Resultado consultado", "Diferença"],
+        if (impact) result.append(makeTable(["Cenário", "Base", "Resultado de referência", "Resultado consultado", "Diferença"],
           [["Unidades mínimas", impact.baseMinor, impact.previousTaxMinor ?? "—", impact.currentTaxMinor, impact.differenceMinor ?? "—"]]));
         const download = element("a", "Baixar comparação em JSON", "secondary");
         selection.set("download", "1");

@@ -32,6 +32,8 @@ O inspetor cadastra uma revisão de especificação por SKU e filial e a gerênc
 
 `GET /api/quality/specifications/export` baixa o cadastro da filial em JSON com `schemaVersion: 1`. A exportação preserva o filtro opcional `sku` em `filters`, aplica as permissões da consulta e indica truncamento quando há mais de 100 revisões. O arquivo inclui situação, critérios, autoria e justificativas das revisões.
 
+A consulta e o JSON aceitam `asOf=AAAA-MM-DD` para ver as revisões e os eventos até o fim do dia informado em UTC. O filtro `status` considera a situação naquela data, e a paginação usa somente revisões já cadastradas no corte. No painel histórico, os eventos ficam disponíveis para conferência, e as decisões sobre revisões ficam na consulta atual.
+
 A consulta e o JSON combinam `sku` com `status` (`DRAFT`, `ACTIVE` ou `RETIRED`) antes da paginação. Se houver mais revisões, envie o `nextCursor` da página em `cursor` com os mesmos filtros. A ordenação usa data de criação e UUID, e o cursor precisa pertencer à filial. `limit` permite reduzir a página de 100 revisões. O painel exporta o recorte exibido.
 
 `GET /api/quality/specifications/:id/dossier` reúne os critérios e eventos registrados da revisão da filial, a comparação com a revisão cadastrada de maior número inferior do mesmo SKU e os totais exatos das inspeções vinculadas. As diferenças representam os critérios da revisão consultada menos os da anterior. `previousRevision` e `variation` são nulos na primeira revisão. O painel abre o dossiê por revisão e baixa o mesmo JSON versionado com `download=1`.

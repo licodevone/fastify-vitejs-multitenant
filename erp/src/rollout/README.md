@@ -161,6 +161,8 @@ O diagnóstico de prontidão usa as últimas revisões de toda a onda. `readines
 
 Use `metric` para selecionar observações que contêm um trecho literal do nome de uma métrica, sem distinção entre maiúsculas e minúsculas. `metricResult=MATCHED|DIVERGENT` seleciona observações com pelo menos uma métrica nesse estado. Se os dois filtros forem combinados, a mesma métrica precisa atender aos dois. A consulta filtra antes dos totais e do cursor. Cada observação conserva todas as suas métricas e a prontidão considera toda a onda.
 
+Os parâmetros opcionais `registeredFrom` e `registeredTo` selecionam pela data em que a observação foi registrada, em UTC, no formato `AAAA-MM-DD` com os dois limites inclusivos. Esses parâmetros podem ser usados junto de `from` e `to`, que selecionam a data de negócio declarada na comparação. A página e os totais refletem o recorte combinado, e a exportação JSON registra os parâmetros fornecidos.
+
 `GET /api/rollout/waves/:id/parallel-run/observations/:observationId/comparison` compara a observação selecionada com a revisão imediatamente anterior da mesma data de negócio. A primeira revisão retorna `previous: null`. O painel e `?download=1` mostram as referências alteradas, as métricas incluídas, removidas ou alteradas e suas variações exatas de contagem e diferença. A consulta preserva o escopo da filial e os registros históricos.
 
 A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cujas métricas coincidem e `reconciliation=DIVERGENT` para observações com pelo menos uma diferença. O filtro combina com data, situação e revisão. A lista identifica o resultado de cada conciliação e a prontidão mantém o escopo da onda inteira.

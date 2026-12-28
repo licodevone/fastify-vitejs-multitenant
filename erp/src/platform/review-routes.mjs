@@ -255,7 +255,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/tax-rules/:id/comparison', async (request, reply) => {
-    const report = await compareTaxRuleVersion(pool, requireActor(request), request.params.id, { baseMinor: request.query.baseMinor });
+    const report = await compareTaxRuleVersion(pool, requireActor(request), request.params.id, {
+      baseMinor: request.query.baseMinor, baselineVersion: request.query.baselineVersion,
+    });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versao-tributaria.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
@@ -534,8 +536,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       client => reviewEvidenceAttestation(client, actor, id, attestationId, payload));
     return { attestation };
   });
-  const parallelRunFilters = ({ query: { from, to, status, revision, reconciliation, metric, metricResult, cursor, limit } }) =>
-    ({ from, to, status, revision, reconciliation, metric, metricResult, cursor, limit });
+  const parallelRunFilters = ({ query: { from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric, metricResult, cursor, limit } }) =>
+    ({ from, to, registeredFrom, registeredTo, status, revision, reconciliation, metric, metricResult, cursor, limit });
   app.get('/api/rollout/waves/:id/parallel-run', async request =>
     getParallelRun(pool, requireActor(request), request.params.id, parallelRunFilters(request)));
   app.get('/api/rollout/waves/:id/parallel-run/export', async (request, reply) => {

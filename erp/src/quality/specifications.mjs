@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
@@ -6,7 +7,7 @@ const uuidFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const readRoles = ['quality_inspector', 'quality_manager', 'quality_operator'];
 const statuses = ['DRAFT', 'ACTIVE', 'RETIRED'];
 const pageSize = 100;
-const fields = `id, sku, revision, status, min_sample_quantity AS "minSampleQuantity", max_defective_quantity AS "maxDefectiveQuantity",
+const fields = `id, sku, revision, min_sample_quantity AS "minSampleQuantity", max_defective_quantity AS "maxDefectiveQuantity",
   created_by AS "createdBy", created_at AS "createdAt", creation_reason AS "creationReason",
   activated_by AS "activatedBy", activated_at AS "activatedAt", activation_reason AS "activationReason",
   retired_by AS "retiredBy", retired_at AS "retiredAt", retirement_reason AS "retirementReason"`;
@@ -41,8 +42,11 @@ async function lockSpecificationScope(client, scope) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', ['quality-specification:' + JSON.stringify(scope)]);
 }
 
-export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize } = {}) {
+export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize, asOf } = {}) {
   authorize(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_QUALITY_SPECIFICATION_CUTOFF');
+  }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para as especificações.', 'INVALID_QUALITY_SPECIFICATION_STATUS');
   }
@@ -54,32 +58,46 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
     fail(400, 'Informe um limite entre 1 e 100 especificações.', 'INVALID_QUALITY_SPECIFICATION_LIMIT');
   }
   const { rows: [report] } = await db.query(
-    `WITH anchor AS (
-      SELECT created_at, id FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND id = $5
+    `WITH cutoff AS (
+      SELECT ($7::date + 1)::timestamp AT TIME ZONE 'UTC' AS until
+    ), anchor AS (
+      SELECT created_at, id FROM erp_quality_specification CROSS JOIN cutoff
+      WHERE company_id = $1 AND branch_id = $2 AND id = $5 AND (until IS NULL OR created_at < until)
     ), page AS (
-      SELECT ${fields} FROM erp_quality_specification
+      SELECT ${fields}, historical.status
+      FROM erp_quality_specification AS specification CROSS JOIN cutoff
+      CROSS JOIN LATERAL (SELECT CASE WHEN until IS NULL THEN specification.status
+        WHEN retired_at < until THEN 'RETIRED' WHEN activated_at < until THEN 'ACTIVE' ELSE 'DRAFT' END AS status) historical
       WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR sku = $3)
-        AND ($4::text IS NULL OR status = $4)
+        AND (until IS NULL OR created_at < until)
+        AND ($4::text IS NULL OR historical.status = $4)
         AND ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
       ORDER BY created_at DESC, id DESC LIMIT $6
     )
     SELECT ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       coalesce((SELECT jsonb_agg(page ORDER BY "createdAt" DESC, id DESC) FROM page), '[]') AS specifications`,
-    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1],
+    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1, asOf ?? null],
   );
   if (!report.cursorFound) fail(400, 'Use um cursor de especificação desta filial.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
-  const specifications = report.specifications.slice(0, size).map(row => expose({
-    ...row, createdAt: new Date(row.createdAt), activatedAt: row.activatedAt ? new Date(row.activatedAt) : null,
-    retiredAt: row.retiredAt ? new Date(row.retiredAt) : null,
-  }));
+  const specifications = report.specifications.slice(0, size).map(row => {
+    const activated = row.status !== 'DRAFT';
+    const retired = row.status === 'RETIRED';
+    return expose({
+      ...row, createdAt: new Date(row.createdAt),
+      activatedAt: activated ? new Date(row.activatedAt) : null,
+      activatedBy: activated ? row.activatedBy : null, activationReason: activated ? row.activationReason : null,
+      retiredAt: retired ? new Date(row.retiredAt) : null,
+      retiredBy: retired ? row.retiredBy : null, retirementReason: retired ? row.retirementReason : null,
+    });
+  });
   const truncated = report.specifications.length > size;
   return { specifications, truncated, ...(truncated ? { nextCursor: specifications.at(-1).id } : {}) };
 }
 
-export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit } = {}) {
-  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit });
+export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf } = {}) {
+  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf });
   const filters = { sku: sku ?? null,
-    ...Object.fromEntries(Object.entries({ status, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
+    ...Object.fromEntries(Object.entries({ status, asOf, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
       .filter(([, value]) => value !== undefined)) };
   return { schemaVersion: 1, filters, ...registry };
 }
@@ -90,7 +108,7 @@ export async function readQualitySpecificationDossier(db, actor, id) {
     fail(400, 'Identificador de especificação inválido.', 'INVALID_QUALITY_SPECIFICATION_ID');
   }
   const { rows: [report] } = await db.query(`WITH selected AS (
-    SELECT ${fields} FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    SELECT ${fields}, status FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND id = $3
   ) SELECT to_jsonb(selected) AS specification, to_jsonb(previous) AS "previousRevision", to_jsonb(usage) AS usage
     FROM selected LEFT JOIN LATERAL (
       SELECT id, revision, min_sample_quantity AS "minSampleQuantity", max_defective_quantity AS "maxDefectiveQuantity"
@@ -130,7 +148,7 @@ export async function createQualitySpecification(client, actor, payload) {
     `INSERT INTO erp_quality_specification
         (company_id, branch_id, sku, id, revision, min_sample_quantity, max_defective_quantity, created_by, creation_reason)
      SELECT $1, $2, $3, $4, coalesce(max(revision), 0) + 1, $5, $6, $7, $8 FROM erp_quality_specification
-     WHERE company_id = $1 AND branch_id = $2 AND sku = $3 RETURNING ${fields}`,
+     WHERE company_id = $1 AND branch_id = $2 AND sku = $3 RETURNING ${fields}, status`,
     [...target, randomUUID(), minSampleQuantity, maxDefectiveQuantity, actor.id, reason],
   );
   return expose(row);
@@ -146,10 +164,11 @@ export async function actOnQualitySpecification(client, actor, id, action, paylo
   if (!identity) fail(404, 'Especificação não encontrada nesta filial.', 'QUALITY_SPECIFICATION_NOT_FOUND');
   const target = scope(actor, identity.sku);
   await lockSpecificationScope(client, target);
-  const { rows: [current] } = await client.query(`SELECT ${fields} FROM erp_quality_specification WHERE id = $1`, [id]);
+  const { rows: [current] } = await client.query(`SELECT ${fields}, status FROM erp_quality_specification WHERE id = $1`, [id]);
   if (current.status !== (action === 'activate' ? 'DRAFT' : 'ACTIVE')) {
     fail(409, 'Situação incompatível com a decisão sobre esta revisão.', 'QUALITY_SPECIFICATION_STATE_CONFLICT');
   }
+  let replacementTime = null;
   if (action === 'activate') {
     if (current.createdBy === actor.id) fail(403, 'A ativação requer um revisor independente.', 'QUALITY_SPECIFICATION_INDEPENDENCE_REQUIRED');
     const { rowCount } = await client.query(
@@ -157,18 +176,19 @@ export async function actOnQualitySpecification(client, actor, id, action, paylo
        AND revision > $4 AND status <> 'DRAFT' LIMIT 1`, [...target, current.revision],
     );
     if (rowCount) fail(409, 'Uma revisão mais recente já esteve vigente.', 'QUALITY_SPECIFICATION_SUPERSEDED');
-    await client.query(
+    const { rows: [previous] } = await client.query(
       `UPDATE erp_quality_specification
        SET status = 'RETIRED', retired_by = $4, retired_at = clock_timestamp(), retirement_reason = $5
-       WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND status = 'ACTIVE'`,
+       WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND status = 'ACTIVE' RETURNING retired_at::text`,
       [...target, actor.id, `Substituída pela revisão ${current.revision}.`],
     );
+    replacementTime = previous?.retired_at ?? null;
   }
   const changes = action === 'activate'
-    ? "status = 'ACTIVE', activated_by = $2, activated_at = clock_timestamp(), activation_reason = $3"
-    : "status = 'RETIRED', retired_by = $2, retired_at = clock_timestamp(), retirement_reason = $3";
+    ? "status = 'ACTIVE', activated_by = $2, activated_at = coalesce($4::timestamptz, clock_timestamp()), activation_reason = $3"
+    : "status = 'RETIRED', retired_by = $2, retired_at = coalesce($4::timestamptz, clock_timestamp()), retirement_reason = $3";
   const { rows: [saved] } = await client.query(
-    `UPDATE erp_quality_specification SET ${changes} WHERE id = $1 RETURNING ${fields}`, [id, actor.id, reason],
+    `UPDATE erp_quality_specification SET ${changes} WHERE id = $1 RETURNING ${fields}, status`, [id, actor.id, reason, replacementTime],
   );
   return expose(saved);
 }
@@ -180,7 +200,7 @@ export async function lockActiveQualitySpecification(client, actor, sku, id) {
   const target = scope(actor, sku);
   await lockSpecificationScope(client, target);
   const { rows: [row] } = await client.query(
-    `SELECT ${fields} FROM erp_quality_specification
+    `SELECT ${fields}, status FROM erp_quality_specification
      WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND status = 'ACTIVE'`, target,
   );
   if (id !== undefined && id.toLowerCase() !== row?.id) {

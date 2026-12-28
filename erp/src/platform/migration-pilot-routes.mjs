@@ -575,9 +575,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return mutate(request, actor, { module: 'production-lot-quality', payload },
       client => actOnProductionLotQuality(client, actor, payload));
   });
-  app.get('/api/planning/demand-forecast', async request => ({
-    forecast: await previewDemandForecast(pool, requireActor(request), request.query),
-  }));
+  app.get('/api/planning/demand-forecast', async (request, reply) => {
+    const forecast = await previewDemandForecast(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send({ forecast });
+  });
   app.get('/api/planning/demand-forecast/export', async (request, reply) => {
     const report = await exportDemandForecast(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="previsao-demanda.json"')

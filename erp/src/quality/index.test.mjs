@@ -357,6 +357,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     await assert.rejects(compareInspectionSpecification(null, planner, observed.id), { code: 'QUALITY_ACCESS_DENIED' });
     const specs = (await listQualitySpecifications(db, manager)).specifications;
     assert.equal(specs.find(row => row.id === specification.id).status, 'RETIRED');
+    assert.deepEqual(specs.find(row => row.id === specification.id).retiredAt, specs.find(row => row.id === strict.id).activatedAt);
     const exportedSpecs = await exportQualitySpecifications(db, owner, { sku: 'AA' });
     assert.deepEqual(exportedSpecs, { schemaVersion: 1, filters: { sku: 'AA' },
       ...await listQualitySpecifications(db, owner, { sku: 'AA' }) });
@@ -445,6 +446,30 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     await assert.rejects(listQualitySpecifications(db, other, selection), { code: 'INVALID_QUALITY_SPECIFICATION_CURSOR' });
     await assert.rejects(listQualitySpecifications(null, inspector, { status: 'UNKNOWN' }), { code: 'INVALID_QUALITY_SPECIFICATION_STATUS' });
     await assert.rejects(listQualitySpecifications(null, inspector, { limit: '101' }), { code: 'INVALID_QUALITY_SPECIFICATION_LIMIT' });
+
+    await db.query(`UPDATE erp_quality_specification SET created_at = '2024-02-01 12:00:00+00',
+      activated_at = '2024-02-02 00:00:00+00', retired_at = '2024-02-04 00:00:00+00' WHERE id = $1`, [specification.id]);
+    await db.query(`UPDATE erp_quality_specification SET created_at = '2024-02-03 12:00:00+00',
+      activated_at = '2024-02-04 00:00:00+00', retired_at = '2024-02-05 00:00:00+00' WHERE id = $1`, [strict.id]);
+    const beforeActivation = await listQualitySpecifications(db, inspector, { sku: 'AA', asOf: '2024-02-01', status: 'DRAFT' });
+    assert.deepEqual(beforeActivation.specifications.map(row => [row.id, row.status, row.activatedAt, row.activatedBy,
+      row.activationReason, row.retiredAt, row.retiredBy, row.retirementReason]),
+    [[specification.id, 'DRAFT', null, null, null, null, null, null]]);
+    const cutoff = { sku: 'AA', asOf: '2024-02-03', limit: 1 };
+    const historicalFirst = await listQualitySpecifications(db, inspector, cutoff);
+    assert.deepEqual(historicalFirst.specifications.map(row => [row.id, row.status]), [[strict.id, 'DRAFT']]);
+    assert.equal(historicalFirst.nextCursor, strict.id);
+    const historicalNext = await exportQualitySpecifications(db, inspector, { ...cutoff, cursor: historicalFirst.nextCursor });
+    assert.deepEqual(historicalNext.filters, { ...cutoff, cursor: strict.id });
+    assert.deepEqual(historicalNext.specifications.map(row => [row.id, row.status, row.retiredAt, row.retirementReason]),
+      [[specification.id, 'ACTIVE', null, null]]);
+    assert.deepEqual((await listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-04', status: 'ACTIVE' }))
+      .specifications.map(row => [row.id, row.activatedAt.toISOString(), row.retiredAt]), [[strict.id, '2024-02-04T00:00:00.000Z', null]]);
+    assert.deepEqual((await listQualitySpecifications(db, other, cutoff)).specifications, []);
+    await assert.rejects(listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-02', cursor: strict.id }),
+      { code: 'INVALID_QUALITY_SPECIFICATION_CURSOR' });
+    await assert.rejects(listQualitySpecifications(null, inspector, { asOf: '2024-02-30' }),
+      { code: 'INVALID_QUALITY_SPECIFICATION_CUTOFF' });
   });
 
   await t.test('inspeciona somente unidades boas e exclui ordens encerradas com perda total', async () => {

@@ -561,6 +561,8 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
   submit.type = 'submit';
   form.append(field('from', 'Data de negócio a partir de', { type: 'date', optional: true }),
     field('to', 'Data de negócio até', { type: 'date', optional: true }),
+    field('registeredFrom', 'Data de registro a partir de (UTC)', { type: 'date', optional: true }),
+    field('registeredTo', 'Data de registro até (UTC)', { type: 'date', optional: true }),
     field('status', 'Situação da revisão', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
     field('revision', 'Revisões por data de negócio', { choices: [
       ['', 'Todas'], ['LATEST', 'Última de cada dia'], ['SUPERSEDED', 'Substituídas'],
@@ -608,7 +610,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
             `${label} comparação`, `${path}/observations/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
           )));
         }
-        return [row.businessDate, row.revision, row.legacyReference, row.erpReference, labels[row.status],
+        return [row.businessDate, new Date(row.createdAt).toISOString().slice(0, 10), row.revision, row.legacyReference, row.erpReference, labels[row.status],
           reconciliationLabels[matched ? 'MATCHED' : 'DIVERGENT'], evidence, row.reviewReason ?? row.reason, controls];
       });
       const readinessText = cutover ? `Corte autorizado em ${activityDate(cutover.authorizedAt)} · ${cutover.reason}`
@@ -617,7 +619,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       output.replaceChildren(element('p', readinessText), notices,
         makeTable(['Total no recorte', 'Em revisão', 'Aprovadas', 'Rejeitadas', 'Sem divergências', 'Com divergências'],
           [[summary.total, summary.pending, summary.approved, summary.rejected, summary.matched, summary.divergent]]), rows.length
-        ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Conciliação', 'Comparação', 'Justificativa', 'Ações'], rows)
+        ? makeTable(['Data de negócio', 'Registro (UTC)', 'Revisão', 'Legado', 'ERP', 'Situação', 'Conciliação', 'Comparação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma comparação no recorte consultado.'));
       if (readiness.blockingDays.length) {
         const { dayCounts, blockingDays, blockingDaysTruncated } = readiness;
