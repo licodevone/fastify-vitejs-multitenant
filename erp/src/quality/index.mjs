@@ -55,6 +55,7 @@ function inspection(row) {
       assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
       pendingDays: row.pending_days, assignedDays: row.assigned_days,
       ...(row.assignment_count == null ? {} : { assignmentCount: row.assignment_count }),
+      ...(row.resolution_hours == null ? {} : { resolutionHours: row.resolution_hours }),
     },
   };
 }
@@ -253,7 +254,7 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
-  minExcessDefects,
+  minExcessDefects, minResolutionHours,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
@@ -284,6 +285,11 @@ async function readInspectionList(db, actor, {
   if ((resolvedFrom !== undefined && !isBusinessDate(resolvedFrom)) || (resolvedTo !== undefined && !isBusinessDate(resolvedTo))
       || (resolvedFrom && resolvedTo && resolvedFrom > resolvedTo)) {
     fail(400, 'Informe um intervalo válido de datas de resolução em UTC.', 'INVALID_QUALITY_RESOLUTION_WINDOW');
+  }
+  const minimumResolution = minResolutionHours === undefined ? null : Number(minResolutionHours);
+  if (minimumResolution !== null && (String(minimumResolution) !== minResolutionHours || !Number.isInteger(minimumResolution)
+      || minimumResolution < 0 || minimumResolution > 87600)) {
+    fail(400, 'Informe um mínimo entre 0 e 87600 horas completas até a resolução.', 'INVALID_QUALITY_RESOLUTION_HOURS');
   }
   if ((assignedFrom !== undefined && !isBusinessDate(assignedFrom)) || (assignedTo !== undefined && !isBusinessDate(assignedTo))
       || (assignedFrom && assignedTo && assignedFrom > assignedTo)) {
@@ -329,6 +335,7 @@ async function readInspectionList(db, actor, {
     ...(inspectedTo === undefined ? {} : { inspectedTo }),
     ...(resolvedFrom === undefined ? {} : { resolvedFrom }),
     ...(resolvedTo === undefined ? {} : { resolvedTo }),
+    ...(minimumResolution === null ? {} : { minResolutionHours: minimumResolution }),
     ...(assignedFrom === undefined ? {} : { assignedFrom }),
     ...(assignedTo === undefined ? {} : { assignedTo }),
     ...(assignmentScope === undefined ? {} : { assignmentScope }),
@@ -340,8 +347,11 @@ async function readInspectionList(db, actor, {
   const { rows } = await db.query(
     `WITH scoped AS (
      SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status,
-       CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects
+       CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects,
+       timing.resolution_hours
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+     CROSS JOIN LATERAL (SELECT CASE WHEN $25::int IS NOT NULL AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
+       THEN floor(extract(epoch FROM t.resolved_at - i.inspected_at) / 3600)::bigint END AS resolution_hours) timing
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
        AND ($6::text IS NULL OR i.sku = $6) AND ($7::text IS NULL OR t.status = $7)
@@ -363,6 +373,7 @@ async function readInspectionList(db, actor, {
          OR ($22 = 'AT_MINIMUM' AND i.inspected_quantity = coalesce(i.min_sample_quantity, 1))
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
        AND ($24::bigint IS NULL OR i.defective_quantity - coalesce(i.max_defective_quantity, 0) >= $24)
+       AND ($25::int IS NULL OR timing.resolution_hours >= $25)
     ), assignment_counts AS (
       SELECT e.inspection_id, count(*) AS assignments
       FROM erp_quality_treatment_event e JOIN scoped ON scoped.id = e.inspection_id
@@ -378,24 +389,27 @@ async function readInspectionList(db, actor, {
         OR ($23 = 'ASSIGNED_ONCE' AND assignment_count = 1)
         OR ($23 = 'REASSIGNED' AND assignment_count > 1)
     ), page AS (
-      SELECT id, assignment_count::text, excess_defects::text FROM selected
+      SELECT id, assignment_count::text, excess_defects::text, resolution_hours::text FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
       ORDER BY inspected_at DESC, id DESC LIMIT $5
     ), totals AS (
       SELECT result, treatment_status AS "treatmentStatus", count(*)::text AS "inspectionCount",
         sum(inspected_quantity)::text AS "inspectedQuantity", sum(defective_quantity)::text AS "defectiveQuantity",
         sum(excess_defects)::text AS "excessDefects",
+        max(resolution_hours)::text AS "maxResolutionHours",
         to_char(min(inspected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestInspectedAt"
       FROM selected GROUP BY result, treatment_status
     )
-    SELECT ${inspectionColumns}, report.summary, page.assignment_count, page.excess_defects,
+    SELECT ${inspectionColumns}, report.summary, page.assignment_count, page.excess_defects, page.resolution_hours,
        CASE WHEN $23::text IS NOT NULL THEN (SELECT jsonb_build_object(
          'unassignedCount', count(*) FILTER (WHERE assignment_count = 0)::text,
          'assignedOnceCount', count(*) FILTER (WHERE assignment_count = 1)::text,
          'reassignedCount', count(*) FILTER (WHERE assignment_count > 1)::text
        ) FROM classified) END AS "assignmentSummary",
        to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
-    FROM (SELECT coalesce(jsonb_agg(CASE WHEN $24::bigint IS NULL THEN to_jsonb(totals) - 'excessDefects' ELSE to_jsonb(totals) END
+    FROM (SELECT coalesce(jsonb_agg(to_jsonb(totals)
+      - ARRAY_REMOVE(ARRAY[CASE WHEN $24::bigint IS NULL THEN 'excessDefects' END,
+                           CASE WHEN $25::int IS NULL THEN 'maxResolutionHours' END], NULL)
       ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
     LEFT JOIN page ON true LEFT JOIN erp_quality_inspection i ON i.id = page.id
     LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id ORDER BY i.inspected_at DESC, i.id DESC`,
@@ -403,7 +417,7 @@ async function readInspectionList(db, actor, {
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
-      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess],
+      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

@@ -633,13 +633,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { cost };
   });
   const laborCostPath = '/api/projects/:id/labor-costs';
-  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, {
-    status: request.query.status, period: request.query.period, cursor: request.query.cursor,
-  }));
+  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, request.query));
   app.get(`${laborCostPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { status, period, cursor } = request.query;
-    const report = await transaction(pool, client => exportProjectLaborCosts(client, actor, request.params.id, { status, period, cursor }),
+    const report = await transaction(pool, client => exportProjectLaborCosts(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="apuracoes-mao-de-obra-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
@@ -1741,7 +1738,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     minExcessDefects: query.minExcessDefects,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
-    resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo,
+    resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo, minResolutionHours: query.minResolutionHours,
     assignedDays: query.assignedDays, assignedFrom: query.assignedFrom, assignedTo: query.assignedTo, assignmentScope: query.assignmentScope,
     limit: query.limit, cursor: query.cursor });
   app.get('/api/quality/inspections', async request => listInspectionPage(pool, requireActor(request), inspectionFilters(request)));

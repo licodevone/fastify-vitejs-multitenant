@@ -50,6 +50,8 @@ O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment
 
 Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolvedTo` selecionam pela data de resolução do tratamento, com limites inclusivos em UTC. A consulta aplica os limites antes do resumo e da paginação e preserva o mesmo recorte no JSON.
 
+Use `minResolutionHours` de 0 a 87600 para selecionar tratamentos resolvidos cujo intervalo entre a inspeção e a resolução atinge o mínimo de horas completas. O painel e o JSON exibem `treatment.resolutionHours` e `maxResolutionHours` por grupo do resumo como textos decimais. A maior duração abrange o recorte completo antes do cursor. O filtro considera horários da inspeção e do tratamento, e o dossiê conserva a conferência independente da trilha de eventos.
+
 `assignedFrom` e `assignedTo` selecionam a data da atribuição mais recente, também com limites inclusivos em UTC. O filtro inclui tratamentos já resolvidos que tenham sido atribuídos dentro do intervalo. Use `treatmentStatus=ASSIGNED` para selecionar somente tratamentos em andamento. A fila e o JSON calculam o resumo antes da paginação.
 
 `assignmentScope` aceita `ALL`, `UNASSIGNED`, `ASSIGNED_ONCE` ou `REASSIGNED`. As três últimas opções selecionam tratamentos com zero, um ou pelo menos dois registros de atribuição. O filtro inclui tratamentos resolvidos e pode ser combinado com a situação e o responsável atual. A fila e o JSON mostram `treatment.assignmentCount` em texto decimal. `assignmentSummary` distribui todos os tratamentos após os demais filtros, antes do filtro de histórico e da paginação. Inspeções sem tratamento aparecem somente com `ALL` e ficam fora dessa distribuição.

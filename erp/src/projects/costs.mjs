@@ -48,12 +48,18 @@ async function getProject(db, keys) {
   return project;
 }
 
-export async function listProjectLaborCosts(db, actor, projectId, { status, period, cursor } = {}) {
+export async function listProjectLaborCosts(db, actor, projectId, { status, period, periodFrom, periodTo, cursor } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a apuração de custo do projeto.', 'PROJECT_LABOR_COST_INVALID_STATUS');
   }
   const date = period === undefined ? null : periodStart(period);
+  const start = periodFrom === undefined ? null : periodStart(periodFrom);
+  const end = periodTo === undefined ? null : periodStart(periodTo);
+  const range = start !== null || end !== null;
+  if ((date !== null && range) || (start !== null && end !== null && start > end)) {
+    fail(400, 'Informe uma competência exata ou os limites do intervalo em ordem crescente.', 'PROJECT_LABOR_COST_INVALID_PERIOD_RANGE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as apurações.', 'PROJECT_LABOR_COST_INVALID_CURSOR');
   }
@@ -61,29 +67,42 @@ export async function listProjectLaborCosts(db, actor, projectId, { status, peri
   const { rows } = await db.query(`WITH anchor AS (
     SELECT period, created_at, id FROM erp_project_labor_cost
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $6::uuid
-  )
-  SELECT EXISTS (SELECT 1 FROM anchor) AS "anchorExists", page.* FROM (SELECT 1) AS scope
-  LEFT JOIN LATERAL (
-    SELECT ${columns} FROM erp_project_labor_cost AS cost
+  ), filtered AS NOT MATERIALIZED (
+    SELECT * FROM erp_project_labor_cost AS cost
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3
       AND ($4::text IS NULL OR status = $4)
       AND ($5::date IS NULL OR cost.period = $5)
-      AND ($6::uuid IS NULL OR (cost.period, cost.created_at, cost.id) < (SELECT period, created_at, id FROM anchor))
+      AND ($8::date IS NULL OR cost.period >= $8)
+      AND ($9::date IS NULL OR cost.period <= $9)
+  ), totals AS (
+    SELECT currency, status, count(*)::text AS count, sum(approved_minutes)::text AS "approvedMinutes",
+      sum(cost_minor)::text AS "costMinor"
+    FROM filtered WHERE $10::boolean GROUP BY currency, status
+  )
+  SELECT EXISTS (SELECT 1 FROM anchor) AS "anchorExists", page.*,
+    (SELECT coalesce(jsonb_agg(to_jsonb(totals) ORDER BY currency, status), '[]') FROM totals) AS summary
+  FROM (SELECT 1) AS scope
+  LEFT JOIN LATERAL (
+    SELECT ${columns} FROM filtered AS cost
+    WHERE $6::uuid IS NULL OR (cost.period, cost.created_at, cost.id) < (SELECT period, created_at, id FROM anchor)
     ORDER BY cost.period DESC, cost.created_at DESC, cost.id DESC LIMIT $7
   ) AS page ON TRUE ORDER BY page.period DESC, page."createdAt" DESC, page.id DESC`,
-  [...keys, status ?? null, date, cursor ?? null, pageSize + 1]);
+  [...keys, status ?? null, date, cursor ?? null, pageSize + 1, start, end, range]);
   if (cursor !== undefined && !rows[0].anchorExists) {
     fail(400, 'Informe um cursor válido para as apurações.', 'PROJECT_LABOR_COST_INVALID_CURSOR');
   }
-  const costs = rows.filter(row => row.id !== null).slice(0, pageSize).map(({ anchorExists, ...cost }) => cost);
+  const costs = rows.filter(row => row.id !== null).slice(0, pageSize).map(({ anchorExists, summary, ...cost }) => cost);
   const truncated = rows.length > pageSize;
-  return { costs, truncated, ...(truncated || cursor !== undefined ? { nextCursor: truncated ? costs.at(-1).id : null } : {}) };
+  return { costs, truncated, ...(range ? { summary: rows[0].summary } : {}),
+    ...(truncated || cursor !== undefined ? { nextCursor: truncated ? costs.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectLaborCosts(db, actor, projectId, { status, period, cursor } = {}) {
-  const report = await listProjectLaborCosts(db, actor, projectId, { status, period, cursor });
+export async function exportProjectLaborCosts(db, actor, projectId, { status, period, periodFrom, periodTo, cursor } = {}) {
+  const report = await listProjectLaborCosts(db, actor, projectId, { status, period, periodFrom, periodTo, cursor });
   const filters = { status: status ?? null };
   if (period !== undefined) filters.period = period;
+  if (periodFrom !== undefined) filters.periodFrom = periodFrom;
+  if (periodTo !== undefined) filters.periodTo = periodTo;
   if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters, ...report };
 }

@@ -203,6 +203,16 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.deepEqual(await exportQualityInspections(db, inspector, resolvedSelection), {
     schemaVersion: 1, filters: { ...resolvedSelection, productionOrderId: null, result: null, limit: 1 }, ...resolvedPage,
   });
+  const timedResolution = { ...resolvedSelection, minResolutionHours: '36' };
+  const timedPage = await listInspectionPage(db, inspector, timedResolution);
+  assert.deepEqual(timedPage.inspections.map(row => [row.id, row.treatment.resolutionHours]), [[tested.id, '36']]);
+  assert.deepEqual(timedPage.summary, [{ ...resolvedPage.summary[0], maxResolutionHours: '36' }]);
+  assert.deepEqual(await exportQualityInspections(db, inspector, timedResolution), {
+    schemaVersion: 1, filters: { ...timedResolution, productionOrderId: null, result: null, limit: 1, minResolutionHours: 36 }, ...timedPage,
+  });
+  assert.deepEqual((await listInspectionPage(db, other, timedResolution)).inspections, []);
+  assert.deepEqual((await listInspectionPage(db, inspector, { ...timedResolution, minResolutionHours: '37' })).inspections, []);
+  await assert.rejects(listInspectionPage(null, inspector, { minResolutionHours: '1.5' }), { code: 'INVALID_QUALITY_RESOLUTION_HOURS' });
   assert.deepEqual(await listInspections(db, inspector, { resolvedFrom: nextDay }), []);
   assert.deepEqual(await listInspections(db, other, { resolvedTo: resolvedDay }), []);
   await assert.rejects(listInspections(null, inspector, { resolvedFrom: nextDay, resolvedTo: resolvedDay }),

@@ -193,15 +193,17 @@ function budgetUsageCtes(mode = 'allocation') {
     )`;
 }
 
-function compareBudgetCurrencies(currencies, referenceCurrencies) {
-  const current = new Map(currencies.map(({ currency, ...totals }) => [currency, totals]));
-  const reference = new Map(referenceCurrencies.map(({ currency, ...totals }) => [currency, totals]));
-  return [...new Set([...current.keys(), ...reference.keys()])].sort().map(currency => {
-    const currentTotals = current.get(currency);
-    const referenceTotals = reference.get(currency);
-    const differences = Object.keys(currentTotals ?? referenceTotals).map(key => [key,
-      (BigInt(currentTotals?.[key] ?? '0') - BigInt(referenceTotals?.[key] ?? '0')).toString()]);
-    return { currency, ...Object.fromEntries(differences) };
+function compareBudgetTotals(currentRows, referenceRows) {
+  const keyFor = ({ currency, costCenterCode }) => JSON.stringify([currency, costCenterCode ?? null]);
+  const current = new Map(currentRows.map(row => [keyFor(row), row]));
+  const reference = new Map(referenceRows.map(row => [keyFor(row), row]));
+  return [...new Set([...current.keys(), ...reference.keys()])].sort().map(key => {
+    const currentRow = current.get(key);
+    const referenceRow = reference.get(key);
+    const { currency, costCenterCode, costCenterName, ...totals } = currentRow ?? referenceRow;
+    const differences = Object.keys(totals).map(field => [field,
+      (BigInt(currentRow?.[field] ?? '0') - BigInt(referenceRow?.[field] ?? '0')).toString()]);
+    return { currency, ...(costCenterCode === undefined ? {} : { costCenterCode, costCenterName }), ...Object.fromEntries(differences) };
   });
 }
 
@@ -232,7 +234,7 @@ export async function getBudgetPeriodUsage(db, actor, { period, currency, costCe
       sum(paid) AS paid, sum(open_payable) AS open_payable, sum(blocked) AS blocked, sum(mismatches) AS mismatches
     FROM budget LEFT JOIN execution ON execution.budget_id = budget.id
     GROUP BY budget.period, currency, GROUPING SETS ((), (center_code, center_name))
-    HAVING GROUPING(center_code) = 1 OR ($6::boolean AND budget.period = $3)
+    HAVING GROUPING(center_code) = 1 OR $6::boolean
   )
   SELECT to_char(period, 'YYYY-MM') AS "budgetPeriod", currency, center_code AS "costCenterCode", center_name AS "costCenterName",
     budget_count::text AS "budgetCount", approved::text AS "approvedMinor",
@@ -245,13 +247,18 @@ export async function getBudgetPeriodUsage(db, actor, { period, currency, costCe
   [actor.companyId, actor.branchId, date, selectedCurrency, code ?? null, byCenter === '1', referenceDate]);
   const currencyTotals = month => rows.filter(row => row.budgetPeriod === month && row.costCenterCode === null)
     .map(({ budgetPeriod: _period, costCenterCode: _code, costCenterName: _name, ...values }) => values);
+  const centerTotals = month => rows.filter(row => row.budgetPeriod === month && row.costCenterCode !== null)
+    .map(({ budgetPeriod: _period, ...center }) => center);
   const currencies = currencyTotals(period);
   const referenceCurrencies = currencyTotals(compareTo);
+  const centers = byCenter === '1' ? centerTotals(period) : undefined;
+  const referenceCenters = centers && referenceDate ? centerTotals(compareTo) : undefined;
   return { period, currency: selectedCurrency, currencies, ...(code === undefined ? {} : { costCenterCode: code }),
-    ...(byCenter === '1' ? { centers: rows.filter(row => row.costCenterCode !== null)
-      .map(({ budgetPeriod: _period, ...center }) => center) } : {}),
+    ...(centers === undefined ? {} : { centers }),
     ...(referenceDate ? { comparison: { period: compareTo, currencies: referenceCurrencies,
-      differences: compareBudgetCurrencies(currencies, referenceCurrencies) } } : {}) };
+      differences: compareBudgetTotals(currencies, referenceCurrencies),
+      ...(referenceCenters === undefined ? {} : { centers: referenceCenters, centerDifferences: compareBudgetTotals(centers, referenceCenters) }),
+    } } : {}) };
 }
 
 const usageBudget = `jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,

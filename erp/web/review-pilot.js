@@ -1376,6 +1376,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   }
   jurisdictionField.append(suggestions);
   const deadlineLabels = { OVERDUE: "Em atraso", DUE_TODAY: "Vigência hoje", UPCOMING: "Próxima" };
+  const evidenceLabels = { PREPARATION_MISSING: "Preparação pendente", SIMULATION_MISSING: "Simulação pendente", COMPLETE: "Preparação e simulação registradas" };
   const stageField = field("status", "Etapa do processo", { optional: true,
     choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] });
   deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField,
@@ -1384,6 +1385,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     field("effectiveFrom", "Vigência inicial", { optional: true, type: "date" }),
     field("effectiveTo", "Vigência final", { optional: true, type: "date" }),
     field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }),
+    field("evidenceStatus", "Evidências do ciclo atual", { optional: true, choices: [["", "Todas"], ...Object.entries(evidenceLabels)] }),
     field("overdueFrom", "Mínimo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }),
     field("overdueTo", "Máximo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }), deadlineSubmit);
   if (actor.role === "regulatory_reviewer") deadlineForm.append(button("Aguardando revisão", () => {

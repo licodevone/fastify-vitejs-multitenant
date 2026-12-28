@@ -214,6 +214,18 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.equal(selectedQueue.truncated, false);
     assert.deepEqual(selectedQueue.changes.map(row => row.id), [today.id]);
     assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, selected), { schemaVersion: 1, ...selectedQueue, filters: selected });
+    const awaitingSimulation = { ...selected, evidenceStatus: 'SIMULATION_MISSING' };
+    const simulationQueue = await listRegulatoryDeadlines(db, analyst, awaitingSimulation);
+    assert.deepEqual(simulationQueue.changes.map(row => [row.id, row.evidenceStatus]), [[today.id, 'SIMULATION_MISSING']]);
+    assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, awaitingSimulation),
+      { schemaVersion: 1, ...simulationQueue, filters: awaitingSimulation });
+    const withoutPreparation = { days: 2, jurisdiction: 'BR-SP', evidenceStatus: 'PREPARATION_MISSING', limit: '1' };
+    const missingFirst = await listRegulatoryDeadlines(db, analyst, withoutPreparation);
+    assert.equal(missingFirst.summary.total, '103');
+    assert.equal(missingFirst.changes[0].evidenceStatus, 'PREPARATION_MISSING');
+    assert.deepEqual((await listRegulatoryDeadlines(db, analyst, { ...withoutPreparation, cursor: missingFirst.nextCursor })).summary, missingFirst.summary);
+    assert.equal((await listRegulatoryDeadlines(db, analyst, { ...selected, evidenceStatus: 'COMPLETE' })).summary.total, '0');
+    await assert.rejects(listRegulatoryDeadlines(null, analyst, { evidenceStatus: 'UNKNOWN' }), { code: 'INVALID_REGULATORY_DEADLINE_EVIDENCE_STATUS' });
     assert.deepEqual((await listRegulatoryDeadlines(db, analyst, { ...selected, deadlineStatus: 'UPCOMING' })).changes, []);
     assert.deepEqual((await listRegulatoryDeadlines(db, other, selected)).changes, []);
     await assert.rejects(listRegulatoryDeadlines(db, analyst, { status: 'ACTIVATION_RECORDED' }), { code: 'INVALID_REGULATORY_STATUS' });

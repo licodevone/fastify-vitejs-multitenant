@@ -139,16 +139,19 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
       download.href = `${path}/export?${params}`;
       const headers = ["Moeda", "Dotações", ...amounts.map(([label]) => label), "Vínculos divergentes"];
       const values = row => [row.currency, row.budgetCount, ...amounts.map(([, key]) => accountingMoney(row[key], row.currency)), row.mismatchCount];
+      const centerTable = rows => makeTable(["Centro de custo", ...headers], rows.map(row =>
+        [`${row.costCenterCode} · ${row.costCenterName}`, ...values(row)]));
       result.replaceChildren(report.currencies.length
         ? makeTable(headers, report.currencies.map(values)) : element("p", "Nenhuma dotação aprovada neste recorte."));
-      if (report.centers?.length) result.append(makeTable(["Centro de custo", ...headers], report.centers.map(row =>
-        [`${row.costCenterCode} · ${row.costCenterName}`, ...values(row)])));
+      if (report.centers?.length) result.append(centerTable(report.centers));
       if (report.comparison) {
-        const { period, currencies, differences } = report.comparison;
+        const { period, currencies, differences, centers, centerDifferences } = report.comparison;
         result.append(element("h4", `Competência de referência · ${period}`), currencies.length
           ? makeTable(headers, currencies.map(values)) : element("p", "Nenhuma dotação aprovada na referência para os filtros aplicados."));
+        if (centers?.length) result.append(centerTable(centers));
         if (differences.length) result.append(element("h4", `Variação de ${period} a ${report.period}`),
           makeTable(headers, differences.map(values)));
+        if (centerDifferences?.length) result.append(centerTable(centerDifferences));
       }
       result.append(download);
     } catch (error) { result.textContent = error.message; }

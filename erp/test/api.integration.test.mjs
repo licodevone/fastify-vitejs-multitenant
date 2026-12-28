@@ -2583,6 +2583,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(assignedTreatmentFile, { ...resolvedInspectionListFile,
     filters: { ...resolvedInspectionListFile.filters, assignedFrom: assignedTreatmentDay, assignedTo: assignedTreatmentDay } });
   const assignmentScopeQuery = `${exactQualityDocument}&assignmentScope=ASSIGNED_ONCE&limit=1`;
+  const resolutionHoursQuery = `${exactQualityDocument}&minResolutionHours=0&limit=1`;
+  const resolutionHoursPage = await get(`${qualityUrl}?${resolutionHoursQuery}`, inspector);
+  assert.deepEqual(resolutionHoursPage.inspections.map(row => row.id), [inspected.id]);
+  assert.match(resolutionHoursPage.inspections[0].treatment.resolutionHours, /^\d+$/);
+  assert.equal(resolutionHoursPage.summary[0].maxResolutionHours, resolutionHoursPage.inspections[0].treatment.resolutionHours);
+  assert.deepEqual(await get(`${qualityUrl}/export?${resolutionHoursQuery}`, inspector), {
+    schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null, minResolutionHours: 0, limit: 1 }, ...resolutionHoursPage,
+  });
   const assignmentScopeReport = await get(`${qualityUrl}?${assignmentScopeQuery}`, inspector);
   assert.equal(assignmentScopeReport.inspections[0].treatment.assignmentCount, '1');
   assert.deepEqual(assignmentScopeReport.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '1', reassignedCount: '0' });
@@ -3498,6 +3506,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${laborCostExportPath}&period=2026-12`, projectManager),
     { ...(await get(laborCostExportPath, projectManager)), filters: { status: 'APPROVED', period: '2026-12' } });
   assert.equal((await get(`${laborCostPath}?period=2026-13`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_PERIOD');
+  const laborCostRangeQuery = 'status=APPROVED&periodFrom=2026-11&periodTo=2026-12';
+  const laborCostRange = await get(`${laborCostPath}?${laborCostRangeQuery}`, controller);
+  assert.deepEqual(laborCostRange.costs, approvedLaborCosts.costs);
+  assert.deepEqual(laborCostRange.summary, [{ currency: requestedCost.json().cost.currency, status: 'APPROVED', count: '1',
+    approvedMinutes: '95', costMinor: '9500' }]);
+  assert.deepEqual(await get(`${laborCostPath}/export?${laborCostRangeQuery}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id,
+    filters: { status: 'APPROVED', periodFrom: '2026-11', periodTo: '2026-12' }, ...laborCostRange,
+  });
   const afterApprovedCost = `status=APPROVED&period=2026-12&cursor=${requestedCost.json().cost.id}`;
   assert.deepEqual(await get(`${laborCostPath}?${afterApprovedCost}`, controller), { costs: [], truncated: false, nextCursor: null });
   assert.deepEqual((await get(`${laborCostPath}/export?${afterApprovedCost}`, controller)).filters,
@@ -4681,7 +4698,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { schemaVersion: 1, ...selectedBudgetCenter });
   const budgetComparisonQuery = `${selectedBudgetCenterQuery}&compareTo=2000-01`;
   const budgetComparison = await get(`${budgetPeriodUsagePath}?${budgetComparisonQuery}`, budgetApprover);
-  assert.deepEqual(budgetComparison.comparison, { period: '2000-01', currencies: [], differences: selectedBudgetCenter.currencies });
+  assert.deepEqual(budgetComparison.comparison, { period: '2000-01', currencies: [], differences: selectedBudgetCenter.currencies,
+    centers: [], centerDifferences: selectedBudgetCenter.centers });
   assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${budgetComparisonQuery}`, budgetApprover),
     { schemaVersion: 1, ...budgetComparison });
   await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}&compareTo=${date}`, budgetApprover, 400);
@@ -6222,6 +6240,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       assert.deepEqual(deadlineTitleFile.changes, deadlineTitlePage.changes);
       assert.deepEqual(deadlineTitleFile.summary, deadlineTitlePage.summary);
       assert.equal(deadlineTitleFile.filters.effectiveTo, inQueue.effectiveDate);
+      const deadlineEvidenceQuery = `${deadlineTitleQuery}&evidenceStatus=COMPLETE`;
+      const deadlineCompleteEvidence = await get(`${regulatoryUrl}/deadlines?${deadlineEvidenceQuery}`, regulatoryAnalyst);
+      assert.deepEqual(deadlineCompleteEvidence.changes.map(row => [row.id, row.evidenceStatus]), [[inQueue.id, 'COMPLETE']]);
+      assert.deepEqual(await get(`${regulatoryUrl}/deadlines/export?${deadlineEvidenceQuery}`, regulatoryAnalyst), {
+        ...deadlineTitleFile, changes: deadlineCompleteEvidence.changes, filters: { ...deadlineTitleFile.filters, evidenceStatus: 'COMPLETE' },
+      });
       await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
     }
   }

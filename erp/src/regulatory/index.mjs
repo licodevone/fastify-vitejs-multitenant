@@ -6,6 +6,14 @@ const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_
 const statuses = new Set(['DRAFT', 'PREPARED', 'SIMULATED', 'IN_REVIEW', 'APPROVED', 'ACTIVATION_RECORDED']);
 const reviewOutcomes = new Map([['ALL', null], ['NO_DECISION', 'NONE'], ['APPROVED', 'approve'], ['CHANGES_REQUESTED', 'request_changes']]);
 const deadlineStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING']);
+const deadlineEvidenceStatuses = new Set(['PREPARATION_MISSING', 'SIMULATION_MISSING', 'COMPLETE']);
+const currentCycleEvidence = `SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
+  max(event.evidence_reference) FILTER (WHERE event.action = 'simulate') AS simulation
+  FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
+    AND event.id > (SELECT coalesce(max(reset.id), 0) FROM erp_regulatory_change_event reset
+      WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')`;
+const deadlineEvidenceStatus = `CASE WHEN evidence.preparation IS NULL THEN 'PREPARATION_MISSING'
+  WHEN evidence.simulation IS NULL THEN 'SIMULATION_MISSING' ELSE 'COMPLETE' END`;
 const registryLimit = 100;
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -215,7 +223,7 @@ function overdueDayBound(value) {
 }
 
 async function readRegulatoryDeadlines(db, actor, {
-  days = 30, jurisdiction, status, deadlineStatus, overdueFrom, overdueTo, effectiveFrom, effectiveTo, title, limit, cursor,
+  days = 30, jurisdiction, status, deadlineStatus, overdueFrom, overdueTo, effectiveFrom, effectiveTo, title, evidenceStatus, limit, cursor,
 } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
@@ -231,6 +239,9 @@ async function readRegulatoryDeadlines(db, actor, {
   }
   if (deadlineStatus !== undefined && !deadlineStatuses.has(deadlineStatus)) {
     fail(400, 'Informe uma situação de prazo válida.', 'INVALID_REGULATORY_DEADLINE_STATUS');
+  }
+  if (evidenceStatus !== undefined && !deadlineEvidenceStatuses.has(evidenceStatus)) {
+    fail(400, 'Informe uma situação válida para as evidências do ciclo atual.', 'INVALID_REGULATORY_DEADLINE_EVIDENCE_STATUS');
   }
   const oldest = overdueDayBound(overdueTo);
   const youngest = overdueDayBound(overdueFrom);
@@ -268,7 +279,9 @@ async function readRegulatoryDeadlines(db, actor, {
         AND ($10::int IS NULL OR clock.as_of - effective_date >= $10)
         AND ($11::int IS NULL OR clock.as_of - effective_date <= $11)))
   ), filtered AS (
-    SELECT * FROM classified WHERE ($6::text IS NULL OR deadline_status = $6)
+    SELECT c.* FROM classified c WHERE ($6::text IS NULL OR deadline_status = $6)
+      AND ($15::text IS NULL OR EXISTS (SELECT 1 FROM LATERAL (${currentCycleEvidence}) evidence
+        WHERE (${deadlineEvidenceStatus}) = $15))
   ), deadline_counts AS (
     SELECT status, deadline_status, count(*)::text AS total FROM filtered GROUP BY status, deadline_status
   ), summary AS (
@@ -285,16 +298,13 @@ async function readRegulatoryDeadlines(db, actor, {
       WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid AND effective_date = $8::date
         AND ($4::text IS NULL OR jurisdiction = $4)
     )) AS "cursorFound",
-    c.effective_date - clock.as_of AS "daysUntilEffective", evidence.preparation, evidence.simulation
-    FROM local_clock clock CROSS JOIN summary LEFT JOIN page c ON true LEFT JOIN LATERAL (
-      SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
-        max(event.evidence_reference) FILTER (WHERE event.action = 'simulate') AS simulation
-      FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
-        AND event.id > (SELECT coalesce(max(reset.id), 0) FROM erp_regulatory_change_event reset
-          WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
-    ) evidence ON true ORDER BY c.effective_date, c.id`, [
+    c.effective_date - clock.as_of AS "daysUntilEffective", evidence.preparation, evidence.simulation,
+    CASE WHEN $15::text IS NOT NULL THEN ${deadlineEvidenceStatus} END AS "evidenceStatus"
+    FROM local_clock clock CROSS JOIN summary LEFT JOIN page c ON true
+    LEFT JOIN LATERAL (${currentCycleEvidence}) evidence ON true ORDER BY c.effective_date, c.id`, [
     actor.companyId, actor.branchId, horizon, jurisdictionCode, status ?? null, deadlineStatus ?? null,
     pageSize + 1, cursorDate ?? null, cursorId ?? null, youngest, oldest, effectiveFrom ?? null, effectiveTo ?? null, search ?? null,
+    evidenceStatus ?? null,
   ]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
   const { asOf, through, timeZone, groups, cursorFound } = rows[0];
@@ -303,6 +313,7 @@ async function readRegulatoryDeadlines(db, actor, {
     ...serialize(row), daysUntilEffective: row.daysUntilEffective,
     deadlineStatus: row.deadline_status,
     evidence: { preparation: row.preparation, simulation: row.simulation },
+    ...(evidenceStatus === undefined ? {} : { evidenceStatus: row.evidenceStatus }),
   })) : [];
   const truncated = rows.length > pageSize;
   const last = changes.at(-1);
@@ -313,6 +324,7 @@ async function readRegulatoryDeadlines(db, actor, {
     filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}),
       ...(effectiveFrom === undefined ? {} : { effectiveFrom }), ...(effectiveTo === undefined ? {} : { effectiveTo }),
       ...(search === undefined ? {} : { title: search }),
+      ...(evidenceStatus === undefined ? {} : { evidenceStatus }),
       ...(youngest !== null ? { overdueFrom: youngest } : {}), ...(oldest !== null ? { overdueTo: oldest } : {}),
       ...(deadlineStatus ? { deadlineStatus } : {}), ...(limit !== undefined ? { limit: pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}) },

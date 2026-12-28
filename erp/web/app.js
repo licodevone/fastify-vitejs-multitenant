@@ -1621,7 +1621,7 @@ function renderQuality(container) {
     panel.append(element("summary", "Comparar critérios da inspeção"), output);
     return panel;
   }
-  const inspectionRow = (inspection, showExcess) => {
+  const inspectionRow = (inspection, showExcess, showResolution) => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
     const identifiers = element("details");
@@ -1653,6 +1653,7 @@ function renderQuality(container) {
       ...(showExcess ? [inspection.excessDefects] : []),
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—",
+      ...(showResolution ? [treatment?.resolutionHours ?? "—"] : []),
       treatment?.assignmentCount ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
@@ -1660,7 +1661,7 @@ function renderQuality(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  function renderInspections(records, summary, assignmentSummary, showExcess = false) {
+  function renderInspections(records, summary, assignmentSummary, { showExcess = false, showResolution = false } = {}) {
     results.replaceChildren();
     if (assignmentSummary) results.append(makeTable(["Histórico de atribuições no recorte", "Tratamentos"], [
       ["Sem atribuição", assignmentSummary.unassignedCount],
@@ -1668,14 +1669,17 @@ function renderQuality(container) {
       ["Reatribuídos", assignmentSummary.reassignedCount],
     ]));
     if (summary.length) results.append(makeTable(["Resultado", "Tratamento", "Inspeções no recorte", "Unidades inspecionadas",
-      "Unidades com defeito", ...(showExcess ? ["Acima da tolerância"] : []), "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
+      "Unidades com defeito", ...(showExcess ? ["Acima da tolerância"] : []),
+      ...(showResolution ? ["Maior tempo até resolução (h)"] : []), "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
       ...(showExcess ? [row.excessDefects] : []),
+      ...(showResolution ? [row.maxResolutionHours] : []),
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
       ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito",
-        ...(showExcess ? ["Acima da tolerância"] : []), "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Atribuições", "Responsável", "Registros", "Ações"],
-        records.map(row => inspectionRow(row, showExcess)))
+        ...(showExcess ? ["Acima da tolerância"] : []), "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual",
+        ...(showResolution ? ["Tempo até resolução (h)"] : []), "Atribuições", "Responsável", "Registros", "Ações"],
+        records.map(row => inspectionRow(row, showExcess, showResolution)))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
   const form = element("form", undefined, "filter");
@@ -1715,6 +1719,7 @@ function renderQuality(container) {
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
   field("resolvedTo", "Tratamentos resolvidos até (UTC)", { type: "date", optional: true }),
+  field("minResolutionHours", "Mínimo de horas até resolução", { optional: true, type: "number", min: 0, max: 87600 }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
@@ -1734,7 +1739,9 @@ function renderQuality(container) {
       const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
-      renderInspections(records, summary, assignmentSummary, params.has("minExcessDefects"));
+      renderInspections(records, summary, assignmentSummary, {
+        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"),
+      });
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -2495,7 +2502,8 @@ function renderProjectLaborCosts(project) {
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar apurações", "secondary");
   submit.type = "submit";
-  filters.append(field("period", "Competência", { type: "month", optional: true }),
+  filters.append(field("periodFrom", "Competência inicial", { type: "month", optional: true }),
+    field("periodTo", "Competência final", { type: "month", optional: true }),
     field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
   details.append(element("summary", "Apuração de mão de obra"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
@@ -2506,13 +2514,15 @@ function renderProjectLaborCosts(project) {
     submit.disabled = true;
     output.textContent = "Consultando apurações…";
     try {
-      const { costs, nextCursor } = await api(path + query);
+      const { costs, nextCursor, summary } = await api(path + query);
       output.replaceChildren();
       if (state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
         "Apurar custo de mão de obra", path, [
           { name: "period", label: "Competência", options: { type: "month", value: currentAccountingMonth() } },
           { name: "hourlyRateMinor", label: `Custo por hora em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
         ], "A apuração usa os apontamentos aprovados da competência e preserva a tarifa proposta para revisão.")));
+      if (summary?.length) output.append(makeTable(["Moeda", "Situação", "Apurações", "Minutos registrados", "Total apurado no recorte"],
+        summary.map(row => [row.currency, status[row.status], row.count, row.approvedMinutes, accountingMoney(row.costMinor, row.currency)])));
       const rows = costs.map(cost => {
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && cost.status === "PENDING" && cost.createdBy !== state.actor.id) {

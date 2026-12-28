@@ -114,6 +114,21 @@ test('apuração de trabalho congela horas aprovadas e exige revisão independen
   assert.deepEqual(await listProjectLaborCosts(db, reviewer, project.id, { period: '2027-03', status: 'APPROVED' }),
     { costs: [], truncated: false });
   await assert.rejects(exportProjectLaborCosts(db, reviewer, project.id, { period: '2027-13' }), { code: 'PROJECT_LABOR_COST_INVALID_PERIOD' });
+  const range = { status: 'REJECTED', periodFrom: '2027-02', periodTo: '2027-03' };
+  const ranged = await listProjectLaborCosts(db, reviewer, project.id, range);
+  assert.deepEqual(ranged.costs, rejected.costs);
+  assert.deepEqual(ranged.summary, [{ currency: 'EUR', status: 'REJECTED', count: '101', approvedMinutes: '12322',
+    costMinor: String(101n * BigInt(cost.costMinor)) }]);
+  const rangedExport = await exportProjectLaborCosts(db, reviewer, project.id, { ...range, cursor: ranged.nextCursor });
+  assert.deepEqual(rangedExport.filters, { ...range, cursor: ranged.nextCursor });
+  assert.deepEqual(rangedExport.costs.map(row => row.id), [cost.id]);
+  assert.deepEqual(rangedExport.summary, ranged.summary);
+  assert.equal(rangedExport.nextCursor, null);
+  assert.deepEqual((await listProjectLaborCosts(db, reviewer, project.id, { ...range, periodFrom: undefined, periodTo: '2027-02' }))
+    .costs.map(row => row.id), [cost.id]);
+  for (const invalid of [{ ...range, periodFrom: '2027-04' }, { ...range, period: '2027-02' }]) {
+    await assert.rejects(listProjectLaborCosts(db, reviewer, project.id, invalid), { code: 'PROJECT_LABOR_COST_INVALID_PERIOD_RANGE' });
+  }
   assert.deepEqual(await exportProjectLaborCosts(db, manager, project.id), { schemaVersion: 1, projectId: project.id, filters: { status: null }, ...latest });
   await assert.rejects(exportProjectLaborCosts(db, reviewer, project.id, { status: '' }), { code: 'PROJECT_LABOR_COST_INVALID_STATUS' });
   await assert.rejects(exportProjectLaborCosts(db, member, project.id), { code: 'PROJECT_LABOR_COST_ACCESS_DENIED' });

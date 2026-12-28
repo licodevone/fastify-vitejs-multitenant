@@ -145,6 +145,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Vendas. A fila de devoluções filtra pela qualidade da evidência física de retorno por lote.
 - Capacidade. O benchmark de compras aceita tamanho de pool ajustável e metas p95 e p99 por operação, com violação identificada por rodada.
 
+- Regulação. A fila interna de vigências filtra a presença de evidências de preparação e simulação do ciclo atual.
+- Orçamento. A comparação de competências apresenta os valores e diferenças por centro de custo e moeda no painel e no JSON.
+- Projetos. O histórico de mão de obra aceita um intervalo de competências com totais exatos por moeda e situação antes da paginação.
+- Qualidade. A fila de tratamentos filtra pela duração mínima até a resolução e resume a maior duração no recorte.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
