@@ -20,6 +20,8 @@ Com `summary=1`, a consulta e o download incluem `summary` com contagens em text
 
 `closedFrom` e `closedTo` filtram pela data efetiva de encerramento e aceitam limites inclusivos em `AAAA-MM-DD`. Qualquer limite exclui solicitações em aberto. O painel e o JSON aplicam esse filtro ao resumo e às páginas.
 
+Use `resolution=1` para consultar os dias corridos entre recebimento e encerramento, com mínimo, máximo, média em dias completos e contagens por tipo de solicitação. O resumo distingue encerramentos até a data-alvo atribuída, após essa data e sem data-alvo. `minResolutionDays` seleciona apenas as solicitações encerradas com pelo menos o número de dias informado e ativa o detalhamento. Os totais respeitam todos os filtros antes da paginação. Solicitações abertas têm tempo de encerramento nulo.
+
 `receivedFrom` e `receivedTo` filtram a data registrada de recebimento em um intervalo inclusivo. O painel e o JSON combinam esse recorte com etapa, tipo, prazos e os demais filtros antes do resumo e da paginação.
 
 O painel pagina por data de registro e UUID. A lista e a exportação aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. Ao usar paginação, o total textual cobre todo o recorte antes do cursor. O JSON contém somente os metadados da página. Consultas existentes sem esses parâmetros conservam a ordenação por atualização.

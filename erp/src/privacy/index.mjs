@@ -45,6 +45,7 @@ function registryRow(row) {
     verificationDate: row.verification_iso, decisionDate: row.decision_iso, closureDate: row.closure_iso,
     ...(row.target_status ? { targetStatus: row.target_status } : {}),
     ...(row.include_stage_age ? { stageAgeDays: row.stage_age_days } : {}),
+    ...(row.include_resolution ? { resolutionDays: row.resolution_days } : {}),
   };
 }
 
@@ -67,7 +68,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
 
 async function readPrivacyRequests(db, actor, {
   status, requestType, requestId, receivedFrom, receivedTo, targetFrom, targetTo, targetStatus, closedFrom, closedTo,
-  limit, cursor, stageAge, minStageDays, summary,
+  limit, cursor, stageAge, minStageDays, summary, resolution, minResolutionDays,
 }, projection) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
@@ -97,6 +98,15 @@ async function readPrivacyRequests(db, actor, {
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar as contagens do recorte.', 'INVALID_PRIVACY_SUMMARY');
   }
+  if (resolution !== undefined && resolution !== '1') {
+    fail(400, 'Use resolution=1 para consultar o tempo de encerramento.', 'INVALID_PRIVACY_RESOLUTION');
+  }
+  const resolutionMinimum = typeof minResolutionDays === 'string' && /^(?:0|[1-9]\d{0,6})$/.test(minResolutionDays)
+    ? Number(minResolutionDays) : minResolutionDays;
+  if (resolutionMinimum !== undefined && (!Number.isInteger(resolutionMinimum) || resolutionMinimum < 0 || resolutionMinimum > 3652058)) {
+    fail(400, 'Informe um mínimo válido de dias até o encerramento.', 'INVALID_PRIVACY_MIN_RESOLUTION_DAYS');
+  }
+  const includeResolution = resolution === '1' || resolutionMinimum !== undefined;
   const minimum = typeof minStageDays === 'string' && /^(?:0|[1-9]\d{0,6})$/.test(minStageDays) ? Number(minStageDays) : minStageDays;
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3652058)) {
     fail(400, 'Informe um mínimo válido de dias na etapa.', 'INVALID_PRIVACY_MIN_STAGE_DAYS');
@@ -120,7 +130,8 @@ async function readPrivacyRequests(db, actor, {
      ), anchor AS (
        SELECT id, created_at FROM erp_privacy_request WHERE company_id = $1 AND branch_id = $2 AND id = $10::uuid
      ), filtered AS (
-     SELECT r.*, deadline.target_status, age.stage_age_days FROM erp_privacy_request r CROSS JOIN local_clock
+     SELECT r.*, deadline.target_status, age.stage_age_days, r.closure_date - r.received_date AS resolution_days
+     FROM erp_privacy_request r CROSS JOIN local_clock
      CROSS JOIN LATERAL (
        SELECT CASE WHEN r.target_date IS NULL THEN 'NO_TARGET'
          WHEN r.status = 'CLOSED' AND r.closure_date > r.target_date THEN 'CLOSED_AFTER_TARGET'
@@ -144,30 +155,44 @@ async function readPrivacyRequests(db, actor, {
      AND ($12::integer IS NULL OR age.stage_age_days >= $12)
      AND ($15::date IS NULL OR r.closure_date >= $15) AND ($16::date IS NULL OR r.closure_date <= $16)
      AND ($17::date IS NULL OR r.received_date >= $17) AND ($18::date IS NULL OR r.received_date <= $18)
+     AND ($20::integer IS NULL OR r.closure_date - r.received_date >= $20)
+     ), resolution_by_type AS (
+       SELECT request_type AS "requestType", count(*)::text AS count,
+         min(resolution_days)::text AS "minimumDays", max(resolution_days)::text AS "maximumDays",
+         floor(avg(resolution_days))::text AS "averageDays",
+         count(*) FILTER (WHERE target_status = 'CLOSED_ON_TARGET')::text AS "withinTarget",
+         count(*) FILTER (WHERE target_status = 'CLOSED_AFTER_TARGET')::text AS "afterTarget",
+         count(*) FILTER (WHERE target_status = 'NO_TARGET')::text AS "withoutTarget"
+       FROM filtered WHERE $19::boolean AND resolution_days IS NOT NULL GROUP BY request_type
      ), page AS (
        SELECT ${projection}, r.target_status, r.stage_age_days, $13::boolean AS include_stage_age,
+         r.resolution_days, $19::boolean AS include_resolution,
          CASE WHEN $11::boolean THEN r.created_at ELSE r.updated_at END AS paging_at
        FROM filtered r WHERE $10::uuid IS NULL OR (r.created_at, r.id) < (SELECT created_at, id FROM anchor)
        ORDER BY paging_at DESC, r.id DESC LIMIT $5
      )
-     SELECT page.*, meta.total, meta.summary, ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
+     SELECT page.*, meta.total, meta.summary, meta.resolution_summary,
+       ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
      FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
        CASE WHEN $14::boolean THEN ARRAY(SELECT jsonb_build_object('status', status, 'targetStatus', target_status, 'count', count(*)::text)
-         FROM filtered GROUP BY status, target_status ORDER BY status, target_status) END AS summary) meta LEFT JOIN page ON true
+         FROM filtered GROUP BY status, target_status ORDER BY status, target_status) END AS summary,
+       CASE WHEN $19::boolean THEN ARRAY(SELECT to_jsonb(resolution_by_type) FROM resolution_by_type ORDER BY "requestType")
+       END AS resolution_summary) meta LEFT JOIN page ON true
      ORDER BY page.paging_at DESC, page.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, requestType ?? null, size + 1, id ?? null, targetFrom ?? null, targetTo ?? null,
       targetStatus ?? null, anchor ?? null, paged, minimum ?? null, includeStageAge, summary === '1', closedFrom ?? null, closedTo ?? null,
-      receivedFrom ?? null, receivedTo ?? null,
+      receivedFrom ?? null, receivedTo ?? null, includeResolution, resolutionMinimum ?? null,
     ],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRIVACY_PAGE_CURSOR');
   const filters = { status: status ?? null, requestType: requestType ?? null,
     ...Object.fromEntries(Object.entries({ requestId: id, receivedFrom, receivedTo, targetFrom, targetTo, targetStatus, closedFrom, closedTo, cursor: anchor,
-      stageAge, minStageDays: minimum, summary }).filter(([, value]) => value !== undefined)),
+      stageAge, minStageDays: minimum, summary, resolution, minResolutionDays: resolutionMinimum }).filter(([, value]) => value !== undefined)),
     ...(limit === undefined ? {} : { limit: size }) };
   const truncated = rows.length > size;
   const page = rows[0].id ? rows.slice(0, size) : [];
   return { rows: page, filters, truncated, ...(summary === '1' ? { summary: rows[0].summary } : {}),
+    ...(includeResolution ? { resolutionSummary: rows[0].resolution_summary } : {}),
     ...(paged ? { pagination: { total: rows[0].total, nextCursor: truncated ? page.at(-1).id : null } } : {}) };
 }
 
@@ -176,15 +201,17 @@ export async function listPrivacyRequests(db, actor, selection = {}) {
 }
 
 export async function listPrivacyRequestPage(db, actor, selection = {}) {
-  const { rows, pagination, summary } = await readPrivacyRequests(db, actor, selection, columns);
-  return { requests: rows.map(serialize), ...pagination, ...(summary === undefined ? {} : { summary }) };
+  const { rows, pagination, summary, resolutionSummary } = await readPrivacyRequests(db, actor, selection, columns);
+  return { requests: rows.map(serialize), ...pagination, ...(summary === undefined ? {} : { summary }),
+    ...(resolutionSummary === undefined ? {} : { resolutionSummary }) };
 }
 
 export async function exportPrivacyRequestRegistry(db, actor, selection = {}) {
-  const { rows, filters, truncated, pagination, summary } = await readPrivacyRequests(db, actor, selection, registryColumns);
+  const { rows, filters, truncated, pagination, summary, resolutionSummary } = await readPrivacyRequests(db, actor, selection, registryColumns);
   return {
     schemaVersion: 1, filters,
     requests: rows.map(registryRow), truncated, ...pagination, ...(summary === undefined ? {} : { summary }),
+    ...(resolutionSummary === undefined ? {} : { resolutionSummary }),
   };
 }
 

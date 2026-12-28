@@ -20,6 +20,8 @@ O filtro `evidenceReference` localiza trechos literais de referências registrad
 
 O painel usa `summary=1` para exibir a distribuição de mudanças por jurisdição e etapa. Tanto a consulta quanto o JSON retornam `summary.total` e `summary.groups` com contagens em texto decimal, calculadas depois dos filtros e antes da paginação.
 
+Use `reviewOutcome=APPROVED|CHANGES_REQUESTED|NO_DECISION` para filtrar pelo último parecer. O resultado do parecer acompanha a etapa atual em um campo separado. Uma mudança devolvida pode estar novamente em preparação, simulação ou revisão. `reviewOutcome=ALL` inclui o resultado e o horário do último parecer sem recortar a lista. O painel e o JSON aplicam todos os filtros antes dos totais e da paginação.
+
 Em **Conferir ciclos de revisão**, o painel consulta `GET /api/regulatory/changes/:id/review-comparison` e separa as evidências do ciclo vigente das evidências do último ciclo devolvido. O quadro mostra a devolução, os campos cujo valor atual difere do registro devolvido e as etapas registradas, com autoria, data e evidência. Cada solicitação de ajustes inicia um novo ciclo, inclusive quando os campos do registro permanecem iguais. Use `?download=1` para baixar o mesmo relatório em JSON versionado no escopo da filial.
 
 Com `includeTiming=1`, a comparação e o JSON incluem os minutos completos entre abertura e preparação, preparação e simulação, simulação e envio, envio e decisão e aprovação e ativação registrada. A decisão corresponde à devolução ou à aprovação do ciclo. O tempo fica nulo enquanto um dos eventos do intervalo estiver ausente, ou se as datas estiverem fora de ordem. O painel consulta e exporta o relatório com essa opção.

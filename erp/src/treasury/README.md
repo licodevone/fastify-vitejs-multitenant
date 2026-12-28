@@ -40,6 +40,8 @@ O painel usa `includeTotal=1` para apresentar o total de planos que atendem aos 
 
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.
 
+Com `fundingSchedule=1`, a projeção e o JSON mostram um cronograma indicativo de aportes para atingir o saldo mínimo ao fim de cada dia. Cada aporte cobre apenas a diferença ainda em aberto após os aportes anteriores, que permanecem disponíveis no restante do horizonte. O quadro mostra datas, valores incrementais, saldo com aportes e total acumulado na moeda do plano. O cronograma usa a mesma carteira da projeção e é uma simulação de leitura.
+
 `summary=1` acrescenta na projeção e na exportação um resumo do horizonte. O resumo soma entradas e saídas de todos os dias projetados, mostra o movimento líquido, o saldo final e o menor fechamento com sua data. Também mostra dias com movimento, dias abaixo do mínimo e o reforço necessário na abertura. Os valores excluídos da projeção seguem nos campos da carteira fora do horizonte ou sem data.
 
 `monthly=1` agrupa os dias projetados por mês do calendário. Cada mês informa os limites efetivos do recorte, inclusive nos meses parciais, e abre com o fechamento do mês anterior ou com a abertura do plano. O painel e o JSON incluem valores exatos de entradas, saídas, saldos e insuficiências.

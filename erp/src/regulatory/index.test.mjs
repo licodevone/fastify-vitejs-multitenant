@@ -355,6 +355,24 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual((await listRegulatoryChanges(db, other, filters)).map(row => row.id), [otherId]);
     assert.deepEqual(await listRegulatoryChanges(db, external, filters), []);
     assert.deepEqual((await listRegulatoryChangeRegistry(db, external, filters)).summary, { total: '0', groups: [] });
+    const approvedFilters = { ...filters, reviewOutcome: 'APPROVED' };
+    const approvedPage = await listRegulatoryChangeRegistry(db, reviewer, approvedFilters);
+    assert.equal(approvedPage.filteredCount, '1');
+    assert.deepEqual(approvedPage.changes.map(row => [row.id, row.status, row.latestReview]), [
+      [registered.id, 'ACTIVATION_RECORDED', { outcome: 'APPROVED', occurredAt: new Date('2080-02-29T23:59:59.999Z') }],
+    ]);
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, approvedFilters), {
+      schemaVersion: 1, filters: { status: null, ...approvedFilters }, ...approvedPage,
+    });
+    const returnedFilters = { ...filters, reviewOutcome: 'CHANGES_REQUESTED' };
+    assert.deepEqual((await listRegulatoryChanges(db, reviewer, returnedFilters)).map(row => [row.id, row.status, row.latestReview.outcome]),
+      [[returnedId, 'DRAFT', 'CHANGES_REQUESTED']]);
+    assert.deepEqual((await listRegulatoryChanges(db, other, returnedFilters)).map(row => row.id), [otherId]);
+    const undecided = await listRegulatoryChanges(db, reviewer, { reviewOutcome: 'NO_DECISION', limit: 1 });
+    assert.equal(undecided.length, 1);
+    assert.equal(undecided[0].latestReview, null);
+    assert.deepEqual(await listRegulatoryChanges(db, reviewer, { ...filters, reviewOutcome: 'NO_DECISION' }), []);
+    await assert.rejects(listRegulatoryChangeRegistry(null, reviewer, { reviewOutcome: 'UNKNOWN' }), { code: 'INVALID_REGULATORY_REVIEW_OUTCOME' });
     await assert.rejects(listRegulatoryChangeRegistry(null, reviewer, { summary: '0' }), { code: 'INVALID_REGULATORY_REGISTRY_SUMMARY' });
     const earlier = await listRegulatoryChanges(db, reviewer, { jurisdiction: 'BR-SP', decidedTo: '2080-02-28' });
     assert.ok(!earlier.some(row => [registered.id, returnedId].includes(row.id)));

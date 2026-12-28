@@ -34,6 +34,8 @@ A consulta e o JSON aceitam filtros combináveis por situação (`status`) e com
 
 `currency` seleciona a moeda cadastrada do ativo. `q` busca um trecho literal da identificação patrimonial ou do nome, sem distinção de maiúsculas e minúsculas. Ambos os filtros se combinam com a situação e a conferência do valor e se aplicam antes do resumo e do cursor. O painel e o JSON preservam o recorte selecionado.
 
+Use `reviewTiming=1` para incluir `reviewDays`, em texto decimal. O tempo é contado em períodos completos de 24 horas desde a abertura da solicitação até o parecer ou, para pendências, até o momento da consulta. Sem solicitação vigente, o campo é nulo. `minPendingDays` aceita de 0 a 3650 e seleciona somente solicitações pendentes que atingiram o mínimo, antes do resumo e da paginação. O painel e a exportação JSON usam o mesmo recorte.
+
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.

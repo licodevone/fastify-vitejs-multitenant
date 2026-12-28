@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_release']);
 const statuses = new Set(['DRAFT', 'PREPARED', 'SIMULATED', 'IN_REVIEW', 'APPROVED', 'ACTIVATION_RECORDED']);
+const reviewOutcomes = new Map([['ALL', null], ['NO_DECISION', 'NONE'], ['APPROVED', 'approve'], ['CHANGES_REQUESTED', 'request_changes']]);
 const deadlineStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING']);
 const registryLimit = 100;
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
@@ -101,7 +102,7 @@ function validateEffectiveWindow(effectiveFrom, effectiveTo) {
 }
 
 async function readRegulatoryRegistry(db, actor, {
-  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, limit, cursor, summary,
+  status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, decidedFrom, decidedTo, reviewOutcome, limit, cursor, summary,
 } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
@@ -109,6 +110,9 @@ async function readRegulatoryRegistry(db, actor, {
   }
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar o resumo por jurisdição e etapa.', 'INVALID_REGULATORY_REGISTRY_SUMMARY');
+  }
+  if (reviewOutcome !== undefined && !reviewOutcomes.has(reviewOutcome)) {
+    fail(400, 'Selecione um resultado válido para o último parecer regulatório.', 'INVALID_REGULATORY_REVIEW_OUTCOME');
   }
   const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
   validateEffectiveWindow(effectiveFrom, effectiveTo);
@@ -131,20 +135,22 @@ async function readRegulatoryRegistry(db, actor, {
   const showPage = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
     `WITH filtered AS NOT MATERIALIZED (
-      SELECT c.* FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
+      SELECT c.*, decision.action AS review_action, decision.occurred_at AS review_occurred_at
+      FROM erp_regulatory_change c
+      LEFT JOIN LATERAL (
+        SELECT event.action, event.occurred_at FROM erp_regulatory_change_event event
+        WHERE ($12::date IS NOT NULL OR $13::date IS NOT NULL OR $15::boolean)
+          AND event.change_id = c.id AND event.action IN ('approve', 'request_changes')
+        ORDER BY event.id DESC LIMIT 1
+      ) decision ON true
+      WHERE company_id = $1 AND branch_id = $2
         AND ($3::text IS NULL OR c.status = $3) AND ($5::text IS NULL OR c.jurisdiction = $5)
         AND ($6::date IS NULL OR c.effective_date >= $6) AND ($7::date IS NULL OR c.effective_date <= $7)
         AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM erp_regulatory_change_event event
           WHERE event.change_id = c.id AND strpos(lower(event.evidence_reference), lower($8)) > 0))
-        AND (($12::date IS NULL AND $13::date IS NULL) OR EXISTS (
-          SELECT 1 FROM (
-            SELECT event.occurred_at FROM erp_regulatory_change_event event
-            WHERE event.change_id = c.id AND event.action IN ('approve', 'request_changes')
-            ORDER BY event.id DESC LIMIT 1
-          ) decision
-          WHERE ($12::date IS NULL OR decision.occurred_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
-            AND ($13::date IS NULL OR decision.occurred_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
-        ))
+        AND ($12::date IS NULL OR decision.occurred_at >= ($12::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($13::date IS NULL OR decision.occurred_at < (($13::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($16::text IS NULL OR coalesce(decision.action, 'NONE') = $16)
     ), page AS (
       SELECT * FROM filtered WHERE ($9::timestamptz IS NULL OR (updated_at, id) < ($9, $10::uuid))
       ORDER BY updated_at DESC, id DESC LIMIT $4
@@ -164,6 +170,7 @@ async function readRegulatoryRegistry(db, actor, {
     FROM totals LEFT JOIN page c ON true ORDER BY c.updated_at DESC, c.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, pageSize + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
       evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage, decidedFrom ?? null, decidedTo ?? null, summary === '1',
+      reviewOutcome !== undefined, reviewOutcomes.get(reviewOutcome) ?? null,
     ],
   );
   const page = rows[0].id ? rows.slice(0, pageSize) : [];
@@ -171,8 +178,14 @@ async function readRegulatoryRegistry(db, actor, {
   const last = page.at(-1);
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence, decidedFrom, decidedTo,
-      limit: limit === undefined ? undefined : pageSize, cursor, summary }).filter(([, value]) => value !== undefined)) };
-  return { filters, changes: page.map(serialize), truncated, ...(summary === '1' ? { summary: rows[0].summary } : {}),
+      reviewOutcome, limit: limit === undefined ? undefined : pageSize, cursor, summary }).filter(([, value]) => value !== undefined)) };
+  const changes = page.map(row => ({
+    ...serialize(row),
+    ...(reviewOutcome === undefined ? {} : { latestReview: row.review_action === null ? null : {
+      outcome: row.review_action === 'approve' ? 'APPROVED' : 'CHANGES_REQUESTED', occurredAt: row.review_occurred_at,
+    } }),
+  }));
+  return { filters, changes, truncated, ...(summary === '1' ? { summary: rows[0].summary } : {}),
     ...(showPage ? { filteredCount: rows[0].filteredCount,
     nextCursor: truncated ? `${last.cursor_time}|${last.id}` : null } : {}) };
 }

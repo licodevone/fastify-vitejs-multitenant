@@ -447,6 +447,19 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(await exportLiquidityPlanScenario(pool, treasury, extended.id, monthlyScenarioInput), { schemaVersion: 1, ...comparedMonths });
     await assert.rejects(compareLiquidityPlanScenario(pool, treasury, extended.id, { ...monthlyScenarioInput, monthly: '0' }),
       { code: 'INVALID_LIQUIDITY_SCENARIO_MONTHLY' });
+    const funded = await create({ ...scenario, reference: 'TES-APORTES', minimumMinor: '9007199254740901' });
+    await transaction(pool, client => reviewLiquidityPlan(client, controller, funded.id, { decision: 'approve', reason: 'Premissas conferidas' }));
+    const options = { summary: '1', fundingSchedule: '1' };
+    const funding = await projectLiquidityPlan(pool, treasury, funded.id, options);
+    assert.deepEqual(funding.fundingSchedule, { totalMinor: '3', closingAfterFundingMinor: '9007199254740951', contributions: [
+      { date: '2026-12-20', amountMinor: '2', cumulativeMinor: '2', closingAfterFundingMinor: funded.minimumMinor },
+      { date: '2026-12-21', amountMinor: '1', cumulativeMinor: '3', closingAfterFundingMinor: funded.minimumMinor },
+    ] });
+    assert.equal(funding.fundingSchedule.totalMinor, funding.summary.additionalOpeningMinor);
+    assert.deepEqual((await projectLiquidityPlan(pool, treasury, funded.id)).projection, funding.projection);
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, funded.id, options), { schemaVersion: 1, ...funding });
+    await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingSchedule: '0' }), { code: 'INVALID_LIQUIDITY_FUNDING_SCHEDULE' });
+    await assert.rejects(projectLiquidityPlan(pool, { ...treasury, branchId: 'mg' }, funded.id, options), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
   } finally {
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

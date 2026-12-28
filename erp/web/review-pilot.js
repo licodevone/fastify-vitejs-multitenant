@@ -1210,6 +1210,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     () => openOperationalForm("Registrar mudança regulatória", base, changeFields())));
   const names = { DRAFT: "Rascunho", PREPARED: "Preparada", SIMULATED: "Simulada", IN_REVIEW: "Em revisão",
     APPROVED: "Aprovada", ACTIVATION_RECORDED: "Ativação registrada" };
+  const reviewNames = { NO_DECISION: "Sem parecer", APPROVED: "Aprovação", CHANGES_REQUESTED: "Devolução para ajustes" };
   const actions = { prepare: "Registrar preparação", simulate: "Registrar simulação", submit: "Enviar para revisão", revise: "Revisar rascunho",
     request_changes: "Solicitar ajustes", approve: "Aprovar", record_activation: "Registrar evidência de ativação" };
   function changeReviewComparison(path) {
@@ -1291,9 +1292,10 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       if (["prepare", "simulate", "record_activation"].includes(action)) fields.push({ name: "evidenceReference", label: "Referência da evidência" });
       tools.append(button(actions[action], () => openOperationalForm(actions[action], `${path}/actions/${action}`, fields)));
     }
-    return [change.title, change.jurisdiction, change.effectiveDate, change.impact, change.sourceUrl, names[change.status], tools];
+    return [change.title, change.jurisdiction, change.effectiveDate, change.impact, change.sourceUrl, names[change.status],
+      change.latestReview ? `${reviewNames[change.latestReview.outcome]} · ${activityDate(change.latestReview.occurredAt)}` : reviewNames.NO_DECISION, tools];
   }
-  const columns = ["Mudança", "Jurisdição", "Vigência", "Impacto", "Fonte", "Etapa", "Ações"];
+  const columns = ["Mudança", "Jurisdição", "Vigência", "Impacto", "Fonte", "Etapa", "Último parecer", "Ações"];
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar mudanças", "secondary");
   submit.type = "submit";
@@ -1302,6 +1304,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     field("evidenceReference", "Referência da evidência", { optional: true, maxLength: 400 }),
     field("effectiveFrom", "Vigência a partir de", { optional: true, type: "date" }),
     field("effectiveTo", "Vigência até", { optional: true, type: "date" }),
+    field("reviewOutcome", "Resultado do último parecer", { choices: [["ALL", "Todos"], ...Object.entries(reviewNames)] }),
     field("decidedFrom", "Último parecer a partir de (UTC)", { optional: true, type: "date" }),
     field("decidedTo", "Último parecer até (UTC)", { optional: true, type: "date" }), submit);
   const feedback = element("p");
@@ -1347,7 +1350,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     params.set("summary", "1");
     await consult(params);
   });
-  show(data, new URLSearchParams({ limit: "100", summary: "1" }));
+  show(data, new URLSearchParams({ limit: "100", summary: "1", reviewOutcome: "ALL" }));
   const deadlines = element("details", undefined, "accounting-section");
   const deadlineForm = element("form", undefined, "filter");
   const deadlineSubmit = element("button", "Consultar prazos", "secondary");

@@ -1350,6 +1350,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityMonthly.months[0].openingMinor, liquidityReport.plan.openingMinor);
   assert.equal(liquidityMonthly.months.at(-1).closingMinor, cashProjection.days.at(-1).closingMinor);
   assert.deepEqual(await get(`${liquidityExportPath}?monthly=1`, treasury), { schemaVersion: 1, ...liquidityMonthly });
+  const fundingScheduleQuery = 'summary=1&fundingSchedule=1';
+  const liquidityFunding = await get(`${liquidityRecordPath}/projection?${fundingScheduleQuery}`, treasury);
+  assert.deepEqual(liquidityFunding.projection, cashProjection);
+  assert.deepEqual(liquidityFunding.fundingSchedule.contributions[0],
+    { date: '2026-12-20', amountMinor: '500', cumulativeMinor: '500', closingAfterFundingMinor: '1500' });
+  assert.equal(liquidityFunding.fundingSchedule.totalMinor, liquidityWithSummary.summary.additionalOpeningMinor);
+  assert.deepEqual(await get(`${liquidityExportPath}?${fundingScheduleQuery}`, treasury), { schemaVersion: 1, ...liquidityFunding });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -4606,6 +4613,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     period: depreciationMonth, debitAccount: '6.45', creditAccount: '1.45', reason: 'Depreciação da primeira competência',
   });
   assert.equal(requestedDepreciation.statusCode, 201, requestedDepreciation.payload);
+  const pendingDepreciationAgePath = `/api/assets/depreciation-coverage?period=${depreciationMonth}&minPendingDays=0&q=eq-019`;
+  const pendingDepreciationAge = await get(pendingDepreciationAgePath, assetManager);
+  assert.equal(pendingDepreciationAge.filters.minPendingDays, 0);
+  assert.deepEqual(pendingDepreciationAge.assets.map(row => [row.assetId, row.status, row.reviewDays]), [[fixedAssetId, 'PENDING', '0']]);
+  assert.deepEqual(await get(`${pendingDepreciationAgePath}&download=1`, assetManager), pendingDepreciationAge);
   const approvedDepreciation = await post(localAccountingManager, `${depreciationPath}/${requestedDepreciation.json().posting.id}/review`, {
     decision: 'approve', reason: 'Valor e contas conferidos',
   });
@@ -4614,6 +4626,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const depreciationCoveragePath = `/api/assets/depreciation-coverage?period=${depreciationMonth}&status=APPROVED`;
   await get(depreciationCoveragePath, budgetManager, 403);
   const depreciationCoverage = await get(depreciationCoveragePath, assetManager);
+  assert.deepEqual((await get(pendingDepreciationAgePath, assetManager)).assets, []);
+  const reviewedDepreciationAge = await get(`${depreciationCoveragePath}&reviewTiming=1&q=eq-019`, assetManager);
+  assert.deepEqual(reviewedDepreciationAge.assets.map(row => [row.assetId, row.status, row.reviewDays]), [[fixedAssetId, 'APPROVED', '0']]);
   assert.equal(depreciationCoverage.assets.find(row => row.assetId === fixedAssetId).scheduledMinor, '3001');
   assert.deepEqual(await get(`${depreciationCoveragePath}&download=1`, assetManager), depreciationCoverage);
   const assetCoverageQuery = `${depreciationCoveragePath}&currency=BRL&q=eq-019`;
@@ -6024,6 +6039,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const regulatoryDecisionFilters = { ...regulatoryFilters, decidedFrom: regulatoryDecisionDay, decidedTo: regulatoryDecisionDay };
   const regulatoryDecisionQuery = new URLSearchParams({ ...regulatoryDecisionFilters, limit: '1' });
   const datedRegulatory = await get(`${regulatoryUrl}?${regulatoryDecisionQuery}`, regulatoryAnalyst);
+  const approvedRegulatoryQuery = new URLSearchParams(regulatoryDecisionQuery);
+  approvedRegulatoryQuery.set('reviewOutcome', 'APPROVED');
+  const approvedRegulatory = await get(`${regulatoryUrl}?${approvedRegulatoryQuery}`, regulatoryAnalyst);
+  assert.deepEqual(approvedRegulatory.changes.map(row => [row.id, row.status, row.latestReview.outcome]),
+    [[regulatoryRecorded.id, 'ACTIVATION_RECORDED', 'APPROVED']]);
+  assert.deepEqual(await get(`${regulatoryUrl}/export?${approvedRegulatoryQuery}`, regulatoryAnalyst),
+    { schemaVersion: 1, filters: { ...regulatoryDecisionFilters, reviewOutcome: 'APPROVED', limit: 1 }, ...approvedRegulatory });
   assert.deepEqual(datedRegulatory.changes.map(change => change.id), [regulatoryRecorded.id]);
   assert.equal(datedRegulatory.filteredCount, '1');
   assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryDecisionQuery}`, regulatoryAnalyst), {
@@ -6335,6 +6357,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closureWindowReport = await get(`${privacyUrl}${closureWindow}`, privacyCloser);
   assert.deepEqual(closureWindowReport.requests.map(row => row.id), [recordedRequest.json().request.id]);
   assert.deepEqual((await get(`${privacyUrl}/export${closureWindow}`, privacyCloser)).summary, closureWindowReport.summary);
+  const privacyResolutionQuery = `${closureWindow}&resolution=1&minResolutionDays=0`;
+  const privacyResolution = await get(`${privacyUrl}${privacyResolutionQuery}`, privacyCloser);
+  assert.equal(privacyResolution.resolutionSummary[0].count, '1');
+  assert.ok(Number.isInteger(privacyResolution.requests[0].resolutionDays));
+  const privacyResolutionExport = await get(`${privacyUrl}/export${privacyResolutionQuery}`, privacyCloser);
+  assert.deepEqual(privacyResolutionExport.resolutionSummary, privacyResolution.resolutionSummary);
+  assert.equal(privacyResolutionExport.requests[0].resolutionDays, privacyResolution.requests[0].resolutionDays);
+  assert.doesNotMatch(JSON.stringify(privacyResolutionExport), /externalReference|createdBy|evidenceReference/);
   const receivedPrivacyQuery = new URLSearchParams({ receivedFrom: requestBody.receivedDate, receivedTo: requestBody.receivedDate,
     requestId: recordedRequest.json().request.id, summary: '1', limit: '1' });
   const receivedPrivacyPage = await get(`${privacyUrl}?${receivedPrivacyQuery}`, privacyCloser);

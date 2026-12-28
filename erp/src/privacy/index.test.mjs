@@ -126,6 +126,22 @@ test('registro exige etapas independentes e conserva somente referências opacas
   const closureFile = await exportPrivacyRequestRegistry(db, closer, closureSelection);
   assert.deepEqual(closureFile.filters, { status: null, requestType: null, ...closureSelection, limit: 1 });
   assert.deepEqual(closureFile.summary, closurePage.summary);
+  const resolutionSelection = { ...closureSelection, minResolutionDays: '15' };
+  const resolutionPage = await listPrivacyRequestPage(db, closer, resolutionSelection);
+  assert.equal(resolutionPage.requests[0].resolutionDays, 15);
+  assert.deepEqual(resolutionPage.resolutionSummary, [{ requestType: finished.requestType, count: '1',
+    minimumDays: '15', averageDays: '15', maximumDays: '15', withinTarget: '0', afterTarget: '1', withoutTarget: '0' }]);
+  const resolutionFile = await exportPrivacyRequestRegistry(db, closer, resolutionSelection);
+  assert.equal(resolutionFile.filters.minResolutionDays, 15);
+  assert.equal(resolutionFile.requests[0].resolutionDays, 15);
+  assert.deepEqual(resolutionFile.resolutionSummary, resolutionPage.resolutionSummary);
+  assert.doesNotMatch(JSON.stringify(resolutionFile), /externalReference|createdBy|evidenceReference/);
+  assert.deepEqual((await listPrivacyRequestPage(db, other, resolutionSelection)).resolutionSummary, []);
+  assert.deepEqual((await listPrivacyRequestPage(db, closer, { ...closureSelection, minResolutionDays: '16' })).requests, []);
+  const allResolutions = await listPrivacyRequestPage(db, closer, { status: 'CLOSED', resolution: '1', limit: '1' });
+  const nextResolution = await listPrivacyRequestPage(db, closer, { status: 'CLOSED', resolution: '1', limit: '1', cursor: allResolutions.nextCursor });
+  assert.deepEqual(allResolutions.resolutionSummary, nextResolution.resolutionSummary);
+  await assert.rejects(listPrivacyRequestPage(null, closer, { minResolutionDays: '-1' }), { code: 'INVALID_PRIVACY_MIN_RESOLUTION_DAYS' });
   const receiptSelection = { receivedFrom: finished.receivedDate, receivedTo: finished.receivedDate, summary: '1', limit: '1', requestId: finished.id };
   const receiptPage = await listPrivacyRequestPage(db, closer, receiptSelection);
   assert.deepEqual(receiptPage.requests.map(row => row.id), [finished.id]);

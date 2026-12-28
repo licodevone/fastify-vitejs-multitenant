@@ -381,7 +381,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     CLOSED_ON_TARGET: "Encerrada até a data-alvo", CLOSED_AFTER_TARGET: "Encerrada após a data-alvo" };
   const decisions = { APPROVED: "Aprovada", PARTIALLY_APPROVED: "Aprovada em parte", DENIED: "Indeferida" };
   const names = { verify: "Registrar verificação", decide: "Registrar decisão", close: "Encerrar solicitação" };
-  const renderRow = request => {
+  const renderRow = (request, showResolution) => {
     const path = `${base}/${encodeURIComponent(request.id)}`;
     const tools = element("div", undefined, "filter");
     const history = element("details");
@@ -414,7 +414,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
       tools.append(button(names[action], () => openOperationalForm(names[action], `${path}/actions/${action}`, fields)));
     }
     return [request.externalReference, types[request.requestType], request.receivedDate, request.targetDate ?? "—",
-      targetStatuses[request.targetStatus], statuses[request.status], request.stageAgeDays ?? "—", decisions[request.decision] ?? "—", tools];
+      targetStatuses[request.targetStatus], statuses[request.status], request.stageAgeDays ?? "—",
+      ...(showResolution ? [request.resolutionDays ?? "—"] : []), decisions[request.decision] ?? "—", tools];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar solicitações", "secondary");
@@ -429,18 +430,26 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     field("closedFrom", "Encerradas a partir de", { type: "date", optional: true }),
     field("closedTo", "Encerradas até", { type: "date", optional: true }),
     field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }),
-    field("minStageDays", "Mínimo de dias na etapa", { type: "number", min: 0, max: 3652058, optional: true }), submit);
+    field("minStageDays", "Mínimo de dias na etapa", { type: "number", min: 0, max: 3652058, optional: true }),
+    field("resolution", "Tempo de encerramento", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }),
+    field("minResolutionDays", "Mínimo de dias até o encerramento", { type: "number", min: 0, max: 3652058, optional: true }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show({ requests, total, nextCursor, summary }, params) {
+  function show({ requests, total, nextCursor, summary, resolutionSummary }, params) {
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(requests.length
-      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Dias na etapa", "Decisão", "Ações"], requests.map(renderRow))
+      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Dias na etapa",
+        ...(resolutionSummary ? ["Dias até o encerramento"] : []), "Decisão", "Ações"], requests.map(row => renderRow(row, Boolean(resolutionSummary))))
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
     if (summary?.length) output.prepend(makeTable(["Situação da solicitação", "Situação do prazo", "Solicitações no recorte"],
       summary.map(row => [statuses[row.status], targetStatuses[row.targetStatus], row.count])));
+    if (resolutionSummary) output.prepend(resolutionSummary.length
+      ? makeTable(["Tipo", "Encerradas", "Mínimo de dias", "Média de dias completos", "Máximo de dias", "Até a data-alvo",
+        "Após a data-alvo", "Sem data-alvo"], resolutionSummary.map(row => [types[row.requestType], row.count, row.minimumDays,
+        row.averageDays, row.maximumDays, row.withinTarget, row.afterTarget, row.withoutTarget]))
+      : element("p", "Nenhuma solicitação encerrada no recorte."));
     feedback.textContent = `${total} solicitações no recorte.`;
     if (params.has("cursor")) output.append(button("Primeira página", () => {
       const first = new URLSearchParams(params);

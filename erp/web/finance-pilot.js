@@ -689,7 +689,9 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("currency", "Moeda do ativo", { optional: true, maxLength: 3 }),
     field("q", "Trecho do nome ou da identificação", { optional: true, maxLength: 160 }),
-    field("amountState", "Conferência do valor previsto", { choices: [["ALL", "Todas"], ...Object.entries(amountStates)] }), submit);
+    field("amountState", "Conferência do valor previsto", { choices: [["ALL", "Todas"], ...Object.entries(amountStates)] }),
+    field("reviewTiming", "Tempo até o parecer", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar dias completos"]] }),
+    field("minPendingDays", "Mínimo de dias completos em revisão", { type: "number", min: 0, max: 3650, optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   section.append(element("summary", "Cobertura mensal da depreciação"), form, output);
@@ -698,18 +700,20 @@ function renderAssetDepreciationCoverage({ api, element, field, button, makeTabl
     submit.disabled = true;
     output.textContent = "Consultando depreciação…";
     try {
-      const { summary, assets, nextCursor } = await api(`${path}?${query}`);
+      const { summary, assets, nextCursor, filters } = await api(`${path}?${query}`);
+      const timing = filters.reviewTiming === "1" || filters.minPendingDays !== undefined;
       output.replaceChildren(summary.length ? makeTable(["Moeda", "Situação", "Ativos", "Valor previsto"], summary.map(row =>
         [row.currency, statuses[row.status], row.assetCount, accountingMoney(row.scheduledMinor, row.currency)]))
         : element("p", "Nenhuma depreciação prevista neste recorte."));
-      if (assets.length) output.append(makeTable(["Identificação", "Ativo", "Previsto", "Valor da solicitação", "Diferença", "Conferência", "Situação", "Evidência"], assets.map(row => {
+      if (assets.length) output.append(makeTable(["Identificação", "Ativo", "Previsto", "Valor da solicitação", "Diferença", "Conferência", "Situação",
+        ...(timing ? ["Tempo em revisão (dias)"] : []), "Evidência"], assets.map(row => {
         const dossier = element("a", row.postingId ? "Baixar dossiê da solicitação" : "Baixar cronograma");
         const asset = `/api/assets/${encodeURIComponent(row.assetId)}`;
         dossier.href = row.postingId ? `${asset}/depreciation/${encodeURIComponent(row.postingId)}/export?check=1` : `${asset}/schedule/export`;
         return [row.assetTag, row.name, accountingMoney(row.scheduledMinor, row.currency),
           row.postingAmountMinor === null ? "—" : accountingMoney(row.postingAmountMinor, row.postingCurrency),
           row.amountDifferenceMinor === null ? "—" : accountingMoney(row.amountDifferenceMinor, row.currency),
-          amountStates[row.amountState], statuses[row.status], dossier];
+          amountStates[row.amountState], statuses[row.status], ...(timing ? [row.reviewDays ?? "—"] : []), dossier];
       })));
       const download = element("a", "Baixar cobertura em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
@@ -1548,7 +1552,8 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
       const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
-      const { plan, projection, summary, months } = await api(`${projectionPath}?summary=1&monthly=1`);
+      const query = "summary=1&monthly=1&fundingSchedule=1";
+      const { plan, projection, summary, months, fundingSchedule } = await api(`${projectionPath}?${query}`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
       const evidence = element("section");
@@ -1598,7 +1603,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         } catch (error) { if (version === current && request === evidenceVersion) evidence.textContent = error.message; }
       }
       const download = element("a", "Baixar projeção de liquidez em JSON", "secondary");
-      download.href = `${projectionPath}/export?summary=1&monthly=1`;
+      download.href = `${projectionPath}/export?${query}`;
       download.download = "projecao-liquidez.json";
       projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
@@ -1611,6 +1616,12 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         `${row.from} a ${row.to}`, ...[row.openingMinor, row.inflowMinor, row.outflowMinor, row.closingMinor].map(amount), row.daysBelowMinimum,
       ])),
       ...(projection.shortfallPeriods.length ? [shortfallBreakdown("Períodos abaixo do mínimo", projection.shortfallPeriods, amount)] : []),
+      ...(fundingSchedule.contributions.length ? [
+        element("h5", "Cronograma indicativo de aportes"),
+        element("p", `Aportes acumulados de ${amount(fundingSchedule.totalMinor)}. Saldo final com aportes de ${amount(fundingSchedule.closingAfterFundingMinor)}.`),
+        makeTable(["Data", "Aporte no dia", "Aportes acumulados", "Saldo com aportes"], fundingSchedule.contributions
+          .map(row => [row.date, ...[row.amountMinor, row.cumulativeMinor, row.closingAfterFundingMinor].map(amount)])),
+      ] : []),
       makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo", "Documentos"], projection.days.map(day => [day.date,
         ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),
         button(`Ver documentos de ${day.date}`, () => loadDocuments({ date: day.date })),

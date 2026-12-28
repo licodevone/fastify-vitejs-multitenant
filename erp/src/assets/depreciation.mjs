@@ -70,7 +70,9 @@ export async function listAssetDepreciation(db, actor, assetId, selection) {
   return (await readAssetDepreciation(db, actor, assetId, selection)).registry;
 }
 
-export async function readDepreciationCoverage(db, actor, { period, status, cursor, amountState, currency, q } = {}) {
+export async function readDepreciationCoverage(db, actor, {
+  period, status, cursor, amountState, currency, q, reviewTiming, minPendingDays,
+} = {}) {
   const params = scope(actor);
   if (typeof period !== 'string' || period.length !== 7 || !month.test(period)) {
     fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
@@ -86,6 +88,14 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
   }
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda do ativo com três letras maiúsculas.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURRENCY');
+  }
+  if (reviewTiming !== undefined && reviewTiming !== '1') {
+    fail(400, 'Use reviewTiming=1 para consultar o tempo da revisão.', 'INVALID_ASSET_DEPRECIATION_REVIEW_TIMING');
+  }
+  const minimum = typeof minPendingDays === 'string' && /^(?:0|[1-9][0-9]{0,3})$/.test(minPendingDays)
+    ? Number(minPendingDays) : minPendingDays;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3650)) {
+    fail(400, 'Informe um mínimo entre zero e 3650 dias completos.', 'INVALID_ASSET_DEPRECIATION_MIN_PENDING_DAYS');
   }
   const term = typeof q === 'string' ? q.trim() : q;
   if (term !== undefined && (typeof term !== 'string' || !term.length || term.length > 160 || term.includes('\0'))) {
@@ -109,6 +119,11 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
     SELECT scheduled.*, coalesce(posting.status, 'MISSING') AS status,
       posting.id AS "postingId", posting.amount_minor::text AS "postingAmountMinor", posting.posted_entry_id::text AS "postedEntryId",
       posting.currency AS "postingCurrency",
+      CASE WHEN $9::boolean AND posting.id IS NOT NULL THEN
+        greatest(0, floor(extract(epoch FROM
+          (coalesce(posting.reviewed_at, statement_timestamp()) - posting.created_at)) / 86400))::text
+      END AS "reviewDays",
+      posting.created_at,
       CASE WHEN posting.id IS NULL THEN 'WITHOUT_POSTING'
         WHEN posting.currency <> scheduled.currency OR posting.amount_minor <> scheduled.amount THEN 'DIVERGENT'
         ELSE 'MATCHED' END AS "amountState",
@@ -119,22 +134,27 @@ export async function readDepreciationCoverage(db, actor, { period, status, curs
   ), filtered AS MATERIALIZED (
     SELECT * FROM coverage WHERE ($4::text IS NULL OR status = $4)
       AND ($6::text IS NULL OR $6 = 'ALL' OR "amountState" = $6)
+      AND ($10::int IS NULL OR (status = 'PENDING' AND created_at <= statement_timestamp() - $10 * interval '24 hours'))
   ), summary AS (
     SELECT currency, status, count(*)::text AS "assetCount", sum(amount)::text AS "scheduledMinor"
     FROM filtered GROUP BY currency, status
   ), page AS (
     SELECT "assetId", "assetTag", name, currency, status, amount::text AS "scheduledMinor",
-      "postingId", "postingAmountMinor", "postedEntryId", "postingCurrency", "amountState", "amountDifferenceMinor"
+      "postingId", "postingAmountMinor", "postedEntryId", "postingCurrency", "amountState", "amountDifferenceMinor", "reviewDays"
     FROM filtered WHERE $5::text IS NULL OR "assetTag" > $5
     ORDER BY "assetTag" LIMIT 101
   ) SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
-    ARRAY(SELECT CASE WHEN $6::text IS NULL THEN to_jsonb(page) - ARRAY['postingCurrency', 'amountState', 'amountDifferenceMinor']
-      ELSE to_jsonb(page) END FROM page ORDER BY "assetTag") AS assets`,
-  [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null, currency ?? null, term ?? null]);
+    ARRAY(SELECT to_jsonb(page) - (
+      CASE WHEN $6::text IS NULL THEN ARRAY['postingCurrency', 'amountState', 'amountDifferenceMinor'] ELSE ARRAY[]::text[] END
+      || CASE WHEN $9::boolean THEN ARRAY[]::text[] ELSE ARRAY['reviewDays'] END
+    ) FROM page ORDER BY "assetTag") AS assets`,
+  [...params, `${period}-01`, status ?? null, cursor ?? null, amountState ?? null, currency ?? null, term ?? null,
+    reviewTiming === '1' || minimum !== undefined, minimum ?? null]);
   const assets = result.assets.slice(0, 100);
   const truncated = result.assets.length > 100;
   return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }),
     ...(amountState === undefined ? {} : { amountState }), ...(currency === undefined ? {} : { currency }),
+    ...(reviewTiming === undefined ? {} : { reviewTiming }), ...(minimum === undefined ? {} : { minPendingDays: minimum }),
     ...(term === undefined ? {} : { q: term }) },
     summary: result.summary, assets, truncated, ...(truncated ? { nextCursor: assets.at(-1).assetTag } : {}) };
 }

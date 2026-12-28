@@ -363,7 +363,22 @@ function compareMonthlyCashProjections(baseMonths, alternativeMonths) {
   });
 }
 
-export async function projectLiquidityPlan(db, actor, id, { summary, monthly } = {}) {
+function buildFundingSchedule(days) {
+  let total = 0n;
+  const contributions = [];
+  for (const { date, shortfallMinor, closingMinor } of days) {
+    const shortfall = BigInt(shortfallMinor);
+    if (shortfall <= total) continue;
+    const amount = shortfall - total;
+    total = shortfall;
+    contributions.push({ date, amountMinor: String(amount), cumulativeMinor: String(total),
+      closingAfterFundingMinor: String(BigInt(closingMinor) + total) });
+  }
+  return { totalMinor: String(total), contributions,
+    closingAfterFundingMinor: String(BigInt(days.at(-1).closingMinor) + total) };
+}
+
+export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fundingSchedule } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
@@ -371,9 +386,13 @@ export async function projectLiquidityPlan(db, actor, id, { summary, monthly } =
   if (monthly !== undefined && monthly !== '1') {
     fail(400, 'Use monthly=1 para consultar a projeção agrupada por mês.', 'INVALID_LIQUIDITY_PROJECTION_MONTHLY');
   }
+  if (fundingSchedule !== undefined && fundingSchedule !== '1') {
+    fail(400, 'Use fundingSchedule=1 para consultar o cronograma de aportes.', 'INVALID_LIQUIDITY_FUNDING_SCHEDULE');
+  }
   const projection = projectDays(plan, await projectionFlows(db, actor, plan));
   return { plan, projection, ...(summary === '1' ? { summary: summarizeProjection(projection.days, plan) } : {}),
-    ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}) };
+    ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}),
+    ...(fundingSchedule === '1' ? { fundingSchedule: buildFundingSchedule(projection.days) } : {}) };
 }
 
 export async function exportLiquidityPlanProjection(db, actor, id, selection) {

@@ -77,6 +77,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - CRM. A fila de escalonamentos mede minutos completos até a ciência e filtra ocorrências pendentes por tempo mínimo de espera.
 - Migração. A fila de evidências de manifesto recompõe os pareceres até uma data de corte UTC, com filtro, totais, paginação e JSON.
 - Compras. A fila de fornecedores mostra os dias sem recebimento vigente, usando a aprovação como referência quando não há recebimento vigente, e filtra pelo mínimo informado.
+- Privacidade. O registro mede dias corridos até o encerramento, com filtro de duração mínima e resumo por tipo e cumprimento da data-alvo atribuída.
+- Tesouraria. A projeção diária mostra os aportes indicativos para sustentar o saldo mínimo, por moeda, com aporte acumulado e saldo do cenário.
+- Patrimônio. A cobertura de depreciação mede o tempo de revisão e filtra propostas pendentes pela idade mínima antes dos totais e da paginação.
+- Regulação. O registro filtra pelo resultado do último parecer, além do intervalo em UTC, e exibe o parecer separadamente da etapa vigente.
 
 ## Próximas frentes independentes
 

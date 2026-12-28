@@ -398,7 +398,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.reviewData = { statementRegistry, purchases, orders };
   } else if (["cambio", "regulatorio"].includes(view)) {
-    const data = await api(view === "cambio" ? "/api/fx/quotes?limit=50" : "/api/regulatory/changes?limit=100&summary=1");
+    const data = await api(view === "cambio" ? "/api/fx/quotes?limit=50" : "/api/regulatory/changes?limit=100&summary=1&reviewOutcome=ALL");
     if (version !== state.selectionVersion) return;
     state.reviewData = data;
   } else if (view === "saida-fiscal") {
