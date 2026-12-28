@@ -383,6 +383,21 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
         pendingWithoutPromise: '2' });
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: thirdDeadlinePage.nextCursor }),
       { schemaVersion: 1, ...fourthDeadlinePage });
+    const coverageSelection = { ...deadlineSelection, pendingStage: 'READY', promiseCoverage: 'PARTIAL' };
+    const partialPage = await listTransportLoadDeadlines(db, receiver, coverageSelection);
+    const continuation = { ...coverageSelection, cursor: partialPage.nextCursor };
+    const partialNext = await exportTransportLoadDeadlines(db, receiver, continuation);
+    assert.equal(partialPage.promiseCoverage, 'PARTIAL');
+    assert.deepEqual(partialPage.loads.map(row => row.id), [today.id]);
+    assert.deepEqual(partialNext.loads.map(row => row.id), [upcoming.id]);
+    assert.deepEqual(partialNext, { schemaVersion: 1, ...await listTransportLoadDeadlines(db, receiver, continuation) });
+    assert.deepEqual(partialNext.summary, partialPage.summary);
+    assert.deepEqual(partialPage.summary.map(row => [row.deadlineStatus, row.loadCount]), [['DUE_TODAY', '1'], ['UPCOMING', '1']]);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { promiseCoverage: 'PARTIAL', days: 1 })).loads.map(row => row.id), [today.id]);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { promiseCoverage: 'COMPLETE' })).loads.map(row => row.id), [overdue.id]);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { promiseCoverage: 'MISSING' })).loads.map(row => row.id), [without.id]);
+    await assert.rejects(listTransportLoadDeadlines(null, receiver, { promiseCoverage: 'ALL' }),
+      { code: 'INVALID_TRANSPORT_LOAD_PROMISE_COVERAGE' });
     const terminal = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: `none/${without.id}` });
     assert.deepEqual(terminal.loads, []);
     assert.deepEqual(terminal.summary, report.summary);

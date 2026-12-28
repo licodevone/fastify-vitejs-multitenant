@@ -436,12 +436,13 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     field("closedTo", "Encerradas até", { type: "date", optional: true }),
     field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }),
     field("minStageDays", "Mínimo de dias na etapa", { type: "number", min: 0, max: 3652058, optional: true }),
+    field("stageSummary", "Resumo das etapas abertas", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }),
     field("resolution", "Tempo de encerramento", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }),
     field("minResolutionDays", "Mínimo de dias até o encerramento", { type: "number", min: 0, max: 3652058, optional: true }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show({ requests, total, nextCursor, summary, resolutionSummary }, params) {
+  function show({ requests, total, nextCursor, summary, resolutionSummary, stageSummary }, params) {
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(requests.length
@@ -450,6 +451,11 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
     if (summary?.length) output.prepend(makeTable(["Situação da solicitação", "Situação do prazo", "Solicitações no recorte"],
       summary.map(row => [statuses[row.status], targetStatuses[row.targetStatus], row.count])));
+    if (stageSummary) output.prepend(stageSummary.length
+      ? makeTable(["Etapa atual", "Abertas", "Com idade calculada", "Em atraso", "Mínimo de dias", "Média de dias completos", "Máximo de dias"],
+        stageSummary.map(row => [statuses[row.status], row.count, row.measuredCount, row.overdueCount,
+          row.minimumDays ?? "—", row.averageDays ?? "—", row.maximumDays ?? "—"]))
+      : element("p", "Nenhuma solicitação aberta neste recorte."));
     if (resolutionSummary) output.prepend(resolutionSummary.length
       ? makeTable(["Tipo", "Encerradas", "Mínimo de dias", "Média de dias completos", "Máximo de dias", "Até a data-alvo",
         "Após a data-alvo", "Sem data-alvo"], resolutionSummary.map(row => [types[row.requestType], row.count, row.minimumDays,

@@ -6,6 +6,7 @@ const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const statuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE']);
 const shipmentDeadlineStatuses = new Set([...statuses, 'ON_TIME_DELIVERED', 'LATE_DELIVERED']);
 const pendingStages = new Set(['READY', 'DISPATCHED']);
+const promiseCoverages = new Set(['COMPLETE', 'PARTIAL', 'MISSING']);
 const shipmentPageSize = 30;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const validId = value => typeof value === 'string' && value.length === 36 && uuid.test(value);
@@ -30,7 +31,9 @@ function deadlineScope(actor) {
   return [actor.companyId, actor.branchId];
 }
 
-export async function listTransportLoadDeadlines(db, actor, { days = 30, status = 'ALL', carrierId, pendingStage, cursor, limit = pageSize } = {}) {
+export async function listTransportLoadDeadlines(db, actor, {
+  days = 30, status = 'ALL', carrierId, pendingStage, promiseCoverage, cursor, limit = pageSize,
+} = {}) {
   const scope = deadlineScope(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !statuses.has(status)) {
@@ -38,6 +41,9 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
   }
   if (pendingStage !== undefined && !pendingStages.has(pendingStage)) {
     fail(400, 'Selecione uma fase pendente válida para os embarques.', 'INVALID_TRANSPORT_LOAD_PENDING_STAGE');
+  }
+  if (promiseCoverage !== undefined && !promiseCoverages.has(promiseCoverage)) {
+    fail(400, 'Selecione uma cobertura válida de prazos prometidos.', 'INVALID_TRANSPORT_LOAD_PROMISE_COVERAGE');
   }
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize || (carrierId !== undefined && !validId(carrierId))) {
@@ -70,6 +76,8 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
     ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4)
         AND ($9::text IS NULL OR ($9 = 'READY' AND "pendingReady" > 0) OR ($9 = 'DISPATCHED' AND "pendingDispatched" > 0))
+        AND ($10::text IS NULL OR $10 = CASE WHEN "pendingWithoutPromise" = 0 THEN 'COMPLETE'
+          WHEN "pendingWithoutPromise" = "pendingShipments" THEN 'MISSING' ELSE 'PARTIAL' END)
     ), groups AS (
       SELECT "deadlineStatus", count(*)::text AS "loadCount", sum("pendingShipments")::text AS "pendingShipments",
         sum("pendingReady")::text AS "pendingReady", sum("pendingDispatched")::text AS "pendingDispatched",
@@ -84,7 +92,7 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
       ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY "deadlineStatus") AS summary,
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueOn" NULLS LAST, id) FROM page), '[]') AS loads
     FROM local_clock`, [...scope, horizon, status, size + 1, carrierId ?? null, afterDue === 'none' ? null : afterDue ?? null,
-    afterId ?? null, pendingStage ?? null]);
+    afterId ?? null, pendingStage ?? null, promiseCoverage ?? null]);
   if (!result) fail(404, 'Filial não encontrada no escopo do perfil.', 'TRANSPORT_BRANCH_NOT_FOUND');
   const { loads, ...window } = result;
   const page = loads.slice(0, size);
@@ -92,6 +100,7 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
   const last = page.at(-1);
   return { ...window, days: horizon, status, ...(carrierId === undefined ? {} : { carrierId: carrierId.toLowerCase() }),
     ...(pendingStage === undefined ? {} : { pendingStage }),
+    ...(promiseCoverage === undefined ? {} : { promiseCoverage }),
     ...(size === pageSize ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }),
     loads: page, truncated, nextCursor: truncated ? `${last.dueOn ?? 'none'}/${last.id}` : null };
 }

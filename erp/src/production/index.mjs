@@ -71,7 +71,7 @@ async function requireActiveProducts(client, companyId, sku, components, { lock 
   if (products.rowCount !== skus.length) fail(409, 'Todos os produtos da ordem precisam estar ativos.', 'PRODUCTION_PRODUCT_INACTIVE');
 }
 
-function productionOrderFilters(actor, { status, orderId, sku, componentSku }) {
+function productionOrderFilters(actor, { status, orderId, sku, componentSku, createdFrom, createdTo }) {
   authorize(actor, readers);
   if (status !== undefined && !orderStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a ordem de produção.', 'INVALID_PRODUCTION_ORDER_STATUS');
@@ -79,8 +79,14 @@ function productionOrderFilters(actor, { status, orderId, sku, componentSku }) {
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !validId.test(orderId))) {
     fail(400, 'Informe o identificador completo da ordem de produção.', 'INVALID_PRODUCTION_ORDER_ID');
   }
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+    || (createdFrom !== undefined && createdTo !== undefined && createdFrom > createdTo)) {
+    fail(400, 'Informe um intervalo válido de datas de criação em UTC.', 'INVALID_PRODUCTION_ORDER_CREATION_RANGE');
+  }
   const filters = { status: status ?? null };
   if (orderId !== undefined) filters.orderId = orderId.toLowerCase();
+  if (createdFrom !== undefined) filters.createdFrom = createdFrom;
+  if (createdTo !== undefined) filters.createdTo = createdTo;
   for (const [key, value] of Object.entries({ sku, componentSku })) {
     if (value === undefined) continue;
     const normalized = typeof value === 'string' ? value.trim().toUpperCase() : '';
@@ -90,7 +96,8 @@ function productionOrderFilters(actor, { status, orderId, sku, componentSku }) {
   return filters;
 }
 
-async function readProductionOrders(db, actor, { status, orderId, sku, componentSku }, limit, { cursor, paged = false } = {}) {
+async function readProductionOrders(db, actor, { status, orderId, sku, componentSku, createdFrom, createdTo }, limit,
+  { cursor, paged = false } = {}) {
   const { rows } = await db.query(
     `WITH anchor AS (
        SELECT created_at, id FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $8::uuid
@@ -100,6 +107,8 @@ async function readProductionOrders(db, actor, { status, orderId, sku, component
        AND ($3::text IS NULL OR order_row.status = $3)
        AND ($4::uuid IS NULL OR order_row.id = $4)
        AND ($5::text IS NULL OR order_row.sku = $5)
+       AND ($10::date IS NULL OR order_row.created_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($11::date IS NULL OR order_row.created_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($6::text IS NULL OR EXISTS (
          SELECT 1 FROM erp_production_order_component part
          WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id AND part.sku = $6
@@ -113,7 +122,8 @@ async function readProductionOrders(db, actor, { status, orderId, sku, component
      SELECT page.*, meta.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
      FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
      LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
-    [actor.companyId, actor.branchId, status, orderId ?? null, sku ?? null, componentSku ?? null, limit, cursor ?? null, paged],
+    [actor.companyId, actor.branchId, status, orderId ?? null, sku ?? null, componentSku ?? null, limit, cursor ?? null, paged,
+      createdFrom ?? null, createdTo ?? null],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRODUCTION_ORDER_CURSOR');
   return { rows: rows[0].id === null ? [] : rows, total: rows[0].total };

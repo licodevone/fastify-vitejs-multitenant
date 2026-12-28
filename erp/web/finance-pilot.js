@@ -637,12 +637,15 @@ export function renderFixedAssets(container, {
     }
     return [asset.assetTag, asset.name, asset.acquisitionDate, accountingMoney(asset.acquisitionAmountMinor, asset.currency), states[asset.status], controls];
   };
-  function renderAssets({ assets, total, nextCursor }, query) {
+  function renderAssets({ assets, total, nextCursor, acquisitionSummary }, query) {
     const download = element("a", "Baixar cadastro patrimonial em JSON", "secondary");
     download.href = `${base}/export?${query}`;
     result.replaceChildren(assets.length
       ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(assetRow))
       : element("p", "Nenhum ativo nesta consulta.", "empty"), download);
+    if (acquisitionSummary?.length) result.prepend(makeTable(["Moeda", "Ativos no recorte", "Custo de aquisição", "Valor residual"],
+      acquisitionSummary.map(row => [row.currency, row.assetCount, accountingMoney(row.acquisitionAmountMinor, row.currency),
+        accountingMoney(row.residualAmountMinor, row.currency)])));
     notice.textContent = `${total} ativos no recorte. ${assets.length} nesta página.`;
     const visit = cursor => {
       const page = new URLSearchParams(query);
@@ -658,6 +661,8 @@ export function renderFixedAssets(container, {
   search.type = "submit";
   form.append(field("q", "Nome ou identificação patrimonial", { optional: true, maxLength: 160 }),
     field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }),
+    field("acquiredFrom", "Aquisição a partir de", { type: "date", optional: true }),
+    field("acquiredTo", "Aquisição até", { type: "date", optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), search);
   const result = element("section");
   const notice = element("p");

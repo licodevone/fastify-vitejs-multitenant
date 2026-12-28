@@ -14,6 +14,8 @@ O painel de ativos combina a situação com a busca por trecho literal do nome o
 
 O filtro `currency` aceita três letras maiúsculas e combina com a situação e a busca. O painel exibe 50 ativos por página. As duas rotas aceitam `limit` de 1 a 100 e `cursor` com o UUID do último ativo da página anterior, na ordem decrescente de criação e UUID. Quando há paginação explícita, `total` é a contagem exata em texto antes do cursor e `nextCursor` indica a continuação. O JSON registra os parâmetros da página consultada.
 
+Use `acquiredFrom`, `acquiredTo` ou ambos para filtrar pela data de aquisição cadastrada, com limites inclusivos em `AAAA-MM-DD`. Ao informar pelo menos uma data, o painel e o JSON exibem em `acquisitionSummary` a contagem e os totais exatos de custo e valor residual por moeda, como textos decimais. O resumo considera todo o recorte filtrado antes do cursor.
+
 O histórico de cada ativo mostra o cadastro, a ativação e a baixa, com situação anterior e seguinte, data efetiva, hora de registro, autoria e justificativa quando houver. O dossiê `GET /api/assets/:id/export` reúne os dados e a trilha do cadastro em JSON versionado, com as mesmas permissões e o mesmo escopo de empresa e filial da consulta individual.
 
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.

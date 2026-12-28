@@ -110,6 +110,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - CRM. O funil de oportunidades pagina por cursor e mantém os totais de todo o recorte no painel e na exportação.
 - Manutenção. A fila de ordens filtra por horas completas de atraso e informa o maior atraso por prioridade antes da paginação.
 
+- Produção. A lista e o JSON de ordens aceitam intervalo inclusivo de criação em UTC, aplicado antes dos totais e da paginação.
+- Transporte. A fila de cargas filtra se todos, alguns ou nenhum dos embarques pendentes têm prazo registrado.
+- Patrimônio. O cadastro filtra pela janela de aquisição com totais de quantidade, custo e valor residual por moeda.
+- Privacidade. A fila e o JSON resumem solicitações abertas por etapa, com contagem em atraso e estatísticas de idade no recorte completo.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -1417,7 +1417,7 @@ function renderProductionOrders() {
     const routing = order.routing ? renderRouteExecution(order, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }) : "—";
-    return [order.id, order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
+    return [order.id, order.createdAt.slice(0, 10), order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   };
   const filters = element("form", undefined, "filter");
@@ -1426,14 +1426,16 @@ function renderProductionOrders() {
   filters.append(field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
     field("orderId", "Identificador da ordem", { optional: true, maxLength: 36 }),
     field("sku", "SKU fabricado", { optional: true, maxLength: 80 }),
-    field("componentSku", "SKU do insumo", { optional: true, maxLength: 80 }), submit);
+    field("componentSku", "SKU do insumo", { optional: true, maxLength: 80 }),
+    field("createdFrom", "Criação inicial (UTC)", { optional: true, type: "date" }),
+    field("createdTo", "Criação final (UTC)", { optional: true, type: "date" }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
   const show = ({ orders, total, nextCursor }, params) => {
     const download = element("a", "Baixar esta página de ordens em JSON", "secondary");
     download.href = `${base}/export?${params}`;
-    output.replaceChildren(orders.length ? makeTable(["Ordem", "Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
+    output.replaceChildren(orders.length ? makeTable(["Ordem", "Criação (UTC)", "Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
       : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"), download);
     feedback.textContent = `${total} ordens no recorte.`;
     if (params.has("cursor")) output.append(button("Voltar à primeira página", () => {

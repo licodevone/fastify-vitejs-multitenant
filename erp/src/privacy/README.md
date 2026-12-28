@@ -18,6 +18,8 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 Com `summary=1`, a consulta e o download incluem `summary` com contagens em texto por situação da solicitação e da data-alvo interna. As contagens consideram todo o recorte filtrado da filial, inclusive registros fora da página.
 
+Use `stageSummary=1` para consultar as solicitações abertas de todo o recorte por etapa, com contagem total, contagem com idade calculada, contagem em atraso e mínimo, máximo e média em dias completos. A idade segue a data local da filial e também aparece por solicitação. Etapas com data efetiva futura entram no total, e as estatísticas de dias usam somente idades calculadas. A lista e o JSON mantêm o resumo entre páginas enquanto o recorte se mantiver estável.
+
 `closedFrom` e `closedTo` filtram pela data efetiva de encerramento e aceitam limites inclusivos em `AAAA-MM-DD`. Qualquer limite exclui solicitações em aberto. O painel e o JSON aplicam esse filtro ao resumo e às páginas.
 
 Use `resolution=1` para consultar os dias corridos entre recebimento e encerramento, com mínimo, máximo, média em dias completos e contagens por tipo de solicitação. O resumo distingue encerramentos até a data-alvo atribuída, após essa data e sem data-alvo. `minResolutionDays` seleciona apenas as solicitações encerradas com pelo menos o número de dias informado e ativa o detalhamento. Os totais respeitam todos os filtros antes da paginação. Solicitações abertas têm tempo de encerramento nulo.

@@ -245,6 +245,22 @@ test('registro exige etapas independentes e conserva somente referências opacas
   await assert.rejects(listPrivacyRequestPage(null, closer, { summary: '0' }), { code: 'INVALID_PRIVACY_SUMMARY' });
   assert.equal((await listPrivacyRequests(db, closer, { requestId: closed.id, stageAge: '1' }))[0].stageAgeDays, null);
   const future = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '9999-12-31' });
+  const stageSelection = { ...agedSelection, stageSummary: '1' };
+  const stagePage = await listPrivacyRequestPage(db, closer, stageSelection);
+  assert.deepEqual(stagePage.stageSummary.map(row => [row.status, row.count, row.measuredCount, row.averageDays, row.maximumDays]), [
+    ['DECIDED', '1', '1', String(age('1991-01-01')), String(age('1991-01-01'))],
+    ['RECEIVED', '1', '1', String(age('1990-01-01')), String(age('1990-01-01'))],
+  ]);
+  const stageExport = await exportPrivacyRequestRegistry(db, closer, { ...stageSelection, cursor: stagePage.nextCursor });
+  assert.deepEqual(stageExport.stageSummary, stagePage.stageSummary);
+  assert.equal(stageExport.filters.stageSummary, '1');
+  assert.deepEqual((await listPrivacyRequestPage(db, other, stageSelection)).stageSummary, []);
+  const futureStage = await listPrivacyRequestPage(db, closer, { requestId: future.id, stageSummary: '1' });
+  assert.deepEqual(futureStage.stageSummary, [{ status: 'RECEIVED', count: '1', measuredCount: '0', overdueCount: '0',
+    minimumDays: null, averageDays: null, maximumDays: null }]);
+  assert.equal(futureStage.requests[0].stageAgeDays, null);
+  assert.deepEqual((await listPrivacyRequestPage(db, closer, { requestId: closed.id, stageSummary: '1' })).stageSummary, []);
+  await assert.rejects(listPrivacyRequestPage(null, closer, { stageSummary: '0' }), { code: 'INVALID_PRIVACY_STAGE_SUMMARY' });
   assert.equal((await listPrivacyRequests(db, closer, { requestId: future.id, stageAge: '1' }))[0].stageAgeDays, null);
   assert.deepEqual(await listPrivacyRequests(db, closer, { requestId: future.id, minStageDays: '0' }), []);
   assert.equal((await listPrivacyRequests(db, closer, { requestId: older.id }))[0].stageAgeDays, undefined);

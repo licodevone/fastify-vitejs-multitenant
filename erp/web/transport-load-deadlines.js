@@ -15,6 +15,8 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(deadlineLabels)] }),
     field('pendingStage', 'Fase de embarque pendente', { optional: true, choices: [['', 'Todas'],
       ['READY', 'Aguardando despacho'], ['DISPATCHED', 'Em trânsito']] }),
+    field('promiseCoverage', 'Prazos dos embarques pendentes', { optional: true, choices: [['', 'Todas as coberturas'],
+      ['COMPLETE', 'Todos com prazo'], ['PARTIAL', 'Alguns sem prazo'], ['MISSING', 'Todos sem prazo']] }),
     field('carrierId', 'UUID da transportadora', { optional: true, maxLength: 36 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');

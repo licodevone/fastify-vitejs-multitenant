@@ -148,6 +148,28 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       assert.deepEqual(await exportProductionOrderRegistry(client, planner, nextFilters), {
         schemaVersion: 1, filters: { ...nextFilters, sku: 'LEG', status: null }, ...nextPage, truncated: false,
       });
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      const [before, insideStart, insideEnd, after] = latest.map(order => order.id);
+      await client.query(`UPDATE erp_production_order AS ord SET created_at = boundary.created_at
+        FROM unnest($1::uuid[], $2::timestamptz[]) AS boundary(id, created_at) WHERE ord.id = boundary.id`,
+      [[before, insideStart, insideEnd, after], ['2001-01-01T23:59:59.999999Z', '2001-01-02T00:00:00Z',
+        '2001-01-02T23:59:59.999999Z', '2001-01-03T00:00:00Z']]);
+      const createdDay = { createdFrom: '2001-01-02', createdTo: '2001-01-02' };
+      const byCreation = await listProductionOrderPage(client, planner, { ...createdDay, limit: '1', status: 'DRAFT' });
+      assert.equal(byCreation.total, '2');
+      assert.equal(byCreation.nextCursor, insideEnd);
+      assert.deepEqual(byCreation.orders.map(order => order.id), [insideEnd]);
+      const datedPage = await exportProductionOrderRegistry(client, planner, { ...createdDay, limit: 1, cursor: insideEnd, status: 'DRAFT' });
+      assert.deepEqual(datedPage.orders.map(order => order.id), [insideStart]);
+      assert.equal(datedPage.total, '2');
+      assert.equal(datedPage.nextCursor, null);
+      assert.deepEqual(datedPage.filters, { ...createdDay, limit: 1, cursor: insideEnd, status: 'DRAFT' });
+      assert.deepEqual((await listProductionOrders(client, planner, { createdTo: '2001-01-01' })).map(order => order.id), [before]);
+      assert.deepEqual(await listProductionOrders(client, other, createdDay), []);
+      await assert.rejects(listProductionOrderPage(client, planner, { createdFrom: '2001-02-29' }),
+        { code: 'INVALID_PRODUCTION_ORDER_CREATION_RANGE' });
+      await assert.rejects(exportProductionOrderRegistry(client, planner, { ...createdDay, createdFrom: '2001-01-03' }),
+        { code: 'INVALID_PRODUCTION_ORDER_CREATION_RANGE' });
       await assert.rejects(listProductionOrderPage(client, other, nextFilters), { code: 'INVALID_PRODUCTION_ORDER_CURSOR' });
       await assert.rejects(listProductionOrderPage(client, planner, { limit: 101 }), { code: 'INVALID_PRODUCTION_ORDER_LIMIT' });
       await assert.rejects(exportProductionOrderRegistry(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });

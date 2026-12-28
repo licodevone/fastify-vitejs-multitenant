@@ -1991,6 +1991,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(productionPageDownload.filters.limit, 1);
   assert.deepEqual(productionPageDownload.orders, productionPage.orders);
   assert.equal(productionPageDownload.total, productionPage.total);
+  const productionCreatedDay = productionPage.orders[0].createdAt.slice(0, 10);
+  const productionDateQuery = `${productionSearch}&limit=1&createdFrom=${productionCreatedDay}&createdTo=${productionCreatedDay}`;
+  assert.deepEqual(await get(`${productionUrl}${productionDateQuery}`, planner), productionPage);
+  const datedProductionDownload = await get(`${productionUrl}/export${productionDateQuery}`, planner);
+  assert.deepEqual(datedProductionDownload, { ...productionPageDownload, filters: { ...productionPageDownload.filters,
+    createdFrom: productionCreatedDay, createdTo: productionCreatedDay } });
+  const invalidProductionDate = await get(`${productionUrl}?createdTo=2001-02-29`, planner, 400);
+  assert.equal(invalidProductionDate.code, 'INVALID_PRODUCTION_ORDER_CREATION_RANGE');
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
   const productionResourceRegistry = await get('/api/planning/resources', planner);
@@ -4653,6 +4661,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assetUrl = `/api/assets/${acquired.json().asset.id}`;
   const activatedAsset = await post(assetManager, `${assetUrl}/actions/activate`, { effectiveDate: '2026-10-01', reason: 'Disponível para operação' });
   assert.equal(activatedAsset.statusCode, 200, activatedAsset.payload);
+  const assetAcquisitionFilters = { acquiredFrom: '2026-10-01', acquiredTo: '2026-10-01', status: 'ACTIVE', q: 'EQ-019' };
+  const assetAcquisitionQuery = new URLSearchParams(assetAcquisitionFilters);
+  const assetAcquisitionRegistry = await get(`/api/assets?${assetAcquisitionQuery}`, registrar);
+  assert.deepEqual(assetAcquisitionRegistry.assets.map(row => row.id), [acquired.json().asset.id]);
+  assert.deepEqual(assetAcquisitionRegistry.acquisitionSummary, [
+    { currency: 'BRL', assetCount: '1', acquisitionAmountMinor: '10001', residualAmountMinor: '1000' },
+  ]);
+  assert.deepEqual(await get(`/api/assets/export?${assetAcquisitionQuery}`, registrar),
+    { schemaVersion: 1, filters: assetAcquisitionFilters, truncated: false, ...assetAcquisitionRegistry });
+  await get('/api/assets?acquiredTo=2026-02-30', registrar, 400);
   const assetPurchaseQuery = new URLSearchParams({ purchaseId: linkedPurchase.id, invoiceId: bill.invoiceId, sku: 'CAIXA' });
   const assetPurchasePath = `${assetUrl}/acquisition/purchase-preview?${assetPurchaseQuery}`;
   await get(assetPurchasePath, registrar, 403);
@@ -6468,6 +6486,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(privacySummary.summary.every(row => row.status === 'CLOSED'));
   assert.equal(privacySummary.summary.reduce((sum, row) => sum + BigInt(row.count), 0n), BigInt(privacySummary.total));
   assert.deepEqual((await get(`${privacyUrl}/export${privacySummaryQuery}`, privacyCloser)).summary, privacySummary.summary);
+  const privacyOpenStageQuery = '?limit=1&stageSummary=1';
+  await get(`${privacyUrl}${privacyOpenStageQuery}`, controller, 403);
+  const privacyOpenStages = await get(`${privacyUrl}${privacyOpenStageQuery}`, privacyCloser);
+  assert.ok(privacyOpenStages.stageSummary.every(row => row.status !== 'CLOSED'));
+  const privacyStageFile = await get(`${privacyUrl}/export${privacyOpenStageQuery}`, privacyCloser);
+  assert.equal(privacyStageFile.filters.stageSummary, '1');
+  assert.deepEqual(privacyStageFile.stageSummary, privacyOpenStages.stageSummary);
   const closureDate = closure.json().request.closureDate;
   const closureWindow = `?closedFrom=${closureDate}&closedTo=${closureDate}&limit=1&summary=1`;
   const closureWindowReport = await get(`${privacyUrl}${closureWindow}`, privacyCloser);
@@ -9319,6 +9344,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(readyLoads.loads.some(row => row.id === pendingLoad.id));
   assert.ok(readyLoads.loads.every(row => row.pendingReady > 0));
   assert.deepEqual(await get(`${loadDeadlinesPath}/export${readyLoadQuery}`, deliveryReceiver), { schemaVersion: 1, ...readyLoads });
+  const missingPromisesQuery = '?pendingStage=READY&promiseCoverage=MISSING';
+  const missingPromises = await get(`${loadDeadlinesPath}${missingPromisesQuery}`, deliveryReceiver);
+  assert.equal(missingPromises.promiseCoverage, 'MISSING');
+  assert.ok(missingPromises.loads.some(row => row.id === pendingLoad.id));
+  assert.ok(missingPromises.loads.every(row => row.pendingWithoutPromise === row.pendingShipments));
+  assert.deepEqual(await get(`${loadDeadlinesPath}/export${missingPromisesQuery}`, deliveryReceiver),
+    { schemaVersion: 1, ...missingPromises });
+  await get(`${loadDeadlinesPath}?promiseCoverage=ALL`, deliveryReceiver, 400);
   const carrierDeadlinesQuery = `status=NO_DEADLINE&limit=1&carrierId=${partner.id}`;
   const carrierDeadlines = await get(`${loadDeadlinesPath}?${carrierDeadlinesQuery}`, deliveryReceiver);
   assert.equal(carrierDeadlines.carrierId, partner.id);

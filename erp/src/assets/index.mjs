@@ -115,7 +115,7 @@ export function assetPostingStatusFilter(status) {
   return status;
 }
 
-async function readAssetRegistry(db, actor, { status, q = '', currency, limit, cursor } = {}) {
+async function readAssetRegistry(db, actor, { status, q = '', currency, acquiredFrom, acquiredTo, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o cadastro patrimonial.', 'INVALID_ASSET_STATUS');
@@ -125,6 +125,12 @@ async function readAssetRegistry(db, actor, { status, q = '', currency, limit, c
   }
   const term = q.trim();
   if (currency !== undefined) validateCurrency(currency);
+  if ((acquiredFrom !== undefined && !isBusinessDate(acquiredFrom))
+    || (acquiredTo !== undefined && !isBusinessDate(acquiredTo))
+    || (acquiredFrom && acquiredTo && acquiredFrom > acquiredTo)) {
+    fail(400, 'Informe datas de aquisição válidas em ordem cronológica.', 'INVALID_ASSET_ACQUISITION_RANGE');
+  }
+  const hasAcquisitionRange = acquiredFrom !== undefined || acquiredTo !== undefined;
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? registryLimit : limit;
   if (!Number.isInteger(size) || size < 1 || size > registryLimit) {
     fail(400, 'Informe um limite de 1 a 100 ativos.', 'INVALID_ASSET_REGISTRY_LIMIT');
@@ -141,20 +147,29 @@ async function readAssetRegistry(db, actor, { status, q = '', currency, limit, c
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4 = '' OR strpos(lower(asset_tag), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
         AND ($6::text IS NULL OR currency = $6)
+        AND ($9::date IS NULL OR acquisition_date >= $9)
+        AND ($10::date IS NULL OR acquisition_date <= $10)
+    ), acquisition_totals AS (
+      SELECT currency, count(*)::text AS "assetCount", sum(acquisition_amount_minor)::text AS "acquisitionAmountMinor",
+        sum(residual_amount_minor)::text AS "residualAmountMinor"
+      FROM filtered WHERE $9::date IS NOT NULL OR $10::date IS NOT NULL GROUP BY currency
     ), page AS (
       SELECT * FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $5
-    ) SELECT ${columns}, totals.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
-    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) totals
+    ) SELECT ${columns}, totals.total, totals."acquisitionSummary", ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+      coalesce((SELECT jsonb_agg(to_jsonb(acquisition_totals) ORDER BY currency) FROM acquisition_totals), '[]'::jsonb) AS "acquisitionSummary") totals
     LEFT JOIN page a ON true ORDER BY a.created_at DESC, a.id DESC`,
-    [actor.companyId, actor.branchId, status ?? null, term, size + 1, currency ?? null, cursor ?? null, paged],
+    [actor.companyId, actor.branchId, status ?? null, term, size + 1, currency ?? null, cursor ?? null, paged, acquiredFrom ?? null, acquiredTo ?? null],
   );
   if (!rows[0].cursorFound) cursorError();
   const assets = rows[0].id === null ? [] : rows.slice(0, size).map(assetData);
   const truncated = rows.length > size;
   const filters = { status: status ?? null, ...(term ? { q: term } : {}), ...(currency === undefined ? {} : { currency }),
+    ...(acquiredFrom === undefined ? {} : { acquiredFrom }), ...(acquiredTo === undefined ? {} : { acquiredTo }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
-  return { filters, assets, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? assets.at(-1).id : null } : {}) };
+  return { filters, assets, truncated, ...(hasAcquisitionRange ? { acquisitionSummary: rows[0].acquisitionSummary } : {}),
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? assets.at(-1).id : null } : {}) };
 }
 
 export async function listAssets(db, actor, selection) {
@@ -163,8 +178,9 @@ export async function listAssets(db, actor, selection) {
 }
 
 export async function listAssetRegistry(db, actor, selection) {
-  const { assets, total, nextCursor, truncated } = await readAssetRegistry(db, actor, selection);
-  return total === undefined ? { assets } : { assets, total, nextCursor, truncated };
+  const { assets, total, nextCursor, truncated, acquisitionSummary } = await readAssetRegistry(db, actor, selection);
+  return { assets, ...(total === undefined ? {} : { total, nextCursor, truncated }),
+    ...(acquisitionSummary === undefined ? {} : { acquisitionSummary }) };
 }
 
 export async function exportAssetRegistry(db, actor, selection) {

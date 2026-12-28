@@ -173,4 +173,29 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   await assert.rejects(listAssetRegistry(db, outside, following), { code: 'INVALID_ASSET_REGISTRY_CURSOR' });
   await assert.rejects(listAssetRegistry(db, stateManager, { currency: 'BRL\n' }), { code: 'INVALID_ASSET_CURRENCY' });
   await assert.rejects(listAssetRegistry(db, stateManager, { limit: 101 }), { code: 'INVALID_ASSET_REGISTRY_LIMIT' });
+
+  const cohort = { acquiredFrom: '2026-12-10', acquiredTo: '2026-12-17', limit: 2 };
+  await create({ ...registrar, branchId: stateManager.branchId }, { ...draft, assetTag: 'USD-01', currency: 'USD' });
+  const acquisitionPage = await listAssetRegistry(db, stateManager, cohort);
+  assert.equal(acquisitionPage.total, '104');
+  assert.deepEqual(acquisitionPage.acquisitionSummary, [
+    { currency: 'BRL', assetCount: '103', acquisitionAmountMinor: String(BigInt(Number.MAX_SAFE_INTEGER) + 10230n), residualAmountMinor: '31' },
+    { currency: 'USD', assetCount: '1', acquisitionAmountMinor: '130', residualAmountMinor: '30' },
+  ]);
+  const cohortNext = { ...cohort, cursor: acquisitionPage.nextCursor };
+  const acquisitionNext = await listAssetRegistry(db, stateManager, cohortNext);
+  assert.deepEqual(acquisitionNext.acquisitionSummary, acquisitionPage.acquisitionSummary);
+  assert.deepEqual(await exportAssetRegistry(db, stateManager, cohortNext), {
+    schemaVersion: 1, filters: { status: null, ...cohortNext }, ...acquisitionNext,
+  });
+  const acquiredByDate = await listAssetRegistry(db, stateManager, { acquiredFrom: '2026-12-17', acquiredTo: '2026-12-17', currency: 'BRL', status: 'DRAFT' });
+  assert.deepEqual(acquiredByDate.acquisitionSummary, [
+    { currency: 'BRL', assetCount: '101', acquisitionAmountMinor: '10100', residualAmountMinor: '0' },
+  ]);
+  const earlierAssets = await listAssetRegistry(db, stateManager, { acquiredTo: '2026-12-10', q: 'MAQUINA-' });
+  assert.deepEqual(new Set(earlierAssets.assets.map(row => row.id)), new Set([asset.id, largest.id]));
+  assert.deepEqual((await listAssetRegistry(db, outside, cohort)).acquisitionSummary, []);
+  await assert.rejects(listAssetRegistry(db, stateManager, { acquiredFrom: '2026-02-30' }), { code: 'INVALID_ASSET_ACQUISITION_RANGE' });
+  await assert.rejects(listAssetRegistry(db, stateManager, { acquiredFrom: '2026-12-17', acquiredTo: '2026-12-10' }),
+    { code: 'INVALID_ASSET_ACQUISITION_RANGE' });
 });
