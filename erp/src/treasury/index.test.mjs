@@ -162,6 +162,26 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(filtered.documents.map(doc => doc.documentId), [saleId]);
     assert.equal(filtered.currencies[0].netProjectedMinor, '9007199254740993');
     assert.deepEqual(await exportCashForecast(pool, treasury, filters), { schemaVersion: 1, ...filtered });
+    const exactAmount = { ...filters, minAmountMinor: '9007199254740993', maxAmountMinor: '9007199254740993', limit: 1, offset: 1 };
+    const amountPage = await getCashForecast(pool, treasury, exactAmount);
+    assert.deepEqual(amountPage.documents, []);
+    assert.deepEqual(amountPage.pagination, { limit: 1, offset: 1, total: 1, nextOffset: null });
+    assert.deepEqual(amountPage.currencies, filtered.currencies);
+    assert.deepEqual(amountPage.counterpartySummary, filtered.counterpartySummary);
+    assert.equal(amountPage.filters.minAmountMinor, exactAmount.minAmountMinor);
+    assert.equal(amountPage.filters.maxAmountMinor, exactAmount.maxAmountMinor);
+    assert.deepEqual(await exportCashForecast(pool, treasury, exactAmount), { schemaVersion: 1, ...amountPage });
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...exactAmount, offset: 0 })).documents, filtered.documents);
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...filters, maxAmountMinor: '9007199254740992' })).currencies, []);
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...filters, minAmountMinor: '9007199254740994' })).currencies, []);
+    for (const invalid of [{ minAmountMinor: '-1' }, { maxAmountMinor: '1.5' }, { maxAmountMinor: '100\n' },
+      { maxAmountMinor: '1'.repeat(31) }, { minAmountMinor: ['100'] }, { minAmountMinor: 9007199254740992 },
+      { minAmountMinor: '2', maxAmountMinor: '1' }]) {
+      await assert.rejects(getCashForecast(null, treasury, { currency: 'USD', ...invalid }), { code: 'INVALID_FORECAST_AMOUNT_RANGE' });
+    }
+    for (const currency of [undefined, 'UNKNOWN']) {
+      await assert.rejects(getCashForecast(null, treasury, { currency, minAmountMinor: '1' }), { code: 'INVALID_FORECAST_AMOUNT_CURRENCY' });
+    }
     const firstPage = await getCashForecast(pool, treasury, { asOf, limit: '1' });
     assert.deepEqual(firstPage.documents, [forecast.documents[0]]);
     assert.deepEqual(firstPage.currencies, forecast.currencies);

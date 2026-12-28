@@ -476,7 +476,17 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(fourthDeadlinePage.summary, report.summary);
     assert.deepEqual(firstDeadlinePage.summary.find(row => row.deadlineStatus === 'NO_DEADLINE'),
       { deadlineStatus: 'NO_DEADLINE', loadCount: '1', pendingShipments: '2', pendingReady: '2', pendingDispatched: '0',
-        pendingWithoutPromise: '2' });
+        pendingOverdue: '0', pendingWithoutPromise: '2' });
+    const overdueSelection = { ...deadlineSelection, minimumOverdueShipments: '1', pendingStage: 'READY' };
+    const overdueReport = await listTransportLoadDeadlines(db, receiver, overdueSelection);
+    assert.equal(overdueReport.minimumOverdueShipments, 1);
+    assert.deepEqual(overdueReport.loads.map(row => [row.id, row.pendingOverdue]), [[overdue.id, 1]]);
+    assert.deepEqual(overdueReport.summary.map(row => [row.deadlineStatus, row.pendingOverdue]), [['OVERDUE', '1']]);
+    assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, overdueSelection), { schemaVersion: 1, ...overdueReport });
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { minimumOverdueShipments: 2 })).summary, []);
+    assert.deepEqual((await listTransportLoadDeadlines(db, other, overdueSelection)).loads.map(row => row.id), [foreign.id]);
+    await assert.rejects(listTransportLoadDeadlines(null, receiver, { minimumOverdueShipments: '31' }),
+      { code: 'INVALID_TRANSPORT_LOAD_OVERDUE_MINIMUM' });
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: thirdDeadlinePage.nextCursor }),
       { schemaVersion: 1, ...fourthDeadlinePage });
     const coverageSelection = { ...deadlineSelection, pendingStage: 'READY', promiseCoverage: 'PARTIAL' };
@@ -580,7 +590,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(inTransit.pendingStage, 'DISPATCHED');
     assert.deepEqual(inTransit.loads.map(row => [row.id, row.pendingReady, row.pendingDispatched]), [[overdue.id, 1, 1]]);
     assert.deepEqual(inTransit.summary, [{ deadlineStatus: 'OVERDUE', loadCount: '1', pendingShipments: '2', pendingReady: '1',
-      pendingDispatched: '1', pendingWithoutPromise: '0' }]);
+      pendingDispatched: '1', pendingOverdue: '1', pendingWithoutPromise: '0' }]);
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, inTransitFilters), { schemaVersion: 1, ...inTransit });
     const ready = await listTransportLoadDeadlines(db, receiver, { pendingStage: 'READY', limit: 1 });
     assert.equal(ready.loads[0].id, overdue.id);
@@ -593,6 +603,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       { reason: 'Confirmar entrega no teste' }));
     const partiallyDelivered = (await listTransportLoadDeadlines(db, receiver)).loads.find(row => row.id === overdue.id);
     assert.equal(partiallyDelivered.pendingShipments, 1);
+    assert.equal(partiallyDelivered.pendingOverdue, 0);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, overdueSelection)).loads, []);
     assert.deepEqual((await listTransportLoadDeadlines(db, receiver, inTransitFilters)).loads, []);
     assert.equal(partiallyDelivered.dueOn, dates.next);
     const afterFirst = (await evidence(overdue.id)).shipments;

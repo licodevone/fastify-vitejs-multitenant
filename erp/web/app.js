@@ -5428,6 +5428,70 @@ function renderPurchasePaymentSimulation(month) {
   return section;
 }
 
+function renderLedgerReconciliation(month, initialReport) {
+  const path = "/api/accounting/reconciliation";
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar divergências", "secondary");
+  submit.type = "submit";
+  const labels = { MISSING: "Ausente no razão", EXTRA: "Ausente no documento", MISMATCH: "Divergente" };
+  form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("module", "Código do módulo", { optional: true, maxLength: 40 }),
+    field("documentId", "UUID do documento", { optional: true, maxLength: 36 }),
+    field("occurredFrom", "Ocorrência a partir de (UTC)", { type: "date", optional: true }),
+    field("occurredTo", "Ocorrência até (UTC)", { type: "date", optional: true }), submit);
+  const overview = element("p");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const results = element("div");
+  const download = element("a", "Baixar página em JSON", "secondary");
+  download.download = "conciliacao-razao.json";
+  let activeQuery = new URLSearchParams({ period: month });
+  let offset = 0;
+  let nextOffset = null;
+  const first = button("Voltar à primeira página", () => load(activeQuery, 0));
+  const next = button("Próxima página", () => load(activeQuery, nextOffset));
+  function show(report, selection, position) {
+    activeQuery = new URLSearchParams(selection);
+    offset = position;
+    const { summary, differences, truncated } = report;
+    overview.textContent = report.balanced
+      ? `${summary.matched} lançamento(s) coincidem com os documentos deste período.`
+      : `${summary.missing} ausente(s), ${summary.extra} excedente(s) e ${summary.mismatched} divergente(s) na competência.`;
+    nextOffset = truncated && differences.length ? offset + differences.length : null;
+    const total = report.filteredCount ?? summary.missing + summary.extra + summary.mismatched;
+    results.replaceChildren(differences.length ? makeTable(["Módulo", "Documento", "Lançamento", "Situação", "Campos"],
+      differences.map(row => [row.module, row.documentId, row.sourceEntryId, labels[row.status], row.fields.join(", ") || "—"]))
+      : element("p", "Nenhuma divergência nesta página."));
+    notice.textContent = differences.length
+      ? `Divergências ${offset + 1} a ${offset + differences.length} de ${total} no recorte.` : `${total} divergência(s) no recorte.`;
+    const exportQuery = new URLSearchParams(selection);
+    if (offset) exportQuery.set("offset", String(offset));
+    download.href = `${path}/export?${exportQuery}`;
+    first.hidden = offset === 0;
+    next.hidden = nextOffset === null;
+  }
+  async function load(selection, position) {
+    if (submit.disabled || position === null) return;
+    submit.disabled = first.disabled = next.disabled = true;
+    const query = new URLSearchParams(selection);
+    if (position) query.set("offset", String(position));
+    notice.textContent = "Consultando divergências…";
+    try { show(await api(`${path}?${query}`), selection, position); }
+    catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = first.disabled = next.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = new URLSearchParams({ period: month });
+    for (const [key, value] of new FormData(form)) if (value.trim()) selection.set(key, value.trim());
+    void load(selection, 0);
+  });
+  show(initialReport, activeQuery, 0);
+  section.append(element("h3", "Conferência com documentos de origem"), overview, form, notice, results, first, next, download);
+  return section;
+}
+
 function renderAccounting(container) {
   const { periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -5469,22 +5533,7 @@ function renderAccounting(container) {
   }
   const balanceSection = renderTrialBalanceByAccount(month, trialBalance);
   const entrySection = renderLedgerEntries(month, state.accounting);
-  const check = element("section", undefined, "accounting-section");
-  const { summary, differences } = reconciliation;
-  check.append(element("h3", "Conferência com documentos de origem"), element("p", reconciliation.balanced
-    ? `${summary.matched} lançamento(s) coincidem com os documentos deste período.`
-    : `${summary.missing} ausente(s), ${summary.extra} excedente(s) e ${summary.mismatched} divergente(s).`));
-  const exportReconciliation = element("a", "Baixar conferência em JSON", "secondary");
-  exportReconciliation.href = `/api/accounting/reconciliation/export?${new URLSearchParams({ period: month })}`;
-  exportReconciliation.download = "conciliacao-razao.json";
-  check.append(exportReconciliation);
-  if (differences.length) {
-    const labels = { MISSING: "Ausente no razão", EXTRA: "Ausente no documento", MISMATCH: "Divergente" };
-    check.append(makeTable(["Documento", "Lançamento", "Situação", "Campos"], differences.map(row => [
-      purchaseNumber({ id: row.documentId }), row.sourceEntryId, labels[row.status], row.fields.join(", ") || "—",
-    ])));
-    if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
-  }
+  const check = renderLedgerReconciliation(month, reconciliation);
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month),
     renderMonthlyIncomeStatement(month), renderAccumulatedIncomeStatement(month), renderIncomeStatementComparison(month), renderFinancialPosition(month),
     renderSalesRevenueRules(), renderPurchasePaymentRules(), renderPurchasePaymentDiagnosis(), renderPurchasePaymentRuleApplications(), renderPurchasePaymentSimulation(month),
@@ -5824,6 +5873,10 @@ function renderTreasury(container) {
     field("dueTo", "Vencimento até", { type: "date", optional: true, value: filters.dueTo ?? "" }),
     field("minOverdueDays", "Mínimo de dias de atraso", { type: "number", min: 1, max: 3652058, optional: true,
       value: filters.minOverdueDays ?? "" }),
+    field("minAmountMinor", "Saldo mínimo do documento em unidades mínimas da moeda", { optional: true, inputMode: "numeric",
+      maxLength: 30, value: filters.minAmountMinor ?? "" }),
+    field("maxAmountMinor", "Saldo máximo do documento em unidades mínimas da moeda", { optional: true, inputMode: "numeric",
+      maxLength: 30, value: filters.maxAmountMinor ?? "" }),
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
     field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }),
@@ -7638,7 +7691,12 @@ function renderIncomingNfeInternalTests(path) {
   form.append(field("outcome", "Resultado do ensaio", { optional: true,
     choices: [["", "Todos"], ["PASSED", "Aprovado"], ["FAILED", "Reprovado"]] }),
   field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
-  field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }), submit);
+  field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
+  field("reviewStatus", "Parecer independente", { optional: true,
+    choices: [["", "Todos"], ["UNREVIEWED", "Sem parecer"], ["CONFIRMED", "Confirmado"], ["REJECTED", "Rejeitado"]] }),
+  field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+  field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }),
+  field("asOf", "Situação ao fim de (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   const selection = element("p");
   const comparison = element("div");
@@ -7700,8 +7758,9 @@ function renderIncomingNfeInternalTests(path) {
       download.href = `${path}?${query}`;
       const validityDownload = element("a", "Baixar vigência em JSON", "secondary");
       validityDownload.href = `${path}/validity?detail=1&download=1`;
-      output.replaceChildren(element("p", validity.latest
-        ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status]),
+      const validityLabel = validity.latest
+        ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status];
+      output.replaceChildren(element("p", `Vigência atual · ${validityLabel}`),
         validityDownload, page.records.length
         ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data", "Parecer interno", "Comparação"], page.records.map(record => {
           const actions = element("div");
@@ -7716,7 +7775,8 @@ function renderIncomingNfeInternalTests(path) {
               : "—", actions];
         }))
         : element("p", "Nenhum ensaio interno corresponde aos filtros."), download);
-      if (validity.latest && !validity.review && state.actor.role === "controller" && validity.latest.recordedBy !== state.actor.id) {
+      if (!query.has("asOf") && validity.latest && !validity.review && state.actor.role === "controller"
+        && validity.latest.recordedBy !== state.actor.id) {
         const choices = [["reject", "Rejeitar revisão interna"]];
         if (validity.status === "CURRENT_PASSED") choices.unshift(["confirm", "Confirmar resultado interno"]);
         validityDownload.before(button("Emitir parecer sobre o último ensaio", () => openOperationalForm("Parecer interno do ensaio",
@@ -7726,7 +7786,8 @@ function renderIncomingNfeInternalTests(path) {
           ])));
       }
       if (page.outcomeSummary) validityDownload.after(element("p",
-        `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes do filtro de resultado.`));
+        `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes dos filtros de resultado e situação do parecer.`));
+      if (page.filters?.asOf) validityDownload.after(element("p", `Histórico até o fim de ${page.filters.asOf} (UTC).`));
       if (validity.changes?.fields.length) validityDownload.before(makeTable(["Campo alterado", "Último ensaio", "Atual"],
         validity.changes.fields.map(({ field, from, to }) => [incomingNfeTestFields[field] ?? field, from ?? "—", to ?? "—"])));
       if (validity.changes?.checks.length) {

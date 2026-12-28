@@ -1816,6 +1816,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ledgerExport.headers['content-disposition'], 'attachment; filename="conciliacao-razao.json"');
   assert.equal(ledgerExport.headers['cache-control'], 'private, no-store');
   assert.deepEqual(ledgerExport.json(), { schemaVersion: 1, ...reconciliation.json() });
+  const reconciliationFilters = '&status=MISSING&module=purchase&offset=100';
+  const filteredReconciliation = await get(`/api/accounting/reconciliation?period=${date}${reconciliationFilters}`, controller);
+  assert.deepEqual(filteredReconciliation, { ...reconciliation.json(), filteredCount: 0 });
+  assert.deepEqual(await get(ledgerExportPath + reconciliationFilters, controller), { schemaVersion: 1, ...filteredReconciliation });
+  assert.equal((await get(ledgerExportPath + '&offset=-1', controller, 400)).code, 'INVALID_LEDGER_DIFFERENCE_OFFSET');
 
   // Simulate a legacy source document in another branch without its ledger projection.
   await pool.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',

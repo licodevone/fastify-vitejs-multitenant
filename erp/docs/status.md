@@ -364,6 +364,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. O dossiê do ciclo contábil confronta débitos, créditos e saldo líquido por moeda e conta, por lançamento e no ciclo inteiro.
 - Implantação. A fila de conferência dos dossiês filtra pela data UTC de registro das solicitações ainda pendentes.
 
+- Contabilidade. O painel de conciliação com documentos de origem permite filtrar e paginar divergências, com download da página consultada.
+- Tesouraria. A projeção da carteira filtra o saldo remanescente por documento em uma faixa inclusiva de valores na moeda selecionada.
+- Transporte. A fila de cargas mostra a quantidade de embarques pendentes em atraso, com filtro mínimo e totais antes da paginação.
+- Fiscal. O histórico de ensaios internos de NF-e por pré-entrada permite consultar a situação da revisão em uma data de corte UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

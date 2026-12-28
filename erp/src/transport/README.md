@@ -96,6 +96,8 @@ O filtro opcional `pendingStage=READY|DISPATCHED` seleciona cargas com algum emb
 
 Use `promiseCoverage=COMPLETE|PARTIAL|MISSING` para selecionar cargas em que todos, alguns ou nenhum dos embarques pendentes têm prazo registrado. A cobertura considera os embarques que ainda aguardam entrega e pode ser combinada com os outros filtros. O painel, o JSON e o resumo anterior ao cursor aplicam a mesma seleção.
 
+Use `minimumOverdueShipments` de 1 a 30 para localizar cargas com pelo menos essa quantidade de embarques pendentes cuja data prometida já passou no fuso da filial. O dia prometido ainda fica dentro do prazo. A contagem `pendingOverdue` cobre os embarques pendentes da carga, inclusive ao combinar o mínimo com o filtro de fase. A lista, o painel e o JSON somam os embarques em atraso das cargas selecionadas antes da paginação.
+
 Em cada carga, **Conferir embarques** usa `GET /api/transport/load-deadlines/:id` para mostrar a expedição, a venda, o prazo prometido, o despacho e a entrega dos embarques vinculados. Os pendentes seguem as mesmas faixas da fila. Os entregues são classificados pela data de entrega no fuso da filial, incluindo a própria data prometida como cumprimento no prazo. O endereço continua disponível após a última entrega. O parâmetro `download=1` baixa a mesma conferência em JSON versionado.
 
 A conferência de embarques aceita `deadlineStatus` para filtrar pelo cumprimento, `limit` de 1 a 30 e `afterPosition` para continuar pela posição do vínculo. `nextAfterPosition` indica a próxima página, ou `null` no fim. `filteredCount` totaliza os embarques no recorte e `summary` agrupa todos os vínculos ativos da carga por faixa de prazo. O painel e o JSON mantêm esses totais em todas as páginas.

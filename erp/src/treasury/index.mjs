@@ -130,14 +130,36 @@ function validateOverdueDays(value) {
   return days;
 }
 
+function validateAmountWindow(currency, minAmountMinor, maxAmountMinor) {
+  if (minAmountMinor === undefined && maxAmountMinor === undefined) return {};
+  if (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)) {
+    fail(400, 'Informe o código da moeda para filtrar por valor.', 'INVALID_FORECAST_AMOUNT_CURRENCY');
+  }
+  const parse = value => {
+    if (value === undefined) return undefined;
+    const input = Number.isSafeInteger(value) ? String(value) : value;
+    if (typeof input !== 'string' || input.trim() !== input || !/^(0|[1-9][0-9]{0,29})$/.test(input)) {
+      fail(400, 'Informe valores inteiros não negativos de até 30 dígitos.', 'INVALID_FORECAST_AMOUNT_RANGE');
+    }
+    return BigInt(input);
+  };
+  const minimum = parse(minAmountMinor);
+  const maximum = parse(maxAmountMinor);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    fail(400, 'O valor mínimo deve ser menor ou igual ao máximo.', 'INVALID_FORECAST_AMOUNT_RANGE');
+  }
+  return { minimum, maximum };
+}
+
 export function buildCashForecast({
   purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
-  counterparty, counterpartyRole, counterpartyLink, minOverdueDays,
+  counterparty, counterpartyRole, counterpartyLink, minOverdueDays, minAmountMinor, maxAmountMinor,
 }) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   validateDueWindow(dueFrom, dueTo);
   const minimumDays = validateOverdueDays(minOverdueDays);
+  const { minimum, maximum } = validateAmountWindow(currency, minAmountMinor, maxAmountMinor);
   const name = counterparty?.normalize('NFC').toLowerCase();
   const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
     ...sales.flatMap(sale => salesPositions(sale, reference))].filter(position =>
@@ -150,6 +172,8 @@ export function buildCashForecast({
     && (counterpartyLink === undefined || (position.counterpartyId !== null) === (counterpartyLink === 'LINKED'))
     && (invoiceId === undefined || position.invoiceId === invoiceId)
     && (minimumDays === undefined || position.overdueDays >= minimumDays)
+    && (minimum === undefined || position.amount >= minimum)
+    && (maximum === undefined || position.amount <= maximum)
     && (dueFrom === undefined || (position.dueDate !== null && position.dueDate >= dueFrom))
     && (dueTo === undefined || (position.dueDate !== null && position.dueDate <= dueTo)));
   const grouped = new Map();
@@ -163,7 +187,8 @@ export function buildCashForecast({
   }
 
   const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
-    counterparty, counterpartyRole, counterpartyLink, minOverdueDays: minimumDays })
+    counterparty, counterpartyRole, counterpartyLink, minOverdueDays: minimumDays,
+    minAmountMinor: minimum?.toString(), maxAmountMinor: maximum?.toString() })
     .filter(([, value]) => value !== undefined));
   const { summary, ordinals } = groupCounterparties(positions);
   return {
@@ -194,7 +219,7 @@ function pageInteger(value, fallback, min, max) {
 
 export async function getCashForecast(pool, actor, {
   asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty, counterpartyRole, counterpartyLink, minOverdueDays,
-  limit, offset,
+  minAmountMinor, maxAmountMinor, limit, offset,
 } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
@@ -203,6 +228,7 @@ export async function getCashForecast(pool, actor, {
   if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   validateDueWindow(dueFrom, dueTo);
   const minimumDays = validateOverdueDays(minOverdueDays);
+  validateAmountWindow(currency, minAmountMinor, maxAmountMinor);
   if ((currency !== undefined && (typeof currency !== 'string' || (currency !== 'UNKNOWN' && !/^[A-Z]{3}$/.test(currency))))
     || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))
     || (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId)))
@@ -230,6 +256,7 @@ export async function getCashForecast(pool, actor, {
   const forecast = buildCashForecast({
     asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(), dueFrom, dueTo,
     counterparty: counterparty?.trim().normalize('NFC'), counterpartyRole, counterpartyLink, minOverdueDays: minimumDays,
+    minAmountMinor, maxAmountMinor,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });

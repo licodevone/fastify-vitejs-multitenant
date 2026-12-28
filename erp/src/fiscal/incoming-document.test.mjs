@@ -508,6 +508,26 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(beforeMidnight.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]), [[historicalTestId, 'UNREVIEWED', null]]);
     assert.equal(beforeMidnight.nextCursor, null);
     const reviewDates = { reviewedFrom: '2001-01-02', reviewedTo: '2001-01-02' };
+    const historicalDocumentTests = await listIncomingNfeInternalTests(db, actor, declared.id, {
+      asOf: '2001-01-01', reviewStatus: 'UNREVIEWED',
+    });
+    assert.deepEqual(historicalDocumentTests.records.map(row => [row.id, row.review]), [[historicalTestId, undefined]]);
+    assert.deepEqual(historicalDocumentTests.outcomeSummary, { passed: '1', failed: '0' });
+    assert.deepEqual(historicalDocumentTests.filters, { asOf: '2001-01-01', reviewStatus: 'UNREVIEWED' });
+    const reviewedDocumentTests = await listIncomingNfeInternalTests(db, actor, declared.id, {
+      ...reviewDates, asOf: '2001-01-02', reviewStatus: 'CONFIRMED',
+    });
+    assert.deepEqual(reviewedDocumentTests.records.map(row => [row.id, row.review.decision, row.review.reviewedBy]),
+      [[historicalTestId, 'confirm', reviewer.id]]);
+    assert.deepEqual(reviewedDocumentTests.outcomeSummary, { passed: '1', failed: '0' });
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id, { ...reviewDates, asOf: '2001-01-01' })).records, []);
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id, { ...reviewDates, outcome: 'FAILED' })).outcomeSummary,
+      { passed: '1', failed: '0' });
+    await assert.rejects(listIncomingNfeInternalTests(db, actor, declared.id, { ...reviewDates, cursor: nextDayTestId }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
+    await assert.rejects(listIncomingNfeInternalTests(db, other, declared.id, reviewDates), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(listIncomingNfeInternalTests(db, actor, declared.id, { reviewedTo: '2001-02-29' }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_REVIEW_DATE_FILTER' });
     const reviewedInWindow = await listBranchIncomingNfeInternalTests(db, actor, reviewDates);
     assert.deepEqual(reviewedInWindow.entries.map(row => [row.id, row.reviewStatus]), [[historicalTestId, 'CONFIRMED']]);
     assert.deepEqual(reviewedInWindow.reviewSummary, { unreviewed: '0', confirmed: '1', rejected: '0' });

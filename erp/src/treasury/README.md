@@ -12,6 +12,8 @@ A consulta e a exportação também aceitam os filtros combináveis `currency` (
 
 `dueFrom` e `dueTo` delimitam um intervalo inclusivo em AAAA-MM-DD, com qualquer limite opcional. Ao informar um limite, o recorte abrange somente os documentos com vencimento conhecido. Para localizar os sem vencimento, deixe as datas vazias e use `bucket=unknownDueDate`. O recorte combina com os demais filtros e vale para os totais antes da paginação.
 
+`minAmountMinor` e `maxAmountMinor` filtram o saldo remanescente de cada posição da carteira. Informe `currency` com o código de uma moeda identificada e um ou dois limites inclusivos de até 30 dígitos inteiros não negativos em unidades monetárias mínimas. Os demais filtros, os totais por moeda, faixa e contraparte e a paginação usam o mesmo recorte. O download inclui os limites exatos em texto.
+
 Use `minOverdueDays` para selecionar posições vencidas há pelo menos o número inteiro positivo de dias informado. Os dias corridos são calculados entre o vencimento da posição e a data de referência `asOf`, inclusive para reembolsos com vencimento próprio. O painel e o JSON incluem `overdueDays` nas linhas desse recorte. O filtro afeta os totais por moeda, por faixa e por contraparte antes da paginação.
 
 `counterparty` localiza documentos por trecho literal do nome registrado do fornecedor ou do cliente, sem distinguir maiúsculas de minúsculas. O nome acompanha o documento no painel e no JSON. O filtro se combina com os demais e é aplicado antes dos totais e da paginação.

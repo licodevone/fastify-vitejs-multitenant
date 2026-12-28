@@ -251,7 +251,22 @@ export async function recordIncomingNfeInternalTest(db, actor, id, input) {
   return { schemaVersion: 1, documentId: readiness.documentId, verification: 'unverified', record };
 }
 
-export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outcome, recordedFrom, recordedTo } = {}) {
+function validateInternalTestReviewSelection({ reviewStatus, reviewedFrom, reviewedTo, asOf }) {
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de parecer em UTC.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_DATE_FILTER');
+  }
+  if (reviewStatus !== undefined && !['ALL', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
+    fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
+  }
+}
+
+export async function listIncomingNfeInternalTests(db, actor, id, {
+  cursor, outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf,
+} = {}) {
   requireRole(actor);
   checkId(id);
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
@@ -264,18 +279,34 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
     || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
     fail(400, 'Informe um intervalo válido para as datas de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
   }
+  validateInternalTestReviewSelection({ reviewStatus, reviewedFrom, reviewedTo, asOf });
+  const filters = Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo, reviewStatus, reviewedFrom, reviewedTo, asOf })
+    .filter(([, value]) => value !== undefined));
   const { rows } = await db.query(`WITH document AS (
       SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
+    ), cutoff AS (
+      SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), scope AS NOT MATERIALIZED (
-      SELECT * FROM erp_incoming_nfe_internal_test WHERE document_id = (SELECT id FROM document)
+      SELECT test.*, review.decision AS review_decision,
+        CASE WHEN review.test_id IS NOT NULL THEN jsonb_build_object('decision', review.decision, 'reason', review.reason,
+          'reviewedBy', review.reviewed_by, 'reviewedAt', review.reviewed_at) END AS review
+      FROM erp_incoming_nfe_internal_test test CROSS JOIN cutoff
+      LEFT JOIN erp_incoming_nfe_internal_test_review review ON review.test_id = test.id
+        AND (ends_at IS NULL OR review.reviewed_at < ends_at)
+      WHERE document_id = (SELECT id FROM document)
+        AND (ends_at IS NULL OR recorded_at < ends_at)
         AND ($7::date IS NULL OR recorded_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
         AND ($8::date IS NULL OR recorded_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), filtered AS NOT MATERIALIZED (
       SELECT * FROM scope WHERE ($6::text IS NULL OR outcome = $6)
+        AND ($10::text IS NULL OR $10 = 'ALL' OR $10 = CASE review_decision
+          WHEN 'confirm' THEN 'CONFIRMED' WHEN 'reject' THEN 'REJECTED' ELSE 'UNREVIEWED' END)
     ), anchor AS (
       SELECT recorded_at, id FROM filtered WHERE id = $4
     ), page AS (
-      SELECT ${internalTestColumns}, ${internalReviewProjection} FROM filtered test
+      SELECT ${internalTestColumns}, review FROM filtered
       WHERE ($4::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT $5
     )
@@ -285,15 +316,15 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
         'failed', count(*) FILTER (WHERE outcome = 'FAILED')::text) FROM scope) END AS "outcomeSummary"
     FROM document LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
   [id, actor.companyId, actor.branchId, cursor ?? null, internalTestLimit + 1, outcome ?? null,
-    recordedFrom ?? null, recordedTo ?? null, Boolean(outcome || recordedFrom || recordedTo)]);
+    recordedFrom ?? null, recordedTo ?? null, Object.keys(filters).length > 0, reviewStatus ?? null,
+    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null]);
   if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
   const [{ documentId, cursorFound, outcomeSummary }] = rows;
   if (!cursorFound) fail(400, 'Use um cursor do recorte do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
   const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, outcomeSummary, review, ...record }) =>
     ({ ...record, ...(review ? { review } : {}) })) : [];
   return { schemaVersion: 1, documentId, verification: 'unverified', records,
-    ...(outcomeSummary ? { outcomeSummary,
-      filters: Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo }).filter(([, value]) => value !== undefined)) } : {}),
+    ...(outcomeSummary ? { outcomeSummary, filters } : {}),
     nextCursor: rows.length > internalTestLimit ? records.at(-1).id : null };
 }
 
@@ -417,19 +448,10 @@ export async function listBranchIncomingNfeInternalTests(db, actor, {
     || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
     fail(400, 'Informe um intervalo válido de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
   }
-  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
-    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
-    fail(400, 'Informe um intervalo válido de parecer em UTC.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_DATE_FILTER');
-  }
   if (outcome !== undefined && !['PASSED', 'FAILED'].includes(outcome)) {
     fail(400, 'Selecione o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST_OUTCOME_FILTER');
   }
-  if (reviewStatus !== undefined && !['ALL', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
-    fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
-  }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
-  }
+  validateInternalTestReviewSelection({ reviewStatus, reviewedFrom, reviewedTo, asOf });
   const minimumHours = typeof minPendingReviewHours === 'string' && /^(0|[1-9]\d{0,4})$/.test(minPendingReviewHours)
     ? Number(minPendingReviewHours) : minPendingReviewHours;
   if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600)) {
