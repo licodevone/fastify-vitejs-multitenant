@@ -117,33 +117,43 @@ function reviewCutState({ latestDecision, pendingReviewId, pendingOpenedAt, remo
   return { latestDecision, pendingReviewId, pendingOpenedAt, removalRecordedAt, removalVerifiedAt };
 }
 
-export async function compareAccessReviewCuts(db, actor, { from, to } = {}) {
+const reviewCutStages = {
+  decision: row => row.latestDecision?.reviewId ?? null,
+  pending: row => row.pendingReviewId,
+  evidence: row => row.removalRecordedAt ? row.latestDecision.reviewId : null,
+  verification: row => row.removalVerifiedAt ? row.latestDecision.reviewId : null,
+};
+
+export async function compareAccessReviewCuts(db, actor, { from, to, stage, personaId } = {}) {
   authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from >= to) {
     fail(400, 'Informe duas datas de corte em ordem crescente, no formato AAAA-MM-DD.', 'INVALID_ACCESS_REVIEW_COMPARISON_DATES');
   }
+  if ((stage !== undefined && (typeof stage !== 'string' || !Object.hasOwn(reviewCutStages, stage)))
+    || (personaId !== undefined && (typeof personaId !== 'string' || !personaId || personaId.length > 160
+      || personaId.trim() !== personaId || /[\u0000-\u001f\u007f]/.test(personaId)))) {
+    fail(400, 'Informe uma etapa de transição ou identificador de perfil válido.', 'INVALID_ACCESS_REVIEW_COMPARISON_FILTER');
+  }
   const before = await readCoverage(db, actor, true, true, endOfReviewDay(from));
   const after = await readCoverage(db, actor, true, true, endOfReviewDay(to));
-  const stages = {
-    decision: row => row.latestDecision?.reviewId ?? null,
-    pending: row => row.pendingReviewId,
-    evidence: row => row.removalRecordedAt ? row.latestDecision.reviewId : null,
-    verification: row => row.removalVerifiedAt ? row.latestDecision.reviewId : null,
-  };
-  const byStage = Object.fromEntries(Object.keys(stages).map(stage => [stage, 0]));
+  const byStage = Object.fromEntries(Object.keys(reviewCutStages).map(key => [key, 0]));
   const previousByPersona = new Map(before.coverage.map(row => [row.grant.personaId, reviewCutState(row)]));
-  const entries = [];
-  for (const row of after.coverage) {
+  const selected = personaId === undefined ? after.coverage : after.coverage.filter(row => row.grant.personaId === personaId);
+  const changed = [];
+  for (const row of selected) {
     const { grant } = row;
     const previous = previousByPersona.get(grant.personaId);
     const current = reviewCutState(row);
-    const changedStages = Object.entries(stages).filter(([, getValue]) => getValue(previous) !== getValue(current)).map(([stage]) => stage);
+    const changedStages = Object.entries(reviewCutStages).filter(([, getValue]) => getValue(previous) !== getValue(current)).map(([key]) => key);
     if (!changedStages.length) continue;
-    for (const stage of changedStages) byStage[stage] += 1;
-    entries.push({ grant, changedStages, before: previous, after: current });
+    for (const key of changedStages) byStage[key] += 1;
+    changed.push({ grant, changedStages, before: previous, after: current });
   }
-  return { schemaVersion: 1, companyId: after.companyId, branchId: after.branchId, filters: { from, to },
-    summary: { grants: after.coverage.length, changed: entries.length, byStage }, entries };
+  const entries = stage === undefined ? changed : changed.filter(row => row.changedStages.includes(stage));
+  return { schemaVersion: 1, companyId: after.companyId, branchId: after.branchId,
+    filters: { from, to, ...(stage === undefined ? {} : { stage }), ...(personaId === undefined ? {} : { personaId }) },
+    summary: { grants: selected.length, changed: changed.length, byStage, ...(stage === undefined ? {} : { matching: entries.length }) },
+    entries };
 }
 
 function ageFilter(value, message, code) {

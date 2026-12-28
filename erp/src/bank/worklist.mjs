@@ -5,6 +5,7 @@ const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
 const candidateStates = new Set(['NONE', 'UNIQUE', 'MULTIPLE']);
 const candidateOverlapFilters = new Set(['ALL', 'SHARED', 'EXCLUSIVE']);
+const candidateGapFilters = new Set(['ALL', 'OUTSIDE_WINDOW', 'NO_COMPATIBLE_DOCUMENT']);
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
@@ -148,9 +149,18 @@ WITH receipt_scope AS (
   FROM pending LEFT JOIN candidate_counts ON
     (pending.currency, pending.direction, pending.amount) = (candidate_counts.currency, candidate_counts.direction, candidate_counts.amount)
     AND (candidate_counts.match_date IS NULL OR candidate_counts.match_date = pending.recorded_on)
+), compatible_documents AS (
+  SELECT DISTINCT currency, direction, amount FROM source_rows
+  WHERE $31::text IS NOT NULL AND source <> 'STATEMENT' AND recorded_on <= $3::date
+), diagnosed AS (
+  SELECT assessed.*, CASE WHEN $31::text IS NOT NULL AND candidate_state = 'NONE' THEN
+    CASE WHEN compatible_documents.amount IS NULL THEN 'NO_COMPATIBLE_DOCUMENT' ELSE 'OUTSIDE_WINDOW' END
+  END AS candidate_gap
+  FROM assessed LEFT JOIN compatible_documents USING (currency, direction, amount)
 ), available AS (
-  SELECT * FROM assessed WHERE ($25::text IS NULL OR candidate_state = $25)
+  SELECT * FROM diagnosed WHERE ($25::text IS NULL OR candidate_state = $25)
     AND ($29::text IS NULL OR $29 = 'ALL' OR candidate_overlap = $29)
+    AND ($31::text IS NULL OR ($31 = 'ALL' AND candidate_gap IS NOT NULL) OR candidate_gap = $31)
 ), filtered AS (
   SELECT *, CASE WHEN $21::boolean THEN -amount ELSE 0 END AS priority_amount
   FROM available WHERE $8::text IS NULL OR bucket = $8
@@ -180,7 +190,7 @@ WITH receipt_scope AS (
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId",
          COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount,
-         candidate_count, candidate_state, shared_candidate_count, candidate_overlap, invoice_id
+         candidate_count, candidate_state, shared_candidate_count, candidate_overlap, candidate_gap, invoice_id
   FROM filtered
   WHERE $15::date IS NULL OR (priority_amount, recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
     > (-$22::numeric, $15::date, $16::text, $17::text, $18::uuid)
@@ -207,20 +217,26 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
        CASE WHEN $30::boolean THEN coalesce((
          SELECT jsonb_agg(to_jsonb(candidate_amounts) ORDER BY kind, currency, direction, category) FROM candidate_amounts
        ), '[]') END AS "candidateAmounts",
+       CASE WHEN $31::text IS NOT NULL THEN (
+         SELECT jsonb_build_object('outsideWindow', count(*) FILTER (WHERE candidate_gap = 'OUTSIDE_WINDOW')::text,
+           'noCompatibleDocument', count(*) FILTER (WHERE candidate_gap = 'NO_COMPATIBLE_DOCUMENT')::text)
+         FROM diagnosed WHERE $8::text IS NULL OR bucket = $8
+       ) END AS "candidateGapSummary",
        coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state',
-         'shared_candidate_count', 'candidate_overlap', 'invoice_id'])
+         'shared_candidate_count', 'candidate_overlap', 'candidate_gap', 'invoice_id'])
          || CASE WHEN invoice_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('invoiceId', invoice_id) END
          || CASE WHEN candidate_state IS NULL THEN '{}'::jsonb
            ELSE jsonb_build_object('candidateCount', candidate_count, 'candidateState', candidate_state) END
          || CASE WHEN candidate_overlap IS NULL THEN '{}'::jsonb
            ELSE jsonb_build_object('sharedCandidateCount', shared_candidate_count, 'candidateOverlap', candidate_overlap) END
+         || CASE WHEN candidate_gap IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('candidateGap', candidate_gap) END
          ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
   minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
-  candidatePerspective, candidateMaxDays, candidateOverlap, candidateAmounts,
+  candidatePerspective, candidateMaxDays, candidateOverlap, candidateAmounts, candidateGap,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -271,6 +287,12 @@ async function readBankReconciliationWorklist(db, actor, {
     && (typeof candidateMaxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(candidateMaxDays) || Number(candidateMaxDays) > 366)) {
     fail(400, 'Informe uma distância de 0 a 366 dias entre os candidatos.', 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
   }
+  if (candidateGap !== undefined && (!candidateGapFilters.has(candidateGap) || !statementPerspective
+    || candidateMaxDays === undefined || (candidateState !== undefined && candidateState !== 'NONE')
+    || (candidateOverlap !== undefined && candidateOverlap !== 'ALL'))) {
+    fail(400, 'Selecione linhas de extrato e uma distância em dias para diagnosticar a ausência de candidatos.',
+      'INVALID_BANK_WORKLIST_CANDIDATE_GAP');
+  }
   const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective
     || candidateMaxDays !== undefined || candidateAmounts === '1';
   const pageSize = Number(limitText);
@@ -283,12 +305,12 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines,
-    currencyTotals: totals, candidateSummary, candidateOverlapSummary, candidateAmounts: amounts }] } = await db.query(worklist,
+    currencyTotals: totals, candidateSummary, candidateOverlapSummary, candidateAmounts: amounts, candidateGapSummary }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, effectiveSource ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
       currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective,
-      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1']);
+      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1', candidateGap ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -304,6 +326,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(includeCandidates ? { candidateSummary } : {}),
       ...(candidateOverlap === undefined ? {} : { candidateOverlapSummary }),
       ...(candidateAmounts === undefined ? {} : { candidateAmounts: amounts }),
+      ...(candidateGap === undefined ? {} : { candidateGapSummary }),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: effectiveSource ?? null,
@@ -322,6 +345,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(candidateMaxDays === undefined ? {} : { candidateMaxDays: Number(candidateMaxDays) }),
       ...(candidateOverlap === undefined ? {} : { candidateOverlap }),
       ...(candidateAmounts === undefined ? {} : { candidateAmounts }),
+      ...(candidateGap === undefined ? {} : { candidateGap }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

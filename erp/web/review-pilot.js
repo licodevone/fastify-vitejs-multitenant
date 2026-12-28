@@ -817,6 +817,7 @@ function renderBankWorklist(context) {
     SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const candidateLabels = { NONE: "Sem candidatos", UNIQUE: "Um candidato", MULTIPLE: "Vários candidatos" };
   const candidateOverlapLabels = { NONE: "Sem candidatos", SHARED: "Candidatos compartilhados", EXCLUSIVE: "Candidatos exclusivos" };
+  const candidateGapLabels = { OUTSIDE_WINDOW: "Documento fora da janela", NO_COMPATIBLE_DOCUMENT: "Sem documento compatível" };
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
   const receiptField = field("receiptId", "ID do recibo de importação", { optional: true, maxLength: 36 });
@@ -843,6 +844,8 @@ function renderBankWorklist(context) {
         ["EXCLUSIVE", "Com candidatos exclusivos"]] }),
     field("candidateAmounts", "Valores por situação dos candidatos", { optional: true,
       choices: [["", "—"], ["1", "Calcular valores por moeda e direção"]] }),
+    field("candidateGap", "Motivo da ausência de candidatos na janela", { optional: true,
+      choices: [["", "—"], ["ALL", "Todos os motivos"], ...Object.entries(candidateGapLabels)] }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -856,6 +859,7 @@ function renderBankWorklist(context) {
       direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
     if (candidateCutoff) cells.splice(9, 0, row.candidateCount ?? "—");
     if (row.sharedCandidateCount !== undefined) cells.splice(10, 0, row.sharedCandidateCount);
+    if (row.candidateGap !== undefined) cells.splice(row.sharedCandidateCount === undefined ? 10 : 11, 0, candidateGapLabels[row.candidateGap]);
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato",
       () => openMatchingStatements(row, candidateCutoff, candidateMaxDays))];
@@ -895,6 +899,10 @@ function renderBankWorklist(context) {
     if (candidateState === "ALL") params.set("candidateCoverage", "1");
     else if (candidateState) params.set("candidateState", candidateState);
     if (fields.get("candidateAmounts")) params.set("candidateAmounts", fields.get("candidateAmounts"));
+    if (fields.get("candidateGap")) {
+      params.set("candidatePerspective", "STATEMENT");
+      params.set("candidateGap", fields.get("candidateGap"));
+    }
     for (const bound of ["minAmountMinor", "maxAmountMinor"]) {
       const value = fields.get(bound).trim();
       if (value) params.set(bound, value);
@@ -933,6 +941,10 @@ function renderBankWorklist(context) {
         output.append(makeTable(["Linhas sem candidatos", "Linhas com candidatos compartilhados", "Linhas com candidatos exclusivos"],
           [[none, shared, exclusive]]));
       }
+      if (data.candidateGapSummary) {
+        const { outsideWindow, noCompatibleDocument } = data.candidateGapSummary;
+        output.append(makeTable(Object.values(candidateGapLabels), [[outsideWindow, noCompatibleDocument]]));
+      }
       for (const [kind, title, categories] of [
         ["AVAILABILITY", "Valores pendentes por disponibilidade de candidatos", candidateLabels],
         ["OVERLAP", "Valores pendentes por compartilhamento de candidatos", candidateOverlapLabels],
@@ -963,6 +975,7 @@ function renderBankWorklist(context) {
         const shownColumns = [...columns];
         if (data.candidateSummary) shownColumns.splice(9, 0, statementPerspective ? "Candidatos do ERP" : "Candidatos no extrato");
         if (data.candidateOverlapSummary) shownColumns.splice(10, 0, "Candidatos compartilhados");
+        if (data.candidateGapSummary) shownColumns.splice(data.candidateOverlapSummary ? 11 : 10, 0, "Motivo da ausência");
         const candidateCutoff = data.candidateSummary ? data.asOf : null;
         output.append(element("h4", "Pendências da página"),
           makeTable(shownColumns, data.lines.map(row =>

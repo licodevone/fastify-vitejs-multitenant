@@ -1072,6 +1072,17 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
       { ...statementSelection, limit: '5', candidateMaxDays: '0' });
     assert.deepEqual(sameDay.candidateSummary, { none: '2', unique: '1', multiple: '0' });
     assert.deepEqual(sameDay.lines.map(row => [row.reference, row.candidateCount]), [['C-01', '1'], ['D-01', '0'], ['D-02', '0']]);
+    const gapSelection = { ...statementSelection, candidateMaxDays: '0', candidateGap: 'ALL' };
+    const gapPage = await exportBankReconciliationWorklist(client, treasury, gapSelection);
+    assert.deepEqual(gapPage.candidateGapSummary, { outsideWindow: '2', noCompatibleDocument: '0' });
+    assert.deepEqual(gapPage.lines.map(row => [row.reference, row.candidateGap]), [['D-01', 'OUTSIDE_WINDOW']]);
+    assert.equal(gapPage.filters.candidateGap, 'ALL');
+    const gapNext = await listBankReconciliationWorklist(client, treasury, { ...gapSelection, cursor: gapPage.nextCursor });
+    assert.deepEqual(gapNext.lines.map(row => [row.reference, row.candidateGap]), [['D-02', 'OUTSIDE_WINDOW']]);
+    assert.deepEqual(gapNext.candidateGapSummary, gapPage.candidateGapSummary);
+    const noCompatible = await listBankReconciliationWorklist(client, treasury, { ...gapSelection, candidateGap: 'NO_COMPATIBLE_DOCUMENT' });
+    assert.deepEqual(noCompatible.lines, []);
+    assert.deepEqual(noCompatible.candidateGapSummary, gapPage.candidateGapSummary);
     report.payments.push({ ...purchase.payments[0], id: 'P-FUTURO', amountMinor, occurredAt: '2026-12-20T03:00:00Z' });
     await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, report]);
     const followingDay = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, asOf: '2026-12-20', candidateState: 'MULTIPLE' });
@@ -1095,12 +1106,17 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     assert.deepEqual(oneDayDetails.candidates.map(row => row.reference), ['P-MULTI']);
     const remoteStatementPage = await listBankReconciliationWorklist(client, remote, { asOf, candidatePerspective: 'STATEMENT', candidateState: 'NONE' });
     assert.deepEqual(remoteStatementPage.lines.map(row => [row.reference, row.candidateCount]), [['OUTRA-FILIAL', '0']]);
+    const remoteGapPage = await listBankReconciliationWorklist(client, remote,
+      { asOf, candidatePerspective: 'STATEMENT', candidateMaxDays: '0', candidateGap: 'ALL' });
+    assert.deepEqual(remoteGapPage.lines.map(row => [row.reference, row.candidateGap]), [['OUTRA-FILIAL', 'NO_COMPATIBLE_DOCUMENT']]);
     await client.query('ROLLBACK TO SAVEPOINT bank_candidate_coverage');
   });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateOverlap: 'SHARED' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_OVERLAP' });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateGap: 'ALL', candidatePerspective: 'STATEMENT' }),
+    { code: 'INVALID_BANK_WORKLIST_CANDIDATE_GAP' });
   for (const candidateMaxDays of ['367', '-1', '01', ['0']]) {
     await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateMaxDays }),
       { code: 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW' });

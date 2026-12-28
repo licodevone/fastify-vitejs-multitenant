@@ -996,6 +996,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await branchOverview()).pageBlockers, {});
       assert.equal(branchFirstPage.filteredCount, branchNextPage.filteredCount);
       assert.ok(branchNextPage.entries.every(row => !branchFirstPage.entries.some(first => first.waveId === row.waveId)));
+      const noMatchingBlocker = { waveStatus: 'DRAFT', blocker: 'LATEST_ATTESTATION_RETURNED' };
+      const scannedFirstPage = await listBranchPilotAcceptances(client, planner, noMatchingBlocker);
+      assert.deepEqual(scannedFirstPage.entries, []);
+      assert.equal(scannedFirstPage.scannedCount, 10);
+      assert.equal(scannedFirstPage.nextCursor, branchFirstPage.nextCursor);
+      assert.equal(scannedFirstPage.filteredCount, branchFirstPage.filteredCount);
+      const scannedNextPage = await listBranchPilotAcceptances(client, planner, {
+        ...noMatchingBlocker, cursor: scannedFirstPage.nextCursor,
+      });
+      assert.deepEqual(scannedNextPage.entries, []);
+      assert.equal(scannedNextPage.scannedCount, branchNextPage.entries.length);
+      const blockedPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT', blocker: 'WAVE_NOT_CONCLUDED' });
+      assert.deepEqual(blockedPage.entries, branchFirstPage.entries);
+      assert.deepEqual(blockedPage.pageBlockers, branchFirstPage.pageBlockers);
+      await assert.rejects(listBranchPilotAcceptances(client, planner, { blocker: 'UNKNOWN' }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_BLOCKER' });
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

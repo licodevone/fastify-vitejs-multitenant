@@ -26,6 +26,8 @@ Contas a pagar e controladoria podem registrar um ensaio executado internamente 
 
 O histórico `GET /api/fiscal/nfe/incoming/:id/internal-tests` contém até 50 registros por página. Use `nextCursor` como `cursor` para consultar a página anterior no tempo. O download `download=1` preserva o recorte, os metadados de ensaio e `verification: "unverified"`.
 
+A controladoria pode emitir um parecer imutável sobre o último ensaio da pré-entrada em `POST /api/fiscal/nfe/incoming/:id/internal-tests/:testId/review`. Informe `decision=confirm|reject` e uma justificativa de até 400 caracteres. A autoria deve ser diferente da autoria do ensaio. A confirmação exige resultado aprovado e vigente no momento da conferência. O histórico conserva o parecer ligado ao ensaio, e o dossiê de homologação mostra a decisão do último ensaio e sua vigência atual. A verificação do documento continua identificada como `unverified`.
+
 Use `outcome=PASSED|FAILED` e as datas inclusivas `recordedFrom` e `recordedTo` em UTC para buscar ensaios específicos. Com algum filtro, `outcomeSummary` conta os resultados no intervalo antes do filtro de resultado e da paginação. Continue a consulta com os mesmos filtros. O painel permite selecionar um ensaio de referência e manter essa seleção ao trocar o recorte.
 
 `GET /api/fiscal/nfe/incoming/:id/internal-tests/validity` compara o último ensaio com a prontidão atual no mesmo retrato da transação. O painel e o JSON informam quando falta ensaio, quando o último resultado aprovado ou reprovado continua vigente e quando mudanças na revisão ou na prontidão deixam o registro desatualizado. O relatório inclui os campos alterados e mantém a verificação fiscal como `unverified`. Use `download=1` para baixar o JSON.

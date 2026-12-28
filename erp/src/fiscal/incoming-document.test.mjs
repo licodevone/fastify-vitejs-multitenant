@@ -6,7 +6,7 @@ import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
   listBranchIncomingNfeInternalTests, listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness,
   readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage,
-  recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
+  recordIncomingNfeInternalTest, registerIncomingNfe, reviewIncomingNfeInternalTest } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -77,6 +77,7 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     await db.query(await readFile(new URL('../master-data/005-master-data.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('./006-incoming-nfe.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('./220-incoming-nfe-internal-tests.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('./229-incoming-nfe-internal-test-review.sql', import.meta.url), 'utf8'));
     await db.query("INSERT INTO erp_company VALUES ('a', 'Companhia A'); INSERT INTO erp_branch VALUES ('a', 'sp', 'Filial SP', 'BR-SP'), ('a', 'mg', 'Filial MG', 'BR-MG')");
     await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, 'a', 'sp', $3), ($2, 'a', 'mg', $3)", [purchaseId, otherId, purchase]);
     await assert.rejects(registerIncomingNfe(db, other, { purchaseId, xml }), { code: 'PURCHASE_NOT_FOUND' });
@@ -303,6 +304,17 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(firstRun.readiness, readiness);
     assert.equal(verification, 'unverified');
     assert.equal((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).status, 'CURRENT_PASSED');
+    const reviewer = { ...actor, id: 'fiscal-controller', role: 'controller' };
+    const reviewInput = { decision: 'confirm', reason: 'Resultado interno conferido' };
+    await assert.rejects(reviewIncomingNfeInternalTest(db, actor, declared.id, firstRun.id, reviewInput),
+      { code: 'NFE_INTERNAL_TEST_REVIEW_DENIED' });
+    await assert.rejects(reviewIncomingNfeInternalTest(db, { ...reviewer, id: actor.id }, declared.id, firstRun.id, reviewInput),
+      { code: 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION' });
+    const { review: internalReview } = await reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput);
+    assert.deepEqual((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).review, internalReview);
+    await assert.rejects(reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput),
+      { code: 'NFE_INTERNAL_TEST_ALREADY_REVIEWED' });
+    await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test_review WHERE test_id = $1', [firstRun.id]), { code: '55000' });
     const passedPage = await readIncomingNfeInternalTestValidityPage(db, actor, { limit: '1' });
     assert.deepEqual(passedPage.pageSummary, { NO_TEST: 0, CURRENT_PASSED: 1, CURRENT_FAILED: 0, OUTDATED: 0 });
     assert.equal(passedPage.nextCursor, declared.id);
@@ -324,6 +336,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
       { code: 'NFE_INTERNAL_TEST_NOT_FOUND' });
     const failedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(failedValidity.status, 'CURRENT_FAILED');
+    assert.equal(failedValidity.review, undefined);
+    await assert.rejects(reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput),
+      { code: 'NFE_INTERNAL_TEST_REVIEW_NOT_LATEST' });
+    await assert.rejects(reviewIncomingNfeInternalTest(db, reviewer, declared.id, failedRun.id, reviewInput),
+      { code: 'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED' });
+    assert.equal((await listIncomingNfeInternalTests(db, actor, declared.id, { outcome: 'PASSED' })).records[0].review.decision, 'confirm');
     assert.equal(failedValidity.latest.id, failedRun.id);
     assert.equal((await readIncomingNfeInternalTestValidityPage(db, actor)).entries[0].status, 'CURRENT_FAILED');
     await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test WHERE id = $1', [firstRun.id]), { code: '55000' });

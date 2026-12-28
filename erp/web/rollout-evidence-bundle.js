@@ -37,6 +37,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
     field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }),
     field('createdFrom', 'Criação a partir de (UTC)', { type: 'date', optional: true }),
     field('createdTo', 'Criação até (UTC)', { type: 'date', optional: true }),
+    field('blocker', 'Impedimento atual do aceite', { optional: true, choices: [['', 'Todos'], ...Object.entries(acceptanceBlockers)] }),
     field('minimumPendingDays', 'Dias completos após a conclusão sem primeiro aceite',
       { type: 'number', min: 0, max: 3650, optional: true }),
     field('minimumReacceptanceDays', 'Dias completos desde a nova conferência sem aceite',
@@ -51,7 +52,9 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
       const report = await api(`${path}?${query}`);
       const download = element('a', 'Baixar página de aceites em JSON', 'secondary');
       download.href = `${path}/export?${query}`;
-      output.replaceChildren(element('p', `${report.filteredCount} onda(s) no filtro.`));
+      const count = report.scannedCount === undefined ? `${report.filteredCount} onda(s) no filtro.`
+        : `${report.filteredCount} onda(s) no recorte inicial. Nesta página, ${report.entries.length} de ${report.scannedCount} onda(s) examinada(s) apresentam o impedimento.`;
+      output.replaceChildren(element('p', count));
       if (report.entries.length) {
         const showPendingAge = report.filters.minimumPendingDays !== undefined;
         const showReacceptanceAge = report.filters.minimumReacceptanceDays !== undefined;

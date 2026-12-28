@@ -176,10 +176,10 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   show(registry, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(header, form, notice, output,
     renderAccessFollowUp({ api, element, button, field, makeTable, personLabel, roleLabel, decisionLabels, base, grants }),
-    renderAccessCutComparison({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels }), coverage, snapshot);
+    renderAccessCutComparison({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, grants }), coverage, snapshot);
 }
 
-function renderAccessCutComparison({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels }) {
+function renderAccessCutComparison({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, grants }) {
   const endpoint = "/api/access-review/coverage/comparison";
   const labels = { decision: "Último parecer", pending: "Revisão pendente", evidence: "Evidência de retirada", verification: "Conferência" };
   const panel = element("details", undefined, "accounting-section");
@@ -187,7 +187,10 @@ function renderAccessCutComparison({ api, element, field, makeTable, personLabel
   const submit = element("button", "Comparar datas de corte", "secondary");
   submit.type = "submit";
   form.append(field("from", "Primeira data de corte (UTC)", { type: "date" }),
-    field("to", "Segunda data de corte (UTC)", { type: "date" }), submit);
+    field("to", "Segunda data de corte (UTC)", { type: "date" }),
+    field("personaId", "Perfil", { optional: true, choices: [["", "Todos"], ...grants.map(({ personaId }) => [personaId, personLabel(personaId)])
+      .sort((left, right) => left[1].localeCompare(right[1], "pt-BR"))] }),
+    field("stage", "Etapa da transição", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const dateLabel = value => value ? new Date(value).toLocaleString("pt-BR", { timeZone: "UTC" }) : "—";
@@ -200,16 +203,21 @@ function renderAccessCutComparison({ api, element, field, makeTable, personLabel
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
-    const query = new URLSearchParams(new FormData(form));
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     output.textContent = "Comparando a trilha de revisões…";
     try {
       const report = await api(`${endpoint}?${query}`);
       output.replaceChildren(element("p",
-        `${report.summary.changed} de ${report.summary.grants} concessões do cadastro atual tiveram mudança entre os cortes.`));
+        `${report.summary.changed} de ${report.summary.grants} concessões no recorte tiveram mudança entre os cortes.`),
+        makeTable(["Etapa", "Concessões com mudança"], Object.entries(labels).map(([key, label]) => [label, report.summary.byStage[key]])));
+      if (report.filters.stage) output.append(element("p",
+        `${report.summary.matching} concessão(ões) com mudança em ${labels[report.filters.stage].toLocaleLowerCase("pt-BR")}.`));
       if (report.entries.length) output.append(makeTable(["Perfil", "Papel", "Etapa", "Primeiro corte", "Segundo corte"],
         report.entries.flatMap(({ grant, changedStages, before, after }) =>
-          changedStages.map(stage => [personLabel(grant.personaId), roleLabel(grant.role), labels[stage],
+          changedStages.filter(stage => !report.filters.stage || report.filters.stage === stage)
+            .map(stage => [personLabel(grant.personaId), roleLabel(grant.role), labels[stage],
             stageValue(before, stage), stageValue(after, stage)]))));
+      else output.append(element("p", "Nenhuma transição corresponde aos filtros."));
       const download = element("a", "Baixar comparação em JSON", "secondary");
       download.href = `${endpoint}?${query}&download=1`;
       output.append(download);

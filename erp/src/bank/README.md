@@ -152,6 +152,8 @@ Na perspectiva `candidatePerspective=STATEMENT`, use `candidateOverlap=ALL` para
 
 Use `candidateAmounts=1` para totalizar as pendências por moeda, direção e classe de disponibilidade dos candidatos. Quando o compartilhamento é solicitado, a resposta também totaliza por classe de compartilhamento. Cada linha é contada uma vez em cada classificação aplicável. Os totais exatos são calculados em unidades monetárias mínimas antes dos filtros de disponibilidade e compartilhamento e da paginação. Os demais filtros e a janela de datas permanecem aplicáveis.
 
+Na perspectiva do extrato, combine `candidateMaxDays` com `candidateGap=ALL|OUTSIDE_WINDOW|NO_COMPATIBLE_DOCUMENT` para triar linhas sem candidato na janela. `OUTSIDE_WINDOW` indica que existe documento pendente de mesmo valor, moeda e direção na filial, com data até `asOf`, fora da distância solicitada. `NO_COMPATIBLE_DOCUMENT` indica que a consulta não encontrou tal documento até a data de referência. O painel e a exportação incluem o motivo por linha e `candidateGapSummary` antes dos filtros de candidatos e da paginação.
+
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
 ## Conferência de saldo do extrato

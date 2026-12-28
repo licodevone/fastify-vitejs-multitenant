@@ -226,6 +226,10 @@ async function buildIncomingNfeHomologationReadiness(db, actor, row, report) {
 
 const internalTestColumns = `id, reference, outcome, readiness, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
 const internalTestLimit = 50;
+const internalReviewFields = `decision, reason, reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt"`;
+const internalReviewProjection = `(SELECT to_jsonb(review) FROM (
+  SELECT ${internalReviewFields} FROM erp_incoming_nfe_internal_test_review WHERE test_id = test.id
+) review) AS review`;
 const readinessFields = ['purchaseRevision', 'purchaseStatus', 'status', 'checks', 'units'];
 
 export async function recordIncomingNfeInternalTest(db, actor, id, input) {
@@ -271,7 +275,7 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
     ), anchor AS (
       SELECT recorded_at, id FROM filtered WHERE id = $4
     ), page AS (
-      SELECT ${internalTestColumns} FROM filtered
+      SELECT ${internalTestColumns}, ${internalReviewProjection} FROM filtered test
       WHERE ($4::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT $5
     )
@@ -285,7 +289,8 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
   if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
   const [{ documentId, cursorFound, outcomeSummary }] = rows;
   if (!cursorFound) fail(400, 'Use um cursor do recorte do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
-  const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, outcomeSummary, ...record }) => record) : [];
+  const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, outcomeSummary, review, ...record }) =>
+    ({ ...record, ...(review ? { review } : {}) })) : [];
   return { schemaVersion: 1, documentId, verification: 'unverified', records,
     ...(outcomeSummary ? { outcomeSummary,
       filters: Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo }).filter(([, value]) => value !== undefined)) } : {}),
@@ -306,7 +311,34 @@ async function summarizeIncomingNfeInternalTestValidity(db, current) {
     .filter(field => !isDeepStrictEqual(latest.readiness[field], current[field]));
   const status = changedFields.length > 0 || current.status !== 'READY_FOR_INTERNAL_TEST' ? 'OUTDATED'
     : latest.outcome === 'PASSED' ? 'CURRENT_PASSED' : 'CURRENT_FAILED';
-  return { ...report, status, latest, changedFields };
+  const { rows: [review] } = await db.query(`SELECT ${internalReviewFields} FROM erp_incoming_nfe_internal_test_review
+    WHERE test_id = $1`, [latest.id]);
+  return { ...report, status, latest, changedFields, ...(review ? { review } : {}) };
+}
+
+export async function reviewIncomingNfeInternalTest(db, actor, documentId, testId, { decision, reason } = {}) {
+  requireRole(actor);
+  if (actor.role !== 'controller') fail(403, 'Somente a controladoria pode emitir o parecer.', 'NFE_INTERNAL_TEST_REVIEW_DENIED');
+  checkId(testId);
+  const justification = typeof reason === 'string' ? reason.trim() : '';
+  if (!['confirm', 'reject'].includes(decision) || !justification || justification.length > 400 || /[\u0000-\u001f\u007f]/.test(justification)) {
+    fail(400, 'Informe a decisão e uma justificativa em uma linha, com até 400 caracteres.', 'INVALID_NFE_INTERNAL_TEST_REVIEW');
+  }
+  const validity = await readIncomingNfeInternalTestValidity(db, actor, documentId);
+  if (validity.latest?.id !== testId.toLowerCase()) {
+    fail(409, 'O parecer deve se referir ao último ensaio registrado.', 'NFE_INTERNAL_TEST_REVIEW_NOT_LATEST');
+  }
+  if (validity.latest.recordedBy === actor.id) {
+    fail(403, 'O parecer exige um revisor diferente de quem registrou o ensaio.', 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION');
+  }
+  if (decision === 'confirm' && validity.status !== 'CURRENT_PASSED') {
+    fail(409, 'A confirmação exige ensaio aprovado e vigente.', 'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED');
+  }
+  const { rows: [review] } = await db.query(`INSERT INTO erp_incoming_nfe_internal_test_review (test_id, decision, reason, reviewed_by)
+    VALUES ($1, $2, $3, $4) ON CONFLICT (test_id) DO NOTHING RETURNING ${internalReviewFields}`,
+  [validity.latest.id, decision, justification, actor.id]);
+  if (!review) fail(409, 'O ensaio já recebeu um parecer.', 'NFE_INTERNAL_TEST_ALREADY_REVIEWED');
+  return { schemaVersion: 1, documentId: validity.documentId, testId: validity.latest.id, verification: 'unverified', review };
 }
 
 export async function readIncomingNfeHomologationDossier(db, actor, id) {

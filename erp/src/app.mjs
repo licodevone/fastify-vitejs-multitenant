@@ -19,7 +19,8 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
   listBranchIncomingNfeInternalTests, listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
-  readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+  readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe,
+  reviewIncomingNfeInternalTest } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -1332,6 +1333,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const record = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'fiscal.incoming-internal-test', id, payload },
       client => recordIncomingNfeInternalTest(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).header('Cache-Control', 'private, no-store').send(record);
+  });
+  app.post('/api/fiscal/nfe/incoming/:id/internal-tests/:testId/review', { bodyLimit: 4096 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, testId } = request.params;
+    const payload = bodyObject(request);
+    const result = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'fiscal.incoming-internal-test-review', id, testId, payload },
+      client => reviewIncomingNfeInternalTest(client, actor, id, testId, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(result);
   });
   app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);

@@ -499,6 +499,19 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(transition.entries[0].after.removalVerifiedAt.toISOString(), '2004-01-04T00:00:00.000Z');
   assert.doesNotMatch(JSON.stringify(transition), /IAM-CORTE|Conferência histórica|recordedBy|verifiedBy/);
   assert.deepEqual((await compareAccessReviewCuts(db, remote, selectedCuts)).entries, []);
+  const scopedEvidence = { from: '2004-01-02', to: '2004-01-03', personaId: input.personaId };
+  const evidenceChange = await compareAccessReviewCuts(db, reviewer, { ...scopedEvidence, stage: 'evidence' });
+  assert.deepEqual(evidenceChange.summary, { grants: 1, changed: 1,
+    byStage: { decision: 0, pending: 0, evidence: 1, verification: 0 }, matching: 1 });
+  assert.equal(evidenceChange.entries[0].grant.personaId, input.personaId);
+  const noVerification = await compareAccessReviewCuts(db, reviewer, { ...scopedEvidence, stage: 'verification' });
+  assert.deepEqual(noVerification.summary, { ...evidenceChange.summary, matching: 0 });
+  assert.deepEqual(noVerification.entries, []);
+  assert.equal((await compareAccessReviewCuts(db, remote, scopedEvidence)).summary.grants, 0);
+  await assert.rejects(compareAccessReviewCuts(null, reviewer, { ...scopedEvidence, stage: ['evidence'] }),
+    { code: 'INVALID_ACCESS_REVIEW_COMPARISON_FILTER' });
+  await assert.rejects(compareAccessReviewCuts(null, reviewer, { ...scopedEvidence, personaId: ' ' }),
+    { code: 'INVALID_ACCESS_REVIEW_COMPARISON_FILTER' });
   assert.deepEqual((await compareAccessReviewCuts(db, reviewer, { from: '2003-01-01', to: '2003-01-02' })).entries, []);
   await assert.rejects(compareAccessReviewCuts(null, reviewer, { from: selectedCuts.to, to: selectedCuts.from }),
     { code: 'INVALID_ACCESS_REVIEW_COMPARISON_DATES' });

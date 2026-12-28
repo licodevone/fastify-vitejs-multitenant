@@ -5124,6 +5124,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exactDateDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31&maxDays=0`, controller);
   assert.equal(exactStatementDate.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
     exactDateDocuments.dateEvidence.candidateCount);
+  const candidateGapQuery = new URLSearchParams({ ...Object.fromEntries(statementCoverageQuery),
+    reference: wrongEntry.reference, candidateMaxDays: '0', candidateGap: 'ALL' });
+  const candidateGapPath = `/api/bank/reconciliation-worklist?${candidateGapQuery}`;
+  const candidateGapReport = await get(candidateGapPath, treasury);
+  assert.deepEqual(candidateGapReport.lines.map(row => [row.statementEntryId, row.candidateGap]),
+    [[wrongEntry.id, 'NO_COMPATIBLE_DOCUMENT']]);
+  assert.deepEqual(candidateGapReport.candidateGapSummary, { outsideWindow: '0', noCompatibleDocument: '1' });
+  const candidateGapExport = await get(`/api/bank/reconciliation-worklist/export?${candidateGapQuery}`, controller);
+  assert.deepEqual(candidateGapExport.lines, candidateGapReport.lines);
+  assert.deepEqual(candidateGapExport.candidateGapSummary, candidateGapReport.candidateGapSummary);
+  assert.equal(candidateGapExport.filters.candidateGap, 'ALL');
   assert.equal((await get(`/api/bank/reconciliation-worklist?${statementCoverageQuery}&candidateMaxDays=367`, treasury, 400)).code,
     'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
@@ -6368,6 +6379,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(branchAcceptances.entries.map(entry => [entry.waveId, entry.status, entry.acceptanceId]),
     [[wave.json().wave.id, 'BLOCKED', null]]);
   assert.deepEqual(branchAcceptances.pageBlockers, Object.fromEntries(pilotAcceptance.blockers.map(code => [code, 1])));
+  const blockedAcceptanceQuery = `${branchAcceptancesQuery}&blocker=WAVE_NOT_CONCLUDED`;
+  const filteredBlockedAcceptances = await get(`${branchAcceptancesPath}${blockedAcceptanceQuery}`, rolloutPlanner);
+  assert.deepEqual(filteredBlockedAcceptances.entries, branchAcceptances.entries);
+  assert.equal(filteredBlockedAcceptances.scannedCount, 1);
+  assert.equal(filteredBlockedAcceptances.filters.blocker, 'WAVE_NOT_CONCLUDED');
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${blockedAcceptanceQuery}`, rolloutPlanner), filteredBlockedAcceptances);
+  const noMatchingAcceptance = await get(`${branchAcceptancesPath}${branchAcceptancesQuery}&blocker=ATTESTATION_REVIEW_PENDING`, rolloutPlanner);
+  assert.deepEqual(noMatchingAcceptance.entries, []);
+  assert.equal(noMatchingAcceptance.scannedCount, 1);
+  assert.deepEqual(noMatchingAcceptance.pageBlockers, {});
+  assert.equal((await get(`${branchAcceptancesPath}?blocker=UNKNOWN`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_BLOCKER');
   const rolloutWaveCreatedOn = branchAcceptances.entries[0].createdAt.slice(0, 10);
   const branchAcceptanceDateQuery = `${branchAcceptancesQuery}&createdFrom=${rolloutWaveCreatedOn}&createdTo=${rolloutWaveCreatedOn}`;
   assert.deepEqual(await get(`${branchAcceptancesPath}/export${branchAcceptanceDateQuery}`, rolloutPlanner),
@@ -8628,6 +8651,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessCutComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-revisao-acessos.json"');
   assert.equal(accessCutComparisonFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accessCutComparisonFile.json(), accessCutComparison);
+  const scopedCutComparison = `${accessCutComparisonPath}${accessCutComparisonQuery}&personaId=${encodeURIComponent(accessTransition.grant.personaId)}`;
+  const verificationCut = await get(`${scopedCutComparison}&stage=verification`, accessVerifier);
+  assert.deepEqual(verificationCut.entries, [accessTransition]);
+  assert.deepEqual(verificationCut.summary, { grants: 1, changed: 1,
+    byStage: { decision: 1, pending: 0, evidence: 1, verification: 1 }, matching: 1 });
+  assert.deepEqual(await get(`${scopedCutComparison}&stage=verification&download=1`, accessVerifier), verificationCut);
+  assert.equal((await get(`${scopedCutComparison}&stage=pending`, accessVerifier)).summary.matching, 0);
+  assert.equal((await get(`${scopedCutComparison}&stage=invalid`, accessVerifier, 400)).code,
+    'INVALID_ACCESS_REVIEW_COMPARISON_FILTER');
   await get(`${accessCutComparisonPath}${accessCutComparisonQuery}`, controller, 403);
   assert.equal((await get(`${accessCutComparisonPath}?from=2004-01-04&to=2004-01-04`, accessVerifier, 400)).code,
     'INVALID_ACCESS_REVIEW_COMPARISON_DATES');
@@ -9968,6 +10000,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(nfeDossierAfterRetest.internalTest.latest.id, passedInternalNfe.id);
   assert.deepEqual(nfeDossierAfterRetest.internalTest, await get(internalNfeValidityPath, accounts));
   assert.equal(nfeDossierAfterRetest.comparison.current.revision, nfeDossierAfterRetest.internalTest.current.purchaseRevision);
+  const nfeInternalReviewPath = `${internalNfeTestsPath}/${passedInternalNfe.id}/review`;
+  const nfeInternalReviewInput = { decision: 'reject', reason: 'Retrato do ensaio exige nova conferência' };
+  assert.equal((await post(accounts, nfeInternalReviewPath, nfeInternalReviewInput)).statusCode, 403);
+  assert.equal((await post(remoteController, nfeInternalReviewPath, nfeInternalReviewInput)).statusCode, 404);
+  assert.equal((await post(controller, nfeInternalReviewPath, { ...nfeInternalReviewInput, decision: 'confirm' })).json().code,
+    'NFE_INTERNAL_TEST_REVIEW_NOT_CURRENT_PASSED');
+  const rejectedNfeReview = await post(controller, nfeInternalReviewPath, nfeInternalReviewInput);
+  assert.equal(rejectedNfeReview.statusCode, 201, rejectedNfeReview.payload);
+  assert.equal(rejectedNfeReview.json().verification, 'unverified');
+  assert.equal(rejectedNfeReview.json().review.decision, 'reject');
+  assert.deepEqual((await get(`${nfeHomologationDossierPath}?download=1`, accounts)).internalTest.review, rejectedNfeReview.json().review);
+  assert.equal((await get(`${internalNfeTestsPath}?outcome=PASSED`, accounts)).records[0].review.decision, 'reject');
   const failedNfeHistoryPath = `${internalNfeTestsPath}?outcome=FAILED`;
   const failedNfeHistory = await get(failedNfeHistoryPath, accounts);
   assert.deepEqual(failedNfeHistory.records.map(row => row.id), [failedInternalNfe.id]);

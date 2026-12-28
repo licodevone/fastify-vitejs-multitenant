@@ -9,6 +9,11 @@ const readers = ['rollout_planner', 'rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
 const worklistPageSize = 10;
+const pilotAcceptanceBlockers = new Set([
+  'CHECKLIST_INCOMPLETE', 'CUTOVER_AUTHORIZATION_MISSING', 'CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING',
+  'SEVERE_ISSUES_OPEN', 'INTERRUPTION_IN_EFFECT', 'WAVE_NOT_CONCLUDED', 'CONFIRMED_ATTESTATION_MISSING',
+  'CONFIRMED_ATTESTATION_OUTDATED', 'CONFIRMED_ATTESTATION_INDETERMINATE', 'ATTESTATION_REVIEW_PENDING', 'LATEST_ATTESTATION_RETURNED',
+]);
 const sectionChangeLimit = 20;
 const parallelCheckDetailLimit = 30;
 const summaryFields = ['openIssues', 'openSevereIssues', 'confirmedRehearsal'];
@@ -268,10 +273,13 @@ export async function listPilotAcceptances(client, actor, waveId, { validity } =
 
 // The caller reads the page and the current evidence in the same repeatable-read transaction.
 export async function listBranchPilotAcceptances(client, actor, {
-  cursor, waveStatus, waveId, createdFrom, createdTo, minimumPendingDays, minimumReacceptanceDays,
+  cursor, waveStatus, waveId, createdFrom, createdTo, minimumPendingDays, minimumReacceptanceDays, blocker,
 } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
+  if (blocker !== undefined && !pilotAcceptanceBlockers.has(blocker)) {
+    fail(400, 'Selecione um impedimento válido para o aceite do piloto.', 'INVALID_PILOT_ACCEPTANCE_BLOCKER');
+  }
   if (waveId !== undefined && (typeof waveId !== 'string' || waveId.length !== 36 || !uuid.test(waveId))) {
     fail(400, 'Informe o UUID completo da onda de implantação.', 'INVALID_PILOT_ACCEPTANCE_BRANCH_WAVE');
   }
@@ -354,9 +362,10 @@ export async function listBranchPilotAcceptances(client, actor, {
   const pageSummary = { CURRENT: 0, REACCEPTANCE_REQUIRED: 0, OUTDATED: 0, INDETERMINATE: 0, READY_FOR_ACCEPTANCE: 0, BLOCKED: 0 };
   const blockerCounts = new Map();
   const entries = [];
-  for (const { cursorFound, filteredCount, attestationId, ...wave } of rows.slice(0, worklistPageSize)) {
-    if (!wave.waveId) break;
+  const scanned = rows[0].waveId ? rows.slice(0, worklistPageSize) : [];
+  for (const { cursorFound, filteredCount, attestationId, ...wave } of scanned) {
     const readiness = await readPilotAcceptanceReadiness(client, actor, wave.waveId);
+    if (blocker !== undefined && !readiness.blockers.includes(blocker)) continue;
     const status = wave.acceptanceId
       ? latestAcceptanceValidity({ attestationId }, readiness).status
       : readiness.status === 'READY' ? 'READY_FOR_ACCEPTANCE' : 'BLOCKED';
@@ -366,9 +375,10 @@ export async function listBranchPilotAcceptances(client, actor, {
   }
   return { schemaVersion: 1,
     filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave, createdFrom, createdTo,
-      minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays }).filter(([, value]) => value !== undefined)),
+      minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays, blocker }).filter(([, value]) => value !== undefined)),
     entries, filteredCount: rows[0].filteredCount, pageSummary, pageBlockers: Object.fromEntries(blockerCounts),
-    nextCursor: rows.length > worklistPageSize ? entries.at(-1).waveId : null };
+    ...(blocker === undefined ? {} : { scannedCount: scanned.length }),
+    nextCursor: rows.length > worklistPageSize ? scanned.at(-1).waveId : null };
 }
 
 // The caller reads readiness and saves the accepted snapshot in a repeatable-read transaction.

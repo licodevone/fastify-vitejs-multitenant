@@ -7158,7 +7158,7 @@ function renderIncomingNfeInternalTests(path) {
       output.replaceChildren(element("p", validity.latest
         ? `${incomingNfeTestStatuses[validity.status]} · ${validity.latest.reference}` : incomingNfeTestStatuses[validity.status]),
         validityDownload, page.records.length
-        ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data", "Comparação"], page.records.map(record => {
+        ? makeTable(["Referência", "Resultado", "Revisão da compra", "Autor", "Data", "Parecer interno", "Comparação"], page.records.map(record => {
           const actions = element("div");
           const select = button("Usar como referência", () => selectBase(record));
           const compare = button("Comparar", () => void compareWith(record));
@@ -7166,9 +7166,20 @@ function renderIncomingNfeInternalTests(path) {
           compare.setAttribute("aria-label", `Comparar com ${record.reference}`);
           actions.append(select, " ", compare);
           return [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
-            record.recordedBy, activityDate(record.recordedAt), actions];
+            record.recordedBy, activityDate(record.recordedAt), record.review
+              ? `${record.review.decision === "confirm" ? "Confirmado" : "Rejeitado"} · ${record.review.reviewedBy} · ${activityDate(record.review.reviewedAt)} · ${record.review.reason}`
+              : "—", actions];
         }))
         : element("p", "Nenhum ensaio interno corresponde aos filtros."), download);
+      if (validity.latest && !validity.review && state.actor.role === "controller" && validity.latest.recordedBy !== state.actor.id) {
+        const choices = [["reject", "Rejeitar revisão interna"]];
+        if (validity.status === "CURRENT_PASSED") choices.unshift(["confirm", "Confirmar resultado interno"]);
+        validityDownload.before(button("Emitir parecer sobre o último ensaio", () => openOperationalForm("Parecer interno do ensaio",
+          `${path}/${encodeURIComponent(validity.latest.id)}/review`, [
+            { name: "decision", label: "Decisão", options: { choices } },
+            { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+          ])));
+      }
       if (page.outcomeSummary) validityDownload.after(element("p",
         `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes do filtro de resultado.`));
       if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
