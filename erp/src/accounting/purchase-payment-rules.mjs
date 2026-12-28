@@ -35,12 +35,12 @@ async function requireCreditAccount(client, companyId, account) {
   if (!rowCount) fail(409, 'A conta de crédito precisa ser de ativo e estar disponível para lançamento.', 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE');
 }
 
-export async function listPurchasePaymentRules(db, actor, { currency, status, asOf } = {}) {
+export async function listPurchasePaymentRules(db, actor, { currency, status, asOf, limit, cursor } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.includes(status))) {
     fail(400, 'Informe moeda e situação válidas.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
   }
-  const register = await readPostingRuleRegister(db, keys, { currency, status, asOf }, 'erp_purchase_payment_rule', accounts);
+  const register = await readPostingRuleRegister(db, keys, { currency, status, asOf, limit, cursor }, 'erp_purchase_payment_rule', accounts);
   return { schemaVersion: 1, filters: { currency: currency ?? null, status: status ?? null,
     ...(asOf === undefined ? {} : { asOf }) }, ...register };
 }

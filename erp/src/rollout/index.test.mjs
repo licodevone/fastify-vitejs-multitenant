@@ -1008,6 +1008,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(ready.comparison.status, 'CURRENT');
       assert.equal(ready.latestConfirmedId, candidate.id);
       assert.deepEqual(ready.blockers, []);
+      const detailedAcceptance = () => readPilotAcceptanceReadiness(client, planner, id, { detail: '1' });
+      assert.deepEqual(await detailedAcceptance(), { ...ready, comparison: {
+        ...ready.comparison, sectionChanges: [], summaryChanges: [], milestoneChanges: [],
+      } });
       const branchOverview = () => listBranchPilotAcceptances(client, planner, { waveId: id, waveStatus: 'CONCLUDED' });
       assert.equal((await branchOverview()).entries[0].status, 'READY_FOR_ACCEPTANCE');
       const pendingBranch = (minimumPendingDays, actor = planner) =>
@@ -1070,6 +1074,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const outdated = await acceptance();
       assert.equal(outdated.comparison.status, 'OUTDATED');
       assert.deepEqual(outdated.blockers, ['SEVERE_ISSUES_OPEN', 'CONFIRMED_ATTESTATION_OUTDATED', 'LATEST_ATTESTATION_RETURNED']);
+      const { comparison: detailedComparison, ...detailedReadiness } = await detailedAcceptance();
+      const { sectionChanges, summaryChanges, milestoneChanges, ...comparison } = detailedComparison;
+      assert.deepEqual({ ...detailedReadiness, comparison }, outdated);
+      assert.equal(sectionChanges.find(section => section.section === 'SUPPORT').changes[0].id, afterAcceptance.id);
+      assert.deepEqual(summaryChanges.map(change => change.field), ['openIssues', 'openSevereIssues']);
+      assert.deepEqual(milestoneChanges, []);
       assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
         status: 'OUTDATED', latestConfirmedId: candidate.id, blockers: outdated.blockers,
       });

@@ -1,9 +1,20 @@
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
-export async function readPostingRuleRegister(db, keys, { currency, status, asOf }, table, accounts) {
+const defaultLimit = 100;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export async function readPostingRuleRegister(db, keys, { currency, status, asOf, limit, cursor }, table, accounts) {
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
+  }
+  const size = limit === undefined ? defaultLimit
+    : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > defaultLimit) {
+    fail(400, 'Informe um limite de 1 a 100 regras.', 'INVALID_POSTING_RULE_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de regra válido.', 'INVALID_POSTING_RULE_CURSOR');
   }
   const { rows } = await db.query(`WITH cutoff AS (
     SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS end_at
@@ -16,13 +27,29 @@ export async function readPostingRuleRegister(db, keys, { currency, status, asOf
   ), ranked AS (
     SELECT scoped.*, max(sequence) FILTER (WHERE visible_status = 'APPROVED') OVER (PARTITION BY currency) AS approved_sequence
     FROM scoped
-  ) SELECT id, currency, ${accounts}, visible_status AS status, reason,
-    created_by AS "createdBy", created_at AS "createdAt",
-    CASE WHEN review_visible THEN reviewed_by END AS "reviewedBy",
-    CASE WHEN review_visible THEN reviewed_at END AS "reviewedAt",
-    CASE WHEN review_visible THEN review_reason END AS "reviewReason",
-    coalesce(sequence = approved_sequence, false) AS current
-    FROM ranked WHERE $4::text IS NULL OR visible_status = $4
-    ORDER BY sequence DESC LIMIT 101`, [...keys, currency ?? null, status ?? null, asOf ?? null]);
-  return { rules: rows.slice(0, 100), truncated: rows.length > 100 };
+  ), selected AS (
+    SELECT * FROM ranked WHERE $4::text IS NULL OR visible_status = $4
+  ), anchor AS (
+    SELECT sequence FROM selected WHERE id = $6::uuid
+  ), page AS (
+    SELECT id, sequence, currency, ${accounts}, visible_status AS status, reason,
+      created_by AS "createdBy", created_at AS "createdAt",
+      CASE WHEN review_visible THEN reviewed_by END AS "reviewedBy",
+      CASE WHEN review_visible THEN reviewed_at END AS "reviewedAt",
+      CASE WHEN review_visible THEN review_reason END AS "reviewReason",
+      coalesce(sequence = approved_sequence, false) AS current
+    FROM selected WHERE $6::uuid IS NULL OR sequence < (SELECT sequence FROM anchor)
+    ORDER BY sequence DESC LIMIT $7
+  ), summary AS (
+    SELECT count(*)::text AS "filteredCount", ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM selected
+  )
+  SELECT page.*, summary.* FROM summary LEFT JOIN page ON true ORDER BY page.sequence DESC`,
+  [...keys, currency ?? null, status ?? null, asOf ?? null, cursor ?? null, size + 1]);
+  const { filteredCount, cursorFound } = rows[0];
+  if (!cursorFound) fail(400, 'Use um cursor do recorte de regras consultado.', 'INVALID_POSTING_RULE_CURSOR');
+  const truncated = rows.length > size;
+  const rules = rows.slice(0, size).filter(row => row.id).map(({ sequence, filteredCount, cursorFound, ...rule }) => rule);
+  return { rules, truncated, ...(limit !== undefined || cursor !== undefined
+    ? { filteredCount, nextCursor: truncated ? rules.at(-1).id : null } : {}) };
 }

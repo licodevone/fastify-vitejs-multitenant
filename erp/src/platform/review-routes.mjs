@@ -492,7 +492,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.get('/api/rollout/waves/:id/pilot-acceptance-readiness', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => readPilotAcceptanceReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+    const report = await transaction(pool, client => readPilotAcceptanceReadiness(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-aceite-piloto.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

@@ -45,7 +45,18 @@ WITH zone AS (
 ), totals AS (
   SELECT grouping(source_type) AS total, source_type AS "sourceType", count(*)::text AS count,
          coalesce(sum(on_hand_delta), 0)::text AS "onHandDelta", coalesce(sum(reserved_delta), 0)::text AS "reservedDelta",
-         (coalesce(sum(on_hand_delta), 0) - coalesce(sum(reserved_delta), 0))::text AS "availableDelta"
+         (coalesce(sum(on_hand_delta), 0) - coalesce(sum(reserved_delta), 0))::text AS "availableDelta",
+         CASE WHEN $13::boolean AND grouping(source_type) = 1 THEN jsonb_build_object(
+           'onHand', jsonb_build_object(
+             'increase', coalesce(sum(on_hand_delta) FILTER (WHERE $13 AND on_hand_delta > 0), 0)::text,
+             'decrease', (-coalesce(sum(on_hand_delta) FILTER (WHERE $13 AND on_hand_delta < 0), 0))::text),
+           'reserved', jsonb_build_object(
+             'increase', coalesce(sum(reserved_delta) FILTER (WHERE $13 AND reserved_delta > 0), 0)::text,
+             'decrease', (-coalesce(sum(reserved_delta) FILTER (WHERE $13 AND reserved_delta < 0), 0))::text),
+           'available', jsonb_build_object(
+             'increase', coalesce(sum(on_hand_delta::numeric - reserved_delta) FILTER (WHERE $13 AND on_hand_delta > reserved_delta), 0)::text,
+             'decrease', (-coalesce(sum(on_hand_delta::numeric - reserved_delta) FILTER (WHERE $13 AND on_hand_delta < reserved_delta), 0))::text)
+         ) END AS gross
   FROM erp_stock_movement CROSS JOIN bounds
   WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at >= starts_at AND occurred_at < ends_at
     AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
@@ -69,9 +80,10 @@ WITH zone AS (
   WHERE $10::boolean AND position.company_id = $1 AND position.branch_id = $2 AND position.sku = $3
 )
 SELECT time_zone AS "timeZone",
-       (SELECT (to_jsonb(totals) - ARRAY['total', 'sourceType']) || jsonb_build_object('bySource',
-         coalesce((SELECT jsonb_agg(to_jsonb(origin) - 'total' ORDER BY origin."sourceType" COLLATE "C")
+       (SELECT (to_jsonb(totals) - ARRAY['total', 'sourceType', 'gross']) || jsonb_build_object('bySource',
+         coalesce((SELECT jsonb_agg(to_jsonb(origin) - ARRAY['total', 'gross'] ORDER BY origin."sourceType" COLLATE "C")
                    FROM totals origin WHERE origin.total = 0), '[]')) FROM totals WHERE total = 1) AS summary,
+       (SELECT gross FROM totals WHERE total = 1) AS "grossFlows",
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS movements,
        (SELECT jsonb_build_object(
          'status', CASE WHEN on_hand = ledger_on_hand AND reserved = ledger_reserved THEN 'MATCHED' ELSE 'DIVERGENT' END,
@@ -92,7 +104,7 @@ function periodBalances({ openingOnHand, openingReserved, closingOnHand, closing
 }
 
 export async function listStockMovements(db, actor,
-  { sku, from, to, sourceType, sourceId, effect, cursor, limit = 50, checkPosition, checkPeriod } = {}) {
+  { sku, from, to, sourceType, sourceId, effect, cursor, limit = 50, checkPosition, checkPeriod, grossFlows } = {}) {
   if (!['warehouse', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso ao histórico de estoque.', 'STOCK_HISTORY_ACCESS_DENIED');
   }
@@ -118,14 +130,18 @@ export async function listStockMovements(db, actor,
   if (checkPeriod !== undefined && checkPeriod !== '1') {
     fail(400, 'Use checkPeriod=1 para consultar os saldos do período.', 'INVALID_STOCK_HISTORY_PERIOD_CHECK');
   }
+  if (grossFlows !== undefined && grossFlows !== '1') {
+    fail(400, 'Use grossFlows=1 para consultar entradas e saídas brutas.', 'INVALID_STOCK_HISTORY_GROSS_FLOWS');
+  }
   const { rows: [snapshot] } = await db.query(history,
     [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1, sourceType ?? null, sourceId ?? null,
-      checkPosition === '1', checkPeriod === '1', effect ?? null]);
+      checkPosition === '1', checkPeriod === '1', effect ?? null, grossFlows === '1']);
   if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
   const movements = snapshot.movements.slice(0, pageSize);
   return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
     ...(sourceType === undefined ? {} : { sourceType }), ...(sourceId === undefined ? {} : { sourceId: sourceId.toLowerCase() }),
     ...(effect === undefined ? {} : { effect }),
+    ...(grossFlows === '1' ? { grossFlows: snapshot.grossFlows } : {}),
     ...(checkPosition === '1' ? { positionCheck: snapshot.positionCheck ?? { status: 'NO_POSITION' } } : {}),
     ...(checkPeriod === '1' ? { periodBalances: periodBalances(snapshot.periodPosition) } : {}),
     nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };

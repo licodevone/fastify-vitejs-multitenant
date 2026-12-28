@@ -1,3 +1,5 @@
+import { renderEvidenceChanges } from './rollout-evidence-attestations.js';
+
 const gapLabels = {
   CHECKLIST_INCOMPLETE: 'Checklist sem todas as referências de evidência',
   CUTOVER_AUTHORIZATION_MISSING: 'Autorização interna de corte ainda ausente',
@@ -75,7 +77,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
           ...(showPendingAge ? ['Dias sem aceite'] : []),
           ...(showReacceptanceAge ? ['Confirmação', 'Dias sem novo aceite'] : []), 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
             const link = element('a', 'Baixar prontidão');
-            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?download=1`;
+            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?detail=1&download=1`;
             link.setAttribute('aria-label', `Baixar prontidão de ${row.waveName} em JSON`);
             return [row.waveName, activityDate(row.createdAt), waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
               ...(showConclusion ? [hasConclusionFilter ? row.concludedAt.replace('T', ' ').slice(0, 16) : activityDate(row.concludedAt)] : []),
@@ -110,6 +112,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
 
 export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, field, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
+  const detailPath = `${path}?detail=1`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;
   const panel = element('details');
   const result = element('div');
@@ -190,11 +193,12 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
     result.textContent = 'Conferindo evidências para o aceite do piloto…';
     try {
       const query = baseQuery();
-      const [report, history] = await Promise.all([api(path), api(`${acceptancePath}?${query}`)]);
+      const [report, history] = await Promise.all([api(detailPath), api(`${acceptancePath}?${query}`)]);
       const file = element('a', 'Baixar prontidão do aceite em JSON');
-      file.href = `${path}?download=1`;
+      file.href = `${detailPath}&download=1`;
       result.replaceChildren(element('p', report.status === 'READY'
-        ? 'Evidências internas prontas para o aceite do piloto.' : 'Há pendências nas evidências do aceite.'), file);
+        ? 'Evidências internas prontas para o aceite do piloto.' : 'Há pendências nas evidências do aceite.'),
+      element('p', 'O aceite real requer validação pela empresa-piloto. A homologação fiscal oficial tem comprovação própria.'), file);
       if (report.blockers.length) {
         const findings = element('ul');
         findings.append(...report.blockers.map(code => element('li', acceptanceBlockers[code] ?? code)));
@@ -205,6 +209,14 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
         const labels = { PENDING: 'Pendente', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
         file.before(makeTable(['Última conferência', 'Registro', 'Parecer'],
           [[labels[status], activityDate(createdAt), reviewedAt ? activityDate(reviewedAt) : '—']]));
+      }
+      if (report.comparison) {
+        const changes = renderEvidenceChanges(report.comparison, element);
+        if (changes.length) {
+          const comparison = element('details');
+          comparison.append(element('summary', 'Diferenças desde a última conferência confirmada'), ...changes);
+          file.before(comparison);
+        }
       }
       if (actor.role === 'rollout_approver' && report.status === 'READY'
         && !history.acceptances.some(row => row.attestationId === report.latestConfirmedId)) {

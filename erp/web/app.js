@@ -4875,18 +4875,19 @@ function renderSalesRevenueRules() {
       { name: "refundAccount", label: "Conta de reembolsos", options: { optional: true, maxLength: 40, placeholder: "BANK" } }, reason,
     ])));
   let loaded = false;
-  async function load() {
+  async function load(selection) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando regras…";
-    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
+    const query = new URLSearchParams(selection ?? [...new FormData(form)].map(([key, value]) =>
       [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    query.set("limit", "50");
     const historical = query.has("asOf");
     simulation.panel.hidden = historical;
     const diagnosisQuery = new URLSearchParams(query.has("currency") ? { currency: query.get("currency") } : {});
     if (historical) diagnosisQuery.set("asOf", query.get("asOf"));
     try {
-      const [{ rules, truncated }, { operations }] = await Promise.all([
+      const [{ rules, filteredCount, nextCursor }, { operations }] = await Promise.all([
         api(`${path}?${query}`), api(`${path}/diagnosis?${diagnosisQuery}`),
       ]);
       const rows = rules.map(rule => {
@@ -4906,11 +4907,7 @@ function renderSalesRevenueRules() {
       output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Conta de recebimentos",
         "Conta de reembolsos", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra neste recorte."));
-      if (truncated) output.append(element("p", "Há mais regras no recorte. Refine os filtros."));
-      query.set("download", "1");
-      const download = element("a", "Baixar regras em JSON", "secondary");
-      download.href = `${path}?${query}`;
-      output.append(download);
+      output.append(renderPostingRulePage(path, query, filteredCount, nextCursor, load));
       loaded = true;
       if (historical) output.append(element("p", "As contas das regras vigentes no corte são avaliadas pelo plano de contas atual."));
       diagnosisQuery.set("download", "1");
@@ -4931,6 +4928,27 @@ function renderSalesRevenueRules() {
   panel.append(element("summary", "Regras de receita de vendas"), form, output, simulation.panel, renderHistoricalSalesReturns(path),
     renderSalesRuleApplications());
   return panel;
+}
+
+function renderPostingRulePage(path, query, filteredCount, nextCursor, load) {
+  const navigation = element("div", undefined, "filter");
+  navigation.append(element("p", `${filteredCount} regras no recorte.`));
+  if (query.has("cursor")) navigation.append(button("Primeira página", () => {
+    const first = new URLSearchParams(query);
+    first.delete("cursor");
+    void load(first);
+  }));
+  if (nextCursor) navigation.append(button("Próxima página", () => {
+    const next = new URLSearchParams(query);
+    next.set("cursor", nextCursor);
+    void load(next);
+  }));
+  const download = element("a", "Baixar página em JSON", "secondary");
+  const exportQuery = new URLSearchParams(query);
+  exportQuery.set("download", "1");
+  download.href = `${path}?${exportQuery}`;
+  navigation.append(download);
+  return navigation;
 }
 
 function renderSalesRuleApplications() {
@@ -5158,15 +5176,16 @@ function renderPurchasePaymentRules() {
       { name: "creditAccount", label: "Conta de crédito", options: { maxLength: 40, placeholder: "BANK" } }, reason,
     ])));
   let loaded = false;
-  async function load() {
+  async function load(selection) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando regras…";
-    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
+    const query = new URLSearchParams(selection ?? [...new FormData(form)].map(([key, value]) =>
       [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    query.set("limit", "50");
     const historical = query.has("asOf");
     try {
-      const { rules, truncated } = await api(`${path}?${query}`);
+      const { rules, filteredCount, nextCursor } = await api(`${path}?${query}`);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
         if (!historical && actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
@@ -5181,11 +5200,7 @@ function renderPurchasePaymentRules() {
       });
       output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de crédito", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra de pagamento neste recorte."));
-      if (truncated) output.append(element("p", "Há mais regras neste recorte. Refine os filtros."));
-      query.set("download", "1");
-      const download = element("a", "Baixar regras em JSON", "secondary");
-      download.href = `${path}?${query}`;
-      output.append(download);
+      output.append(renderPostingRulePage(path, query, filteredCount, nextCursor, load));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

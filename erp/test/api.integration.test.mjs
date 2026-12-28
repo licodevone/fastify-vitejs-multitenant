@@ -347,6 +347,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const purchaseRuleHistory = await get(purchaseRuleHistoryPath, controller);
   assert.deepEqual(purchaseRuleHistory, { ...currentPurchaseRules, filters: { ...currentPurchaseRules.filters, asOf: purchaseRuleCutoff } });
   assert.deepEqual(await get(`${purchaseRuleHistoryPath}&download=1`, controller), purchaseRuleHistory);
+  const purchaseRulePage = await get(`${purchaseRuleHistoryPath}&limit=1`, controller);
+  assert.deepEqual(purchaseRulePage, { ...purchaseRuleHistory, filteredCount: '1', nextCursor: null });
+  assert.deepEqual(await get(`${purchaseRuleHistoryPath}&limit=1&download=1`, controller), purchaseRulePage);
+  assert.deepEqual((await get(`${purchaseRuleHistoryPath}&limit=1&cursor=${purchaseRuleId}`, controller)).rules, []);
   const purchaseDiagnosisAtCutoff = `${purchaseRulePath}/diagnosis?currency=USD&asOf=${purchaseRuleCutoff}`;
   const historicalPurchaseDiagnosis = await get(purchaseDiagnosisAtCutoff, controller);
   assert.equal(historicalPurchaseDiagnosis.accountBasis, 'CURRENT_CHART');
@@ -7444,6 +7448,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(pilotAcceptance.blockers.includes('CONFIRMED_ATTESTATION_MISSING'));
   assert.equal(pilotAcceptance.comparison, null);
   await get(pilotAcceptancePath, requester, 403);
+  await get(`${pilotAcceptancePath}?detail=1`, requester, 403);
+  assert.deepEqual(await get(`${pilotAcceptancePath}?detail=1`, rolloutPlanner), pilotAcceptance);
+  assert.equal((await get(`${pilotAcceptancePath}?detail=0`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_READINESS_DETAIL');
   const pilotAcceptanceFile = await app.inject({ url: `${pilotAcceptancePath}?download=1`, headers: { cookie: rolloutApprover } });
   assert.equal(pilotAcceptanceFile.headers['content-disposition'], 'attachment; filename="prontidao-aceite-piloto.json"');
   assert.equal(pilotAcceptanceFile.headers['cache-control'], 'private, no-store');
@@ -8087,6 +8095,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   } } = comparisonDownload.json();
   assert.equal(comparisonVersion, 1);
   assert.deepEqual(exportedComparison, consultedComparison);
+  const detailedPilotReadiness = await get(`${pilotAcceptancePath}?detail=1`, rolloutPlanner);
+  assert.equal(detailedPilotReadiness.status, 'BLOCKED');
+  assert.ok(detailedPilotReadiness.blockers.includes('CONFIRMED_ATTESTATION_OUTDATED'));
+  assert.deepEqual(detailedPilotReadiness.comparison, consultedComparison);
+  assert.deepEqual(await get(`${pilotAcceptancePath}?detail=1&download=1`, rolloutApprover), detailedPilotReadiness);
+  await get(`${pilotAcceptancePath}?detail=1`, otherBranchRolloutPlanner, 404);
   assert.deepEqual(downloadedProvenance, provenance);
   assert.deepEqual(provenance, {
     capturedBy: frozenAttestation.createdBy, capturedAt: frozenAttestation.createdAt,
@@ -8663,6 +8677,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Validar simulação antes da aprovação',
   });
   assert.equal(simulationRule.statusCode, 201, simulationRule.payload);
+  const salesRulePagePath = `${salesSimulationRulesPath}?currency=USD&limit=1`;
+  const salesRulePage = await get(salesRulePagePath, controller);
+  assert.equal(salesRulePage.rules[0].id, simulationRule.json().rule.id);
+  assert.equal(salesRulePage.filteredCount, '1');
+  assert.deepEqual(await get(`${salesRulePagePath}&download=1`, controller), salesRulePage);
+  assert.equal((await get(`${salesRulePagePath}&cursor=${randomUUID()}`, controller, 400)).code, 'INVALID_POSTING_RULE_CURSOR');
   const salesSimulationPath = `${salesSimulationRulesPath}/${simulationRule.json().rule.id}/simulation?amountMinor=1250`;
   await get(salesSimulationPath, warehouse, 403);
   const salesSimulation = await get(salesSimulationPath, controller);
@@ -9979,6 +9999,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const verifiedRegistry = await get(`${accessUrl}/export?id=${review.id}&removalEvidence=VERIFIED&limit=1`, accessVerifier);
   assert.equal(verifiedRegistry.reviews[0].removalVerifiedAt, removalVerification.verifiedAt);
   assert.doesNotMatch(JSON.stringify(verifiedRegistry), /IAM-EXT|verifiedBy|recordedBy/);
+  const verifiedDay = removalVerification.verifiedAt.slice(0, 10);
+  const accessVerificationQuery = `?verifiedFrom=${verifiedDay}&verifiedTo=${verifiedDay}&id=${review.id}&limit=1`;
+  const accessByVerification = await get(`${accessUrl}${accessVerificationQuery}`, accessVerifier);
+  const accessVerificationExport = await get(`${accessUrl}/export${accessVerificationQuery}`, accessVerifier);
+  assert.equal(accessByVerification.total, '1');
+  assert.deepEqual(accessVerificationExport.reviews.map(row => [row.id, row.removalVerifiedAt]),
+    accessByVerification.reviews.map(row => [row.id, row.removalVerifiedAt]));
+  assert.equal(accessVerificationExport.filters.verifiedFrom, verifiedDay);
+  assert.doesNotMatch(JSON.stringify(accessVerificationExport), /IAM-EXT|verifiedBy|recordedBy/);
+  assert.equal((await get(`${accessUrl}?verifiedTo=2026-02-30`, accessVerifier, 400)).code, 'INVALID_ACCESS_REVIEW_VERIFIED_WINDOW');
   const verifiedDossier = await get(reviewedAccessPath, accessVerifier);
   assert.deepEqual(verifiedDossier.removalEvidence, removalEvidence);
   assert.deepEqual(verifiedDossier.removalVerification, removalVerification);
@@ -10107,6 +10137,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(physicalStock.movements, scopedMovement.movements);
   assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + physicalSelection, warehouse),
     { schemaVersion: 1, ...physicalStock });
+  const grossStockSelection = physicalSelection + '&grossFlows=1';
+  const grossStock = await get(stockHistory + grossStockSelection, warehouse);
+  assert.deepEqual(grossStock, { ...physicalStock, grossFlows: {
+    onHand: { increase: '1', decrease: '0' },
+    reserved: { increase: '0', decrease: '0' },
+    available: { increase: '1', decrease: '0' },
+  } });
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + grossStockSelection, warehouse),
+    { schemaVersion: 1, ...grossStock });
+  await get(stockHistory + '&grossFlows=0', warehouse, 400);
   const reservedStock = await get(stockHistory + movementSelection + '&effect=RESERVED_ONLY', warehouse);
   assert.equal(reservedStock.summary.count, '0');
   await get(stockHistory + '&effect=bad', warehouse, 400);

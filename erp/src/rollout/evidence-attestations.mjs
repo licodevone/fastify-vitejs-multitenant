@@ -231,11 +231,15 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
 }
 
 // The caller reads cutover controls and attestations in the same repeatable-read transaction.
-export async function readPilotAcceptanceReadiness(client, actor, waveId) {
+export async function readPilotAcceptanceReadiness(client, actor, waveId, { detail } = {}) {
+  if (detail !== undefined && detail !== '1') {
+    scope(actor, waveId);
+    fail(400, 'Use detail=1 para detalhar a comparação das evidências.', 'INVALID_PILOT_ACCEPTANCE_READINESS_DETAIL');
+  }
   const { attestations: [latest], latestConfirmedId, hasPending } = await listEvidenceAttestations(client, actor, waveId, { limit: 1 });
   const bundle = await getCutoverEvidenceBundle(client, actor, waveId);
   const confirmed = latestConfirmedId ? await getEvidenceAttestation(client, actor, waveId, latestConfirmedId) : null;
-  const comparison = confirmed ? compareBundles(confirmed, bundle) : null;
+  const comparison = confirmed ? compareBundles(confirmed, bundle, detail === '1') : null;
   const blockers = [...bundle.gaps];
   if (bundle.wave.status !== 'CONCLUDED') blockers.push('WAVE_NOT_CONCLUDED');
   if (!comparison) blockers.push('CONFIRMED_ATTESTATION_MISSING');

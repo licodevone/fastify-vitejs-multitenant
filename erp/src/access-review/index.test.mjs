@@ -485,6 +485,19 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.deepEqual(awaitingFile.filters, { status: null, ...awaitingCut });
   assert.doesNotMatch(JSON.stringify(awaitingFile), /IAM-CORTE|verifiedBy|decisionReason/);
   assert.equal((await listAccessReviews(db, reviewer, { ...awaitingCut, asOf: '2004-01-04', removalEvidence: 'VERIFIED' })).total, '1');
+  const verificationWindow = { verifiedFrom: '2004-01-04', verifiedTo: '2004-01-04', limit: 1 };
+  const byVerification = await listAccessReviews(db, reviewer, verificationWindow);
+  assert.equal(byVerification.total, '1');
+  assert.deepEqual(byVerification.reviews.map(row => row.id), [historicReviewId]);
+  assert.equal((await listAccessReviews(db, reviewer, { ...verificationWindow, asOf: '2004-01-03' })).total, '0');
+  assert.equal((await listAccessReviews(db, reviewer, { verifiedTo: '2004-01-03', limit: 1 })).total, '0');
+  assert.equal((await listAccessReviews(db, remote, verificationWindow)).total, '0');
+  const verificationFile = await exportAccessReviewRegistry(db, reviewer, verificationWindow);
+  assert.deepEqual(verificationFile.filters, { status: null, ...verificationWindow });
+  assert.deepEqual(verificationFile.reviews.map(row => row.removalVerifiedAt), [byVerification.reviews[0].removalVerifiedAt]);
+  assert.doesNotMatch(JSON.stringify(verificationFile), /IAM-CORTE|Conferência histórica|verifiedBy|recordedBy/);
+  await assert.rejects(listAccessReviews(null, reviewer, { verifiedFrom: '2004-01-05', verifiedTo: '2004-01-04' }),
+    { code: 'INVALID_ACCESS_REVIEW_VERIFIED_WINDOW' });
   assert.equal((await listAccessReviews(db, remote, awaitingCut)).total, '0');
   await assert.rejects(listAccessReviews(db, reviewer, { ...openingCut, cursor: historicRetainId }), { code: 'INVALID_ACCESS_REVIEW_PAGE_CURSOR' });
   await assert.rejects(listAccessReviews(null, reviewer, { asOf: '2004-02-30' }), { code: 'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF' });

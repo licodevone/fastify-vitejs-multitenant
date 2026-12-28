@@ -58,6 +58,12 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
         VALUES ($1, 'co', 'main', 'BRL', 'BANK-LOCAL', 'Nova proposta', 'manager', '2025-03-01T00:00:00Z')`, [approvedId]);
       await client.query(`UPDATE erp_purchase_payment_rule SET status = 'APPROVED', reviewed_by = 'controller',
         reviewed_at = '2025-03-02T00:00:00Z', review_reason = 'Aprovação' WHERE id = $1`, [approvedId]);
+      const paymentPage = await listPurchasePaymentRules(client, controller, { limit: '1', asOf: '2025-03-02' });
+      assert.deepEqual([paymentPage.filteredCount, paymentPage.nextCursor, paymentPage.rules[0].current], ['2', approvedId, true]);
+      const paymentTail = await listPurchasePaymentRules(client, controller, {
+        limit: '1', asOf: '2025-03-02', cursor: approvedId,
+      });
+      assert.deepEqual([paymentTail.filteredCount, paymentTail.nextCursor, paymentTail.rules[0].id], ['2', null, id]);
       const beforeApproval = await diagnosePurchasePaymentRules(client, controller, { asOf: '2025-03-01', currency: 'BRL' });
       assert.deepEqual(beforeApproval, { schemaVersion: 1, currency: 'BRL', asOf: '2025-03-01', accountBasis: 'CURRENT_CHART',
         current: [{ ruleId: null, currency: 'BRL', credit: { code: 'BANK', issues: [] },

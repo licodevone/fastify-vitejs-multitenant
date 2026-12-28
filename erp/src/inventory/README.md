@@ -30,6 +30,8 @@ O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, 
 
 `checkPeriod=1` inclui `periodBalances` com saldos de abertura e fechamento e a variação do intervalo. A abertura soma movimentos anteriores ao início da primeira data local, e o fechamento inclui toda a data final local. O cálculo abrange todas as origens do SKU na filial, independentemente dos filtros e da página. Movimentos registrados com data anterior podem alterar um período já consultado.
 
+`grossFlows=1` inclui os aumentos e as reduções brutas dos saldos físico, reservado e disponível em todo o recorte filtrado, antes da paginação. Os valores são inteiros em texto, e as reduções são expressas em magnitude positiva. A diferença entre aumentos e reduções corresponde à variação líquida. O disponível usa a diferença entre físico e reservado em cada movimento antes de separar aumentos e reduções.
+
 `GET /api/stock/movements/export` usa os mesmos filtros, permissões e paginação. O arquivo JSON com `schemaVersion: 1` inclui o resumo integral do período, os detalhes da página e o próximo cursor. O painel oferece um download por página carregada e consulta o banco com os mesmos parâmetros no momento do download.
 
 # Transferências entre filiais

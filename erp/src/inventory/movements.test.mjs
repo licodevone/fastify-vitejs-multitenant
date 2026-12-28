@@ -86,6 +86,26 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.equal(nextPage.movements[0].sourceType, 'purchase');
   assert.equal(nextPage.movements[0].availableAfter, '12');
   assert.deepEqual(nextPage.summary, page.summary);
+  assert.equal(page.grossFlows, undefined);
+  const grossSelection = { ...filter, grossFlows: '1', limit: 2 };
+  const grossPage = await listStockMovements(db, actor, grossSelection);
+  const grossTotals = {
+    onHand: { increase: '2', decrease: '1' },
+    reserved: { increase: '4', decrease: '1' },
+    available: { increase: '2', decrease: '4' },
+  };
+  assert.deepEqual(grossPage, { ...page, grossFlows: grossTotals });
+  assert.deepEqual(await exportStockMovements(db, actor, { ...grossSelection, cursor: grossPage.nextCursor }),
+    { schemaVersion: 1, ...nextPage, grossFlows: grossTotals });
+  const grossFiltered = await listStockMovements(db, actor, { ...grossSelection, effect: 'RESERVED_ONLY' });
+  assert.deepEqual(grossFiltered.grossFlows, {
+    onHand: { increase: '0', decrease: '0' },
+    reserved: { increase: '4', decrease: '0' },
+    available: { increase: '0', decrease: '4' },
+  });
+  const grossExact = await listStockMovements(db, actor, { ...grossSelection, sku: 'ABC-02' });
+  assert.deepEqual(grossExact.grossFlows.onHand, { increase: '9007199254741004', decrease: '0' });
+  await assert.rejects(listStockMovements(db, actor, { ...filter, grossFlows: '0' }), { code: 'INVALID_STOCK_HISTORY_GROSS_FLOWS' });
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: '2' }), { schemaVersion: 1, ...page });
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: 2, cursor: page.nextCursor }),
     { schemaVersion: 1, ...nextPage });

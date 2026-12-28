@@ -56,11 +56,27 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
       assert.equal(previous.asOf, asOf);
       assert.deepEqual(previous.rules.map(({ id, status, current }) => [id, status, current]),
         [[revised, 'PENDING', false], [original, 'APPROVED', true]]);
+      const firstPage = await listSalesRevenueRules(client, controller, { asOf, limit: '1' });
+      assert.deepEqual(firstPage, { asOf, rules: previous.rules.slice(0, 1), truncated: true,
+        filteredCount: '2', nextCursor: revised });
+      assert.deepEqual(await listSalesRevenueRules(client, controller, { asOf, limit: '1', cursor: revised }),
+        { asOf, rules: previous.rules.slice(1), truncated: false, filteredCount: '2', nextCursor: null });
+      assert.deepEqual(await listSalesRevenueRules(client, controller, { asOf, limit: '1', cursor: original }),
+        { asOf, rules: [], truncated: false, filteredCount: '2', nextCursor: null });
+      for (const selection of [{ asOf, cursor: future }, { asOf, cursor: revised, status: 'APPROVED' }]) {
+        await assert.rejects(listSalesRevenueRules(client, controller, selection), { code: 'INVALID_POSTING_RULE_CURSOR' });
+      }
+      await assert.rejects(listSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf, cursor: revised }),
+        { code: 'INVALID_POSTING_RULE_CURSOR' });
       const [pending] = (await listSalesRevenueRules(client, controller, { asOf, status: 'PENDING' })).rules;
       assert.deepEqual([pending.id, pending.reviewedBy, pending.reviewedAt, pending.reviewReason], [revised, null, null, null]);
       assert.deepEqual((await listSalesRevenueRules(client, controller, { asOf: '2025-02-03' })).rules
         .map(({ id, status, current }) => [id, status, current]),
       [[future, 'REJECTED', false], [revised, 'APPROVED', true], [original, 'APPROVED', false]]);
+      const superseded = await listSalesRevenueRules(client, controller, {
+        asOf: '2025-02-03', status: 'APPROVED', cursor: revised, limit: 1,
+      });
+      assert.deepEqual(superseded.rules.map(({ id, current }) => [id, current]), [[original, false]]);
       assert.deepEqual((await listSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).rules, []);
       await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'SALES-LOCAL'");
       const diagnosis = await diagnoseSalesRevenueRules(client, controller, { asOf, currency: 'BRL' });

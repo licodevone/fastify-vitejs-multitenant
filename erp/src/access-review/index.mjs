@@ -323,7 +323,7 @@ export async function readAccessReviewFollowUp(db, actor, {
 }
 
 async function readAccessReviewRegistry(db, actor, {
-  status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, removalEvidence, asOf, limit, cursor,
+  status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, verifiedFrom, verifiedTo, removalEvidence, asOf, limit, cursor,
 } = {}, projection, serialize) {
   authorize(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
@@ -348,6 +348,10 @@ async function readAccessReviewRegistry(db, actor, {
   if ((decidedFrom !== undefined && !isBusinessDate(decidedFrom)) || (decidedTo !== undefined && !isBusinessDate(decidedTo))
       || (decidedFrom && decidedTo && decidedFrom > decidedTo)) {
     fail(400, 'Informe um intervalo válido de datas de parecer em UTC.', 'INVALID_ACCESS_REVIEW_DECIDED_WINDOW');
+  }
+  if ((verifiedFrom !== undefined && !isBusinessDate(verifiedFrom)) || (verifiedTo !== undefined && !isBusinessDate(verifiedTo))
+      || (verifiedFrom && verifiedTo && verifiedFrom > verifiedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de conferência da retirada em UTC.', 'INVALID_ACCESS_REVIEW_VERIFIED_WINDOW');
   }
   const pending = status === undefined ? null : status === 'PENDING';
   const normalizedId = id?.toLowerCase();
@@ -385,6 +389,8 @@ async function readAccessReviewRegistry(db, actor, {
        AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($11::date IS NULL OR decided_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
        AND ($12::date IS NULL OR decided_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND ($15::date IS NULL OR removal_verified_at >= ($15::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($16::date IS NULL OR removal_verified_at < (($16::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($13::text IS NULL OR decision = 'remove')
     ), filtered AS (
       SELECT * FROM eligible
@@ -410,10 +416,11 @@ async function readAccessReviewRegistry(db, actor, {
     FROM (SELECT 1) scope LEFT JOIN page ON true
     ORDER BY pending_priority DESC, "createdAt" DESC, id DESC`,
     [...scope(actor), pending, size + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null, anchor ?? null, paged,
-      decidedFrom ?? null, decidedTo ?? null, removalEvidence ?? null, asOf ?? null]);
+      decidedFrom ?? null, decidedTo ?? null, removalEvidence ?? null, asOf ?? null, verifiedFrom ?? null, verifiedTo ?? null]);
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ACCESS_REVIEW_PAGE_CURSOR');
   const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo,
-    decidedFrom, decidedTo, removalEvidence, asOf, limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
+    decidedFrom, decidedTo, verifiedFrom, verifiedTo, removalEvidence, asOf, limit: limit === undefined ? undefined : size,
+    cursor: anchor }).filter(([, value]) => value !== undefined)) };
   const reviews = rows[0].id ? rows.slice(0, size)
     .map(({ pending_priority, cursor_found, total, removal_summary, ...row }) => serialize(row)) : [];
   const truncated = rows.length > size;
@@ -432,8 +439,9 @@ export async function listAccessReviews(db, actor, selection) {
 }
 
 export async function exportAccessReviewRegistry(db, actor, selection) {
-  const projection = selection?.removalEvidence === undefined ? registryColumns
-    : `${registryColumns}, removal_recorded_at AS "removalRecordedAt", removal_verified_at AS "removalVerifiedAt"`;
+  const includeRemovalDates = [selection?.removalEvidence, selection?.verifiedFrom, selection?.verifiedTo].some(value => value !== undefined);
+  const projection = includeRemovalDates
+    ? `${registryColumns}, removal_recorded_at AS "removalRecordedAt", removal_verified_at AS "removalVerifiedAt"` : registryColumns;
   const registry = await readAccessReviewRegistry(db, actor, selection, projection, ({ removalVerifiedAt, ...row }) =>
     ({ ...withStatus(row), ...(removalVerifiedAt ? { removalVerifiedAt } : {}) }));
   return { schemaVersion: 1, ...registry };

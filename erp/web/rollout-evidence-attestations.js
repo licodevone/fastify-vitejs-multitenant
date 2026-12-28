@@ -147,6 +147,24 @@ function renderValueChanges(title, changes, labels, element) {
   return section;
 }
 
+export function renderEvidenceChanges(comparison, element) {
+  const changes = [];
+  if (comparison.changedSections.length) changes.push(element('p', `Seções alteradas: ${comparison.changedSections.map(key => sectionLabels[key]).join(', ')}.`));
+  if (comparison.addedGaps.length) changes.push(renderGapChanges('Lacunas novas', comparison.addedGaps, element));
+  if (comparison.resolvedGaps.length) changes.push(renderGapChanges('Lacunas resolvidas', comparison.resolvedGaps, element));
+  if (comparison.partialSections.length) changes.push(element('p',
+    `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
+  if (comparison.summaryChanges?.length) changes.push(renderValueChanges('Indicadores alterados', comparison.summaryChanges, {
+    openIssues: 'Ocorrências abertas', openSevereIssues: 'Ocorrências graves abertas', confirmedRehearsal: 'Ensaio confirmado',
+  }, element));
+  if (comparison.milestoneChanges?.length) changes.push(renderValueChanges('Marcos da virada alterados', comparison.milestoneChanges, {
+    waveStatus: 'Situação da onda', plannedStartDate: 'Data planejada de início', authorizationId: 'ID da autorização de virada',
+    effectiveWindowId: 'ID da janela vigente', effectiveDecision: 'Decisão vigente', effectiveDecisionId: 'ID da decisão vigente',
+  }, element));
+  changes.push(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));
+  return changes;
+}
+
 export function renderEvidenceComparison(path, attestation, open, { api, element, snapshotLabel = 'retrato' }) {
   const details = element('details');
   const title = element('summary', `Comparar ${snapshotLabel} com o dossiê atual`);
@@ -171,19 +189,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
         if (reviewedAt) output.append(element('p', `Revisão registrada por ${reviewedBy} em ${utc(reviewedAt)}.`));
         output.append(element('p', `Leitura da comparação iniciada em ${utc(comparisonStartedAt)}.`));
       }
-      if (comparison.changedSections.length) output.append(element('p', `Seções alteradas: ${comparison.changedSections.map(key => sectionLabels[key]).join(', ')}.`));
-      if (comparison.addedGaps.length) output.append(renderGapChanges('Lacunas novas', comparison.addedGaps, element));
-      if (comparison.resolvedGaps.length) output.append(renderGapChanges('Lacunas resolvidas', comparison.resolvedGaps, element));
-      if (comparison.partialSections.length) output.append(element('p',
-        `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
-      if (comparison.summaryChanges?.length) output.append(renderValueChanges('Indicadores alterados', comparison.summaryChanges, {
-        openIssues: 'Ocorrências abertas', openSevereIssues: 'Ocorrências graves abertas', confirmedRehearsal: 'Ensaio confirmado',
-      }, element));
-      if (comparison.milestoneChanges?.length) output.append(renderValueChanges('Marcos da virada alterados', comparison.milestoneChanges, {
-        waveStatus: 'Situação da onda', plannedStartDate: 'Data planejada de início', authorizationId: 'ID da autorização de virada',
-        effectiveWindowId: 'ID da janela vigente', effectiveDecision: 'Decisão vigente', effectiveDecisionId: 'ID da decisão vigente',
-      }, element));
-      output.append(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));
+      output.append(...renderEvidenceChanges(comparison, element));
       const download = element('a', 'Baixar comparação em JSON');
       download.href = `${comparisonPath}/export`;
       output.append(download);

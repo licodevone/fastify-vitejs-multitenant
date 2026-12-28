@@ -300,6 +300,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. A devolução de um ensaio de corte e retorno entra na cobertura de integrações e na varredura de alertas da filial.
 - Verificação. A suíte usa o mesmo limite de execução paralela localmente e no CI, e o PostgreSQL do Compose local comporta a remoção simultânea dos esquemas de teste.
 
+- Acessos. O histórico filtra as retiradas pela data UTC da conferência independente, inclusive com corte histórico.
+- Contabilidade. Os históricos de regras de receita e de pagamentos a fornecedores têm paginação por filial e mostram o total do recorte.
+- Estoque. O histórico mostra separadamente aumentos e reduções de estoque físico, reservado e disponível em todo o recorte.
+- Implantação. A prontidão para o aceite interno detalha as mudanças entre as evidências atuais e o dossiê confirmado.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
