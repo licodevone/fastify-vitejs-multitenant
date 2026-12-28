@@ -904,11 +904,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(ready.blockers, []);
       const branchOverview = () => listBranchPilotAcceptances(client, planner, { waveId: id, waveStatus: 'CONCLUDED' });
       assert.equal((await branchOverview()).entries[0].status, 'READY_FOR_ACCEPTANCE');
+      const pendingBranch = (minimumPendingDays, actor = planner) =>
+        listBranchPilotAcceptances(client, actor, { waveId: id, minimumPendingDays });
+      const waitingForAcceptance = await pendingBranch('0');
+      assert.equal(waitingForAcceptance.filteredCount, '1');
+      assert.equal(waitingForAcceptance.entries[0].pendingDays, 0);
+      assert.equal(waitingForAcceptance.entries[0].concludedAt instanceof Date, true);
+      assert.deepEqual((await pendingBranch('1')).entries, []);
+      assert.deepEqual((await pendingBranch('0', other)).entries, []);
+      await assert.rejects(pendingBranch('3651'), { code: 'INVALID_PILOT_ACCEPTANCE_PENDING_AGE' });
       assert.deepEqual((await listBranchPilotAcceptances(client, other, { waveId: id })).entries, []);
       await assert.rejects(listBranchPilotAcceptances(client, other, { cursor: id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(accept(planner), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
       await assert.rejects(accept(approver, randomUUID()), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
       const accepted = await accept(approver);
+      assert.equal((await pendingBranch('0')).filteredCount, '0');
       assert.equal(accepted.attestationId, candidate.id);
       assert.equal(accepted.acceptedBy, approver.id);
       assert.deepEqual(accepted.readiness, JSON.parse(JSON.stringify(ready)));

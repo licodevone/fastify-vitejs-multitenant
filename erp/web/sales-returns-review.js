@@ -154,7 +154,9 @@ function renderSalesInvoiceRefundWorklist(context) {
     ] }),
     field('bankStatus', 'Situação bancária do reembolso', { optional: true, choices: [
       ['', 'Todas'], ['PENDING', 'Sem vínculo bancário'], ['LINK_UNCONFIRMED', 'Vínculo não confirmado'], ['RECONCILED', 'Conciliado'],
-    ] }), submit);
+    ] }),
+    field('minimumPendingDays', 'Idade mínima sem conciliação em dias', { type: 'number', min: 0, max: 3650, optional: true }),
+    field('agingAsOf', 'Data de referência da idade', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let current;
@@ -179,6 +181,9 @@ function renderSalesInvoiceRefundWorklist(context) {
     output.textContent = 'Consultando faturas…';
     try {
       const report = await api(`${path}?${params}`);
+      const ageColumns = report.agingAsOf ? ['Pendente na idade mínima', 'Reembolso mais antigo no recorte'] : [];
+      const ageValues = row => report.agingAsOf
+        ? [accountingMoney(row.agedPendingRefundMinor, row.currency), row.oldestAgedPendingRefundOn] : [];
       const eligibleMoney = (amount, currency) => amount == null ? 'Sem evidência' : accountingMoney(amount, currency);
       const values = row => [accountingMoney(row.residualCreditMinor, row.currency),
         eligibleMoney(row.eligibleRefundMinor, row.currency), eligibleMoney(row.allocatedEligibleRefundMinor, row.currency),
@@ -186,13 +191,18 @@ function renderSalesInvoiceRefundWorklist(context) {
         accountingMoney(row.unlinkedRefundMinor, row.currency), accountingMoney(row.unconfirmedRefundMinor, row.currency),
         accountingMoney(row.reconciledRefundMinor, row.currency)];
       output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
+      if (report.agingAsOf) {
+        output.append(element('p', `Reembolsos ainda sem conciliação com pelo menos ${report.minimumPendingDays} dia(s) em ${report.agingAsOf}.`));
+        params.set('agingAsOf', report.agingAsOf);
+      }
       if (report.summary.length) output.append(element('p', 'A parcela após priorização desconta do teto o crédito das devoluções anteriores ao período.'),
         makeTable(['Moeda', 'Faturas', 'Com parcela positiva reduzida', 'Sem evidência do teto', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização',
-          'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado'],
-        report.summary.map(row => [row.currency, row.invoiceCount, row.partialAllocationInvoiceCount, row.unknownCeilingInvoiceCount, ...values(row)])));
+          'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns],
+        report.summary.map(row => [row.currency, row.invoiceCount, row.partialAllocationInvoiceCount, row.unknownCeilingInvoiceCount,
+          ...values(row), ...ageValues(row)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
-        'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
-        row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
+        'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns, 'Dossiê'], report.invoices.map(row => [
+        row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row), ...ageValues(row),
         renderSalesInvoiceReturnsDossier(row, context, { from: report.from, to: report.to }),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));
       if (report.truncated) output.append(element('p', 'Há mais faturas neste recorte. Os totais incluem todas as páginas.'));

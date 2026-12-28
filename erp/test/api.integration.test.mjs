@@ -5455,6 +5455,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(awaitingBankLink.summary[0].unlinkedRefundMinor, openInvoiceRefunds.summary[0].pendingRefundMinor);
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${awaitingBankLinkQuery}`, treasury),
     { schemaVersion: 1, ...awaitingBankLink });
+  const refundLocalDay = new Intl.DateTimeFormat('sv-SE', { timeZone: openInvoiceRefunds.timeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(saleRefundReport.settlement.occurredAt));
+  const agedRefundQuery = `${awaitingBankLinkQuery}&agingAsOf=${refundLocalDay}&minimumPendingDays=0`;
+  const agedRefund = await get(`${invoiceRefundWorklistPath}${agedRefundQuery}`, treasury);
+  assert.equal(agedRefund.invoices[0].agedPendingRefundMinor, awaitingBankLink.invoices[0].unlinkedRefundMinor);
+  assert.equal(agedRefund.invoices[0].oldestAgedPendingRefundOn, refundLocalDay);
+  assert.equal(agedRefund.summary[0].agedPendingRefundMinor, agedRefund.invoices[0].agedPendingRefundMinor);
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${agedRefundQuery}`, treasury),
+    { schemaVersion: 1, ...agedRefund });
+  assert.deepEqual((await get(`${invoiceRefundWorklistPath}${agedRefundQuery}`, remoteController)).invoices, []);
   assert.deepEqual((await get(`${invoiceRefundWorklistPath}${invoiceRefundExportQuery}&bankStatus=LINK_UNCONFIRMED`, treasury)).invoices, []);
   const unknownCeilingQuery = `?orderId=${refunded.id}&exception=CEILING_UNKNOWN&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   const unknownCeiling = await get(`${invoiceRefundWorklistPath}${unknownCeilingQuery}`, treasury);
@@ -6496,6 +6506,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const completedWave = await app.inject({ url: wavePath, headers: { cookie: rolloutPlanner } });
   assert.equal(completedWave.json().wave.status, 'CONCLUDED');
   assert.ok(completedWave.json().wave.history.some(event => event.action === 'pause'));
+  const pendingAcceptanceQuery = `?waveId=${wave.json().wave.id}&minimumPendingDays=0`;
+  const pendingAcceptanceReport = await get(`${branchAcceptancesPath}${pendingAcceptanceQuery}`, rolloutPlanner);
+  assert.equal(pendingAcceptanceReport.filteredCount, '1');
+  assert.equal(pendingAcceptanceReport.entries[0].concludedAt,
+    new Date(completedWave.json().wave.history.find(event => event.action === 'conclude').occurredAt).toISOString());
+  assert.equal(pendingAcceptanceReport.entries[0].pendingDays, 0);
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${pendingAcceptanceQuery}`, rolloutApprover), pendingAcceptanceReport);
+  assert.deepEqual((await get(`${branchAcceptancesPath}?minimumPendingDays=1&waveId=${wave.json().wave.id}`, rolloutPlanner)).entries, []);
   const supportPath = `${wavePath}/support`;
   const reportedIssue = await post(rolloutPlanner, supportPath, {
     category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'APOIO-01', summary: 'Documento rejeitado no ensaio',
@@ -7718,6 +7736,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${branchReconciliationPath}/export${mismatchFieldQuery}`, localAccountingManager), {
     schemaVersion: 1, ...mismatchFieldReport,
   });
+  const fieldSummaryQuery = `${mismatchFieldQuery}&fieldSummary=1`;
+  const fieldSummaryReport = await get(`${branchReconciliationPath}${fieldSummaryQuery}`, localAccountingManager);
+  assert.deepEqual(fieldSummaryReport.summary, branchReconciliation.summary);
+  assert.deepEqual(fieldSummaryReport.differences, mismatchFieldReport.differences);
+  assert.deepEqual(fieldSummaryReport.filters, { mismatchField: 'lines', fieldSummary: '1' });
+  assert.ok(Array.isArray(fieldSummaryReport.fieldSummary));
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${fieldSummaryQuery}`, localAccountingManager), {
+    schemaVersion: 1, ...fieldSummaryReport,
+  });
+  assert.equal((await get(`${branchReconciliationPath}?period=2027-01&fieldSummary=0`, localAccountingManager, 400)).code,
+    'INVALID_LEDGER_DIFFERENCE_FIELD_SUMMARY');
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });
@@ -8400,6 +8429,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { status: 'RECORDED', recordedAt: removalEvidence.recordedAt, elapsedDays: 0, overdue: false,
       verificationStatus: 'AWAITING_VERIFICATION', verifiedAt: null });
   assert.doesNotMatch(JSON.stringify(recordedWithdrawal), /IAM-EXT|recordedBy/);
+  const lateEvidencePath = `${removalFollowUpPath}RECORDED_LATE`;
+  const lateEvidence = await get(lateEvidencePath, accessReviewer);
+  assert.deepEqual(lateEvidence.summary.removalSummary, { ...recordedWithdrawal.summary.removalSummary, recordedOnTime: 0, recordedLate: 1 });
+  assert.equal(lateEvidence.entries[0].removalFollowUp.removalTimeliness, 'RECORDED_LATE');
+  assert.deepEqual(await get(`${lateEvidencePath}&download=1`, accessReviewer), lateEvidence);
+  assert.deepEqual((await get(`${removalFollowUpPath}RECORDED_ON_TIME`, accessReviewer)).entries, []);
   assert.deepEqual((await get(reviewedAccessPath, accessReviewer)).removalEvidence, removalEvidence);
   assert.equal((await get(`${accessUrl}?id=${review.id}`, accessReviewer)).reviews[0].removalRecordedAt, removalEvidence.recordedAt);
   const completedRemovalRegistry = await get(removalRegistryPath, accessReviewer);

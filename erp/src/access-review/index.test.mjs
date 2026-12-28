@@ -469,6 +469,20 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const beforeVerification = await historic('2004-01-03');
   assert.equal(beforeVerification.entries[0].removalFollowUp.verificationStatus, 'AWAITING_VERIFICATION');
   assert.equal(beforeVerification.summary.removalSummary.verificationOverdue, 1);
+  const lateEvidenceSelection = { asOf: '2004-01-03', grantRole: 'approver',
+    latestRemovalEvidence: 'RECORDED_LATE', removalDeadlineDays: '1' };
+  const lateEvidence = await readAccessReviewFollowUp(db, reviewer, lateEvidenceSelection);
+  assert.equal(lateEvidence.entries[0].removalFollowUp.removalTimeliness, 'RECORDED_LATE');
+  assert.equal(lateEvidence.summary.removalSummary.recordedLate, 1);
+  assert.equal(lateEvidence.summary.removalSummary.recordedOnTime, 0);
+  assert.deepEqual((await readAccessReviewFollowUp(db, reviewer, { ...lateEvidenceSelection, asOf: '2004-01-02' })).entries, []);
+  const onTimeEvidence = await readAccessReviewFollowUp(db, reviewer, { ...lateEvidenceSelection,
+    latestRemovalEvidence: 'RECORDED_ON_TIME', removalDeadlineDays: '2' });
+  assert.equal(onTimeEvidence.entries[0].removalFollowUp.removalTimeliness, 'RECORDED_ON_TIME');
+  assert.equal(onTimeEvidence.summary.removalSummary.recordedOnTime, 1);
+  assert.equal(onTimeEvidence.summary.removalSummary.recordedLate, 0);
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { latestRemovalEvidence: 'RECORDED_LATE' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_TIMELINESS' });
   const afterVerification = await historic('2004-01-04');
   assert.equal(afterVerification.entries[0].removalFollowUp.verificationTimeliness, 'VERIFIED_LATE');
   assert.equal(afterVerification.summary.removalSummary.verificationOverdue, 0);

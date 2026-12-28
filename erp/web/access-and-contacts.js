@@ -200,6 +200,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     field("latestRemovalEvidence", "Evidência do último parecer de retirada", { optional: true,
       choices: [["", "Qualquer parecer"], ["ALL", "Todas as retiradas recomendadas"], ["PENDING", "Sem evidência"],
         ["RECORDED", "Com evidência"], ["OVERDUE", "Sem evidência no prazo"],
+        ["RECORDED_ON_TIME", "Evidência entregue no prazo"], ["RECORDED_LATE", "Evidência entregue fora do prazo"],
         ["AWAITING_VERIFICATION", "Aguardando conferência"], ["VERIFIED", "Evidência conferida"],
         ["VERIFICATION_OVERDUE", "Conferência em atraso"], ["VERIFIED_ON_TIME", "Conferida no prazo"],
         ["VERIFIED_LATE", "Conferida fora do prazo"]] }),
@@ -226,7 +227,9 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
         notice.textContent += ` Eventos até ${filters.asOf} (UTC), para as concessões do cadastro atual. Os links abrem os dossiês atuais.`;
       }
       const evidenceColumns = summary.removalSummary ? ["Evidência de retirada", "Dias decorridos", "Conferência"] : [];
+      const showRemovalTimeliness = summary.removalSummary?.recordedOnTime !== undefined;
       const showVerificationTime = filters.verificationDeadlineDays !== undefined;
+      if (showRemovalTimeliness) evidenceColumns.splice(2, 0, "Pontualidade da entrega");
       if (showVerificationTime) evidenceColumns.push("Dias para conferência", "Pontualidade");
       const download = element("a", "Baixar acompanhamento em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
@@ -240,7 +243,10 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
           latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
           pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
           ...(removalFollowUp ? [removalFollowUp.status === "RECORDED" ? "Registrada" : removalFollowUp.overdue ? "Em atraso" : "Pendente",
-            removalFollowUp.elapsedDays, removalFollowUp.verifiedAt
+            removalFollowUp.elapsedDays,
+            ...(showRemovalTimeliness ? [
+              { RECORDED_ON_TIME: "No prazo", RECORDED_LATE: "Fora do prazo" }[removalFollowUp.removalTimeliness] ?? "—",
+            ] : []), removalFollowUp.verifiedAt
               ? new Date(removalFollowUp.verifiedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })
               : removalFollowUp.verificationOverdue ? "Em atraso" : removalFollowUp.verificationStatus === "AWAITING_VERIFICATION" ? "Pendente" : "—",
             ...(showVerificationTime ? [removalFollowUp.verificationElapsedDays ?? "—",
@@ -251,9 +257,11 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
         const deadline = filters.removalDeadlineDays;
         output.prepend(makeTable(["Evidência pendente", "Evidência registrada", "Aguardando conferência", "Evidência conferida",
           ...(deadline === null ? [] : [`Evidências pendentes há pelo menos ${deadline} dias`]),
+          ...(showRemovalTimeliness ? ["Entregues no prazo", "Entregues fora do prazo"] : []),
           ...(showVerificationTime ? [`Conferências pendentes há pelo menos ${filters.verificationDeadlineDays} dias`,
             "Conferidas no prazo", "Conferidas fora do prazo"] : [])],
           [[pending, recorded, awaitingVerification, verified, ...(deadline === null ? [] : [overdue]),
+            ...(showRemovalTimeliness ? [summary.removalSummary.recordedOnTime, summary.removalSummary.recordedLate] : []),
             ...(showVerificationTime ? [summary.removalSummary.verificationOverdue, summary.removalSummary.verifiedOnTime,
               summary.removalSummary.verifiedLate] : [])]]));
       }
@@ -276,6 +284,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value !== ""));
     params.set("limit", "50");
+    if (params.has("removalDeadlineDays")) params.set("removalTimeliness", "1");
     void load(params);
   });
   section.append(element("summary", "Acompanhamento das revisões de acesso"), form, notice, output);

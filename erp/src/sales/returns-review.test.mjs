@@ -385,6 +385,21 @@ test('confere reembolsos com extrato, separa moedas e mant√©m valores exatos al√
   assert.equal(bankBreakdown.invoices[0].pendingRefundMinor, '145');
   assert.equal(bankBreakdown.summary[0].unlinkedRefundMinor, '95');
   assert.equal(bankBreakdown.summary[0].unconfirmedRefundMinor, '50');
+  const agingSelection = { ...bankWindow, minimumPendingDays: '1', agingAsOf: '2026-12-22' };
+  const aged = await listSalesInvoiceRefundWorklist(db, actor, agingSelection);
+  assert.equal(aged.agingAsOf, '2026-12-22');
+  assert.equal(aged.minimumPendingDays, 1);
+  assert.equal(aged.invoices[0].pendingRefundMinor, '145');
+  assert.equal(aged.invoices[0].agedPendingRefundMinor, '75');
+  assert.equal(aged.invoices[0].oldestAgedPendingRefundOn, '2026-12-21');
+  assert.equal(aged.summary[0].agedPendingRefundMinor, '75');
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, agingSelection), { schemaVersion: 1, ...aged });
+  const todayAged = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, minimumPendingDays: '0' });
+  assert.equal(todayAged.invoices[0].agedPendingRefundMinor, '145');
+  const youngerLink = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, bankStatus: 'LINK_UNCONFIRMED' });
+  assert.deepEqual(youngerLink.invoices, []);
+  await assert.rejects(listSalesInvoiceRefundWorklist(null, actor, { ...agingSelection, bankStatus: 'RECONCILED' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   for (const bankStatus of ['PENDING', 'LINK_UNCONFIRMED', 'RECONCILED']) {
     const bankSelection = { ...bankWindow, bankStatus };
     const filtered = await listSalesInvoiceRefundWorklist(db, actor, bankSelection);

@@ -4203,7 +4203,7 @@ function renderCompanyPeriodClosingReadiness(month) {
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
     field("currency", "Código da moeda", { maxLength: 3, optional: true }), submit);
-    const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters, amountSummary: "1" });
+    const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters, amountSummary: "1", fieldSummary: "1" });
     let loading = false;
     async function loadPage(offset, filters, control) {
       if (loading) return;
@@ -4212,7 +4212,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       notice.textContent = "Consultando divergências da filial.";
       try {
         const report = await api(`${branchPath}?${pageQuery(offset, filters)}`);
-        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary, report.amountSummary);
+        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary, report.amountSummary, report.fieldSummary);
         const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
         notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
@@ -4222,7 +4222,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = [], amountSummary = []) {
+    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = [], amountSummary = [], fieldSummary = []) {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
       download.href = `${branchPath}/export?${pageQuery(offset, filters)}`;
       const controls = element("div", undefined, "filter");
@@ -4245,6 +4245,18 @@ function renderCompanyPeriodClosingReadiness(month) {
           moduleSummary.map(item => [item.module, item.missing, item.extra, item.mismatched]));
         const caption = element("caption", "Divergências por módulo em toda a seleção");
         totals.firstElementChild.prepend(caption);
+        content.prepend(totals);
+      }
+      if (fieldSummary.length) {
+        const totals = makeTable(["Campo divergente", "Lançamentos"], fieldSummary.map(({ field: code, count }) => {
+          const label = fieldLabels[code] ?? code;
+          const select = button(label, () => {
+            form.elements.namedItem("mismatchField").value = code;
+            void loadPage(0, { ...filters, mismatchField: code }, select);
+          });
+          return [select, count];
+        }));
+        totals.firstElementChild.prepend(element("caption", "Divergências antes do filtro por campo"));
         content.prepend(totals);
       }
       if (amountSummary.length) {

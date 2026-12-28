@@ -194,10 +194,13 @@ export async function exportCompanyPeriodClosing(db, actor, filters) {
 }
 
 export async function inspectBranchClosingReconciliation(db, actor,
-  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, amountSummary } = {}) {
+  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, amountSummary, fieldSummary } = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (amountSummary !== undefined && amountSummary !== '1') {
     fail(400, 'Use amountSummary=1 para incluir os totais monetários por moeda.', 'INVALID_LEDGER_DIFFERENCE_AMOUNT_SUMMARY');
+  }
+  if (fieldSummary !== undefined && fieldSummary !== '1') {
+    fail(400, 'Use fieldSummary=1 para incluir a contagem de divergências por campo.', 'INVALID_LEDGER_DIFFERENCE_FIELD_SUMMARY');
   }
   const { rows: [branch] } = await db.query(`
     SELECT id AS "branchId", name AS "branchName"
@@ -206,7 +209,7 @@ export async function inspectBranchClosingReconciliation(db, actor,
 
   const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId },
     { period, offset, status, documentId, sourceEntryId, account, currency, module, mismatchField,
-      includeModuleSummary: true, includeAmountSummary: amountSummary === '1' });
+      includeModuleSummary: true, includeAmountSummary: amountSummary === '1', includeFieldSummary: fieldSummary === '1' });
   const position = Number(offset);
   const { missing, extra, mismatched } = report.summary;
   const filters = { ...(status === undefined ? {} : { status }), ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
@@ -214,7 +217,8 @@ export async function inspectBranchClosingReconciliation(db, actor,
     ...(account === undefined ? {} : { account: account.trim().toUpperCase() }),
     ...(currency === undefined ? {} : { currency: currency.trim().toUpperCase() }),
     ...(module === undefined ? {} : { module: module.trim().toLowerCase() }),
-    ...(mismatchField === undefined ? {} : { mismatchField }), ...(amountSummary === undefined ? {} : { amountSummary }) };
+    ...(mismatchField === undefined ? {} : { mismatchField }), ...(amountSummary === undefined ? {} : { amountSummary }),
+    ...(fieldSummary === undefined ? {} : { fieldSummary }) };
   return { ...branch, ...report, offset: position, nextOffset: report.truncated ? position + report.differences.length : null,
     filteredCount: report.filteredCount ?? missing + extra + mismatched, ...(Object.keys(filters).length ? { filters } : {}) };
 }

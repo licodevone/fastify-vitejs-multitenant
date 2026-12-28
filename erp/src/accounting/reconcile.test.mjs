@@ -136,6 +136,16 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(periodMismatch.filteredCount, 1);
   assert.deepEqual(periodMismatch.differences, [diffs.get(period)]);
   assert.deepEqual(periodMismatch.moduleSummary, [{ module: 'purchase', missing: 0, extra: 0, mismatched: 1 }]);
+  const fieldSummary = [{ field: 'lines', count: '1' }, { field: 'occurredAt', count: '1' }, { field: 'period', count: '1' }];
+  const fieldsOnEmptyPage = await reconcileLedger(db, actor,
+    { period: '2026-04', mismatchField: 'period', offset: 1, includeFieldSummary: true });
+  assert.deepEqual(fieldsOnEmptyPage.differences, []);
+  assert.equal(fieldsOnEmptyPage.filteredCount, 1);
+  assert.deepEqual(fieldsOnEmptyPage.fieldSummary, fieldSummary);
+  assert.deepEqual((await reconcileLedger(db, actor,
+    { period: '2026-04', account: 'D', includeFieldSummary: true })).fieldSummary, [fieldSummary[0]]);
+  assert.deepEqual((await reconcileLedger(db, actor,
+    { period: '2026-04', status: 'MISSING', includeFieldSummary: true })).fieldSummary, []);
   const lineMismatch = await reconcileLedger(db, actor, { period: '2026-04', mismatchField: 'lines', account: 'D' });
   assert.deepEqual(lineMismatch.differences, [diffs.get(drift)]);
   assert.equal((await reconcileLedger(db, actor, { period: '2026-04', mismatchField: 'lines', status: 'MISSING' })).filteredCount, 0);
