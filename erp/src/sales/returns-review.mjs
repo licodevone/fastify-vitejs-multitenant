@@ -41,7 +41,7 @@ function residualCredit(document, refunds) {
 
 function reviewedQuery(invoiceId, {
   returnId = 'NULL::text', refundId = 'NULL::text', refundFrom = 'NULL::date', refundTo = 'NULL::date',
-  pendingAging = false,
+  pendingAging = false, bankEvidence,
 } = {}) {
   const refundDay = "(refund->>'occurredAt')::timestamptz AT TIME ZONE selected.zone";
   const pendingAtMinimumAge = `$15::integer IS NOT NULL AND bank.id IS NULL
@@ -100,6 +100,20 @@ function reviewedQuery(invoiceId, {
         || CASE WHEN ${invoiceId} IS NULL THEN '{}'::jsonb
                 ELSE jsonb_build_object('reconciliation', refund->'reconciliation',
                   'reconciliationHistory', coalesce(nullif(refund->'reconciliationHistory', 'null'::jsonb), '[]'::jsonb)) END
+        ${bankEvidence ? `|| CASE WHEN ${bankEvidence} THEN jsonb_build_object('bankEvidence', jsonb_build_object(
+          'recordedStatementEntryId', refund->'reconciliation'->>'statementEntryId',
+          'issues', CASE
+            WHEN bank.id IS NOT NULL THEN ARRAY[]::text[]
+            WHEN refund->'reconciliation'->>'statementEntryId' IS NULL THEN ARRAY['NO_RECORDED_LINK']
+            WHEN observed.id IS NULL THEN ARRAY['STATEMENT_ENTRY_UNAVAILABLE']
+            ELSE array_remove(ARRAY[
+              CASE WHEN observed.matched_sale_id IS DISTINCT FROM selected.order_id
+                OR observed.matched_refund_id IS DISTINCT FROM refund->>'id' THEN 'REFUND_LINK_MISMATCH' END,
+              CASE WHEN observed.currency IS DISTINCT FROM selected.currency THEN 'CURRENCY_MISMATCH' END,
+              CASE WHEN observed.direction IS DISTINCT FROM 'DEBIT' THEN 'DIRECTION_MISMATCH' END,
+              CASE WHEN observed.amount_minor IS DISTINCT FROM (refund->>'amountMinor')::numeric THEN 'AMOUNT_MISMATCH' END
+            ], NULL)
+          END)) ELSE '{}'::jsonb END` : ''}
         ORDER BY (refund->>'occurredAt')::timestamptz, refund->>'id'), '[]') AS rows,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (WHERE bank.id IS NULL), 0) AS pending,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (
@@ -112,6 +126,9 @@ function reviewedQuery(invoiceId, {
       AND bank.matched_sale_id = selected.order_id AND bank.matched_refund_id = refund->>'id'
       AND bank.id::text = refund->'reconciliation'->>'statementEntryId'
       AND bank.currency = selected.currency AND bank.direction = 'DEBIT' AND bank.amount_minor = (refund->>'amountMinor')::numeric
+    ${bankEvidence ? `LEFT JOIN erp_bank_statement_entry observed ON ${bankEvidence} AND bank.id IS NULL
+      AND observed.company_id = $1 AND observed.branch_id = $2
+      AND observed.id::text = refund->'reconciliation'->>'statementEntryId'` : ''}
     WHERE refund->>'returnId' = document->>'id'
   ) totals
 ), classified AS (
@@ -133,7 +150,7 @@ function reviewedQuery(invoiceId, {
 }
 
 const query = `${reviewedQuery('$12::text', {
-  returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date',
+  returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date', bankEvidence: '$22::boolean',
 })}, invoice_allocations AS (
   SELECT order_id, occurred_at, document->>'id' AS return_id,
     CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
@@ -381,7 +398,7 @@ export async function listSalesReturnsReview(db, actor, {
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
-    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null]);
+    refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -461,7 +478,7 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
 }
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
-  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, limit = 50,
+  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -472,6 +489,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || (hasPeriod && (before !== undefined || !isBusinessDate(from) || !isBusinessDate(to) || from > to))
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
+    || (bankEvidence !== undefined && bankEvidence !== '1')
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
@@ -486,7 +504,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null]);
+      null, null, bankEvidence === '1']);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
@@ -505,6 +523,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     ...(exception === undefined ? {} : { exception }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
+    ...(bankEvidence === undefined ? {} : { bankEvidence }),
     ...(before === undefined ? {} : { before }),
     ...(hasPeriod ? { from, to } : {}),
     ...(dateWindow === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),

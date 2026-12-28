@@ -4,7 +4,7 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
   readOpeningStockCoverage, readOpeningStockCurrentEvidence, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalancePage, readOpeningBalanceCoverage, reconcileOpeningBalance } from '../accounting-opening/index.mjs';
-import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
+import { compareAccessReview, compareAccessReviewCuts, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
   readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence, verifyAccessRemovalEvidence } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
@@ -1017,6 +1017,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/access-review/coverage/follow-up', async (request, reply) => {
     const report = await readAccessReviewFollowUp(pool, requireActor(request, { accessReview: true }), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="acompanhamento-revisoes-acesso.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/access-review/coverage/comparison', async (request, reply) => {
+    const actor = requireActor(request, { accessReview: true });
+    const report = await transaction(pool, client => compareAccessReviewCuts(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-revisao-acessos.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/access-review/reviews', async request => listAccessReviews(

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
+import { compareAccessReview, compareAccessReviewCuts, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
   listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp, recordAccessRemovalEvidence,
   verifyAccessRemovalEvidence } from './index.mjs';
 
@@ -488,6 +488,20 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(afterVerification.summary.removalSummary.verificationOverdue, 0);
   assert.equal(afterVerification.filters.asOf, '2004-01-04');
   assert.deepEqual((await historic('2004-01-06')).entries, []);
+  const selectedCuts = { from: '2004-01-01', to: '2004-01-04' };
+  const transition = await compareAccessReviewCuts(db, reviewer, selectedCuts);
+  assert.deepEqual(transition.filters, selectedCuts);
+  assert.equal(transition.summary.changed, 1);
+  assert.deepEqual(transition.summary.byStage, { decision: 1, pending: 1, evidence: 1, verification: 1 });
+  assert.equal(transition.entries[0].before.pendingReviewId, historicReviewId);
+  assert.deepEqual(transition.entries[0].after.latestDecision, { reviewId: historicReviewId, decision: 'remove',
+    decidedAt: new Date('2004-01-02T00:00:00Z') });
+  assert.equal(transition.entries[0].after.removalVerifiedAt.toISOString(), '2004-01-04T00:00:00.000Z');
+  assert.doesNotMatch(JSON.stringify(transition), /IAM-CORTE|Conferência histórica|recordedBy|verifiedBy/);
+  assert.deepEqual((await compareAccessReviewCuts(db, remote, selectedCuts)).entries, []);
+  assert.deepEqual((await compareAccessReviewCuts(db, reviewer, { from: '2003-01-01', to: '2003-01-02' })).entries, []);
+  await assert.rejects(compareAccessReviewCuts(null, reviewer, { from: selectedCuts.to, to: selectedCuts.from }),
+    { code: 'INVALID_ACCESS_REVIEW_COMPARISON_DATES' });
   assert.deepEqual((await readAccessReviewFollowUp(db, remote, { asOf: '2004-01-04', reason: 'REMOVAL_RECOMMENDED' })).entries, []);
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { asOf: '2004-02-30' }), { code: 'INVALID_ACCESS_FOLLOW_UP_CUTOFF' });
 });

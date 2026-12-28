@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { changePeriod, postJournalDelta } from './index.mjs';
-import { exportCompanyPeriodClosing, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing } from './result-closing-readiness.mjs';
+import { compareCompanyPeriodClosing, exportCompanyPeriodClosing, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing }
+  from './result-closing-readiness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'accounting_manager' };
@@ -27,6 +28,10 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_CLOSING_RESULT_COVERAGE' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, ledgerModuleCoverage: '0' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE' });
+  await assert.rejects(compareCompanyPeriodClosing(null, manager, { from: period, to: period }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE' });
+  await assert.rejects(compareCompanyPeriodClosing(null, { ...manager, role: 'controller' }, { from: '2035-01', to: period }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
 });
 
 test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
@@ -104,6 +109,16 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual(await triage({ ...stageSelection, branchStatus: 'CLEAR' }), {
     ...noProposal, branches: [], filteredCount: 0, filters: { ...stageSelection, branchStatus: 'CLEAR' },
   });
+  const compare = (from, to) => transaction(db, client => compareCompanyPeriodClosing(client, manager, { from, to }),
+    { consistentSnapshot: true });
+  const added = await compare('2035-01', period);
+  assert.deepEqual(added.from, { period: '2035-01', periodStatus: 'UNREGISTERED', ready: true, blockedBranches: 0 });
+  assert.deepEqual(added.to, { period, periodStatus: 'UNREGISTERED', ready: false, blockedBranches: 1 });
+  assert.deepEqual(added.byBlocker[blocker], { added: 1, resolved: 0, retained: 0 });
+  assert.deepEqual(added.branches.map(row => [row.branchId, row.added]), [['horizonte-mg', [blocker]], ['horizonte-sp', []]]);
+  const later = await compare(period, '2035-03');
+  assert.deepEqual(later.byBlocker[blocker], { added: 0, resolved: 1, retained: 0 });
+  assert.deepEqual(later.branches[0].resolved, [blocker]);
 
   await db.query("INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES ($1, 'B', 'Receita sintética', 'REVENUE', true)", [manager.companyId]);
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));

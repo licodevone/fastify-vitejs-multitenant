@@ -130,6 +130,11 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           `Registros e pareceres até ${report.filters.asOf} (UTC). A vigência e os dossiês refletem a consulta atual.`));
         if (showPendingDays) results.append(element('p',
           `${pendingAtMinimumAge} minuta(s) aguardam parecer há pelo menos ${report.filters.minPendingDays} dia(s).`));
+        if (report.approvedDraftTotals?.length) {
+          results.append(makeTable(['Moeda', 'Aprovadas vigentes na página', 'Valor vigente em unidades mínimas',
+            'Aprovadas desatualizadas na página', 'Valor desatualizado em unidades mínimas'],
+          report.approvedDraftTotals.map(row => [row.currency, row.currentCount, row.currentMinor, row.outdatedCount, row.outdatedMinor])));
+        }
         if (report.records.length) {
           results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Parecer',
             ...(showPendingDays ? ['Dias pendentes'] : []), 'Dossiê'],

@@ -56,6 +56,7 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
     lotInspectionReference: 'CONF-1', items: [{ sku: 'A', shipmentId: 'EXP-1', positionId: 'principal', lotCode: 'LOTE-1', quantity: 2 },
       { sku: 'B', shipmentId: 'EXP-1', positionId: 'principal', quantity: 1 }], amountMinor: Number.MAX_SAFE_INTEGER };
   const bankId = randomUUID();
+  const unconfirmedBankId = randomUUID();
   const refund = { returnId: document.id, id: 'REEMB-1', occurredAt: '2026-12-21T03:00:00Z', amountMinor: 100 };
   const nextRefundDay = '2026-12-22T03:00:00Z';
   async function addSale(scope, currency, returns, refunds = [], invoices = []) {
@@ -67,7 +68,7 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   const secondReturn = { ...document, id: 'DEV-2', amountMinor: 20, occurredAt: '2026-12-19T13:00:00Z' };
   const originalOrder = await addSale(actor, 'BRL', [document, secondReturn], [
     { ...refund, reconciliation: { statementEntryId: bankId } }, { ...refund, id: 'REEMB-2', amountMinor: 75 },
-    { ...refund, id: 'REEMB-3', occurredAt: nextRefundDay, amountMinor: 50, reconciliation: { statementEntryId: randomUUID() } },
+    { ...refund, id: 'REEMB-3', occurredAt: nextRefundDay, amountMinor: 50, reconciliation: { statementEntryId: unconfirmedBankId } },
     { ...refund, returnId: secondReturn.id, id: 'REEMB-4', occurredAt: nextRefundDay, amountMinor: 20 },
   ], [{ id: document.invoiceId, refundableMinor: 99 }]);
   await addSale(actor, 'BRL', [{ ...document, amountMinor: 10, occurredAt: '2026-12-19T23:00:00Z' }]);
@@ -144,6 +145,25 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   ];
   assert.deepEqual(invoiceWithRefunds.refundSummaryByStatus, byStatus);
   assert.deepEqual(invoiceWithRefunds.invoiceRefundSummaryByStatus, byStatus);
+  const auditOptions = { limit: 1, bankEvidence: '1' };
+  const audit = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, auditOptions);
+  assert.equal(audit.bankEvidence, '1');
+  assert.deepEqual(audit.summary, invoiceWithRefunds.summary);
+  assert.deepEqual(audit.returns[0].refunds.map(row => row.bankEvidence), [
+    { recordedStatementEntryId: bankId, issues: [] },
+    { recordedStatementEntryId: null, issues: ['NO_RECORDED_LINK'] },
+    { recordedStatementEntryId: unconfirmedBankId, issues: ['STATEMENT_ENTRY_UNAVAILABLE'] },
+  ]);
+  await db.query(`INSERT INTO erp_bank_statement_entry
+    (id, company_id, branch_id, account_id, reference, posted_on, currency, direction, amount_minor, imported_by)
+    VALUES ($1,'a','sp',$2,'EXTRATO-DIVERGENTE','2026-12-22','USD','CREDIT',51,'treasury')`, [unconfirmedBankId, account]);
+  const divergentAudit = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, auditOptions);
+  assert.deepEqual(divergentAudit.summary, audit.summary);
+  assert.deepEqual(divergentAudit.returns[0].refunds.find(row => row.refundId === 'REEMB-3').bankEvidence.issues,
+    ['REFUND_LINK_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH', 'AMOUNT_MISMATCH']);
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, originalOrder, document.invoiceId, auditOptions),
+    { code: 'SALES_RETURN_INVOICE_NOT_FOUND' });
+  assert.equal(invoiceWithRefunds.returns[0].refunds[0].bankEvidence, undefined);
   const filteredDossier = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
     { refundProgress: 'PARTIAL', refundReconciliationStatus: 'PARTIAL', exception: 'REFUND_DUE', limit: 1 });
   assert.equal(filteredDossier.refundProgress, 'PARTIAL');

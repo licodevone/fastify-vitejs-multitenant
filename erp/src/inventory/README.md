@@ -199,3 +199,5 @@ Use `period=AAAA-MM` para selecionar a competência gravada na minuta. Com `late
 Use `minPendingDays` de 0 a 3650 para localizar minutas sem parecer que atingiram a idade informada. O cálculo usa períodos completos de 24 horas desde o registro. O filtro pode ser usado com `decision=PENDING` ou sem situação explícita. A resposta inclui `pendingDays` em cada registro e `pendingAtMinimumAge` no resumo do recorte antes da paginação.
 
 Use `asOf=AAAA-MM-DD` para consultar minutas e pareceres registrados até o fim do dia em UTC. O corte de uma data futura é limitado ao instante da consulta. O tempo pendente e a seleção da última minuta por contagem também respeitam esse corte. Quando pedida, a vigência é comparada com a documentação atual, assim como o dossiê individual aberto a partir da fila.
+
+Ao combinar `latest=1` e `validity=1`, `approvedDraftTotals` soma o valor exato das minutas aprovadas da página por moeda e vigência. A mesma contagem contribui uma vez, pela última minuta do recorte. Uma minuta mais recente rejeitada impede que o total inclua uma aprovação anterior da mesma contagem. Os valores são documentais e expressos em unidades monetárias mínimas.

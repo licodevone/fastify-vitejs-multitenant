@@ -193,6 +193,31 @@ export async function exportCompanyPeriodClosing(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
+export async function compareCompanyPeriodClosing(db, actor, { from, to } = {}) {
+  requireCompanyClosingPeriod(actor, from);
+  requireCompanyClosingPeriod(actor, to);
+  if (from >= to) {
+    fail(400, 'Selecione duas competências distintas em ordem cronológica.', 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE');
+  }
+  const previous = await inspectCompanyPeriodClosing(db, actor, { period: from });
+  const current = await inspectCompanyPeriodClosing(db, actor, { period: to });
+  const previousByBranch = new Map(previous.branches.map(branch => [branch.branchId, branch.blockers]));
+  const byBlocker = Object.fromEntries(closingBlockers.map(code => [code, { added: 0, resolved: 0, retained: 0 }]));
+  const branches = current.branches.map(({ branchId, branchName, blockers }) => {
+    const before = previousByBranch.get(branchId) ?? [];
+    const added = blockers.filter(code => !before.includes(code));
+    const resolved = before.filter(code => !blockers.includes(code));
+    const retained = blockers.filter(code => before.includes(code));
+    for (const code of added) byBlocker[code].added += 1;
+    for (const code of resolved) byBlocker[code].resolved += 1;
+    for (const code of retained) byBlocker[code].retained += 1;
+    return { branchId, branchName, added, resolved, retained };
+  });
+  const periodSummary = ({ period, periodStatus, ready, branches }) =>
+    ({ period, periodStatus, ready, blockedBranches: branches.filter(branch => branch.blockers.length).length });
+  return { schemaVersion: 1, from: periodSummary(previous), to: periodSummary(current), byBlocker, branches };
+}
+
 export async function inspectBranchClosingReconciliation(db, actor,
   { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, amountSummary, fieldSummary } = {}) {
   requireCompanyClosingPeriod(actor, period);

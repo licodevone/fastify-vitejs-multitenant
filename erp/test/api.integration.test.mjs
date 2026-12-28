@@ -2878,6 +2878,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${evidenceRecordPath}?download=1`, controller), reviewedEvidence);
   assert.deepEqual((await get(evidenceValidityPath, controller)).records.find(row => row.id === postingEvidenceRecord.id).review,
     reviewedEvidence.review);
+  const approvedTotalsPath = `${inventoryPostingDraftQueue}?period=${documentedPostingEvidence.period}&sku=CAIXA&latest=1&validity=1`;
+  const draftTotalsRow = { currency: documentedPostingEvidence.postingDraft.currency, currentCount: 1,
+    currentMinor: documentedPostingEvidence.postingDraft.amountMinor, outdatedCount: 0, outdatedMinor: '0' };
+  const liveDraftTotals = await get(approvedTotalsPath, controller);
+  assert.deepEqual(liveDraftTotals.approvedDraftTotals, [draftTotalsRow]);
+  assert.deepEqual(await get(`${approvedTotalsPath}&download=1`, controller), liveDraftTotals);
+  await pool.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = $1 AND period = $2", evidencePeriod);
+  try {
+    assert.deepEqual((await get(approvedTotalsPath, controller)).approvedDraftTotals, [{ ...draftTotalsRow,
+      currentCount: 0, currentMinor: '0', outdatedCount: 1, outdatedMinor: draftTotalsRow.currentMinor }]);
+  } finally {
+    await pool.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = $1 AND period = $2", evidencePeriod);
+  }
   const secondEvidence = (await post(controller, postingEvidenceRecordsPath, postingEvidenceInput)).json();
   const rejectedEvidence = await post(localAccountingManager, `${postingEvidenceRecordsPath}/${secondEvidence.id}/review`,
     { decision: 'reject', reason: 'A revisão requer documentação complementar' });
@@ -2900,6 +2913,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const latestDraft = await get(latestDraftPath, controller);
   assert.deepEqual(latestDraft.summary, { pending: '0', approved: '0', rejected: '1' });
   assert.deepEqual(latestDraft.records.map(row => row.id), [secondEvidence.id]);
+  assert.deepEqual(latestDraft.approvedDraftTotals, []);
   assert.equal(latestDraft.filters.period, documentedPostingEvidence.period);
   assert.equal(latestDraft.filters.latest, '1');
   assert.deepEqual(await get(`${latestDraftPath}&download=1`, controller), latestDraft);
@@ -5576,6 +5590,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(invoiceReturns.returns[0].allocatedRefundMinor, '0');
   assert.deepEqual(invoiceExceptions.refundAllocation, invoiceReturns.refundAllocation);
   assert.ok(invoiceReturns.returns[0].refunds[0].reconciliationHistory.length > 0);
+  const refundEvidence = await get(`${invoiceReturnsPath}?bankEvidence=1`, treasury);
+  const confirmedRefundEvidence = refundEvidence.returns.flatMap(row => row.refunds)
+    .find(refund => refund.refundId === relinkedRefund.refunds[0].id);
+  assert.deepEqual(confirmedRefundEvidence.bankEvidence,
+    { recordedStatementEntryId: relinkedRefund.refunds[0].reconciliation.statementEntryId, issues: [] });
+  assert.deepEqual(refundEvidence.invoiceSummary, invoiceReturns.invoiceSummary);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export?bankEvidence=1`, treasury), refundEvidence);
+  await get(`${invoiceReturnsPath}?bankEvidence=0`, treasury, 400);
   const invoiceDossierFile = await app.inject({ url: `${invoiceReturnsPath}/export`, headers: { cookie: treasury } });
   assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);
   assert.equal(invoiceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-devolucoes-fatura.json"');
@@ -7668,6 +7690,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(reversedClosingBranch?.ledgerBalanced);
   assert.deepEqual(reversedClosingBranch.blockers, ['RESULT_CLOSING_POSTING_REQUIRED']);
   assert.deepEqual(reversedClosingBranch.ledgerDifferences, []);
+  const periodComparisonPath = `${companyClosingPath}/comparison?from=2027-01&to=2035-02`;
+  const periodComparison = await get(periodComparisonPath, localAccountingManager);
+  assert.deepEqual(periodComparison.from, { period: '2027-01', periodStatus: 'OPEN', ready: false, blockedBranches: 1 });
+  assert.deepEqual(periodComparison.branches.find(row => row.branchId === reversedClosingBranch.branchId).resolved,
+    reversedClosingBranch.blockers);
+  await get(periodComparisonPath, controller, 403);
+  const periodComparisonFile = await app.inject({
+    url: `${periodComparisonPath}&download=1`, headers: { cookie: localAccountingManager },
+  });
+  assert.equal(periodComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-fechamento.json"');
+  assert.equal(periodComparisonFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(periodComparisonFile.json(), periodComparison);
   const unpostedCoverageQuery = 'period=2027-01&resultCoverage=1';
   const unpostedCoverage = await get(`${companyClosingPath}?${unpostedCoverageQuery}`, localAccountingManager);
   assert.equal(unpostedCoverage.resultCoverageSummary.withoutPosting,
@@ -8532,6 +8566,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     verificationStatus: 'VERIFIED', verifiedAt: removalVerification.verifiedAt });
   assert.doesNotMatch(JSON.stringify(verifiedWithdrawal), /IAM-EXT|verifiedBy|recordedBy/);
   assert.deepEqual((await get(`${removalFollowUpPath}AWAITING_VERIFICATION`, accessVerifier)).entries, []);
+  const accessCutComparisonPath = '/api/access-review/coverage/comparison';
+  const accessCutComparisonQuery = `?from=2004-01-04&to=${removalVerification.verifiedAt.slice(0, 10)}`;
+  const accessCutComparison = await get(`${accessCutComparisonPath}${accessCutComparisonQuery}`, accessVerifier);
+  const accessTransition = accessCutComparison.entries.find(entry => entry.after.latestDecision?.reviewId === review.id);
+  assert.deepEqual(accessTransition.changedStages, ['decision', 'evidence', 'verification']);
+  assert.equal(accessTransition.before.latestDecision, null);
+  assert.equal(accessTransition.after.removalRecordedAt, removalEvidence.recordedAt);
+  assert.equal(accessTransition.after.removalVerifiedAt, removalVerification.verifiedAt);
+  assert.doesNotMatch(JSON.stringify(accessCutComparison), /IAM-EXT|verifiedBy|recordedBy/);
+  const accessCutComparisonFile = await app.inject({
+    url: `${accessCutComparisonPath}${accessCutComparisonQuery}&download=1`, headers: { cookie: accessVerifier },
+  });
+  assert.equal(accessCutComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-revisao-acessos.json"');
+  assert.equal(accessCutComparisonFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accessCutComparisonFile.json(), accessCutComparison);
+  await get(`${accessCutComparisonPath}${accessCutComparisonQuery}`, controller, 403);
+  assert.equal((await get(`${accessCutComparisonPath}?from=2004-01-04&to=2004-01-04`, accessVerifier, 400)).code,
+    'INVALID_ACCESS_REVIEW_COMPARISON_DATES');
 
   const lossOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(lossOrder.statusCode, 201, lossOrder.payload);

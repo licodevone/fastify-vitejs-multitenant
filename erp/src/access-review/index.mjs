@@ -109,6 +109,43 @@ export async function readAccessReviewCoverage(db, actor) {
   return readCoverage(db, actor, false);
 }
 
+function endOfReviewDay(day) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + millisecondsPerDay);
+}
+
+function reviewCutState({ latestDecision, pendingReviewId, pendingOpenedAt, removalRecordedAt, removalVerifiedAt }) {
+  return { latestDecision, pendingReviewId, pendingOpenedAt, removalRecordedAt, removalVerifiedAt };
+}
+
+export async function compareAccessReviewCuts(db, actor, { from, to } = {}) {
+  authorize(actor);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from >= to) {
+    fail(400, 'Informe duas datas de corte em ordem crescente, no formato AAAA-MM-DD.', 'INVALID_ACCESS_REVIEW_COMPARISON_DATES');
+  }
+  const before = await readCoverage(db, actor, true, true, endOfReviewDay(from));
+  const after = await readCoverage(db, actor, true, true, endOfReviewDay(to));
+  const stages = {
+    decision: row => row.latestDecision?.reviewId ?? null,
+    pending: row => row.pendingReviewId,
+    evidence: row => row.removalRecordedAt ? row.latestDecision.reviewId : null,
+    verification: row => row.removalVerifiedAt ? row.latestDecision.reviewId : null,
+  };
+  const byStage = Object.fromEntries(Object.keys(stages).map(stage => [stage, 0]));
+  const previousByPersona = new Map(before.coverage.map(row => [row.grant.personaId, reviewCutState(row)]));
+  const entries = [];
+  for (const row of after.coverage) {
+    const { grant } = row;
+    const previous = previousByPersona.get(grant.personaId);
+    const current = reviewCutState(row);
+    const changedStages = Object.entries(stages).filter(([, getValue]) => getValue(previous) !== getValue(current)).map(([stage]) => stage);
+    if (!changedStages.length) continue;
+    for (const stage of changedStages) byStage[stage] += 1;
+    entries.push({ grant, changedStages, before: previous, after: current });
+  }
+  return { schemaVersion: 1, companyId: after.companyId, branchId: after.branchId, filters: { from, to },
+    summary: { grants: after.coverage.length, changed: entries.length, byStage }, entries };
+}
+
 function ageFilter(value, message, code) {
   if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,3})$/.test(value) || value.trim() !== value || Number(value) > 3650) {
     fail(400, message, code);
@@ -163,7 +200,7 @@ export async function readAccessReviewFollowUp(db, actor, {
   }
   const cursorError = () => fail(400, 'Use um cursor de concessão do recorte atual.', 'INVALID_ACCESS_FOLLOW_UP_CURSOR');
   if (cursor !== undefined && (typeof cursor !== 'string' || !cursor || cursor.length > 160)) cursorError();
-  const cutoff = asOf === undefined ? null : new Date(Date.parse(`${asOf}T00:00:00Z`) + millisecondsPerDay);
+  const cutoff = asOf === undefined ? null : endOfReviewDay(asOf);
   const observedAt = cutoff?.getTime() ?? Date.now();
   const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
   const { companyId, branchId, coverage } = await readCoverage(db, actor, true, removalFilter !== undefined, cutoff);

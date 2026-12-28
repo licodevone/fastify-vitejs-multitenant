@@ -12,7 +12,7 @@ import { createPurchasePaymentRule, diagnosePurchasePaymentRules, listPurchasePa
   reviewPurchasePaymentRule } from './accounting/purchase-payment-rules.mjs';
 import { auditResultClosingPosting, compareResultClosingProposal, createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
-import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
+import { compareCompanyPeriodClosing, exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
   inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
@@ -1902,6 +1902,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', `attachment; filename="prontidao-fechamento-${report.period}.json"`)
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/period-closing-readiness/comparison', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareCompanyPeriodClosing(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="comparacao-fechamento.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const branchClosingReconciliation = '/api/accounting/period-closing-readiness/branches/:branchId/reconciliation';
   const loadBranchClosingReconciliation = request => {

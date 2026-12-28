@@ -232,7 +232,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   const download = element('a', 'Baixar dossiê da fatura em JSON', 'secondary');
-  download.href = `${path}/export`;
+  download.href = `${path}/export?bankEvidence=1`;
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar fatura', 'secondary');
   submit.type = 'submit';
@@ -244,7 +244,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   let loaded = false;
   let loading = false;
   let nextCursor;
-  let current = new URLSearchParams();
+  let current = new URLSearchParams({ bankEvidence: '1' });
   const next = button('Próxima página da fatura', () => {
     const params = new URLSearchParams(current);
     params.set('cursor', nextCursor);
@@ -254,7 +254,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   details.append(element('summary', 'Conferir fatura e teto compartilhado'), filters, result, download, next);
   function dossierFilters() {
     const data = new FormData(filters);
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ bankEvidence: '1' });
     if (data.get('window') === 'BEFORE') params.set('before', period.from);
     if (data.get('window') === 'PERIOD') {
       params.set('from', period.from);
@@ -294,6 +294,21 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
         amount(record.eligibleRefundMinor), amount(record.allocatedRefundMinor),
         record.lotStockEvidence.length ? lotStockTable(record.lotStockEvidence, makeTable) : '—',
       ])));
+      const issueLabels = {
+        NO_RECORDED_LINK: 'Sem vínculo bancário registrado',
+        STATEMENT_ENTRY_UNAVAILABLE: 'Lançamento indisponível na filial',
+        REFUND_LINK_MISMATCH: 'Vínculo com o reembolso divergente',
+        CURRENCY_MISMATCH: 'Moeda divergente',
+        DIRECTION_MISMATCH: 'Direção divergente',
+        AMOUNT_MISMATCH: 'Valor divergente',
+      };
+      const bankRows = returns.flatMap(record => record.refunds.map(refund => [
+        record.returnId, refund.refundId, amount(refund.amountMinor), statuses[refund.status],
+        refund.bankEvidence.recordedStatementEntryId ?? '—',
+        refund.bankEvidence.issues.map(issue => issueLabels[issue]).join(' · ') || '—',
+      ]));
+      if (bankRows.length) result.append(makeTable(['Devolução', 'Reembolso', 'Valor', 'Situação',
+        'ID do lançamento registrado', 'Conferência bancária'], bankRows));
       download.href = `${path}/export${query}`;
       nextCursor = report.nextCursor;
       next.hidden = !nextCursor;

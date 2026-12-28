@@ -4366,7 +4366,40 @@ function renderCompanyPeriodClosingReadiness(month) {
       consult.disabled = false;
     }
   });
-  section.append(element("h3", "Prontidão para fechamento da competência"), controls, message, result);
+  const comparison = element("details");
+  const comparisonForm = element("form", undefined, "filter");
+  const comparisonOutput = element("div");
+  comparisonOutput.setAttribute("aria-live", "polite");
+  const compare = element("button", "Comparar competências", "secondary");
+  compare.type = "submit";
+  comparisonForm.append(field("from", "Competência de referência", { type: "month" }),
+    field("to", "Competência comparada", { type: "month", value: month }), compare);
+  comparisonForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    compare.disabled = true;
+    comparisonOutput.textContent = "Comparando as competências…";
+    const query = new URLSearchParams(new FormData(comparisonForm));
+    const endpoint = `${path}/comparison?${query}`;
+    try {
+      const report = await api(endpoint);
+      const periodLabels = { OPEN: "Aberta", CLOSED: "Fechada", UNREGISTERED: "Sem registro" };
+      const describe = codes => codes.map(code => blockerLabels[code]).join(" · ") || "—";
+      const file = element("a", "Baixar comparação em JSON", "secondary");
+      file.href = `${endpoint}&download=1`;
+      comparisonOutput.replaceChildren(makeTable(["Competência", "Calendário", "Filiais com impedimentos"],
+        [report.from, report.to].map(row => [row.period, periodLabels[row.periodStatus], row.blockedBranches])),
+      makeTable(["Impedimento", "Novos", "Resolvidos", "Mantidos"],
+        Object.entries(report.byBlocker).map(([code, row]) => [blockerLabels[code], row.added, row.resolved, row.retained])),
+      makeTable(["Filial", "Novos", "Resolvidos", "Mantidos"], report.branches.map(row =>
+        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)])), file);
+    } catch (error) {
+      comparisonOutput.textContent = error.message;
+    } finally {
+      compare.disabled = false;
+    }
+  });
+  comparison.append(element("summary", "Comparar impedimentos entre competências"), comparisonForm, comparisonOutput);
+  section.append(element("h3", "Prontidão para fechamento da competência"), controls, message, result, comparison);
   return section;
 }
 
