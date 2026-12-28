@@ -2614,6 +2614,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(maintenanceNoDeadline.summary.every(row => row.noDeadlineCount === row.orderCount));
   assert.deepEqual(await get(`${maintenanceUrl}/worklist/export?${maintenanceNoDeadlineQuery}`, technician),
     { schemaVersion: 1, ...maintenanceNoDeadline });
+  const maintenanceOverdue = await get(`${maintenanceUrl}/worklist?${maintenanceNoDeadlineQuery}&minOverdueHours=0`, technician);
+  assert.deepEqual(maintenanceOverdue, { workOrders: [], summary: [], nextCursor: null });
+  assert.deepEqual(await get(`${maintenanceUrl}/worklist/export?${maintenanceNoDeadlineQuery}&minOverdueHours=0`, technician),
+    { schemaVersion: 1, ...maintenanceOverdue, filters: { minOverdueHours: 0 } });
+  await get(`${maintenanceUrl}/worklist?minOverdueHours=-1`, technician, 400);
   await get(`${workOrder}/export`, requester, 403);
   const maintenanceDossier = await app.inject({ url: `${workOrder}/export`, headers: { cookie: technician } });
   assert.equal(maintenanceDossier.statusCode, 200, maintenanceDossier.payload);
@@ -3954,6 +3959,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(BigInt(crmSelected.summary[0].linkedSaleCount) >= 1n);
   assert.deepEqual(await get(`${crmBase}/export?${crmSelectedQuery}`, crmAgent),
     { schemaVersion: 1, filters: crmSelectedFilters, ...crmSelected });
+  const crmLimitedQuery = `${crmSelectedQuery}&limit=1`;
+  const crmLimited = await get(`${crmBase}?${crmLimitedQuery}`, crmAgent);
+  assert.equal(crmLimited.opportunities.length, 1);
+  assert.deepEqual(crmLimited.summary, crmSelected.summary);
+  assert.deepEqual(await get(`${crmBase}/export?${crmLimitedQuery}`, crmAgent),
+    { schemaVersion: 1, filters: { ...crmSelectedFilters, limit: 1 }, ...crmLimited });
 
   const analyticsUrl = '/api/analytics/operations';
   const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
@@ -7757,6 +7768,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(incomeComparisonDownload.statusCode, 200, incomeComparisonDownload.payload);
   assert.equal(incomeComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-resultados-mensais.json"');
   assert.deepEqual(incomeComparisonDownload.json(), incomeComparison);
+  const incomeComparisonDetails = await get(`${incomeComparisonPath}&originBreakdown=1`, controller);
+  assert.equal(incomeComparisonDetails.originBreakdown, '1');
+  assert.deepEqual(incomeComparisonDetails.currencies.map(({ origins, ...totals }) => totals), incomeComparison.currencies);
+  assert.ok(incomeComparisonDetails.currencies.every(row => row.origins.every(origin => origin.resultChangeMinor === '0')));
+  assert.deepEqual(await get(`${incomeComparisonPath}&originBreakdown=1&download=1`, controller), incomeComparisonDetails);
   const scopedIncomeStatement = await get(`${incomeStatementPath}?${incomeStatementQuery}&account=nao-existe`, controller);
   assert.deepEqual(scopedIncomeStatement, { ...incomeStatement, account: 'NAO-EXISTE', currencies: [] });
   assert.deepEqual(await get(`${incomeStatementPath}/export?${incomeStatementQuery}&account=nao-existe`, controller), scopedIncomeStatement);
@@ -10176,6 +10192,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(serialDownload.headers['content-disposition'], 'attachment; filename="numeros-serie-estoque.json"');
   assert.equal(serialDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(serialDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001' }, ...serialRegistry });
+  const historicalSerialQuery = '?recordedThrough=2000-01-01&limit=1';
+  const historicalSerialRegistry = await get(`${serialPath}${historicalSerialQuery}`, warehouse);
+  assert.deepEqual(historicalSerialRegistry, { serials: [], truncated: false, total: '0', nextCursor: null });
+  assert.deepEqual(await get(`${serialPath}/export${historicalSerialQuery}`, warehouse), {
+    schemaVersion: 1, filters: { sku: null, serial: null, limit: 1, recordedThrough: '2000-01-01' }, ...historicalSerialRegistry,
+  });
   const serialStatusQuery = '?sku=CAIXA&serial=SN-001&status=RETIRED';
   assert.deepEqual(await get(`${serialPath}${serialStatusQuery}`, warehouse), serialRegistry);
   assert.deepEqual(await get(`${serialPath}/export${serialStatusQuery}`, warehouse),

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
@@ -8,40 +9,49 @@ const codePattern = /^[A-Z0-9][A-Z0-9._/-]*$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const serialStatus = "CASE WHEN decision.serial_id IS NULL THEN 'REGISTERED' ELSE 'RETIRED' END";
 const physicalStatuses = new Set(['NO_MOVEMENT', 'ISSUE_PENDING', 'ISSUED', 'RETURN_PENDING', 'RETURNED']);
-const serialsQuery = `SELECT item.id, item.sku, item.serial, item.evidence_reference AS "evidenceReference", item.reason,
+function serialsQuery(cutoff = false) {
+  const before = column => cutoff ? `AND ($10::date IS NULL OR ${column} < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))` : '';
+  return `SELECT item.id, item.sku, item.serial, item.evidence_reference AS "evidenceReference", item.reason,
     item.created_by AS "createdBy", item.created_at AS "createdAt",
     ${serialStatus} AS status, lifecycle.status AS "physicalStatus",
     decision.retired_by AS "retiredBy", decision.retired_at AS "retiredAt",
     decision.evidence_reference AS "retirementReference", decision.reason AS "retirementReason"
   FROM erp_stock_serial item LEFT JOIN erp_stock_serial_retirement decision
     ON decision.company_id = item.company_id AND decision.branch_id = item.branch_id AND decision.serial_id = item.id
+    ${before('decision.retired_at')}
   CROSS JOIN LATERAL (
     SELECT CASE
       WHEN EXISTS (
         SELECT 1 FROM erp_stock_serial_return request
         JOIN erp_stock_serial_return_review review ON review.return_id = request.id AND review.status = 'APPROVED'
+          ${before('review.reviewed_at')}
         WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
+          ${before('request.requested_at')}
       ) THEN 'RETURNED'
       WHEN EXISTS (
         SELECT 1 FROM erp_stock_serial_return request
-        LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id
+        LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id ${before('review.reviewed_at')}
         WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
           AND review.return_id IS NULL
+          ${before('request.requested_at')}
       ) THEN 'RETURN_PENDING'
       WHEN EXISTS (
         SELECT 1 FROM erp_stock_serial_issue_review review
         WHERE (review.company_id, review.branch_id, review.serial_id) = (item.company_id, item.branch_id, item.id)
           AND review.status = 'APPROVED'
+          ${before('review.reviewed_at')}
       ) THEN 'ISSUED'
       WHEN EXISTS (
         SELECT 1 FROM erp_stock_serial_issue request
-        LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
+        LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id ${before('review.reviewed_at')}
         WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
           AND review.issue_id IS NULL
+          ${before('request.requested_at')}
       ) THEN 'ISSUE_PENDING'
       ELSE 'NO_MOVEMENT' END AS status
   ) lifecycle
-  WHERE item.company_id = $1 AND item.branch_id = $2`;
+  WHERE item.company_id = $1 AND item.branch_id = $2 ${before('item.created_at')}`;
+}
 const issuesQuery = `SELECT request.id, request.serial_id AS "serialId", item.sku, item.serial,
     request.evidence_reference AS "evidenceReference", request.reason,
     request.requested_by AS "requestedBy", request.requested_at AS "requestedAt",
@@ -85,7 +95,7 @@ function code(value, label, max) {
 
 async function getSerial(db, params, id) {
   if (typeof id !== 'string' || id.length !== 36 || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
-  const { rows: [record] } = await db.query(`${serialsQuery} AND item.id = $3`, [...params, id]);
+  const { rows: [record] } = await db.query(`${serialsQuery()} AND item.id = $3`, [...params, id]);
   if (!record) fail(404, 'Número de série não encontrado nesta filial.', 'STOCK_SERIAL_NOT_FOUND');
   return record;
 }
@@ -104,8 +114,11 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-async function readStockSerials(db, actor, { sku, serial, status, physicalStatus, limit, cursor } = {}) {
+async function readStockSerials(db, actor, { sku, serial, status, physicalStatus, recordedThrough, limit, cursor } = {}) {
   const params = scope(actor);
+  if (recordedThrough !== undefined && !isBusinessDate(recordedThrough)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_STOCK_SERIAL_RECORDED_THROUGH');
+  }
   if (status !== undefined && !['REGISTERED', 'RETIRED'].includes(status)) {
     fail(400, 'Informe uma situação cadastral válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_STATUS');
   }
@@ -123,7 +136,7 @@ async function readStockSerials(db, actor, { sku, serial, status, physicalStatus
   }
   const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (
-    ${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
+    ${serialsQuery(true)} AND ($3::text IS NULL OR item.sku = $3)
     AND ($4::text IS NULL OR item.serial = $4) AND ($5::text IS NULL OR ${serialStatus} = $5)
     AND ($6::text IS NULL OR lifecycle.status = $6)
   ), anchor AS (
@@ -134,13 +147,14 @@ async function readStockSerials(db, actor, { sku, serial, status, physicalStatus
   ) SELECT page.*, counts.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
     LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
-  [...params, skuFilter, serialFilter, status ?? null, physicalStatus ?? null, size + 1, cursor ?? null, paged]);
+  [...params, skuFilter, serialFilter, status ?? null, physicalStatus ?? null, size + 1, cursor ?? null, paged, recordedThrough ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor do recorte de números de série consultado.', 'INVALID_STOCK_SERIAL_CURSOR');
   const serials = rows[0].id ? rows.slice(0, size).map(({ total, cursorFound, ...row }) => row) : [];
   const truncated = rows.length > size;
   const filters = { sku: skuFilter, serial: serialFilter };
   if (status !== undefined) filters.status = status;
   if (physicalStatus !== undefined) filters.physicalStatus = physicalStatus;
+  if (recordedThrough !== undefined) filters.recordedThrough = recordedThrough;
   if (limit !== undefined) filters.limit = size;
   if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { filters, serials, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? serials.at(-1).id : null } : {}) };

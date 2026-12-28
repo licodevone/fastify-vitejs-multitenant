@@ -105,6 +105,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Compras. A conferência bancária da nota permite selecionar um pagamento e o intervalo de datas do extrato, mantendo os totais da nota.
 - Projetos. A fila fiscal de cobranças mostra o tempo de espera ou de conclusão da revisão da declaração e filtra pendências pela idade mínima em dias UTC.
 - Tesouraria. A fila e os dossiês de planos de liquidez podem ser consultados e exportados com os planos e pareceres registrados até o fim da data de corte em UTC.
+- Contabilidade. A comparação mensal da DRE detalha a variação por origem do lançamento e moeda, preservando os totais gerais da comparação.
+- Estoque. Cadastro e exportação de séries recompõem a situação cadastral e física até o fim da data de corte em UTC.
+- CRM. O funil de oportunidades pagina por cursor e mantém os totais de todo o recorte no painel e na exportação.
+- Manutenção. A fila de ordens filtra por horas completas de atraso e informa o maior atraso por prioridade antes da paginação.
 
 ## Próximas frentes independentes
 

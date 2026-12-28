@@ -514,25 +514,40 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
     months: [...monthly].map(([period, rows]) => ({ period, currencies: summarizeIncomeStatement(rows) })) };
 }
 
-export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account } = {}) {
+function compareIncomeStatementTotals(earlier, later) {
+  const basis = group => ({
+    status: group?.status ?? 'NO_MOVEMENTS', revenueMinor: group?.revenueMinor ?? '0',
+    expenseMinor: group?.expenseMinor ?? '0', resultMinor: group?.resultMinor ?? '0',
+    unclassifiedAccounts: group?.unclassifiedAccounts ?? [],
+  });
+  const from = basis(earlier);
+  const to = basis(later);
+  return { from, to,
+    revenueChangeMinor: String(BigInt(to.revenueMinor) - BigInt(from.revenueMinor)),
+    expenseChangeMinor: String(BigInt(to.expenseMinor) - BigInt(from.expenseMinor)),
+    resultChangeMinor: String(BigInt(to.resultMinor) - BigInt(from.resultMinor)) };
+}
+
+function compareIncomeStatementOrigins(earlier, later) {
+  const from = new Map((earlier?.origins ?? []).map(origin => [origin.module, origin]));
+  const to = new Map((later?.origins ?? []).map(origin => [origin.module, origin]));
+  return [...new Set([...from.keys(), ...to.keys()])].sort().map(module => ({
+    module, ...compareIncomeStatementTotals(from.get(module), to.get(module)),
+  }));
+}
+
+export async function compareMonthlyIncomeStatements(db, actor, { from, to, currency, account, originBreakdown } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency, account });
-  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency, account });
+  const baseline = await readMonthlyIncomeStatement(db, actor, { period: from, currency, account, originBreakdown });
+  const current = from === to ? baseline : await readMonthlyIncomeStatement(db, actor, { period: to, currency, account, originBreakdown });
   const fromGroups = new Map(baseline.currencies.map(group => [group.currency, group]));
   const toGroups = new Map(current.currencies.map(group => [group.currency, group]));
   const currencies = [...new Set([...fromGroups.keys(), ...toGroups.keys()])].sort().map(code => {
     const earlier = fromGroups.get(code);
     const later = toGroups.get(code);
-    const basis = group => ({
-      status: group?.status ?? 'NO_MOVEMENTS', revenueMinor: group?.revenueMinor ?? '0',
-      expenseMinor: group?.expenseMinor ?? '0', resultMinor: group?.resultMinor ?? '0',
-      unclassifiedAccounts: group?.unclassifiedAccounts ?? [],
-    });
-    const before = basis(earlier);
-    const after = basis(later);
     const accountChanges = new Map();
     for (const { account, type, amountMinor } of earlier?.accounts ?? []) {
       accountChanges.set(account, { account, type, fromMinor: amountMinor, toMinor: '0' });
@@ -541,14 +556,13 @@ export async function compareMonthlyIncomeStatements(db, actor, { from, to, curr
       const row = accountChanges.get(account) ?? { account, type, fromMinor: '0' };
       accountChanges.set(account, { ...row, toMinor: amountMinor });
     }
-    return { currency: code, from: before, to: after,
-      revenueChangeMinor: String(BigInt(after.revenueMinor) - BigInt(before.revenueMinor)),
-      expenseChangeMinor: String(BigInt(after.expenseMinor) - BigInt(before.expenseMinor)),
-      resultChangeMinor: String(BigInt(after.resultMinor) - BigInt(before.resultMinor)),
+    return { currency: code, ...compareIncomeStatementTotals(earlier, later),
+      ...(originBreakdown ? { origins: compareIncomeStatementOrigins(earlier, later) } : {}),
       accounts: [...accountChanges.values()].sort((left, right) => left.account.localeCompare(right.account))
         .map(row => ({ ...row, changeMinor: String(BigInt(row.toMinor) - BigInt(row.fromMinor)) })) };
   });
-  return { schemaVersion: 1, from, to, currency: currency ?? null, ...(baseline.account ? { account: baseline.account } : {}), currencies };
+  return { schemaVersion: 1, from, to, currency: currency ?? null, ...(baseline.account ? { account: baseline.account } : {}),
+    ...(originBreakdown ? { originBreakdown } : {}), currencies };
 }
 
 function validateFinancialPositionCurrency(currency) {

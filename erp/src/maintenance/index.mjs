@@ -145,7 +145,7 @@ function worklistCursor(cursor) {
 }
 
 export async function listMaintenanceWorkOrderWorklist(db, actor, {
-  type, priority, cursor, limit = pageSize, assetCode, deadlineStatus, requestedFrom, requestedTo,
+  type, priority, cursor, limit = pageSize, assetCode, deadlineStatus, requestedFrom, requestedTo, minOverdueHours,
 } = {}) {
   requireRole(actor, planner, technician);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -159,12 +159,19 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, {
     || (requestedFrom && requestedTo && requestedFrom > requestedTo)) {
     fail(400, 'Informe um intervalo válido de datas de solicitação em UTC.', 'INVALID_MAINTENANCE_WORKLIST_DATE_RANGE');
   }
+  const overdueHours = typeof minOverdueHours === 'string' && /^(0|[1-9]\d{0,9})$/.test(minOverdueHours)
+    ? Number(minOverdueHours) : minOverdueHours;
+  if (overdueHours !== undefined && (!Number.isInteger(overdueHours) || overdueHours < 0 || overdueHours > 2147483647)) {
+    fail(400, 'Informe um número inteiro não negativo de horas de atraso.', 'INVALID_MAINTENANCE_WORKLIST_OVERDUE_HOURS');
+  }
   const position = worklistCursor(cursor);
   const asset = assetCode === undefined ? null : code(assetCode);
   const { rows } = await db.query(`WITH queue AS (
     SELECT work.*, CASE WHEN status = 'REQUESTED' THEN 2 WHEN downtime THEN 0 ELSE 1 END AS rank,
       CASE WHEN due_at IS NULL THEN 'NO_DEADLINE' WHEN due_at < statement_timestamp() THEN 'OVERDUE'
-        ELSE 'SCHEDULED' END AS "deadlineStatus"
+        ELSE 'SCHEDULED' END AS "deadlineStatus",
+      CASE WHEN $13::integer IS NOT NULL AND due_at < statement_timestamp()
+        THEN floor(extract(epoch FROM statement_timestamp() - due_at) / 3600)::bigint END AS "overdueHours"
     FROM erp_maintenance_order work
     WHERE company_id = $1 AND branch_id = $2 AND status IN ('REQUESTED', 'IN_PROGRESS')
       AND ($3::text IS NULL OR type = $3) AND ($9::text IS NULL OR asset_code = $9)
@@ -172,35 +179,41 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, {
       AND ($12::date IS NULL OR requested_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), selected AS (
     SELECT * FROM queue WHERE ($4::int IS NULL OR rank = $4) AND ($10::text IS NULL OR "deadlineStatus" = $10)
+      AND ($13::integer IS NULL OR "overdueHours" >= $13)
   ), backlog AS (
     SELECT rank, count(*)::text AS "orderCount",
       count(*) FILTER (WHERE "deadlineStatus" = 'OVERDUE')::text AS "overdueCount",
       count(*) FILTER (WHERE "deadlineStatus" = 'NO_DEADLINE')::text AS "noDeadlineCount",
+      max("overdueHours")::text AS "maxOverdueHours",
       to_char(min(requested_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestRequestedAt"
     FROM selected GROUP BY rank
   ), page AS (
     SELECT * FROM selected WHERE ($5::int IS NULL OR (rank, requested_at, id) > ($5, $6::timestamptz, $7::uuid))
     ORDER BY rank, requested_at, id LIMIT $8
   )
-  SELECT ${orders}, page.rank, "deadlineStatus",
+  SELECT ${orders}, page.rank, "deadlineStatus", "overdueHours"::text AS "overdueHours",
     to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt", totals."worklistSummary"
   FROM (SELECT coalesce(jsonb_agg(to_jsonb(backlog) ORDER BY rank), '[]') AS "worklistSummary" FROM backlog) totals
   LEFT JOIN page ON true ORDER BY page.rank, requested_at, id`, [actor.companyId, actor.branchId, type ?? null,
     priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset, deadlineStatus ?? null,
-    requestedFrom ?? null, requestedTo ?? null]);
+    requestedFrom ?? null, requestedTo ?? null, overdueHours ?? null]);
   const page = rows.slice(0, size);
   const last = page.at(-1);
   return {
-    workOrders: rows[0].id ? page.map(({ rank, cursorAt: _cursorAt, worklistSummary, ...order }) => ({ ...order, priority: workOrderPriorities[rank] })) : [],
-    summary: rows[0].worklistSummary.map(({ rank, ...group }) => ({ priority: workOrderPriorities[rank], ...group })),
+    workOrders: rows[0].id ? page.map(({ rank, cursorAt: _cursorAt, worklistSummary, overdueHours: elapsed, ...order }) =>
+      ({ ...order, priority: workOrderPriorities[rank], ...(overdueHours === undefined ? {} : { overdueHours: elapsed }) })) : [],
+    summary: rows[0].worklistSummary.map(({ rank, maxOverdueHours, ...group }) =>
+      ({ priority: workOrderPriorities[rank], ...group, ...(overdueHours === undefined ? {} : { maxOverdueHours }) })),
     nextCursor: rows.length > size ? `${last.rank}~${last.cursorAt}~${last.id}` : null,
   };
 }
 
 export async function exportMaintenanceWorkOrderWorklist(db, actor, filters) {
   const page = await listMaintenanceWorkOrderWorklist(db, actor, filters);
-  const { requestedFrom, requestedTo } = filters ?? {};
-  const window = { ...(requestedFrom === undefined ? {} : { requestedFrom }), ...(requestedTo === undefined ? {} : { requestedTo }) };
+  const { requestedFrom, requestedTo, minOverdueHours } = filters ?? {};
+  const window = Object.fromEntries(Object.entries({ requestedFrom, requestedTo,
+    minOverdueHours: minOverdueHours === undefined ? undefined : Number(minOverdueHours),
+  }).filter(([, value]) => value !== undefined));
   return { schemaVersion: 1, ...page, ...(Object.keys(window).length ? { filters: window } : {}) };
 }
 

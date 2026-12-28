@@ -12,7 +12,7 @@ const url = process.env.ERP_TEST_DATABASE_URL;
 test('série exige conferência, evita duplicatas e preserva encerramento independente por filial', { skip: !url }, async t => {
   const schema = `erp_serial_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: url });
-  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema} -c timezone=America/Sao_Paulo` });
   t.after(async () => {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
@@ -228,5 +228,59 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     await assert.rejects(exportStockSerials(db, { ...controller, role: 'requester' }), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
     await assert.rejects(exportStockSerials(db, controller, { serial: ' ' }), { code: 'INVALID_STOCK_SERIAL_INPUT' });
     await assert.rejects(exportStockSerials(db, controller, { status: 'PENDING' }), { code: 'INVALID_STOCK_SERIAL_STATUS' });
+  });
+
+  await t.test('reconstrói o cadastro e a situação física ao fim da data UTC', async () => {
+    const serialId = randomUUID();
+    const laterId = randomUUID();
+    const failedIssueId = randomUUID();
+    const issueId = randomUUID();
+    const returnId = randomUUID();
+    await db.query(`INSERT INTO erp_stock_serial
+      (id, company_id, branch_id, sku, serial, evidence_reference, reason, created_by, created_at)
+      VALUES ($1, 'co', 'main', 'A', 'HISTORICO', 'PROVA', 'Contagem', 'warehouse', '2000-04-01 00:00:00+00'),
+        ($2, 'co', 'main', 'A', 'HISTORICO-POSTERIOR', 'PROVA', 'Contagem', 'warehouse', '2000-04-08 00:00:00+00')`,
+    [serialId, laterId]);
+    await db.query(`INSERT INTO erp_stock_serial_issue
+      (id, company_id, branch_id, serial_id, evidence_reference, reason, requested_by, requested_at)
+      VALUES ($1, 'co', 'main', $3, 'PROVA', 'Saída', 'warehouse', '2000-04-02 00:00:00+00'),
+        ($2, 'co', 'main', $3, 'PROVA', 'Saída', 'warehouse', '2000-04-04 00:00:00+00')`,
+    [failedIssueId, issueId, serialId]);
+    await db.query(`INSERT INTO erp_stock_serial_issue_review
+      (issue_id, company_id, branch_id, serial_id, requested_by, status, reason, reviewed_by, reviewed_at)
+      VALUES ($1, 'co', 'main', $3, 'warehouse', 'REJECTED', 'Revisão', 'controller', '2000-04-03 00:00:00+00'),
+        ($2, 'co', 'main', $3, 'warehouse', 'APPROVED', 'Revisão', 'controller', '2000-04-05 00:00:00+00')`,
+    [failedIssueId, issueId, serialId]);
+    await db.query(`INSERT INTO erp_stock_serial_retirement
+      (company_id, branch_id, serial_id, created_by, evidence_reference, reason, retired_by, retired_at)
+      VALUES ('co', 'main', $1, 'warehouse', 'PROVA', 'Saída', 'controller', '2000-04-05 00:00:00+00')`, [serialId]);
+    await db.query(`INSERT INTO erp_stock_serial_return
+      (id, issue_id, company_id, branch_id, serial_id, evidence_reference, reason, requested_by, requested_at)
+      VALUES ($1, $2, 'co', 'main', $3, 'PROVA', 'Retorno', 'warehouse', '2000-04-06 00:00:00+00')`, [returnId, issueId, serialId]);
+    await db.query(`INSERT INTO erp_stock_serial_return_review
+      (return_id, issue_id, requested_by, status, reason, reviewed_by, reviewed_at)
+      VALUES ($1, $2, 'warehouse', 'APPROVED', 'Revisão', 'controller', '2000-04-07 00:00:00+00')`, [returnId, issueId]);
+
+    const state = async (recordedThrough, extra) => (await listStockSerials(db, warehouse,
+      { serial: 'HISTORICO', recordedThrough, ...extra })).serials.map(row => [row.status, row.physicalStatus, row.retiredBy]);
+    assert.deepEqual(await state('2000-03-31'), []);
+    assert.deepEqual(await state('2000-04-01'), [['REGISTERED', 'NO_MOVEMENT', null]]);
+    assert.deepEqual(await state('2000-04-02'), [['REGISTERED', 'ISSUE_PENDING', null]]);
+    assert.deepEqual(await state('2000-04-03'), [['REGISTERED', 'NO_MOVEMENT', null]]);
+    assert.deepEqual(await state('2000-04-04'), [['REGISTERED', 'ISSUE_PENDING', null]]);
+    assert.deepEqual(await state('2000-04-05'), [['RETIRED', 'ISSUED', 'controller']]);
+    assert.deepEqual(await state('2000-04-06'), [['RETIRED', 'RETURN_PENDING', 'controller']]);
+    assert.deepEqual(await state('2000-04-07'), [['RETIRED', 'RETURNED', 'controller']]);
+    const selection = { recordedThrough: '2000-04-04', status: 'REGISTERED', physicalStatus: 'ISSUE_PENDING', limit: 1 };
+    const page = await listStockSerials(db, warehouse, selection);
+    assert.equal(page.total, '1');
+    assert.equal(page.serials[0].id, serialId);
+    assert.deepEqual(await exportStockSerials(db, controller, selection), {
+      schemaVersion: 1, filters: { sku: null, serial: null, ...selection }, ...page,
+    });
+    assert.equal((await listStockSerials(db, target, selection)).total, '0');
+    assert.equal((await listStockSerials(db, outside, selection)).total, '0');
+    await assert.rejects(listStockSerials(db, warehouse, { ...selection, cursor: laterId }), { code: 'INVALID_STOCK_SERIAL_CURSOR' });
+    await assert.rejects(listStockSerials(db, warehouse, { recordedThrough: '2001-02-29' }), { code: 'INVALID_STOCK_SERIAL_RECORDED_THROUGH' });
   });
 });

@@ -72,7 +72,7 @@ async function insertEvent(client, opportunityId, action, actor, previous, next,
   );
 }
 
-async function queryOpportunityRegistry(db, actor, { status, currency, partnerId } = {}) {
+async function queryOpportunityRegistry(db, actor, { status, currency, partnerId, cursor, limit } = {}) {
   authorize(actor);
   if (status !== undefined && !opportunityStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as oportunidades.', 'INVALID_CRM_OPPORTUNITY_STATUS');
@@ -81,14 +81,24 @@ async function queryOpportunityRegistry(db, actor, { status, currency, partnerId
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_CRM_CURRENCY');
   }
   const selectedPartner = partnerId === undefined ? undefined : identifier(partnerId, 'um parceiro').toLowerCase();
+  const anchor = cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase();
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? opportunityLimit : limit;
+  if (!Number.isInteger(size) || size < 1 || size > opportunityLimit) {
+    fail(400, 'Informe um limite de 1 a 100 oportunidades.', 'INVALID_CRM_OPPORTUNITY_LIMIT');
+  }
   const { rows } = await db.query(
     `WITH selected AS (
        SELECT id, status, currency, estimated_amount_minor, sales_order_id, updated_at
        FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
        AND ($5::text IS NULL OR currency = $5) AND ($6::uuid IS NULL OR partner_id = $6)
+     ), anchor AS (
+       SELECT updated_at, id FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2 AND id = $7
      ), page AS (
-       SELECT opportunity.* FROM (SELECT id FROM selected ORDER BY updated_at DESC, id DESC LIMIT $4) ids
+       SELECT opportunity.* FROM (
+         SELECT id FROM selected WHERE ($7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor))
+         ORDER BY updated_at DESC, id DESC LIMIT $4
+       ) ids
        JOIN erp_crm_opportunity opportunity USING (id)
      ), pipeline AS (
        SELECT status, currency, count(*)::text AS "opportunityCount",
@@ -97,15 +107,19 @@ async function queryOpportunityRegistry(db, actor, { status, currency, partnerId
          coalesce(sum(estimated_amount_minor), 0)::text AS "estimatedTotalMinor"
        FROM selected GROUP BY status, currency
      )
-     SELECT page.*, totals.summary FROM (
+     SELECT page.*, totals.summary, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found FROM (
        SELECT coalesce(jsonb_agg(to_jsonb(pipeline) ORDER BY status, currency), '[]') AS summary FROM pipeline
      ) totals LEFT JOIN page ON true ORDER BY page.updated_at DESC, page.id DESC`,
-    [...scope(actor), status ?? null, opportunityLimit + 1, currency ?? null, selectedPartner ?? null],
+    [...scope(actor), status ?? null, size + 1, currency ?? null, selectedPartner ?? null, anchor],
   );
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor desta filial.', 'INVALID_CRM_OPPORTUNITY_CURSOR');
+  const opportunities = rows[0].id ? rows.slice(0, size).map(opportunity) : [];
+  const truncated = rows.length > size;
   return { filters: { status: status ?? null, ...(currency === undefined ? {} : { currency }),
-    ...(selectedPartner === undefined ? {} : { partnerId: selectedPartner }) },
-    registry: { opportunities: rows[0].id ? rows.slice(0, opportunityLimit).map(opportunity) : [],
-      truncated: rows.length > opportunityLimit, summary: rows[0].summary } };
+    ...(selectedPartner === undefined ? {} : { partnerId: selectedPartner }),
+    ...(cursor === undefined ? {} : { cursor: anchor }), ...(limit === undefined ? {} : { limit: size }) },
+    registry: { opportunities, truncated, summary: rows[0].summary,
+      ...(truncated && (limit !== undefined || cursor !== undefined) ? { nextCursor: opportunities.at(-1).id } : {}) } };
 }
 
 export async function readOpportunityRegistry(db, actor, selection) {

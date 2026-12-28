@@ -508,6 +508,30 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
         { account: 'TEST_REVENUE', type: 'REVENUE', fromMinor: '9007199254740991', toMinor: '21', changeMinor: '-9007199254740970' },
       ],
     }]);
+    const detailedComparison = await compareMonthlyIncomeStatements(pool, actor,
+      { from: '2026-05', to: period, currency: 'BRL', originBreakdown: '1' });
+    const { originBreakdown: comparisonDetail, currencies: [detailedCurrency] } = detailedComparison;
+    const { origins: originChanges, ...currencyTotals } = detailedCurrency;
+    assert.equal(comparisonDetail, '1');
+    assert.deepEqual(currencyTotals, comparison.currencies[0]);
+    assert.deepEqual(originChanges.map(row => [row.module, row.from.status, row.to.status, row.resultChangeMinor]), [
+      ['purchase', 'INCOMPLETE', 'CLASSIFIED', '-12'],
+      ['sales', 'CLASSIFIED', 'CLASSIFIED', '-9007199254740970'],
+    ]);
+    assert.deepEqual(originChanges[0].from.unclassifiedAccounts, may.currencies[0].unclassifiedAccounts);
+    assert.equal(originChanges.reduce((sum, row) => sum + BigInt(row.resultChangeMinor), 0n).toString(), currencyTotals.resultChangeMinor);
+    const unchangedOrigins = await compareMonthlyIncomeStatements(pool, actor,
+      { from: period, to: period, currency: 'BRL', account: 'TEST_REVENUE', originBreakdown: '1' });
+    assert.deepEqual(unchangedOrigins.currencies[0].origins.map(row => [row.module, row.from.resultMinor, row.resultChangeMinor]),
+      [['sales', '21', '0']]);
+    const originGap = await compareMonthlyIncomeStatements(pool, actor,
+      { from: '2026-03', to: period, currency: 'USD', originBreakdown: '1' });
+    assert.deepEqual(originGap.currencies[0].origins.map(row => [row.module, row.from.status, row.to.status, row.resultChangeMinor]),
+      [['purchase', 'NO_MOVEMENTS', 'CLASSIFIED', '-5']]);
+    assert.deepEqual((await compareMonthlyIncomeStatements(pool, { ...actor, branchId: 'mg' },
+      { from: '2026-05', to: period, originBreakdown: '1' })).currencies, []);
+    await assert.rejects(compareMonthlyIncomeStatements(null, actor, { from: '2026-05', to: period, originBreakdown: '0' }),
+      { code: 'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN' });
     const gap = await compareMonthlyIncomeStatements(pool, actor, { from: '2026-03', to: period, currency: 'USD' });
     assert.equal(gap.currencies[0].from.status, 'NO_MOVEMENTS');
     assert.equal(gap.currencies[0].resultChangeMinor, '-5');

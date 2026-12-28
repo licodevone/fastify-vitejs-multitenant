@@ -20,6 +20,10 @@ test('filtro de situação rejeita valores inválidos antes de consultar oportun
   await assert.rejects(exportOpportunityRegistry(null, { ...agent, role: 'employee' }), { code: 'CRM_ACCESS_DENIED' });
   await assert.rejects(readOpportunityRegistry(null, agent, { currency: 'brl' }), { code: 'INVALID_CRM_CURRENCY' });
   await assert.rejects(readOpportunityRegistry(null, agent, { partnerId: 'parceiro' }), { code: 'INVALID_CRM_IDENTIFIER' });
+  for (const limit of ['0', '101', '2.5', '010', null]) {
+    await assert.rejects(readOpportunityRegistry(null, agent, { limit }), { code: 'INVALID_CRM_OPPORTUNITY_LIMIT' });
+  }
+  await assert.rejects(readOpportunityRegistry(null, agent, { cursor: 'cursor' }), { code: 'INVALID_CRM_IDENTIFIER' });
 });
 
 test('oportunidades preservam identidade, escopo, segregação e histórico de vínculo', { skip: !url }, async t => {
@@ -121,7 +125,7 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
     await db.query(`INSERT INTO erp_crm_opportunity (id, company_id, branch_id, partner_id, partner_name,
       partner_version, title, currency, status, created_by, updated_at)
       SELECT gen_random_uuid(), 'co', 'main', $1, 'Cliente de teste', 1, 'Nova oportunidade', 'BRL',
-        'OPEN', 'agent', statement_timestamp() + n * interval '1 second'
+        'OPEN', 'agent', statement_timestamp() + interval '101 seconds'
       FROM generate_series(1, 101) AS n`, [customer]);
 
     const unfiltered = await listOpportunities(db, agent);
@@ -137,6 +141,20 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
     const openSummary = { status: 'OPEN', currency: 'BRL', opportunityCount: '101', estimatedTotalMinor: '0',
       missingEstimateCount: '101', linkedSaleCount: '0' };
     assert.deepEqual(openReport, { schemaVersion: 1, filters: { status: 'OPEN' }, opportunities: open, truncated: true, summary: [openSummary] });
+    const firstPage = await readOpportunityRegistry(db, agent, { status: 'OPEN', limit: '100' });
+    assert.deepEqual(firstPage, { opportunities: open, summary: [openSummary], truncated: true, nextCursor: open.at(-1).id });
+    const nextSelection = { status: 'OPEN', limit: '100', cursor: firstPage.nextCursor.toUpperCase() };
+    const lastPage = await readOpportunityRegistry(db, agent, nextSelection);
+    assert.equal(lastPage.opportunities.length, 1);
+    assert.ok(lastPage.opportunities[0].id < open.at(-1).id);
+    assert.deepEqual(lastPage.summary, [openSummary]);
+    assert.equal(lastPage.truncated, false);
+    assert.deepEqual(await exportOpportunityRegistry(db, agent, nextSelection), {
+      schemaVersion: 1, filters: { ...nextSelection, limit: 100, cursor: firstPage.nextCursor }, ...lastPage,
+    });
+    for (const actor of [other, externalAgent]) {
+      await assert.rejects(readOpportunityRegistry(db, actor, nextSelection), { code: 'INVALID_CRM_OPPORTUNITY_CURSOR' });
+    }
     const unfilteredReport = await exportOpportunityRegistry(db, agent);
     assert.deepEqual(unfilteredReport.summary, [
       { ...openSummary, status: 'LOST', opportunityCount: '1', estimatedTotalMinor: '2300', missingEstimateCount: '0' },

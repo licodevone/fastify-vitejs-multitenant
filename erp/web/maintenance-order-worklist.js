@@ -16,7 +16,8 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
     field('priority', 'Situação da fila', { optional: true, choices: [['', 'Todas'], ...Object.entries(priorities)] }),
     field('requestedFrom', 'Solicitação inicial (UTC)', { optional: true, type: 'date' }),
     field('requestedTo', 'Solicitação final (UTC)', { optional: true, type: 'date' }),
-    field('deadlineStatus', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(deadlines)] }), submit);
+    field('deadlineStatus', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(deadlines)] }),
+    field('minOverdueHours', 'Atraso mínimo em horas', { optional: true, type: 'number', min: 0, max: 2147483647 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -27,14 +28,17 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
     output.textContent = 'Consultando ordens abertas…';
     try {
       const { workOrders, nextCursor, summary } = await api(`${worklistPath}?${query}`);
+      const aging = query.has('minOverdueHours');
       output.replaceChildren();
-      if (summary.length) output.append(makeTable(['Situação da fila', 'Ordens no recorte', 'Vencidas', 'Sem prazo', 'Solicitação mais antiga'],
+      if (summary.length) output.append(makeTable(['Situação da fila', 'Ordens no recorte', 'Vencidas', 'Sem prazo', 'Solicitação mais antiga',
+        ...(aging ? ['Maior atraso (h)'] : [])],
         summary.map(row => [priorities[row.priority], row.orderCount, row.overdueCount, row.noDeadlineCount,
-          activityDate(row.oldestRequestedAt)])));
-      output.append(workOrders.length ? makeTable(['Ativo', 'Serviço', 'Tipo', 'Situação da fila', 'Solicitação', 'Início', 'Prazo cadastrado', 'Prazo'],
+          activityDate(row.oldestRequestedAt), ...(aging ? [row.maxOverdueHours] : [])])));
+      output.append(workOrders.length ? makeTable(['Ativo', 'Serviço', 'Tipo', 'Situação da fila', 'Solicitação', 'Início', 'Prazo cadastrado', 'Prazo',
+        ...(aging ? ['Atraso (h)'] : [])],
         workOrders.map(row => [row.assetCode, row.summary, row.type === 'corrective' ? 'Corretiva' : 'Preventiva', priorities[row.priority],
           activityDate(row.requestedAt), row.startedAt ? activityDate(row.startedAt) : '—', row.dueAt ? activityDate(row.dueAt) : '—',
-          deadlines[row.deadlineStatus]]))
+          deadlines[row.deadlineStatus], ...(aging ? [row.overdueHours] : [])]))
         : element('p', 'Nenhuma ordem aberta neste recorte.'));
       const download = element('a', 'Baixar página em JSON', 'secondary');
       download.href = `${worklistPath}/export?${query}`;

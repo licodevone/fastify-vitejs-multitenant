@@ -190,10 +190,29 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       schemaVersion: 1, ...nextRangePage, filters: { requestedFrom: dateFilters.requestedFrom, requestedTo: dateFilters.requestedTo },
     });
     assert.deepEqual(await listMaintenanceWorkOrderWorklist(client, { ...tech, branchId: 'mg' }, dateFilters), emptyWorklist);
+    await client.query(`UPDATE erp_maintenance_order SET due_at = CASE WHEN id = $1
+      THEN statement_timestamp() - interval '2 hours 1 minute'
+      ELSE statement_timestamp() - interval '4 hours 1 minute' END WHERE id IN ($1, $2)`, [dated[1], dated[2]]);
+    const overdueFilters = { ...dateFilters, minOverdueHours: '2' };
+    const overduePage = await listMaintenanceWorkOrderWorklist(client, tech, overdueFilters);
+    assert.deepEqual(overduePage.workOrders.map(row => [row.id, row.overdueHours]), [[dated[1], '2']]);
+    assert.equal(overduePage.summary[0].maxOverdueHours, '4');
+    assert.equal(overduePage.summary[0].orderCount, '2');
+    const overdueNext = await exportMaintenanceWorkOrderWorklist(client, tech, { ...overdueFilters, cursor: overduePage.nextCursor });
+    assert.deepEqual(overdueNext.summary, overduePage.summary);
+    assert.deepEqual(overdueNext.workOrders.map(row => [row.id, row.overdueHours]), [[dated[2], '4']]);
+    assert.deepEqual(overdueNext.filters, { requestedFrom: dateFilters.requestedFrom, requestedTo: dateFilters.requestedTo, minOverdueHours: 2 });
+    assert.deepEqual((await listMaintenanceWorkOrderWorklist(client, tech, { ...overdueFilters, minOverdueHours: 3 }))
+      .workOrders.map(row => row.id), [dated[2]]);
+    assert.deepEqual(await listMaintenanceWorkOrderWorklist(client, tech, { ...overdueFilters, deadlineStatus: 'NO_DEADLINE' }), emptyWorklist);
     throw rollbackDateFixture;
   }), error => error === rollbackDateFixture);
   for (const selection of [{ requestedTo: '2001-02-29' }, { requestedFrom: '2001-01-03', requestedTo: '2001-01-02' }]) {
     await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, selection), { code: 'INVALID_MAINTENANCE_WORKLIST_DATE_RANGE' });
+  }
+  for (const minOverdueHours of ['1.5', '-1', '2147483648', null]) {
+    await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, { minOverdueHours }),
+      { code: 'INVALID_MAINTENANCE_WORKLIST_OVERDUE_HOURS' });
   }
   assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, tech, { assetCode: 'OTHER' }), emptyWorklist);
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, { assetCode: 'M%01' }), { code: 'INVALID_ASSET_CODE' });

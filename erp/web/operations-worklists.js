@@ -1686,6 +1686,7 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
   form.append(field("sku", "SKU", { optional: true, maxLength: 80 }), field("serial", "Número de série", { optional: true, maxLength: 120 }),
     field("status", "Situação cadastral", { optional: true, choices: [["", "Todas"], ["REGISTERED", "Registrado"], ["RETIRED", "Encerrado"]] }),
     field("physicalStatus", "Situação física", { optional: true, choices: [["", "Todas"], ...Object.entries(physicalLabels)] }),
+    field("recordedThrough", "Data de corte dos registros (UTC)", { optional: true, type: "date" }),
     submit);
   details.append(element("summary", "Números de série conferidos"), controls, form, output);
   function firstPage() {
@@ -1699,13 +1700,17 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
     output.textContent = "Consultando números de série…";
     try {
       const { serials, total, nextCursor } = await api(`${path}?${params}`);
+      const recordedThrough = params.get("recordedThrough");
+      controls.hidden = Boolean(recordedThrough);
       const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", physicalLabels[row.physicalStatus], row.evidenceReference,
         activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
-        renderIssueHistory(row),
+        ...(recordedThrough ? [] : [renderIssueHistory(row)]),
       ]);
-      output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação cadastral", "Situação física", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
+      output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação cadastral", "Situação física", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa",
+        ...(recordedThrough ? [] : ["Ação"])], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
       output.prepend(element("p", `${total} números de série no recorte.`));
+      if (recordedThrough) output.prepend(element("p", `Situação registrada até o fim de ${recordedThrough} (UTC).`));
       const download = element("a", "Baixar números de série em JSON", "secondary");
       download.href = `${path}/export?${params}`;
       output.append(download);

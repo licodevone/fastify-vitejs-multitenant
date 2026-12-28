@@ -335,7 +335,7 @@ async function loadView() {
     state.projects = projects;
   } else if (view === "crm") {
     const [opportunityRegistry, contacts, quotations, serviceTickets, serviceLevels, portalGrant] = await Promise.all([
-      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets?limit=50"), api("/api/crm/service-levels"),
+      api("/api/crm/opportunities?limit=100"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets?limit=50"), api("/api/crm/service-levels"),
       state.actor.role === "crm_manager" ? api("/api/crm/customer-portal/grant") : null,
     ]);
     if (version !== state.selectionVersion) return;
@@ -2722,9 +2722,9 @@ function renderCrm(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  const showOpportunities = ({ opportunities, summary, truncated }, query = "") => {
-    const download = element("a", "Baixar este recorte de oportunidades em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+  const showOpportunities = ({ opportunities, summary, nextCursor }, params) => {
+    const download = element("a", "Baixar esta página e o resumo em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
     results.replaceChildren();
     if (summary.length) results.append(makeTable(["Etapa", "Moeda", "Oportunidades no recorte", "Estimativas somadas", "Sem estimativa", "Com venda vinculada"],
       summary.map(row => [statuses[row.status], row.currency, row.opportunityCount, accountingMoney(row.estimatedTotalMinor, row.currency),
@@ -2732,28 +2732,42 @@ function renderCrm(container) {
     results.append(opportunities.length
       ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
       : element("p", "Nenhuma oportunidade neste recorte.", "empty"), download);
-    status.textContent = truncated ? `Exibindo ${opportunities.length} oportunidades. O resumo abrange todo o recorte.` : "";
-  };
-  filter.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (submit.disabled) return;
-    const params = new URLSearchParams();
-    for (const [key, value] of new FormData(filter)) {
-      const selected = value.trim();
-      if (selected) params.set(key, key === "currency" ? selected.toUpperCase() : selected);
+    if (params.has("cursor") || nextCursor) {
+      const navigation = element("div", undefined, "filter");
+      const selection = new URLSearchParams(params);
+      selection.delete("cursor");
+      if (params.has("cursor")) navigation.append(button("Primeira página", () => loadOpportunities(selection)));
+      if (nextCursor) {
+        const next = new URLSearchParams(selection);
+        next.set("cursor", nextCursor);
+        navigation.append(button("Próxima página", () => loadOpportunities(next)));
+      }
+      results.append(navigation);
     }
-    const query = params.size ? `?${params}` : "";
+    status.textContent = `Exibindo ${opportunities.length} oportunidades. O resumo abrange todo o recorte.`;
+  };
+  async function loadOpportunities(params) {
+    if (submit.disabled) return;
     submit.disabled = true;
     status.textContent = "Consultando oportunidades…";
     try {
-      showOpportunities(await api(base + query), query);
+      showOpportunities(await api(`${base}?${params}`), params);
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  filter.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams({ limit: "100" });
+    for (const [key, value] of new FormData(filter)) {
+      const selected = value.trim();
+      if (selected) params.set(key, key === "currency" ? selected.toUpperCase() : selected);
+    }
+    void loadOpportunities(params);
   });
-  showOpportunities(state.opportunityRegistry);
+  showOpportunities(state.opportunityRegistry, new URLSearchParams({ limit: "100" }));
   container.replaceChildren(header, filter, status, results, renderCommercialQuotations(state.commercialQuotations, state.opportunityRegistry.opportunities, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
@@ -3749,7 +3763,8 @@ function renderIncomeStatementComparison(month) {
   form.append(field("from", "Competência de referência", { type: "month" }),
     field("to", "Competência comparada", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const totals = [["Receitas", "revenueMinor", "revenueChangeMinor"], ["Despesas", "expenseMinor", "expenseChangeMinor"],
@@ -3763,6 +3778,7 @@ function renderIncomeStatementComparison(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (account) params.set("account", account);
+    if (data.get("originBreakdown")) params.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Comparando os resultados mensais…";
     try {
@@ -3778,6 +3794,15 @@ function renderIncomeStatementComparison(month) {
         ...[account.fromMinor, account.toMinor, account.changeMinor].map(value => accountingMoney(value, row.currency)),
       ]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Tipo", report.from, report.to, "Variação"], accounts));
+      const originStatus = { NO_MOVEMENTS: "Sem movimentos", INCOMPLETE: "Há contas sem classificação", CLASSIFIED: "Completa" };
+      const origins = report.currencies.flatMap(row => (row.origins ?? []).flatMap(origin => totals.map(([label, key, delta]) => [
+        origin.module, row.currency, label,
+        ...[origin.from[key], origin.to[key], origin[delta]].map(value => accountingMoney(value, row.currency)),
+        originStatus[origin.from.status], originStatus[origin.to.status],
+      ])));
+      if (origins.length) output.append(element("h4", "Variações por origem"), makeTable([
+        "Origem", "Moeda", "Indicador", report.from, report.to, "Variação", `Classificação em ${report.from}`, `Classificação em ${report.to}`,
+      ], origins));
       const empty = report.currencies.flatMap(row => [[report.from, row.from], [report.to, row.to]]
         .filter(([, scope]) => scope.status === "NO_MOVEMENTS").map(([period]) => `${row.currency} · ${period}`));
       if (empty.length) output.append(element("p", `Sem movimentos para ${empty.join(", ")}.`));
