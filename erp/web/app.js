@@ -1731,6 +1731,8 @@ function renderQuality(container) {
     ["", "Todas"], ["AT_MINIMUM", "No mínimo registrado"], ["ABOVE_MINIMUM", "Acima do mínimo registrado"],
   ] }),
   field("minExcessDefects", "Mínimo de unidades com defeito acima da tolerância", { optional: true, inputMode: "numeric", maxLength: 16 }),
+  field("minDefectRateBps", "Taxa mínima de defeitos em pontos-base (100 = 1%)", { optional: true, type: "number", min: 0, max: 10000 }),
+  field("maxDefectRateBps", "Taxa máxima de defeitos em pontos-base (100 = 1%)", { optional: true, type: "number", min: 0, max: 10000 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),

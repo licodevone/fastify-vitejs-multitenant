@@ -108,6 +108,7 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'invoiceIssue', 'from', 'to', 'reversedFrom', 'reversedTo']
       .some(key => params.has(key));
     params.set('amounts', '1');
+    params.set('invoiceDependency', '1');
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
@@ -118,13 +119,22 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
       ])));
       if (documentFiltered) output.append(element('p', 'Os totais por SKU consideram todo o histórico do item.'));
       if (receipts.length) {
-        const evidence = receipts.flatMap(receipt => receipt.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) => [
-          receipt.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor), receiptStatus[receipt.status] ?? receipt.status,
-          receipt.occurredAt ? activityDate(receipt.occurredAt) : '—',
-          receipt.reversedAt ? activityDate(receipt.reversedAt) : '—', receipt.reversalReason ?? '—',
-        ]));
+        const evidence = receipts.flatMap(receipt => {
+          const { status, blockers } = receipt.invoiceDependency;
+          let dependency = status === 'ALREADY_REVERSED' ? 'Recebimento estornado' : 'Sem dependência de notas contabilizadas';
+          if (blockers.length) {
+            dependency = element('ul');
+            dependency.append(...blockers.map(row => element('li',
+              `${row.sku} · Restariam ${row.remainingQuantity} de ${row.invoicedQuantity} faturadas · Faltariam ${row.shortageQuantity}`)));
+          }
+          return receipt.items.map(({ sku, quantity, unitPriceMinor, totalMinor }, index) => [
+            receipt.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor), receiptStatus[receipt.status] ?? receipt.status,
+            receipt.occurredAt ? activityDate(receipt.occurredAt) : '—',
+            receipt.reversedAt ? activityDate(receipt.reversedAt) : '—', receipt.reversalReason ?? '—', index === 0 ? dependency : '—',
+          ]);
+        });
         output.append(makeTable(['Recebimento', 'SKU', 'Quantidade', 'Valor unitário', 'Valor da linha', 'Situação',
-          'Registrado em', 'Estornado em', 'Justificativa do estorno'], evidence));
+          'Registrado em', 'Estornado em', 'Justificativa do estorno', 'Dependência de notas para estorno'], evidence));
       } else output.append(element('p', 'Nenhum recebimento no recorte.'));
       const { summary, invoices } = invoiceReview;
       output.append(element('h4', 'Conferência das notas por SKU'),

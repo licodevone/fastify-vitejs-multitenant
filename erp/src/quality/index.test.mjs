@@ -465,6 +465,20 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual((await listInspectionPage(db, manager, { ...excessSelection, specification: specification.id })).inspections, []);
     assert.deepEqual((await listInspectionPage(db, manager, { ...excessSelection, minExcessDefects: '9007199254740991' })).summary, []);
     assert.deepEqual((await listInspectionPage(db, other, excessSelection)).summary, []);
+    const defectRateSelection = { sku: 'AA', minDefectRateBps: '2000', maxDefectRateBps: '2000', limit: '1' };
+    const defectRatePage = await listInspectionPage(db, manager, defectRateSelection);
+    assert.deepEqual(defectRatePage.inspections.map(row => row.id), [failed.id]);
+    assert.ok(defectRatePage.nextCursor);
+    const nextDefectRate = await exportQualityInspections(db, manager, { ...defectRateSelection, cursor: defectRatePage.nextCursor });
+    assert.deepEqual(nextDefectRate.summary, defectRatePage.summary);
+    assert.deepEqual(nextDefectRate.inspections.map(row => row.id), [tested.id]);
+    assert.equal(nextDefectRate.filters.minDefectRateBps, 2000);
+    assert.deepEqual((await listInspectionPage(db, manager, { inspectionId: observed.id, maxDefectRateBps: '3333' })).inspections, []);
+    assert.deepEqual((await listInspectionPage(db, manager, { inspectionId: observed.id, maxDefectRateBps: '3334' })).inspections.map(row => row.id), [observed.id]);
+    assert.deepEqual((await listInspectionPage(db, other, defectRateSelection)).summary, []);
+    for (const selection of [{ minDefectRateBps: '10001' }, { maxDefectRateBps: '0\n' }, { minDefectRateBps: '1', maxDefectRateBps: '0' }]) {
+      await assert.rejects(listInspectionPage(null, manager, selection), { code: 'INVALID_QUALITY_DEFECT_RATE_RANGE' });
+    }
     for (const invalid of ['0', '1.0', '1\n', '9007199254740992']) {
       await assert.rejects(listInspectionPage(null, manager, { minExcessDefects: invalid }), { code: 'INVALID_QUALITY_MIN_EXCESS_DEFECTS' });
     }

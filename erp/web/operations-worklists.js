@@ -962,50 +962,55 @@ export function renderManufacturingRoutings(routings, { actor, api, element, fie
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
   header.append(element("h3", "Roteiros de fabricação"));
-  if (actor.role === "manufacturing_planner") header.append(button("Criar roteiro", () => openOperationalForm("Criar revisão de roteiro", base, [
+  const create = actor.role === "manufacturing_planner" ? button("Criar roteiro", () => openOperationalForm("Criar revisão de roteiro", base, [
     { name: "sku", label: "SKU cadastrado" },
     { name: "steps", label: "Etapas em JSON", jsonArray: true, options: { multiline: true, maxLength: 12000,
       placeholder: '[{"description":"Preparar a linha","durationMinutes":30}]' } },
-  ], "Informe a descrição e a duração em minutos de cada etapa. A sequência segue a ordem da lista.")));
+  ], "Informe a descrição e a duração em minutos de cada etapa. A sequência segue a ordem da lista.")) : null;
+  if (create) header.append(create);
   const statuses = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
-  const renderRow = routing => {
+  const renderRow = (routing, historical) => {
     const details = element("details");
     details.append(element("summary", `${routing.steps.length} etapa(s)`), makeTable(["Sequência", "Descrição", "Minutos"],
       routing.steps.map(step => [step.sequence, step.description, step.durationMinutes])));
     let control = "—";
-    if (actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(routing.status)) {
+    if (!historical && actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(routing.status)) {
       const [action, label] = routing.status === "DRAFT" ? ["activate", "Ativar roteiro"] : ["retire", "Retirar roteiro"];
       control = button(label, () => openOperationalForm(label, `${base}/${encodeURIComponent(routing.id)}/actions/${action}`,
         [{ name: "reason", label: "Justificativa" }]));
     }
-    return [routing.sku, routing.revision, statuses[routing.status], details, control];
+    return [routing.sku, routing.revision, statuses[routing.status], details, ...(historical ? [] : [control])];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar roteiros", "secondary");
   submit.type = "submit";
-  filters.append(field("sku", "SKU para consulta", { optional: true, maxLength: 80 }), submit);
+  filters.append(field("sku", "SKU para consulta", { optional: true, maxLength: 80 }),
+    field("status", "Situação do roteiro", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
-  function show(results, query = "") {
+  function show(results, params = new URLSearchParams()) {
+    const asOf = params.get("asOf");
+    if (create) create.hidden = Boolean(asOf);
     const table = results.length
-      ? makeTable(["Produto", "Revisão", "Situação", "Etapas", "Ação"], results.map(renderRow))
+      ? makeTable(["Produto", "Revisão", "Situação", "Etapas", ...(asOf ? [] : ["Ação"])], results.map(row => renderRow(row, Boolean(asOf))))
       : element("p", "Nenhum roteiro neste recorte.");
     const download = element("a", "Baixar roteiros em JSON", "secondary");
-    download.href = `${base}/export${query}`;
-    output.replaceChildren(table, download);
+    download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
+    output.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []), table, download);
     status.textContent = results.length === 100 ? "Exibindo até 100 revisões." : "";
   }
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const sku = new FormData(filters).get("sku").trim().toUpperCase();
-    const query = sku ? `?${new URLSearchParams({ sku })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (params.has("sku")) params.set("sku", params.get("sku").toUpperCase());
     submit.disabled = true;
     status.textContent = "Consultando roteiros…";
     try {
-      const result = await api(base + query);
-      show(result.routings, query);
+      const result = await api(params.size ? `${base}?${params}` : base);
+      show(result.routings, params);
     } catch (error) { status.textContent = error.message; }
     finally { submit.disabled = false; }
   });

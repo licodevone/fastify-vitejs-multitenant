@@ -22,6 +22,8 @@ A consulta `GET /api/quality/purchase-quarantine/sampling-report` reúne evidên
 
 `GET /api/quality/purchase-quarantine/sampling-report/export` baixa o relatório em JSON versionado com os filtros efetivos, os totais por fornecedor e SKU e a indicação de truncamento. O download usa o mesmo recorte, ordenação, limites e permissões da consulta.
 
+O parâmetro `asOf=AAAA-MM-DD` reconstitui os indicadores com as retenções, amostras e decisões registradas até o fim da data UTC. A última amostra revisada e os totais de tentativas são calculados dentro desse recorte. A identificação do fornecedor segue o cadastro atual da empresa e a referência do pedido.
+
 Uma amostra rejeitada pode originar uma única ação corretiva interna, atribuída pelo gestor a um operador de qualidade da filial. O operador registra a tratativa e sua evidência, e o gestor confirma o encerramento ou devolve para uma nova rodada. A amostra de origem, as tratativas e os pareceres são preservados. A ação corretiva usa o estado da própria tratativa e a retenção segue pelas regras de amostragem e liberação.
 
 O gestor pode registrar a data de vencimento na atribuição da ação. A fila usa a data local da filial e prioriza as ações vencidas, as que vencem no dia e as próximas. A consulta `GET /api/quality/supplier-corrective-actions` aceita o filtro `deadline` com `ALL`, `OVERDUE`, `DUE_TODAY`, `UPCOMING`, `NO_DEADLINE` ou `CLOSED`. Ações legadas sem data aparecem no grupo sem prazo. A devolução para nova tratativa conserva o prazo inicial. O encerramento mantém a data no histórico e retira a ação da fila de atrasos.

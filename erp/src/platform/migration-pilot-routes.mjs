@@ -742,10 +742,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/manufacturing/routings', async request => ({
-    routings: await listManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku }),
+    routings: await listManufacturingRoutings(pool, requireActor(request), request.query),
   }));
   app.get('/api/manufacturing/routings/export', async (request, reply) => {
-    const report = await exportManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku });
+    const report = await exportManufacturingRoutings(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="roteiros-fabricacao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

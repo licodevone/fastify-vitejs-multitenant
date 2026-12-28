@@ -12,6 +12,8 @@ Use `asOf=AAAA-MM-DD` na consulta ou na exportação para reconstituir a situaç
 
 ## Roteiros de fabricação
 
+O cadastro e a exportação de roteiros combinam `sku`, `status` e `asOf=AAAA-MM-DD`. A data de corte mostra as revisões existentes e sua situação ao fim do dia em UTC. Ativações e retiradas posteriores ficam fora do resultado, inclusive seus autores, motivos e horários. O painel oferece comandos de criação e revisão na visão atual.
+
 O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.
 
 A criação da ordem copia o roteiro vigente no momento em que registra a estrutura de materiais. Ordens anteriores conservam sua revisão ou a ausência de roteiro. O cadastro do roteiro ainda não agenda capacidade, exige apontamentos por etapa ou calcula tempos e custos reais.

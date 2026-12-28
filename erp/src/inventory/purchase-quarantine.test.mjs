@@ -329,6 +329,38 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(exportPurchaseQuarantineRegistry(pool, outsider, id), { code: 'PURCHASE_NOT_FOUND' });
   await assert.rejects(exportPurchaseQuarantineRegistry(pool, operator), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });
   await assert.rejects(exportPurchaseQuarantineRegistry(pool, manager, id, { status: 'UNKNOWN' }), { code: 'PURCHASE_QUARANTINE_INVALID_STATUS' });
+  await t.test('reconstitui a última amostra revisada e as reinspeções até o fim da data em UTC', async () => {
+    const [historicalHold, rejectedSample, approvedSample] = Array.from({ length: 3 }, () => randomUUID());
+    await pool.query(`INSERT INTO erp_purchase_quarantine
+      (id, purchase_id, company_id, branch_id, receipt_id, sku, quantity, evidence_reference, reason, created_by, created_at)
+      VALUES ($1, $2, 'horizonte', 'horizonte-sp', 'REC-01', 'CAIXA', 4, 'HIST-01', 'Retenção de teste', $3, '2000-01-01T00:00:00Z')`,
+    [historicalHold, id, inspector.id]);
+    await pool.query(`INSERT INTO erp_purchase_quarantine_sample
+      (id, hold_id, revision, sample_size, max_defective, defective_count, method, evidence_reference, created_by, created_at)
+      VALUES ($1, $3, 1, 3, 0, 1, 'Inspeção de teste', 'HIST-01', $4, '2000-01-01T20:00:00Z'),
+             ($2, $3, 2, 4, 0, 0, 'Reinspeção de teste', 'HIST-02', $4, '2000-01-01T23:59:59.999999Z')`,
+    [rejectedSample, approvedSample, historicalHold, inspector.id]);
+    await pool.query(`INSERT INTO erp_purchase_quarantine_sample_review
+      (sample_id, created_by, decision, reason, reviewed_by, reviewed_at)
+      VALUES ($1, $3, 'REJECTED', 'Parecer inicial', $4, '2000-01-01T23:59:59.999998Z'),
+             ($2, $3, 'APPROVED', 'Parecer de reinspeção', $4, '2000-01-02T00:00:00Z')`,
+    [rejectedSample, approvedSample, inspector.id, manager.id]);
+    const filters = { sku: 'CAIXA', asOf: '2000-01-01' };
+    const historic = await listPurchaseQuarantineSamplingReport(pool, manager, filters);
+    assert.deepEqual(historic, { asOf: filters.asOf, truncated: false, rows: [{
+      supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA', reviewedHolds: '1', sampleSize: '3', defectiveCount: '1',
+      withinLimitHolds: '0', outsideLimitHolds: '1', approvedHolds: '0', rejectedHolds: '1', reinspectionCount: '0', outsideLimitAttempts: '1',
+    }] });
+    assert.deepEqual(await exportPurchaseQuarantineSamplingReport(pool, manager, filters), {
+      schemaVersion: 1, filters: { ...filters, limit: 100 }, ...historic,
+    });
+    const nextDay = await listPurchaseQuarantineSamplingReport(pool, manager, { ...filters, asOf: '2000-01-02' });
+    assert.deepEqual(nextDay.rows, [{ ...historic.rows[0], sampleSize: '4', defectiveCount: '0', withinLimitHolds: '1',
+      outsideLimitHolds: '0', approvedHolds: '1', rejectedHolds: '0', reinspectionCount: '1' }]);
+    assert.deepEqual((await listPurchaseQuarantineSamplingReport(pool, outsider, filters)).rows, []);
+    await assert.rejects(listPurchaseQuarantineSamplingReport(null, manager, { ...filters, asOf: '2000-02-30' }),
+      { code: 'PURCHASE_QUARANTINE_INVALID_SAMPLING_CUTOFF' });
+  });
 });
 
 test('resumo CSV preserva delimitadores e neutraliza fórmulas em identificadores e texto', async () => {

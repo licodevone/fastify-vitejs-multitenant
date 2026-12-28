@@ -71,6 +71,30 @@ test('conferência monetária separa estados, conserva valores exatos e sinaliza
   assert.throws(() => summarizePurchaseReceipts(purchase, { amounts: '0' }), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_AMOUNTS' });
 });
 
+test('pré-conferência de estorno usa o recebimento inteiro e considera somente notas contabilizadas vigentes', () => {
+  const line = (sku, quantity) => ({ sku, quantity });
+  const purchase = { id: randomUUID(), items: [line('A', 8), line('B', 8)], receipts: [
+    { id: 'R-1', status: 'RECORDED', items: [line('A', 4), line('B', 6)] },
+    { id: 'R-2', status: 'RECORDED', items: [line('A', 4), line('B', 2)] },
+    { id: 'R-3', status: 'REVERSED', items: [line('B', 10)] },
+  ], invoices: [
+    { id: 'N-1', status: 'PARTIALLY_PAID', items: [line('A', 4), line('B', 4)] },
+    { id: 'N-2', status: 'BLOCKED', items: [line('A', 8)] },
+    { id: 'N-3', status: 'REVERSED', items: [line('B', 10)] },
+  ] };
+  const selection = { sku: 'A', receiptId: 'R-1', invoiceDependency: '1' };
+  const report = summarizePurchaseReceipts(purchase, selection);
+  assert.deepEqual(report.receipts[0].items, [line('A', '4')]);
+  assert.deepEqual(report.receipts[0].invoiceDependency, { status: 'DEPENDENT_INVOICES',
+    blockers: [{ sku: 'B', remainingQuantity: '2', invoicedQuantity: '4', shortageQuantity: '2' }] });
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, selection), { schemaVersion: 1, purchaseId: purchase.id, ...report });
+  const all = summarizePurchaseReceipts(purchase, { invoiceDependency: '1' });
+  assert.deepEqual(all.receipts.map(row => row.invoiceDependency.status),
+    ['DEPENDENT_INVOICES', 'NO_INVOICE_DEPENDENCY', 'ALREADY_REVERSED']);
+  assert.throws(() => summarizePurchaseReceipts(purchase, { invoiceDependency: '0' }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_DEPENDENCY' });
+});
+
 test('intervalo UTC seleciona somente documentos e preserva os totais integrais por SKU', () => {
   const items = [{ sku: 'A', quantity: 1, totalMinor: '9007199254740993' }];
   const dates = [

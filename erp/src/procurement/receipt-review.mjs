@@ -1,6 +1,6 @@
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
-import { isPostedInvoice } from './index.mjs';
+import { isPostedInvoice, receiptInvoiceDependency } from './index.mjs';
 
 function reviewLine({ sku, unitPriceMinor, totalMinor }, amount) {
   return { sku, quantity: amount.toString(),
@@ -124,7 +124,7 @@ function historyRange(from, to, { kind = 'registro', code = 'INVALID_PURCHASE_RE
 }
 
 export function summarizePurchaseReceipts(purchase, {
-  sku, invoiceStatus, invoiceIssue, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo,
+  sku, invoiceStatus, invoiceIssue, receiptStatus, receiptId, invoiceId, amounts, from, to, reversedFrom, reversedTo, invoiceDependency,
 } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
@@ -142,6 +142,11 @@ export function summarizePurchaseReceipts(purchase, {
   if (amounts !== undefined && amounts !== '1') {
     fail(400, 'Use amounts=1 para incluir a conferência monetária.', 'INVALID_PURCHASE_RECEIPT_REVIEW_AMOUNTS');
   }
+  if (invoiceDependency !== undefined && invoiceDependency !== '1') {
+    fail(400, 'Use invoiceDependency=1 para incluir a conferência de notas que impedem o estorno.', 'INVALID_PURCHASE_RECEIPT_REVIEW_DEPENDENCY');
+  }
+  const dependency = invoiceDependency === '1' ? receiptInvoiceDependency(purchase) : null;
+  const fullReceipts = dependency ? new Map(purchase.receipts.map(receipt => [receipt.id, receipt])) : null;
   const selectedReceiptId = documentId(receiptId, 'do recebimento');
   const selectedInvoiceId = documentId(invoiceId, 'da nota');
   const inRegistrationRange = historyRange(from, to);
@@ -166,6 +171,7 @@ export function summarizePurchaseReceipts(purchase, {
         && (selectedReceiptId === undefined || receipt.id === selectedReceiptId) && inHistoryRange(receipt)) {
       receipts.push({ id: receipt.id, status: receipt.status, occurredAt: receipt.occurredAt ?? null,
         reversedAt: receipt.reversal?.occurredAt ?? null, items,
+        ...(dependency ? { invoiceDependency: dependency(fullReceipts.get(receipt.id)) } : {}),
         ...(receipt.reversal?.reason ? { reversalReason: receipt.reversal.reason } : {}) });
     }
   }
@@ -178,7 +184,7 @@ export function summarizePurchaseReceipts(purchase, {
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
   const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, invoiceIssue, receiptStatus,
-    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo })
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts, from, to, reversedFrom, reversedTo, invoiceDependency })
     .filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),

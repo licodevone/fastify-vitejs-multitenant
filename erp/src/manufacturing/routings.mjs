@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
-import { lockManufacturingDefinitions } from './index.mjs';
+import { lockManufacturingDefinitions, manufacturingLifecycleAtCutoff } from './index.mjs';
 
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -38,19 +39,31 @@ async function requireActiveProduct(client, companyId, sku) {
   if (!result.rowCount) fail(409, 'O produto deve estar ativo no cadastro da empresa.', 'ROUTING_PRODUCT_UNAVAILABLE');
 }
 
-export async function listManufacturingRoutings(db, actor, { sku } = {}) {
+export async function listManufacturingRoutings(db, actor, { sku, status, asOf } = {}) {
   authorize(actor, readers);
   if (sku !== undefined) parseSku(sku);
+  if (status !== undefined && !['DRAFT', 'ACTIVE', 'RETIRED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para o roteiro.', 'INVALID_ROUTING_STATUS');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte do roteiro no formato AAAA-MM-DD.', 'INVALID_ROUTING_CUTOFF');
+  }
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_manufacturing_routing WHERE company_id = $1 AND ($2::text IS NULL OR sku = $2)
-     ORDER BY (status = 'ACTIVE') DESC, (status = 'DRAFT') DESC, sku, revision DESC LIMIT 100`, [actor.companyId, sku ?? null],
+    `WITH cutoff AS (SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at), visible AS (
+       SELECT id, sku, revision, steps, created_by, created_at, ${manufacturingLifecycleAtCutoff}
+       FROM erp_manufacturing_routing CROSS JOIN cutoff
+       WHERE company_id = $1 AND ($2::text IS NULL OR sku = $2) AND (ends_at IS NULL OR created_at < ends_at)
+     ) SELECT ${columns} FROM visible WHERE ($4::text IS NULL OR status = $4)
+     ORDER BY (status = 'ACTIVE') DESC, (status = 'DRAFT') DESC, sku, revision DESC LIMIT 100`,
+    [actor.companyId, sku ?? null, asOf ?? null, status ?? null],
   );
   return rows;
 }
 
-export async function exportManufacturingRoutings(db, actor, { sku } = {}) {
-  const routings = await listManufacturingRoutings(db, actor, { sku });
-  return { schemaVersion: 1, filters: { sku: sku ?? null }, routings };
+export async function exportManufacturingRoutings(db, actor, { sku, status, asOf } = {}) {
+  const routings = await listManufacturingRoutings(db, actor, { sku, status, asOf });
+  return { schemaVersion: 1, filters: { sku: sku ?? null, ...(status === undefined ? {} : { status }),
+    ...(asOf === undefined ? {} : { asOf }) }, routings };
 }
 
 export async function getActiveManufacturingRouting(db, companyId, sku) {

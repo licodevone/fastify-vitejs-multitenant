@@ -297,7 +297,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(complementaryReadiness.status, 'AWAITING_CONTROLLER');
   assert.deepEqual(complementaryReadiness.currentIssues, []);
   assert.deepEqual(complementaryReadiness.recordedIssues, invoiceReadiness.recordedIssues);
+  const receiptDependencyQuery = 'receiptId=R-80&invoiceDependency=1';
+  const beforeInvoicePosting = await get(`${receiptReviewPath}?${receiptDependencyQuery}`, controller);
+  assert.deepEqual(beforeInvoicePosting.receipts[0].invoiceDependency, { status: 'NO_INVOICE_DEPENDENCY', blockers: [] });
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
+  const receiptDependencyReport = await get(`${receiptReviewPath}?${receiptDependencyQuery}`, controller);
+  assert.deepEqual(receiptDependencyReport.receipts[0].invoiceDependency, { status: 'DEPENDENT_INVOICES',
+    blockers: [{ sku: 'CAIXA', remainingQuantity: '20', invoicedQuantity: '100', shortageQuantity: '80' }] });
+  assert.deepEqual(await get(`${receiptReviewExportPath}?${receiptDependencyQuery}`, controller),
+    { schemaVersion: 1, purchaseId: id, ...receiptDependencyReport });
+  const dependentReceiptReversal = await command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Conferir dependência da nota' });
+  assert.equal(dependentReceiptReversal.statusCode, 409, dependentReceiptReversal.payload);
   const paymentSimulationQuery = new URLSearchParams({ invoiceId: invoice.invoiceId, period: '2027-01', amountMinor: '120000' });
   const paymentSimulationPath = `/api/accounting/purchases/${id}/payment-simulation?${paymentSimulationQuery}`;
   await get(paymentSimulationPath, warehouse, 403);
@@ -532,6 +542,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(samplingDownload.headers['content-disposition'], 'attachment; filename="amostragem-quarentena-compras.json"');
   assert.equal(samplingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(samplingDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA', limit: 100 }, ...supplierSampling });
+  const samplingCutoff = sampleReviewRegistry.samples[0].reviewedAt.slice(0, 10);
+  const historicalSampling = await get(`${supplierSamplingPath}&asOf=${samplingCutoff}`, receivingQualityManager);
+  assert.deepEqual(historicalSampling, { ...supplierSampling, asOf: samplingCutoff });
+  assert.deepEqual(await get(`${samplingExportPath}&asOf=${samplingCutoff}`, receivingQualityManager), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', limit: 100, asOf: samplingCutoff }, ...historicalSampling,
+  });
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
   assert.equal(final.invoices[0].status, 'REVERSED');
@@ -2041,6 +2057,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(routingDownload.headers['cache-control'], 'private, no-store');
   assert.ok(routingRegistry.routings.some(row => row.id === routing.id && row.status === 'ACTIVE'));
   assert.deepEqual(routingDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...routingRegistry });
+  const routingCutoff = routingActivation.json().routing.activatedAt.slice(0, 10);
+  const routingFilters = { sku: 'KIT', status: 'ACTIVE', asOf: routingCutoff };
+  const routingQuery = new URLSearchParams(routingFilters);
+  const historicalRouting = await get(`${routingsUrl}?${routingQuery}`, planner);
+  assert.deepEqual(historicalRouting.routings.map(row => row.id), [routing.id]);
+  assert.deepEqual(await get(`${routingsUrl}/export?${routingQuery}`, planner), { schemaVersion: 1, filters: routingFilters, ...historicalRouting });
   const createdOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(createdOrder.statusCode, 201, createdOrder.payload);
   const production = createdOrder.json().order;
@@ -2568,6 +2590,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
   const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
   assert.deepEqual(qualityPageExport, { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL', limit: 1 }, ...qualityPage });
+  const defectRateQuery = `productionOrderId=${production.id}&minDefectRateBps=3333&maxDefectRateBps=3334&limit=1`;
+  const qualityDefectRatePage = await get(`${qualityUrl}?${defectRateQuery}`, inspector);
+  assert.deepEqual(qualityDefectRatePage.inspections.map(row => row.id), [inspected.id]);
+  assert.deepEqual(await get(`${qualityUrl}/export?${defectRateQuery}`, inspector), {
+    schemaVersion: 1, filters: { productionOrderId: production.id, result: null, minDefectRateBps: 3333, maxDefectRateBps: 3334, limit: 1 },
+    ...qualityDefectRatePage,
+  });
   const sampleCoverageQuery = `productionOrderId=${production.id}&sampleCoverage=ABOVE_MINIMUM&limit=1`;
   const sampleCoveragePage = await get(`${qualityUrl}?${sampleCoverageQuery}`, inspector);
   assert.deepEqual(sampleCoveragePage.inspections.map(row => row.id), [inspected.id]);

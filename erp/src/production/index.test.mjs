@@ -637,6 +637,21 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await assert.rejects(db.query("UPDATE erp_manufacturing_routing SET steps = '[{}]' WHERE id = $1", [secondRouting.id]));
     await decide(manager, secondRouting.id, 'retire');
     assert.equal((await open(1)).routing, null);
+    await db.query(`INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('co', 'HIST-ROTEIRO', 'Produto histórico', 'UN')`);
+    await db.query(`INSERT INTO erp_manufacturing_routing (id, company_id, sku, revision, status, steps, created_by, created_at,
+      activated_by, activated_at, activation_reason, retired_by, retired_at, retirement_reason)
+      VALUES (gen_random_uuid(), 'co', 'HIST-ROTEIRO', 1, 'RETIRED', $1, 'planner', '2000-01-01T00:00:00Z',
+        'manager', '2000-01-02T00:00:00Z', 'Ativação técnica', 'manager', '2000-01-03T00:00:00Z', 'Retirada técnica'),
+        (gen_random_uuid(), 'co', 'HIST-ROTEIRO', 2, 'DRAFT', $1, 'planner', '2000-01-03T00:00:00Z',
+          NULL, NULL, NULL, NULL, NULL, NULL)`, [JSON.stringify(firstRouting.steps)]);
+    const historical = { sku: 'HIST-ROTEIRO', asOf: '2000-01-01', status: 'DRAFT' };
+    const initial = await exportManufacturingRoutings(db, planner, historical);
+    assert.deepEqual(initial.filters, historical);
+    assert.deepEqual(initial.routings.map(row => [row.status, row.activatedBy, row.activationReason, row.retiredAt]),
+      [['DRAFT', null, null, null]]);
+    const activeAtCutoff = await listManufacturingRoutings(db, planner, { ...historical, asOf: '2000-01-02', status: 'ACTIVE' });
+    assert.deepEqual(activeAtCutoff.map(row => [row.status, row.activatedBy, row.retirementReason]), [['ACTIVE', 'manager', null]]);
+    await assert.rejects(listManufacturingRoutings(null, planner, { asOf: '2000-02-30' }), { code: 'INVALID_ROUTING_CUTOFF' });
   });
 
   await t.test('tempos reais usam a etapa congelada e preservam estoque e histórico paginado', async () => {

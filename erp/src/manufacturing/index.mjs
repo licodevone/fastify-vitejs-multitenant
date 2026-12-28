@@ -12,6 +12,16 @@ const componentsColumn = `ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quan
     WHERE part.company_id = bill.company_id AND part.bill_id = bill.id ORDER BY part.sku COLLATE "C") AS components`;
 const withComponents = `SELECT bill.*, ${componentsColumn} FROM erp_bill_of_materials bill`;
 
+export const manufacturingLifecycleAtCutoff = `
+  CASE WHEN ends_at IS NULL THEN status WHEN retired_at < ends_at THEN 'RETIRED'
+    WHEN activated_at < ends_at THEN 'ACTIVE' ELSE 'DRAFT' END AS status,
+  CASE WHEN ends_at IS NULL OR activated_at < ends_at THEN activated_by END AS activated_by,
+  CASE WHEN ends_at IS NULL OR activated_at < ends_at THEN activated_at END AS activated_at,
+  CASE WHEN ends_at IS NULL OR activated_at < ends_at THEN activation_reason END AS activation_reason,
+  CASE WHEN ends_at IS NULL OR retired_at < ends_at THEN retired_by END AS retired_by,
+  CASE WHEN ends_at IS NULL OR retired_at < ends_at THEN retired_at END AS retired_at,
+  CASE WHEN ends_at IS NULL OR retired_at < ends_at THEN retirement_reason END AS retirement_reason`;
+
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de manufatura.', 'MANUFACTURING_ACCESS_DENIED');
 }
@@ -90,18 +100,8 @@ async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, statu
   const { rows } = await db.query(`WITH cutoff AS (
     SELECT (($8::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
   ), scoped AS NOT MATERIALIZED (
-    SELECT bill.id, bill.company_id, bill.sku, bill.revision, bill.created_by, bill.created_at,
-      CASE WHEN ends_at IS NULL THEN bill.status WHEN bill.retired_at < ends_at THEN 'RETIRED'
-        WHEN bill.activated_at < ends_at THEN 'ACTIVE' ELSE 'DRAFT' END AS status,
-      CASE WHEN event.activated THEN bill.activated_by END AS activated_by,
-      CASE WHEN event.activated THEN bill.activated_at END AS activated_at,
-      CASE WHEN event.activated THEN bill.activation_reason END AS activation_reason,
-      CASE WHEN event.retired THEN bill.retired_by END AS retired_by,
-      CASE WHEN event.retired THEN bill.retired_at END AS retired_at,
-      CASE WHEN event.retired THEN bill.retirement_reason END AS retirement_reason
+    SELECT bill.id, bill.company_id, bill.sku, bill.revision, bill.created_by, bill.created_at, ${manufacturingLifecycleAtCutoff}
     FROM erp_bill_of_materials bill CROSS JOIN cutoff
-    CROSS JOIN LATERAL (SELECT ends_at IS NULL OR bill.activated_at < ends_at AS activated,
-      ends_at IS NULL OR bill.retired_at < ends_at AS retired) event
     WHERE bill.company_id = $1 AND (ends_at IS NULL OR bill.created_at < ends_at)
   ), anchor AS (
     SELECT sku, revision FROM scoped WHERE id = $6

@@ -1737,6 +1737,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
     inspectionId: query.inspectionId, specification: query.specification, sampleCoverage: query.sampleCoverage,
     minExcessDefects: query.minExcessDefects,
+    minDefectRateBps: query.minDefectRateBps, maxDefectRateBps: query.maxDefectRateBps,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
     resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo, minResolutionHours: query.minResolutionHours,

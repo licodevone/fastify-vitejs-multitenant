@@ -256,7 +256,7 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
-  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus,
+  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus, minDefectRateBps, maxDefectRateBps,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
@@ -266,6 +266,17 @@ async function readInspectionList(db, actor, {
   const minimumExcess = typeof minExcessDefects === 'string' && /^[1-9][0-9]{0,15}$/.test(minExcessDefects) ? Number(minExcessDefects) : null;
   if (minExcessDefects !== undefined && (!Number.isSafeInteger(minimumExcess) || String(minimumExcess) !== minExcessDefects)) {
     fail(400, 'Informe um mínimo inteiro positivo de unidades acima da tolerância.', 'INVALID_QUALITY_MIN_EXCESS_DEFECTS');
+  }
+  for (const bound of [minDefectRateBps, maxDefectRateBps]) {
+    if (bound !== undefined && (typeof bound !== 'string' || !/^(?:0|[1-9][0-9]{0,4})$/.test(bound)
+        || bound !== bound.trim() || Number(bound) > 10000)) {
+      fail(400, 'Informe limites inteiros de 0 a 10000 pontos-base para a taxa de defeitos.', 'INVALID_QUALITY_DEFECT_RATE_RANGE');
+    }
+  }
+  const minimumRate = minDefectRateBps === undefined ? null : Number(minDefectRateBps);
+  const maximumRate = maxDefectRateBps === undefined ? null : Number(maxDefectRateBps);
+  if (minimumRate !== null && maximumRate !== null && minimumRate > maximumRate) {
+    fail(400, 'A taxa mínima deve ser menor ou igual à taxa máxima.', 'INVALID_QUALITY_DEFECT_RATE_RANGE');
   }
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
@@ -340,6 +351,8 @@ async function readInspectionList(db, actor, {
     ...(criterion === undefined ? {} : { specification: criterion }),
     ...(sampleCoverage === undefined ? {} : { sampleCoverage }),
     ...(minimumExcess === null ? {} : { minExcessDefects: minimumExcess }),
+    ...(minimumRate === null ? {} : { minDefectRateBps: minimumRate }),
+    ...(maximumRate === null ? {} : { maxDefectRateBps: maximumRate }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
@@ -394,6 +407,8 @@ async function readInspectionList(db, actor, {
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
        AND ($24::bigint IS NULL OR i.defective_quantity - coalesce(i.max_defective_quantity, 0) >= $24)
        AND ($25::int IS NULL OR timing.resolution_hours >= $25)
+       AND ($28::int IS NULL OR i.defective_quantity::numeric * 10000 >= i.inspected_quantity::numeric * $28)
+       AND ($29::int IS NULL OR i.defective_quantity::numeric * 10000 <= i.inspected_quantity::numeric * $29)
     ), target_filtered AS (
       SELECT * FROM scoped WHERE $27::text IS NULL OR resolution_target_status = $27
     ), assignment_counts AS (
@@ -447,7 +462,7 @@ async function readInspectionList(db, actor, {
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
       assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution,
-      resolutionHoursTarget, resolutionTargetStatus ?? null],
+      resolutionHoursTarget, resolutionTargetStatus ?? null, minimumRate, maximumRate],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

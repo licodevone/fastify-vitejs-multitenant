@@ -80,7 +80,33 @@ export function isPostedInvoice(invoice) {
 }
 
 function postedInvoices(purchase) {
-  return purchase.invoices.filter(isPostedInvoice);
+  return (purchase.invoices ?? []).filter(isPostedInvoice);
+}
+
+function quantitiesBySku(documents) {
+  const quantities = new Map();
+  for (const document of documents) {
+    for (const { sku, quantity } of document.items) {
+      quantities.set(sku, (quantities.get(sku) ?? 0n) + BigInt(quantity));
+    }
+  }
+  return quantities;
+}
+
+export function receiptInvoiceDependency(purchase) {
+  const received = quantitiesBySku(activeReceipts(purchase));
+  const invoiced = quantitiesBySku(postedInvoices(purchase));
+  return receipt => {
+    if (receipt.status === 'REVERSED') return { status: 'ALREADY_REVERSED', blockers: [] };
+    const blockers = [];
+    for (const [sku, quantity] of quantitiesBySku([receipt])) {
+      const remaining = (received.get(sku) ?? 0n) - quantity;
+      const required = invoiced.get(sku) ?? 0n;
+      if (remaining < required) blockers.push({ sku, remainingQuantity: String(remaining), invoicedQuantity: String(required),
+        shortageQuantity: String(required - remaining) });
+    }
+    return { status: blockers.length ? 'DEPENDENT_INVOICES' : 'NO_INVOICE_DEPENDENCY', blockers };
+  };
 }
 
 function activePayments(purchase, invoiceId) {
@@ -307,11 +333,8 @@ function reverse(purchase, payload, actor, occurredAt) {
   if (payload.type === 'receipt') {
     record = entryById(purchase.receipts, payload.id, 'Recebimento');
     requireThat(record.status === 'RECORDED', 'O recebimento já foi estornado.', 409);
-    const remaining = activeReceipts(purchase).filter(({ id }) => id !== record.id);
-    for (const { sku } of record.items) {
-      requireThat(quantityFor(remaining, sku) >= quantityFor(postedInvoices(purchase), sku),
-        'Há nota contabilizada que depende do recebimento.', 409);
-    }
+    requireThat(receiptInvoiceDependency(purchase)(record).status === 'NO_INVOICE_DEPENDENCY',
+      'Há nota contabilizada que depende do recebimento.', 409);
   } else if (payload.type === 'invoice') {
     record = entryById(purchase.invoices, payload.id, 'Nota');
     requireThat(record.status !== 'REVERSED' && activePayments(purchase, record.id).length === 0,
