@@ -47,6 +47,8 @@ Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição liber
 
 O painel e as duas rotas aceitam `status` para filtrar medições e `limit` de 1 a 100. Use `nextCursor` como `cursor` com os mesmos filtros para continuar pela ordem de registro. `total` informa a quantidade de medições filtradas antes da paginação. Sem parâmetros, as rotas preservam o formato anterior com até as 100 medições mais recentes.
 
+Informe `asOf=AAAA-MM-DD` para reconstituir o contrato, o vínculo com o tomador e o saldo no fim da data em UTC. A consulta inclui apenas medições já registradas. Pareceres posteriores ao corte permanecem pendentes na consulta histórica e reservam saldo naquela data. O filtro `status` e a contagem consideram a situação no corte, e o JSON preserva a data selecionada. O painel oferece as ações de registro, vínculo e revisão na consulta atual.
+
 ## Preparação comercial de medições
 
 A gestão pode preparar um registro comercial a partir de uma medição aprovada. A preparação conserva o valor integral e a moeda do contrato, além do vínculo com a medição e a referência comercial. A controladoria revisa a preparação com justificativa e identidade distinta. Cada medição admite uma única preparação pendente ou aprovada. Uma rejeição permite uma nova proposta com outra referência e preserva o histórico anterior. O registro serve à preparação interna de cobrança. A emissão, o faturamento e a contabilização seguem pendentes.

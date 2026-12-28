@@ -608,6 +608,7 @@ function renderPayrollAssignmentPicker(base, period, categories, { api, button, 
 function renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }) {
   const labels = { DRAFT_INPUTS: 'Rascunho', SUBMITTED_INPUTS: 'Aguardando revisão',
     REJECTED_INPUTS: 'Rejeitado', INVALID_ASSIGNMENTS: 'Vínculo fora da vigência' };
+  const reviewTimings = { WITHIN_TARGET: 'Dentro da meta', OVER_TARGET: 'Acima da meta' };
   const endpoint = `${base}/readiness`;
   const panel = element('details', undefined, 'accounting-section');
   const filter = element('form', undefined, 'filter');
@@ -618,7 +619,10 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
     field('categoryCode', 'Categoria', { optional: true, choices: [['', 'Todas'], ...categories.map(item => [item.code, item.name])] }),
     field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
     field('eventTo', 'Movimento até', { type: 'date', optional: true }),
-    field('minRevisionDays', 'Mínimo de dias desde a revisão vigente', { type: 'number', min: 0, max: 3650, optional: true }), submit);
+    field('minRevisionDays', 'Mínimo de dias desde a revisão vigente', { type: 'number', min: 0, max: 3650, optional: true }),
+    field('reviewTargetHours', 'Meta interna de revisão em horas', { type: 'number', min: 1, max: 87600, optional: true }),
+    field('reviewTiming', 'Prazo da revisão com meta informada', { optional: true,
+      choices: [['', 'Todos'], ...Object.entries(reviewTimings)] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', 'Pendências da competência'), filter, output);
@@ -639,18 +643,21 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
       const summary = report.blockers.length
         ? makeTable(['Pendência na competência', 'Movimentos'], report.blockers.map(row => [labels[row.code], row.count]))
         : element('p', 'Nenhum movimento com pendência na competência.');
+      const hasReviewTarget = report.filters.reviewTargetHours !== undefined;
       const rows = report.inputs.map(input => {
         const dossier = element('a', 'Baixar dossiê');
         dossier.href = `${base}/inputs/${encodeURIComponent(input.id)}/export`;
         dossier.setAttribute('aria-label', `Baixar dossiê do movimento ${input.reference}`);
         return [input.reference, input.categoryName, input.eventDate, statuses[input.status],
-          input.revisionAgeDays, input.blockers.map(code => labels[code]).join(', '), dossier];
+          input.revisionAgeDays, ...(hasReviewTarget ? [reviewTimings[input.reviewTiming] ?? '—'] : []),
+          input.blockers.map(code => labels[code]).join(', '), dossier];
       });
       output.replaceChildren(element('p', `${report.filteredTotal} de ${report.total} movimentos pendentes no recorte.`), summary,
         ...(report.categorySummary.length ? [makeTable(['Categoria no recorte', 'Movimentos pendentes', 'Rascunhos',
           'Em revisão', 'Rejeitados', 'Vínculos fora da vigência'], report.categorySummary.map(row =>
           [row.categoryName, row.total, row.draft, row.submitted, row.rejected, row.invalidAssignments]))] : []),
-        rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Dias desde a revisão vigente', 'Pendências', 'Dossiê'], rows)
+        rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Dias desde a revisão vigente',
+          ...(hasReviewTarget ? ['Prazo da revisão'] : []), 'Pendências', 'Dossiê'], rows)
           : element('p', 'Nenhum movimento pendente nesta página.'), download);
       if (cursors.length) output.append(button('Página anterior', () => load(selection, cursors.slice(0, -1))));
       if (report.nextCursor) output.append(button('Próxima página', () => load(selection, [...cursors, report.nextCursor])));
@@ -739,7 +746,8 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }),
     field('previewId', 'UUID da prévia', { optional: true, maxLength: 36 }),
     field('reviewedFrom', 'Revisada a partir de (UTC)', { type: 'date', optional: true }),
-    field('reviewedTo', 'Revisada até (UTC)', { type: 'date', optional: true }), submit);
+    field('reviewedTo', 'Revisada até (UTC)', { type: 'date', optional: true }),
+    field('minPendingHours', 'Horas completas sem parecer na versão mais recente', { type: 'number', optional: true, min: 0, max: 87600 }), submit);
   const output = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');

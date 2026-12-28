@@ -195,6 +195,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Projetos. O aceite formal de marcos pode ser filtrado por cumprimento do prazo na data local da filial, no painel e no JSON.
 - Patrimônio. O histórico de propostas de capitalização reconstitui a situação, o parecer e o vínculo ao razão disponíveis até a data de corte em UTC.
 
+- Operação. A cobertura de alertas de integração filtra o detalhe pelo cumprimento da meta interna de registro, mantendo a cobertura geral e a série diária.
+- Folha. A fila de revisão de movimentos enviados distingue itens dentro e acima da meta interna, no painel e no JSON.
+- Fiscal de transporte. O painel e o JSON filtram versões de prévias pelo tempo sem parecer, inclusive no recorte histórico em UTC.
+- Contratos. O histórico de contratos de projeto consulta saldos, medições e aditamento de tomador disponíveis até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

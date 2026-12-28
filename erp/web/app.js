@@ -2111,22 +2111,25 @@ function renderProjectContract(project) {
   filters.hidden = true;
   const submit = element("button", "Consultar medições", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da medição", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  filters.append(field("status", "Situação da medição", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
   output.before(filters);
-  async function load(selected, cursor) {
+  let billing;
+  async function load(selected = {}, cursor) {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     submit.disabled = true;
     const params = new URLSearchParams({ limit: "50" });
-    if (selected) params.set("status", selected);
+    if (selected.status) params.set("status", selected.status);
+    if (selected.asOf) params.set("asOf", selected.asOf);
     if (cursor) params.set("cursor", cursor);
     output.textContent = "Consultando o contrato do projeto…";
     try {
-      const { contract, measurements, total, nextCursor } = await api(`${path}?${params}`);
-      filters.hidden = !contract;
+      const { contract, measurements, total, nextCursor, asOf } = await api(`${path}?${params}`);
+      filters.hidden = !contract && !asOf;
       if (!contract) {
         output.replaceChildren(element("p", "Nenhum contrato interno registrado neste projeto."));
-        if (actor.role === "project_manager") output.append(button("Registrar contrato", () => openOperationalForm("Registrar contrato interno", path, [
+        if (!asOf && actor.role === "project_manager") output.append(button("Registrar contrato", () => openOperationalForm("Registrar contrato interno", path, [
           { name: "reference", label: "Referência do acordo", options: { maxLength: 120 } },
           { name: "customerId", customer: true, options: { optional: true } },
           { name: "agreedMinor", label: `Valor acordado em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
@@ -2141,9 +2144,9 @@ function renderProjectContract(project) {
           const amendment = contract.customerAmendment;
           output.append(element("p", `Vínculo registrado por ${amendment.createdBy} · ${activityDate(amendment.createdAt)} · ${amendment.reason}`));
         }
-        if (!contract.customer && actor.role === "project_manager") output.append(button("Vincular tomador", () =>
+        if (!asOf && !contract.customer && actor.role === "project_manager") output.append(button("Vincular tomador", () =>
           openOperationalForm("Vincular tomador ao contrato", `${path}/customer`, [{ name: "customerId", customer: true }, reason])));
-        if (actor.role === "project_manager" && BigInt(contract.availableMinor) > 0n && project.milestones.length) output.append(button("Registrar medição",
+        if (!asOf && actor.role === "project_manager" && BigInt(contract.availableMinor) > 0n && project.milestones.length) output.append(button("Registrar medição",
           () => openOperationalForm("Registrar medição de entrega", `${path}/measurements`, [
             { name: "milestoneId", label: "Marco", options: { choices: project.milestones.map(row => [row.id, row.name]) } },
             { name: "reference", label: "Referência da medição", options: { maxLength: 120 } },
@@ -2153,19 +2156,24 @@ function renderProjectContract(project) {
           ], "A medição reserva saldo do contrato para revisão da controladoria.")));
         const rows = measurements.map(record => {
           const controls = element("div", undefined, "filter");
-          const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
-          dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export`;
-          controls.append(dossier);
-          if (actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
+          if (!asOf) {
+            const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
+            dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export`;
+            controls.append(dossier);
+          }
+          if (!asOf && actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
               () => openOperationalForm(`${label} medição`, `${path}/measurements/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));
           }
           const milestone = project.milestones.find(row => row.id === record.milestoneId);
           return [record.reference, milestone?.name ?? "—", record.measuredOn, amount(record.amountMinor), record.evidenceReference,
-            status[record.status], record.reviewReason ?? record.reason, controls];
+            status[record.status], record.reviewReason ?? record.reason, ...(!asOf ? [controls] : [])];
         });
-        output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
+        output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", ...(!asOf ? ["Ações"] : [])], rows)
           : element("p", "Nenhuma medição registrada."));
+      }
+      if (asOf) output.prepend(element("p", `Situação registrada até o fim de ${asOf} (UTC).`));
+      if (contract || asOf) {
         output.append(element("p", `${total} medições no recorte.`));
         const download = element("a", "Baixar contrato e medições em JSON", "secondary");
         download.href = `${path}/export?${params}`;
@@ -2173,11 +2181,12 @@ function renderProjectContract(project) {
         output.append(download);
         if (cursor) output.append(button("Primeira página", () => void load(selected)));
         if (nextCursor) output.append(button("Próxima página", () => void load(selected, nextCursor)));
-        if (!details.dataset.billingLoaded) {
-          details.append(renderProjectBilling(project));
-          details.dataset.billingLoaded = "true";
-        }
       }
+      if (contract && !asOf && !billing) {
+        billing = renderProjectBilling(project);
+        details.append(billing);
+      }
+      if (billing) billing.hidden = Boolean(asOf);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; submit.disabled = false; }
@@ -2187,7 +2196,7 @@ function renderProjectContract(project) {
   });
   filters.addEventListener("submit", event => {
     event.preventDefault();
-    void load(new FormData(filters).get("status"));
+    void load(Object.fromEntries(new FormData(filters)));
   });
   return details;
 }
@@ -3274,6 +3283,9 @@ function renderIntegrationAlertCoverage() {
       ["1", "Mostrar distribuição"]] }),
     field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailTargetHours", "Meta de registro em horas", { type: "number", min: 0, max: 876000, optional: true }),
+    field("detailTargetStatus", "Prazo de registro", { optional: true, choices: [
+      ["", "Todos"], ["WITHIN", "Dentro da meta"], ["EXCEEDED", "Acima da meta"],
+    ] }),
     field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");

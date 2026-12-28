@@ -302,16 +302,21 @@ export async function applyPayrollAction(client, actor, inputId, action, input) 
   return insertRevision(client, actor, previous.id, previous.period, previous.version + 1, event, status, action, reason);
 }
 
-export async function previewPayrollMonth(db, actor, { period, reviewFlow, reviewTargetHours } = {}) {
-  requireRead(actor);
-  if (reviewFlow !== undefined && reviewFlow !== '1') {
-    fail(400, 'Use reviewFlow=1 para consultar os ciclos de revisão.', 'INVALID_PAYROLL_REVIEW_FLOW');
-  }
+function parseReviewTarget(reviewTargetHours) {
   const reviewTarget = reviewTargetHours === undefined ? null : Number(reviewTargetHours);
   if (reviewTarget !== null && (String(reviewTarget) !== reviewTargetHours || !Number.isInteger(reviewTarget)
     || reviewTarget < 1 || reviewTarget > 87600)) {
     fail(400, 'Informe uma meta interna de revisão de 1 a 87600 horas.', 'INVALID_PAYROLL_REVIEW_TARGET');
   }
+  return reviewTarget;
+}
+
+export async function previewPayrollMonth(db, actor, { period, reviewFlow, reviewTargetHours } = {}) {
+  requireRead(actor);
+  if (reviewFlow !== undefined && reviewFlow !== '1') {
+    fail(400, 'Use reviewFlow=1 para consultar os ciclos de revisão.', 'INVALID_PAYROLL_REVIEW_FLOW');
+  }
+  const reviewTarget = parseReviewTarget(reviewTargetHours);
   const includeReviewFlow = reviewFlow === '1' || reviewTarget !== null;
   const { rows: [result] } = await db.query(
     `WITH current_inputs AS MATERIALIZED (
@@ -387,6 +392,7 @@ export async function exportPayrollMonthSummary(db, actor, selection) {
 
 export async function listPayrollReadiness(db, actor, {
   period, blocker, cursor = null, categoryCode, eventFrom, eventTo, revisionAge, minRevisionDays, categorySummary,
+  reviewTargetHours, reviewTiming,
 } = {}) {
   requireRead(actor);
   const periodDate = month(period);
@@ -398,6 +404,10 @@ export async function listPayrollReadiness(db, actor, {
   }
   if (categorySummary !== undefined && categorySummary !== '1') {
     fail(400, 'Use categorySummary=1 para consultar as pendências do recorte por categoria.', 'INVALID_PAYROLL_READINESS_CATEGORY_SUMMARY');
+  }
+  const reviewTarget = parseReviewTarget(reviewTargetHours);
+  if (reviewTiming !== undefined && (reviewTarget === null || !['WITHIN_TARGET', 'OVER_TARGET'].includes(reviewTiming))) {
+    fail(400, 'Informe uma meta interna em horas e escolha uma situação válida para o prazo de revisão.', 'INVALID_PAYROLL_READINESS_REVIEW_TIMING');
   }
   const minimumDays = typeof minRevisionDays === 'string' && /^(?:0|[1-9]\d{0,3})$/.test(minRevisionDays)
     && String(Number(minRevisionDays)) === minRevisionDays ? Number(minRevisionDays) : minRevisionDays;
@@ -413,6 +423,9 @@ export async function listPayrollReadiness(db, actor, {
        SELECT entry.id, entry.reference, entry.category_code AS "categoryCode", category.name AS "categoryName",
          revision.event_date, to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
          CASE WHEN $10::boolean THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - revision.acted_at) / 86400))::int END AS "revisionAgeDays",
+         CASE WHEN $13::int IS NOT NULL AND revision.status = 'SUBMITTED' THEN
+           CASE WHEN statement_timestamp() - revision.acted_at > $13::int * interval '1 hour' THEN 'OVER_TARGET'
+             ELSE 'WITHIN_TARGET' END END AS "reviewTiming",
          array_remove(ARRAY[CASE revision.status
            WHEN 'DRAFT' THEN '${statusBlockers.DRAFT}' WHEN 'SUBMITTED' THEN '${statusBlockers.SUBMITTED}'
            WHEN 'REJECTED' THEN '${statusBlockers.REJECTED}' END,
@@ -426,6 +439,7 @@ export async function listPayrollReadiness(db, actor, {
          AND ($8::date IS NULL OR event_date >= $8)
          AND ($9::date IS NULL OR event_date <= $9)
          AND ($11::int IS NULL OR "revisionAgeDays" >= $11)
+         AND ($14::text IS NULL OR "reviewTiming" = $14)
      ), page AS (
        SELECT * FROM selected WHERE $5::uuid IS NULL OR id > $5 ORDER BY id LIMIT $6
      ), blocker_counts AS (
@@ -442,16 +456,18 @@ export async function listPayrollReadiness(db, actor, {
        (SELECT count(*)::int FROM selected) AS "filteredTotal",
        coalesce((SELECT jsonb_object_agg(code, total) FROM blocker_counts), '{}') AS "blockerCounts",
        coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categorySummary",
-       coalesce((SELECT jsonb_agg(to_jsonb(page) - CASE WHEN $10 THEN ARRAY['event_date']
-         ELSE ARRAY['event_date', 'revisionAgeDays'] END ORDER BY id) FROM page), '[]') AS rows`,
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - array_remove(ARRAY['event_date',
+         CASE WHEN NOT $10 THEN 'revisionAgeDays' END, CASE WHEN $13::int IS NULL THEN 'reviewTiming' END], NULL)
+         ORDER BY id) FROM page), '[]') AS rows`,
     [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null,
-      includeAge, minimumDays ?? null, categorySummary === '1'],
+      includeAge, minimumDays ?? null, categorySummary === '1', reviewTarget, reviewTiming ?? null],
   );
   return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
     filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }),
       ...(categoryCode === undefined ? {} : { categoryCode: category }),
       ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }),
       ...(categorySummary === undefined ? {} : { categorySummary }),
+      ...(reviewTarget === null ? {} : { reviewTargetHours: reviewTarget }), ...(reviewTiming === undefined ? {} : { reviewTiming }),
       ...(revisionAge === undefined ? {} : { revisionAge }), ...(minimumDays === undefined ? {} : { minRevisionDays: minimumDays }) },
     total: result.total, filteredTotal: result.filteredTotal, blockers: summarizeBlockers(result.blockerCounts),
     ...(categorySummary === '1' ? { categorySummary: result.categorySummary } : {}),

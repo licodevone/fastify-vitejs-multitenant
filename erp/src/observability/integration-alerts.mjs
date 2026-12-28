@@ -132,7 +132,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours, detailTimingSummary, detailTargetHours, daily, dailySource,
+  detailTiming, detailMinHours, detailTimingSummary, detailTargetHours, detailTargetStatus, daily, dailySource,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -173,6 +173,9 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (targetHours !== undefined && (!Number.isInteger(targetHours) || targetHours < 0 || targetHours > 876000)) {
     fail(400, 'Informe uma meta de 0 a 876000 horas.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_TARGET_HOURS');
   }
+  if (detailTargetStatus !== undefined && (targetHours === undefined || !['WITHIN', 'EXCEEDED'].includes(detailTargetStatus))) {
+    fail(400, 'Informe uma meta em horas e uma situação válida para filtrar o prazo.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_TARGET_STATUS');
+  }
   const reference = normalizeEvidenceReference(detailReference);
   if (detailReference !== undefined && !reference) {
     fail(400, 'Informe a referência interna completa da evidência.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_REFERENCE');
@@ -192,6 +195,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
   const timing = detailTiming === '1' || minimumHours !== undefined || timingSummary || target;
   const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined || lifecycle || timing;
   const sourceParameter = params.length + 1;
+  const targetStatusSql = `CASE WHEN elapsed.seconds <= $${sourceParameter + 7}::numeric * 3600 THEN 'WITHIN' ELSE 'EXCEEDED' END`;
   const detailQuery = detailed ? `,
   anchor AS (
     SELECT observed_at, reference FROM coverage WHERE evidence_reference = $${sourceParameter + 3}
@@ -199,8 +203,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
   filtered_details AS (
     SELECT coverage.*, alert.id AS alert_id, state.alert_status
       ${timing ? ', alert.created_at AS alert_created_at, floor(elapsed.seconds / 3600)::integer AS hours' : ''}
-      ${target ? `, CASE WHEN elapsed.seconds <= $${sourceParameter + 7}::numeric * 3600
-        THEN 'WITHIN' ELSE 'EXCEEDED' END AS target_status` : ''}
+      ${target ? `, ${targetStatusSql} AS target_status` : ''}
     FROM coverage
     LEFT JOIN erp_operational_alert alert ON alert.company_id = coverage.company_id AND alert.branch_id = coverage.branch_id
       AND lower(alert.reference) = lower(coverage.reference)
@@ -212,6 +215,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
       AND ($${sourceParameter + 2}::text IS NULL OR coverage.evidence_reference = $${sourceParameter + 2})
       AND ($${sourceParameter + 5}::text IS NULL OR state.alert_status = $${sourceParameter + 5})
       ${timing ? `AND ($${sourceParameter + 6}::numeric IS NULL OR elapsed.seconds >= $${sourceParameter + 6} * 3600)` : ''}
+      ${detailTargetStatus === undefined ? '' : `AND (${targetStatusSql}) = $${sourceParameter + 8}::text`}
   ), detail_page AS (
     SELECT detail.* FROM filtered_details detail LEFT JOIN anchor ON TRUE
     WHERE ($${sourceParameter + 3}::text IS NULL OR detail.observed_at < anchor.observed_at
@@ -245,6 +249,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
     detailAlertStatus ?? null);
   if (timing) params.push(minimumHours ?? null);
   if (target) params.push(targetHours);
+  if (detailTargetStatus !== undefined) params.push(detailTargetStatus);
   const dailySourceParameter = params.length + 1;
   if (dailySource !== undefined) params.push(dailySource);
   const dailyQuery = includeDaily ? `,
@@ -287,7 +292,8 @@ export async function getIntegrationAlertCoverage(db, actor, {
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),
       ...(detailTiming === undefined ? {} : { timing: detailTiming }), ...(minimumHours === undefined ? {} : { minHours: minimumHours }),
-      ...(timingSummary ? { timingSummary: detailTimingSummary } : {}), ...(target ? { targetHours } : {}) },
+      ...(timingSummary ? { timingSummary: detailTimingSummary } : {}), ...(target ? { targetHours } : {}),
+      ...(detailTargetStatus === undefined ? {} : { targetStatus: detailTargetStatus }) },
       entries: report.details.slice(0, size).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString(),
         ...(timing ? { alertCreatedAt: row.alertCreatedAt ? new Date(row.alertCreatedAt).toISOString() : null } : {}) })),
       truncated, ...(lifecycle || timing ? { filteredCount: report.filteredCount } : {}),

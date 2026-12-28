@@ -22,6 +22,12 @@ test('protege funções e rejeita valores monetários e competências inválidas
   await assert.rejects(listPayrollReadiness(null, officer, { period, cursor: 'INVALID' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, revisionAge: '0' }), { code: 'INVALID_PAYROLL_REVISION_AGE' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, categorySummary: '0' }), { code: 'INVALID_PAYROLL_READINESS_CATEGORY_SUMMARY' });
+  await assert.rejects(listPayrollReadiness(null, officer, { period, reviewTiming: 'OVER_TARGET' }),
+    { code: 'INVALID_PAYROLL_READINESS_REVIEW_TIMING' });
+  await assert.rejects(listPayrollReadiness(null, officer, { period, reviewTargetHours: '24', reviewTiming: 'INVALID' }),
+    { code: 'INVALID_PAYROLL_READINESS_REVIEW_TIMING' });
+  await assert.rejects(listPayrollReadiness(null, officer, { period, reviewTargetHours: '0' }),
+    { code: 'INVALID_PAYROLL_REVIEW_TARGET' });
   for (const minRevisionDays of ['-1', '1.5', '01', '3651', null]) {
     await assert.rejects(listPayrollReadiness(null, officer, { period, minRevisionDays }), { code: 'INVALID_PAYROLL_MIN_REVISION_DAYS' });
   }
@@ -365,6 +371,21 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
     categoryCode: targetCategory.code, pending: '2', approved: '1', rejected: '1', minimumHours: '24', averageHours: '24',
     maximumHours: '24', withinTarget: '1', overTarget: '1', pendingOverTarget: '1',
   });
+  const readinessTarget = { ...targetSelection, categoryCode: targetCategory.code, categorySummary: '1' };
+  const within = await listPayrollReadiness(db, officer, { ...readinessTarget, reviewTiming: 'WITHIN_TARGET' });
+  const late = await listPayrollReadiness(db, officer, { ...readinessTarget, reviewTiming: 'OVER_TARGET' });
+  assert.deepEqual(within.inputs.map(row => [row.reference, row.reviewTiming]), [['META-4', 'WITHIN_TARGET']]);
+  assert.deepEqual(late.inputs.map(row => [row.reference, row.reviewTiming]), [['META-3', 'OVER_TARGET']]);
+  assert.equal(within.filters.reviewTargetHours, 24);
+  assert.equal(late.filters.reviewTiming, 'OVER_TARGET');
+  assert.equal(late.filteredTotal, 1);
+  assert.equal(late.categorySummary[0].submitted, '1');
+  const afterLate = await listPayrollReadiness(db, officer, { ...readinessTarget, reviewTiming: 'OVER_TARGET', cursor: late.inputs[0].id });
+  assert.deepEqual(afterLate.inputs, []);
+  assert.deepEqual(afterLate.categorySummary, late.categorySummary);
+  assert.deepEqual(afterLate.blockers, targetPreview.readiness.blockers);
+  const classified = await listPayrollReadiness(db, officer, readinessTarget);
+  assert.equal(classified.inputs.find(row => row.reference === 'META-2').reviewTiming, null);
   const targetExport = await exportPayrollMonthSummary(db, officer, targetSelection);
   assert.equal(targetExport.reviewTargetHours, 24);
   assert.deepEqual(targetExport.reviewFlow, targetPreview.reviewFlow);

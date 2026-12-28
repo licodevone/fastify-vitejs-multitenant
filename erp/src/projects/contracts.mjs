@@ -19,19 +19,26 @@ export const contractCustomerFields = `CASE WHEN coalesce(contract.customer_id, 
 export const contractCustomerAmendmentFields = `CASE WHEN amendment.contract_id IS NOT NULL THEN json_build_object(
       'createdBy', amendment.created_by, 'createdAt', amendment.created_at, 'reason', amendment.reason
     ) END`;
-const contractQuery = `SELECT contract.id, contract.project_id AS "projectId", contract.currency, contract.reference,
+const cutoffAtEndOfDay = parameter => `SELECT ((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at`;
+const measurementStatusAtCutoff = `CASE WHEN reviewed_at >= cutoff.ends_at THEN 'PENDING' ELSE status END`;
+const contractQuery = `WITH cutoff AS (${cutoffAtEndOfDay('$4')})
+  SELECT contract.id, contract.project_id AS "projectId", contract.currency, contract.reference,
     ${contractCustomerFields} AS customer, ${contractCustomerAmendmentFields} AS "customerAmendment",
     contract.agreed_minor::text AS "agreedMinor", balance.pending::text AS "pendingMinor",
     balance.approved::text AS "approvedMinor", (contract.agreed_minor - balance.pending - balance.approved)::text AS "availableMinor",
     contract.reason, contract.created_by AS "createdBy", contract.created_at AS "createdAt"
-  FROM erp_project_contract contract
+  FROM erp_project_contract contract CROSS JOIN cutoff
   ${contractCustomerAmendmentJoin}
+    AND (cutoff.ends_at IS NULL OR amendment.created_at < cutoff.ends_at)
   CROSS JOIN LATERAL (SELECT
-    COALESCE(sum(amount_minor) FILTER (WHERE status = 'PENDING'), 0) AS pending,
-    COALESCE(sum(amount_minor) FILTER (WHERE status = 'APPROVED'), 0) AS approved
-    FROM erp_project_measurement WHERE contract_id = contract.id
+    COALESCE(sum(amount_minor) FILTER (WHERE effective_status = 'PENDING'), 0) AS pending,
+    COALESCE(sum(amount_minor) FILTER (WHERE effective_status = 'APPROVED'), 0) AS approved
+    FROM (SELECT amount_minor, ${measurementStatusAtCutoff} AS effective_status
+      FROM erp_project_measurement WHERE contract_id = contract.id
+        AND (cutoff.ends_at IS NULL OR created_at < cutoff.ends_at)) measurements
   ) balance
-  WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = $3`;
+  WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = $3
+    AND (cutoff.ends_at IS NULL OR contract.created_at < cutoff.ends_at)`;
 
 function scope(actor, projectId, roles = ['project_manager', 'controller']) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -63,12 +70,12 @@ async function findProject(db, keys) {
   return project;
 }
 
-async function getContract(db, keys) {
-  const { rows: [contract] } = await db.query(contractQuery, keys);
+async function getContract(db, keys, asOf = null) {
+  const { rows: [contract] } = await db.query(contractQuery, [...keys, asOf]);
   return contract ?? null;
 }
 
-export async function listProjectContracts(db, actor, projectId, { status, limit, cursor } = {}) {
+export async function listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as medições.', 'INVALID_PROJECT_MEASUREMENT_STATUS');
@@ -78,12 +85,24 @@ export async function listProjectContracts(db, actor, projectId, { status, limit
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as medições.', 'INVALID_PROJECT_MEASUREMENT_CURSOR');
   }
-  const paged = limit !== undefined || cursor !== undefined;
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida para o contrato.', 'INVALID_PROJECT_CONTRACT_CUTOFF');
+  }
+  const historical = asOf === undefined ? {} : { asOf };
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
   await findProject(db, keys);
-  const contract = await getContract(db, keys);
-  if (!contract && cursor === undefined) return { contract, measurements: [], truncated: false, ...(paged ? { total: '0', nextCursor: null } : {}) };
-  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
-      SELECT * FROM erp_project_measurement WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND contract_id = $4
+  const contract = await getContract(db, keys, asOf);
+  if (!contract && cursor === undefined) return { contract, measurements: [], truncated: false, ...historical,
+    ...(paged ? { total: '0', nextCursor: null } : {}) };
+  const { rows } = await db.query(`WITH cutoff AS (${cutoffAtEndOfDay('$9')}), scoped AS NOT MATERIALIZED (
+      SELECT id, contract_id, project_id, milestone_id, reference, measured_on, amount_minor,
+        evidence_reference, reason, created_by, created_at, ${measurementStatusAtCutoff} AS status,
+        CASE WHEN cutoff.ends_at IS NULL OR reviewed_at < cutoff.ends_at THEN reviewed_by END AS reviewed_by,
+        CASE WHEN cutoff.ends_at IS NULL OR reviewed_at < cutoff.ends_at THEN reviewed_at END AS reviewed_at,
+        CASE WHEN cutoff.ends_at IS NULL OR reviewed_at < cutoff.ends_at THEN review_reason END AS review_reason
+      FROM erp_project_measurement CROSS JOIN cutoff
+      WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND contract_id = $4
+        AND (cutoff.ends_at IS NULL OR created_at < cutoff.ends_at)
     ), anchor AS (SELECT created_at, id FROM scoped WHERE id = $7::uuid), filtered AS NOT MATERIALIZED (
       SELECT * FROM scoped WHERE $6::text IS NULL OR status = $6
     ), page AS (
@@ -91,17 +110,19 @@ export async function listProjectContracts(db, actor, projectId, { status, limit
       ORDER BY created_at DESC, id DESC LIMIT $5
     ) SELECT page.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", meta.total
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
-    LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [...keys, contract?.id ?? null, size + 1, status ?? null, cursor ?? null, paged]);
+    LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+  [...keys, contract?.id ?? null, size + 1, status ?? null, cursor ?? null, paged, asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de medição deste projeto.', 'INVALID_PROJECT_MEASUREMENT_CURSOR');
   const measurements = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => row);
   const truncated = rows.length > size;
-  return { contract, measurements, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? measurements.at(-1).id : null } : {}) };
+  return { contract, measurements, truncated, ...historical,
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? measurements.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectContract(db, actor, projectId, { status, limit, cursor } = {}) {
-  const report = await listProjectContracts(db, actor, projectId, { status, limit, cursor });
+export async function exportProjectContract(db, actor, projectId, { status, limit, cursor, asOf } = {}) {
+  const report = await listProjectContracts(db, actor, projectId, { status, limit, cursor, asOf });
   const filters = { ...(status === undefined ? {} : { status }), ...(limit === undefined ? {} : { limit: Number(limit) }),
-    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(asOf === undefined ? {} : { asOf }) };
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 

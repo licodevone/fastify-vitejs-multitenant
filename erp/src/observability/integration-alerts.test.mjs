@@ -238,7 +238,23 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.deepEqual(targetNext.detail.targetSummary, targetFirst.detail.targetSummary);
   assert.equal(targetNext.detail.entries[0].elapsedHours, 144);
   assert.equal(targetNext.detail.entries[0].targetStatus, 'EXCEEDED');
+  const exceeded = await getIntegrationAlertCoverage(db, actor, { ...targetSelection, detailTargetStatus: 'EXCEEDED' });
+  assert.equal(exceeded.detail.filters.targetStatus, 'EXCEEDED');
+  assert.equal(exceeded.detail.filteredCount, '1');
+  assert.deepEqual(exceeded.detail.entries, targetNext.detail.entries);
+  assert.deepEqual(exceeded.detail.targetSummary, [targetFirst.detail.targetSummary[0]]);
+  assert.deepEqual(exceeded.sources, targetFirst.sources);
+  assert.equal(exceeded.detail.truncated, false);
+  const within = await getIntegrationAlertCoverage(db, actor, { ...targetSelection, detailTargetStatus: 'WITHIN' });
+  assert.deepEqual(within.detail.entries, targetFirst.detail.entries);
+  assert.deepEqual(within.detail.targetSummary, [targetFirst.detail.targetSummary[1]]);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailTargetStatus: 'EXCEEDED' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_TARGET_STATUS' });
   const historyTarget = await getIntegrationAlertCoverage(db, actor, { ...dates, detailTargetHours: '1', dailySource: 'NFE_PREVIEW' });
+  const historyWithin = await getIntegrationAlertCoverage(db, actor,
+    { ...dates, detailTargetHours: '1', detailTargetStatus: 'WITHIN', dailySource: 'NFE_PREVIEW' });
+  assert.deepEqual(historyWithin.daily, historyTarget.daily);
+  assert.deepEqual(historyWithin.detail.entries, []);
   assert.equal(historyTarget.detail.entries[0].targetStatus, 'EXCEEDED');
   assert.deepEqual(historyTarget.detail.targetSummary, [
     { source: 'NFE_PREVIEW', status: 'PENDING', withinTarget: '0', overTarget: '1' },

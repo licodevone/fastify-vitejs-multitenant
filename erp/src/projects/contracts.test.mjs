@@ -113,4 +113,53 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
   await assert.rejects(db.query('UPDATE erp_project_measurement SET evidence_reference = $2 WHERE id = $1',
     [replacement.id, 'NOVA-EVIDENCIA']), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_contract WHERE project_id = $1', [project.id]), { code: '55000' });
+
+  await t.test('reconstitui saldo, medições e tomador no último instante da data UTC', async () => {
+    const historicalProject = await createProject(db, manager, { name: 'Histórico', budgetMinor: 100, currency: 'EUR', dueDate: '2027-02-01' });
+    const mark = await addProjectMilestone(db, manager, historicalProject.id, { name: 'Marco histórico', dueDate: '2027-01-31' });
+    const [contractId, customerId, approved, laterReview, laterCapture] = Array.from({ length: 5 }, () => randomUUID());
+    await db.query(`INSERT INTO erp_project_contract
+      (id, company_id, branch_id, project_id, currency, reference, agreed_minor, reason, created_by, created_at)
+      VALUES ($1,'co','main',$2,'EUR','ACORDO-HIST',100,'Acordo histórico','manager','2027-01-01T00:00:00Z')`,
+    [contractId, historicalProject.id]);
+    await db.query(`INSERT INTO erp_partner (id, company_id, name, tax_id, kind)
+      VALUES ($1,'co','Tomador histórico','12345678000199','customer')`, [customerId]);
+    await db.query(`INSERT INTO erp_project_contract_customer_amendment
+      (contract_id, company_id, branch_id, project_id, customer_id, customer_name, customer_version, reason, created_by, created_at)
+      VALUES ($1,'co','main',$2,$3,'Tomador histórico',1,'Vínculo após o corte','manager','2027-01-03T00:00:00Z')`,
+    [contractId, historicalProject.id, customerId]);
+    await db.query(`INSERT INTO erp_project_measurement
+      (id, company_id, branch_id, project_id, contract_id, milestone_id, reference, measured_on, amount_minor,
+        evidence_reference, reason, created_by, created_at, status, reviewed_by, reviewed_at, review_reason)
+      VALUES ($4,'co','main',$1,$2,$3,'MED-A','2027-01-01',25,'EVID-A','Entrega','manager',
+          '2027-01-01T23:00:00Z','APPROVED','controller','2027-01-02T23:59:59.999999Z','Aprovada no corte'),
+        ($5,'co','main',$1,$2,$3,'MED-B','2027-01-02',35,'EVID-B','Entrega','manager',
+          '2027-01-02T23:59:59.999999Z','REJECTED','controller','2027-01-03T00:00:00Z','Rejeitada depois'),
+        ($6,'co','main',$1,$2,$3,'MED-C','2027-01-02',40,'EVID-C','Entrega','manager',
+          '2027-01-03T00:00:00Z','PENDING',NULL,NULL,NULL)`,
+    [historicalProject.id, contractId, mark.id, approved, laterReview, laterCapture]);
+    const list = filters => listProjectContracts(db, reviewer, historicalProject.id, filters);
+    const asOf = '2027-01-02';
+    const filters = { asOf, status: 'PENDING', limit: 1 };
+    const report = await list(filters);
+    assert.equal(report.asOf, asOf);
+    assert.equal(report.total, '1');
+    assert.equal(report.nextCursor, null);
+    assert.equal(report.contract.customer, null);
+    assert.equal(report.contract.customerAmendment, null);
+    assert.deepEqual([report.contract.pendingMinor, report.contract.approvedMinor, report.contract.availableMinor], ['35', '25', '40']);
+    assert.deepEqual(report.measurements.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+      [[laterReview, 'PENDING', null, null, null]]);
+    assert.deepEqual(await exportProjectContract(db, reviewer, historicalProject.id, filters),
+      { schemaVersion: 1, projectId: historicalProject.id, filters, ...report });
+    const first = await list({ asOf, limit: 1 });
+    assert.equal(first.nextCursor, laterReview);
+    assert.deepEqual((await list({ asOf, limit: 1, cursor: first.nextCursor })).measurements.map(row => [row.id, row.status]),
+      [[approved, 'APPROVED']]);
+    assert.equal((await list({ asOf: '2027-01-03' })).contract.customer.id, customerId);
+    assert.deepEqual(await list({ asOf: '2026-12-31' }),
+      { contract: null, measurements: [], truncated: false, asOf: '2026-12-31', total: '0', nextCursor: null });
+    await assert.rejects(list({ asOf, cursor: laterCapture }), { code: 'INVALID_PROJECT_MEASUREMENT_CURSOR' });
+    await assert.rejects(list({ asOf: '2027-02-30' }), { code: 'INVALID_PROJECT_CONTRACT_CUTOFF' });
+  });
 });

@@ -18,6 +18,8 @@ Use `asOf=AAAA-MM-DD` para consultar e exportar as prévias e decisões registra
 
 `GET /api/fiscal/transport/previews/export` baixa um JSON versionado com os mesmos campos, filtros e permissões da lista. O arquivo indica quando o recorte ultrapassa 100 versões. O download no painel usa os filtros da última consulta concluída. O dossiê individual em `GET /api/fiscal/transport/previews/:id/export` inclui a captura da versão selecionada e seu histórico de preparação e revisão, com autoria, datas e justificativas.
 
+O filtro `minPendingHours` seleciona a versão mais recente sem parecer de cada modelo e transporte quando ela acumula pelo menos a quantidade informada de horas completas, de 0 a 87600. Com `asOf`, a espera é calculada até o último instante daquele dia em UTC, usando as versões e os pareceres registrados até o corte. A lista e o JSON informam `filteredCount` antes da paginação.
+
 `GET /api/fiscal/transport/previews/:id/comparison` compara a captura da versão com o transporte atual da filial. O relatório indica correspondência, campos alterados ou origem indisponível. A alteração da situação também aparece quando o despacho ou a entrega ocorre depois da captura. O painel mostra os valores capturado e atual de cada campo alterado e baixa o mesmo relatório com `download=1`. A comparação é uma consulta interna e preserva a captura e a decisão registradas.
 
 ## Dossiê interno por carga

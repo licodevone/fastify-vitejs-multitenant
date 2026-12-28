@@ -89,7 +89,7 @@ export async function listTransportFiscalSources(db, actor) {
 }
 
 export async function readTransportFiscalPreviews(db, actor, {
-  transportId, status, model, revision, previewId, cursor, reviewedFrom, reviewedTo, asOf,
+  transportId, status, model, revision, previewId, cursor, reviewedFrom, reviewedTo, asOf, minPendingHours,
 } = {}) {
   authorize(actor);
   if (status !== undefined && !previewStatuses.has(status)) {
@@ -106,7 +106,12 @@ export async function readTransportFiscalPreviews(db, actor, {
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_FISCAL_CUTOFF');
   }
-  const showCount = reviewedFrom !== undefined || reviewedTo !== undefined || asOf !== undefined;
+  const pendingHours = minPendingHours === undefined ? undefined : Number(minPendingHours);
+  if (pendingHours !== undefined && (String(pendingHours) !== minPendingHours || !Number.isInteger(pendingHours)
+      || pendingHours < 0 || pendingHours > 87600)) {
+    fail(400, 'Informe de 0 a 87600 horas completas sem parecer.', 'INVALID_TRANSPORT_FISCAL_PENDING_HOURS');
+  }
+  const showCount = reviewedFrom !== undefined || reviewedTo !== undefined || asOf !== undefined || pendingHours !== undefined;
   const selectedTransport = transportId === undefined ? null : identifier(transportId, 'um transporte').toLowerCase();
   const selectedLatest = revision === undefined ? null : revision === 'LATEST';
   const selectedPreview = previewId === undefined ? null : identifier(previewId, 'uma prévia').toLowerCase();
@@ -136,6 +141,8 @@ export async function readTransportFiscalPreviews(db, actor, {
          AND ($8::uuid IS NULL OR p.id = $8)
          AND ($10::date IS NULL OR lifecycle.reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
          AND ($11::date IS NULL OR lifecycle.reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         AND ($14::int IS NULL OR (lifecycle.status = 'DRAFT' AND lifecycle.is_latest
+           AND p.created_at <= coalesce(ends_at - interval '1 microsecond', statement_timestamp()) - $14::int * interval '1 hour'))
      ), page AS (
        SELECT * FROM filtered WHERE ($9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
        ORDER BY created_at DESC, id DESC LIMIT $5
@@ -145,7 +152,7 @@ export async function readTransportFiscalPreviews(db, actor, {
          CASE WHEN $12::boolean THEN (SELECT count(*)::text FROM filtered) END AS filtered_count
      ) validation LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
     [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest, selectedPreview, selectedCursor,
-      reviewedFrom ?? null, reviewedTo ?? null, showCount, asOf ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, showCount, asOf ?? null, pendingHours ?? null],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor de prévia desta filial.', 'INVALID_TRANSPORT_FISCAL_CURSOR');
   const previews = rows[0].id ? rows.slice(0, previewLimit).map(serialize) : [];
@@ -155,6 +162,7 @@ export async function readTransportFiscalPreviews(db, actor, {
       ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }),
       ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(asOf === undefined ? {} : { asOf }),
+      ...(pendingHours === undefined ? {} : { minPendingHours: pendingHours }),
       ...(selectedPreview ? { previewId: selectedPreview } : {}), ...(selectedCursor ? { cursor: selectedCursor } : {}) },
     previews,
     truncated,

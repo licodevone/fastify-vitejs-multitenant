@@ -54,6 +54,8 @@ Use `detailTimingSummary=1` ou selecione **Mostrar distribuição** para agrupar
 
 Use `detailTargetHours` de 0 a 876000 para comparar a espera com a meta de registro. A duração exata até o alerta, ou até a consulta para evidências pendentes, classifica cada linha como `WITHIN` ou `EXCEEDED`. A meta inclui o seu limite exato. O campo `detail.targetSummary` totaliza as duas classes por fonte e situação, após os filtros do detalhe e antes da paginação. O painel e o JSON usam a mesma classificação.
 
+Com `detailTargetHours`, use `detailTargetStatus=WITHIN` ou `detailTargetStatus=EXCEEDED` para recortar o detalhe e seu resumo pela meta. Os totais gerais de cobertura e a série diária preservam todo o período consultado.
+
 Use `daily=1` com `from` e `to` para obter a série diária no fuso da filial, inclusive em dias sem evidência. A série agrupa pelo dia em que a evidência surgiu e mostra quantas já têm alerta e quantas aguardam registro no momento da consulta. O quadro diário conserva toda a janela da filial, mesmo quando há filtros ou paginação no detalhe. O painel e a exportação JSON usam a mesma série.
 
 Com as datas inicial e final, envie `dailySource` com o código de uma fonte para consultar a série diária dessa integração. O campo `sources` continua com os totais de todas as fontes da filial. No painel, **Consultar dia** abre as evidências da data local escolhida e mantém a fonte selecionada na série.

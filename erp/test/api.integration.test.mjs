@@ -3702,6 +3702,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${contractExportPath}${approvedContractQuery}`, controller), {
     schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', limit: 1 }, ...approvedContract,
   });
+  const contractCutoff = measuredDelivery.json().measurement.reviewedAt.slice(0, 10);
+  const historicalContractQuery = `${approvedContractQuery}&asOf=${contractCutoff}`;
+  assert.deepEqual(await get(`${projectContractPath}${historicalContractQuery}`, controller), { ...approvedContract, asOf: contractCutoff });
+  assert.deepEqual(await get(`${contractExportPath}${historicalContractQuery}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', limit: 1, asOf: contractCutoff },
+    ...approvedContract, asOf: contractCutoff,
+  });
+  const prematureContract = await get(`${projectContractPath}?asOf=2000-01-01`, controller);
+  assert.equal(prematureContract.contract, null);
+  assert.equal(prematureContract.total, '0');
   const individualMeasurementPath = `${projectMeasurementPath}/${requestedMeasurement.json().measurement.id}/export`;
   const measurementDownload = await app.inject({ url: individualMeasurementPath, headers: { cookie: controller } });
   assert.equal(measurementDownload.statusCode, 200, measurementDownload.payload);
@@ -7832,6 +7842,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inputActions = payrollUrl + '/inputs/' + movement.json().input.id + '/actions';
   const submittedInput = await post(payrollPreparer, inputActions + '/submit', { version: movement.json().input.version });
   assert.equal(submittedInput.statusCode, 200, submittedInput.payload);
+  const payrollTimingQuery = `${payrollUrl}/readiness?period=2026-12&categoryCode=H01&reviewTargetHours=24&reviewTiming=WITHIN_TARGET`;
+  const payrollTimingReport = await get(payrollTimingQuery, payrollOfficer);
+  assert.equal(payrollTimingReport.filters.reviewTargetHours, 24);
+  assert.deepEqual(payrollTimingReport.inputs.map(row => [row.id, row.reviewTiming]),
+    [[movement.json().input.id, 'WITHIN_TARGET']]);
+  assert.deepEqual(await get(`${payrollTimingQuery}&download=1`, payrollOfficer), payrollTimingReport);
+  assert.deepEqual((await get(payrollTimingQuery.replace('WITHIN_TARGET', 'OVER_TARGET'), payrollOfficer)).inputs, []);
   const reviewedInput = await post(payrollOfficer, inputActions + '/review', {
     version: submittedInput.json().input.version, decision: 'approve', reason: 'Apontamento de teste conferido',
   });
@@ -7925,8 +7942,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(stagedTransport.statusCode, 201, stagedTransport.payload);
   const transportPreview = transportFiscalUrl + '/previews/' + stagedTransport.json().preview.id;
+  const pendingTransportQuery = `?transportId=${transportId}&minPendingHours=0`;
+  const pendingTransport = await get(`${transportFiscalUrl}/previews${pendingTransportQuery}`, transportFiscalReviewer);
+  assert.equal(pendingTransport.filteredCount, '1');
+  assert.deepEqual(pendingTransport.previews.map(row => row.id), [stagedTransport.json().preview.id]);
+  assert.deepEqual(await get(`${transportFiscalUrl}/previews/export${pendingTransportQuery}`, transportFiscalReviewer), {
+    schemaVersion: 1, filters: { transportId, status: null, minPendingHours: 0 }, ...pendingTransport,
+  });
   const reviewedTransport = await post(transportFiscalReviewer, transportPreview + '/review', { decision: 'APPROVED', reason: 'Dados do despacho conferidos' });
   assert.equal(reviewedTransport.statusCode, 200, reviewedTransport.payload);
+  assert.equal((await get(`${transportFiscalUrl}/previews${pendingTransportQuery}`, transportFiscalReviewer)).filteredCount, '0');
   const { preview: approvedTransport } = await get(transportPreview, transportFiscalReviewer);
   assert.equal(approvedTransport.status, 'APPROVED');
   assert.equal(approvedTransport.snapshot.shipmentId, 'EXP-1');
@@ -11028,6 +11053,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(stockAlertCoverage.detail.targetSummary,
     [{ source: stockAlertSource, status: 'MATERIALIZED', withinTarget: '1', overTarget: '0' }]);
   assert.equal(stockAlertCoverage.detail.entries[0].targetStatus, 'WITHIN');
+  const filteredStockAlert = await get(`${integrationCoveragePath}/export?${stockAlertQuery}&detailTargetStatus=EXCEEDED`, controller);
+  assert.equal(filteredStockAlert.detail.filters.targetStatus, 'EXCEEDED');
+  assert.equal(filteredStockAlert.detail.filteredCount, '0');
+  assert.deepEqual(filteredStockAlert.detail.entries, []);
+  assert.deepEqual(filteredStockAlert.sources, stockAlertCoverage.sources);
   assert.deepEqual((await get(`${integrationCoveragePath}?${stockAlertQuery}`, controller)).detail, stockAlertCoverage.detail);
   assert.equal(stockAlertCoverage.detail.entries[0].elapsedHours, 0);
   assert.ok(Date.parse(stockAlertCoverage.detail.entries[0].alertCreatedAt)

@@ -207,6 +207,15 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     assert.deepEqual(historic.filters, before);
     assert.deepEqual(historic.previews.map(row => [row.id, row.isLatest, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
       [[first, true, 'DRAFT', null, null, null]]);
+    const waiting = await exportTransportFiscalPreviews(db, reviewer, { ...before, minPendingHours: '0' });
+    assert.deepEqual(waiting, { ...historic, filters: { ...before, minPendingHours: 0 } });
+    assert.equal((await exportTransportFiscalPreviews(db, reviewer, { ...before, minPendingHours: '1' })).filteredCount, '0');
+    assert.deepEqual((await listTransportFiscalPreviews(db, reviewer,
+      { transportId: transport.id, asOf: '2030-01-02', minPendingHours: '23' })).map(row => row.id), [successor]);
+    assert.deepEqual(await listTransportFiscalPreviews(db, reviewer,
+      { transportId: transport.id, asOf: '2030-01-02', minPendingHours: '24' }), []);
+    await assert.rejects(exportTransportFiscalPreviews(null, reviewer, { minPendingHours: '-1' }),
+      { code: 'INVALID_TRANSPORT_FISCAL_PENDING_HOURS' });
     assert.deepEqual((await exportTransportFiscalPreviews(db, reviewer, { ...before, reviewedFrom: '2030-01-01' })).previews, []);
     assert.equal((await exportTransportFiscalPreviews(db, other, before)).filteredCount, '0');
     await assert.rejects(exportTransportFiscalPreviews(db, reviewer, { ...before, cursor: successor }),
