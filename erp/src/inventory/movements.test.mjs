@@ -105,6 +105,24 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   });
   const grossExact = await listStockMovements(db, actor, { ...grossSelection, sku: 'ABC-02' });
   assert.deepEqual(grossExact.grossFlows.onHand, { increase: '9007199254741004', decrease: '0' });
+  for (const [availableDirection, id, total] of [
+    ['INCREASE', '9007199254740995', '2'],
+    ['DECREASE', '9007199254740996', '-4'],
+    ['UNCHANGED', '9007199254740997', '0'],
+  ]) {
+    const selection = { ...grossSelection, availableDirection, limit: 1, checkPeriod: '1' };
+    const result = await listStockMovements(db, actor, selection);
+    assert.deepEqual(result.movements.map(row => row.id), [id]);
+    assert.equal(result.summary.count, '1');
+    assert.equal(result.summary.availableDelta, total);
+    assert.equal(result.periodBalances.movement.available, '-2');
+    assert.equal(result.nextCursor, null);
+    assert.deepEqual(await exportStockMovements(db, actor, selection), { schemaVersion: 1, ...result });
+  }
+  const unavailable = await listStockMovements(db, actor, { ...filter, availableDirection: 'DECREASE', effect: 'ON_HAND_ONLY' });
+  assert.equal(unavailable.summary.count, '0');
+  await assert.rejects(listStockMovements(db, actor, { ...filter, availableDirection: 'unknown' }),
+    { code: 'INVALID_STOCK_HISTORY_AVAILABLE_DIRECTION' });
   await assert.rejects(listStockMovements(db, actor, { ...filter, grossFlows: '0' }), { code: 'INVALID_STOCK_HISTORY_GROSS_FLOWS' });
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: '2' }), { schemaVersion: 1, ...page });
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: 2, cursor: page.nextCursor }),

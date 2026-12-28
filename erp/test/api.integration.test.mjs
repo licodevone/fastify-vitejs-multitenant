@@ -6767,6 +6767,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { sku: 'CAIXA', expectedQuantity: '60', recordedQuantity: '60', differenceQuantity: '0', movementCount: '1', status: 'MATCHED' },
   ] });
   assert.deepEqual(await get(`${invoiceReturnsPath}/export?returnMovementEvidence=1`, treasury), returnMovementDossier);
+  const invoiceQuantityQuery = '?invoiceQuantityEvidence=1&exception=RECONCILIATION_PENDING';
+  const invoiceQuantityDossier = await get(`${invoiceReturnsPath}${invoiceQuantityQuery}`, treasury);
+  assert.equal(invoiceQuantityDossier.invoiceQuantities.billedItemsAvailable, true);
+  const returnedInvoiceQuantity = invoiceQuantityDossier.invoiceQuantities.rows
+    .filter(row => row.sku === 'CAIXA').reduce((total, row) => total + BigInt(row.returnedQuantity), 0n);
+  assert.equal(returnedInvoiceQuantity, 60n);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export${invoiceQuantityQuery}`, treasury), invoiceQuantityDossier);
   const returnMovementIssues = await get(`${invoiceReturnsPath}?returnMovementStatus=ISSUES`, treasury);
   assert.deepEqual(returnMovementIssues.returnMovements, { scope: 'ORDER', statusFilter: 'ISSUES',
     countsByStatus: { MATCHED: 1, MISSING: 0, EXTRA: 0, DIVERGENT: 0 }, rows: [] });
@@ -8818,6 +8825,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const january = await get('/api/accounting/trial-balance?period=2027-01', controller);
   const januaryInventory = january.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(januaryInventory.openingAdjustmentMinor, '2000');
+  const accountBalanceExport = '/api/accounting/trial-balance/export?period=2027-01&asOf=2000-01-01';
+  const historicalAccountBalance = await get('/api/accounting/trial-balance?period=2027-01&asOf=2000-01-01', controller);
+  assert.deepEqual(historicalAccountBalance, { period: '2027-01', asOf: '2000-01-01', balances: [] });
+  assert.deepEqual(await get(accountBalanceExport, controller), { schemaVersion: 1, ...historicalAccountBalance });
+  await get(accountBalanceExport, warehouse, 403);
   const balanceClassificationPath = '/api/accounting/trial-balance/by-type?period=2027-01';
   await get(balanceClassificationPath, warehouse, 403);
   const classifiedBalances = await get(balanceClassificationPath, controller);
@@ -10417,6 +10429,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   } });
   assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + grossStockSelection, warehouse),
     { schemaVersion: 1, ...grossStock });
+  const stockDirectionQuery = physicalSelection + '&availableDirection=INCREASE';
+  const stockDirection = await get(stockHistory + stockDirectionQuery, warehouse);
+  assert.deepEqual(stockDirection, { ...physicalStock, availableDirection: 'INCREASE' });
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + stockDirectionQuery, warehouse),
+    { schemaVersion: 1, ...stockDirection });
+  await get(stockHistory + '&availableDirection=invalid', warehouse, 400);
   await get(stockHistory + '&grossFlows=0', warehouse, 400);
   const reservedStock = await get(stockHistory + movementSelection + '&effect=RESERVED_ONLY', warehouse);
   assert.equal(reservedStock.summary.count, '0');
@@ -11773,7 +11791,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
       'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST',
-      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL']);
+      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL', 'CROSS_BORDER_EVIDENCE']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }

@@ -466,6 +466,8 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
     field("sourceType", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(sourceLabels)] }),
     field("effect", "Efeito do movimento", { optional: true, choices: [["", "Todos"], ["ON_HAND_ONLY", "Só altera o físico"],
       ["RESERVED_ONLY", "Só altera a reserva"], ["BOTH", "Altera físico e reserva"], ["NONE", "Sem alteração"]] }),
+    field("availableDirection", "Variação do disponível", { optional: true, choices: [["", "Todas"], ["INCREASE", "Aumenta"],
+      ["DECREASE", "Reduz"], ["UNCHANGED", "Sem variação"]] }),
     field("sourceId", "UUID da referência", { optional: true, maxLength: 36 }), submit);
   const summary = element("div");
   const output = element("div");

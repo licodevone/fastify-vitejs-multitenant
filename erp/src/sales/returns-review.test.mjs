@@ -39,6 +39,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { returnMovementStatus: ['ISSUES'] }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { invoiceQuantityEvidence: '0' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -730,4 +732,36 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   await assert.rejects(listSalesInvoiceRefundWorklist(db, actor,
     { ...branchIssueFilters, bankIssue: 'AMOUNT_MISMATCH', cursor: firstIssuePage.nextCursor }),
   { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+
+  await t.test('consolida o saldo quantitativo da fatura por expedição e SKU antes dos filtros de devolução', async () => {
+    const quantityItem = (shipmentId, sku, quantity) => ({ shipmentId, sku, quantity });
+    const billedItems = [quantityItem('EXP-1', 'A', 5), quantityItem('EXP-1', 'B', 1), quantityItem('EXP-2', 'A', 4)];
+    const quantityOrder = await addSale(actor, 'BRL', [
+      { ...document, items: [...document.items, quantityItem('EXP-3', 'A', 1)] },
+      { ...secondReturn, occurredAt: '2026-12-18T12:00:00Z', items: [quantityItem('EXP-1', 'A', 3), quantityItem('EXP-1', 'B', 1)] },
+      { ...secondReturn, id: 'DEV-OUTRA-FATURA', invoiceId: 'FAT-2', items: billedItems },
+    ], [], [{ id: document.invoiceId, refundableMinor: 0, items: billedItems }, { id: 'FAT-2', refundableMinor: 0 }]);
+    const options = { invoiceQuantityEvidence: '1', from: '2026-12-19', to: '2026-12-19', limit: 1 };
+    const dossier = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, document.invoiceId, options);
+    assert.deepEqual(dossier.returns.map(row => row.returnId), [document.id]);
+    assert.equal(dossier.invoiceQuantities.scope, 'INVOICE');
+    assert.equal(dossier.invoiceQuantities.billedItemsAvailable, true);
+    assert.deepEqual(dossier.invoiceQuantities.rows.map(({ shipmentId, sku, billedQuantity, returnedQuantity, balanceQuantity, status }) =>
+      [shipmentId, sku, billedQuantity, returnedQuantity, balanceQuantity, status]), [
+      ['EXP-1', 'A', '5', '5', '0', 'FULLY_RETURNED'],
+      ['EXP-1', 'B', '1', '2', '-1', 'EXCESS_RETURN'],
+      ['EXP-2', 'A', '4', '0', '4', 'AVAILABLE'],
+      ['EXP-3', 'A', '0', '1', '-1', 'NOT_BILLED'],
+    ]);
+    const pageOptions = { invoiceQuantityEvidence: '1', limit: 1 };
+    const firstPage = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, document.invoiceId, pageOptions);
+    const lastPage = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, document.invoiceId,
+      { ...pageOptions, cursor: firstPage.nextCursor });
+    assert.deepEqual(lastPage.returns.map(row => row.returnId), [secondReturn.id]);
+    assert.deepEqual(lastPage.invoiceQuantities, dossier.invoiceQuantities);
+    const historical = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, 'FAT-2', options);
+    assert.deepEqual(historical.invoiceQuantities, { scope: 'INVOICE', billedItemsAvailable: false, rows: [] });
+    await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, quantityOrder, document.invoiceId, options),
+      { code: 'SALES_RETURN_INVOICE_NOT_FOUND' });
+  });
 });

@@ -44,6 +44,8 @@ Rejeições de referências fiscais de faturamento de projetos entram na cobertu
 
 Prévias de CT-e e MDF-e devolvidas na revisão interna entram na fonte `TRANSPORT_FISCAL_PREVIEW` na data do parecer. A fila e o JSON identificam a evidência pelo UUID interno da prévia em `TRANSPORT-FISCAL-PREVIEW:<UUID>`. Dados do transporte e o conteúdo do parecer ficam no dossiê fiscal.
 
+Evidências do fluxo Brasil–Portugal devolvidas na conferência independente entram na fonte `CROSS_BORDER_EVIDENCE` na data do parecer. O detector cria um alerta de gravidade média por evidência, com a referência interna `CROSS-BORDER-EVIDENCE:<UUID>`. A captura original, a justificativa e o conteúdo do parecer ficam no módulo de localização.
+
 Ao selecionar uma fonte do relatório em `detailSource` ou a situação `PENDING` ou `MATERIALIZED` em `detailStatus`, a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
 
 O filtro `detailReference` busca a referência interna completa exibida na tabela, com prefixo da origem e UUID, antes do limite de 100 registros. Pode ser usado sozinho ou com fonte e situação e integra os mesmos filtros na exportação JSON. A busca aceita diferenças entre maiúsculas e minúsculas e preserva os totais da filial no período selecionado.

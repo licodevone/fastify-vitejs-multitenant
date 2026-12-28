@@ -6,6 +6,12 @@ const movementId = /^[1-9][0-9]{0,18}$/;
 const sourceTypePattern = /^[a-z][a-z0-9_]{0,79}$/;
 const sourceIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const movementEffects = ['ON_HAND_ONLY', 'RESERVED_ONLY', 'BOTH', 'NONE'];
+const availableDirections = ['INCREASE', 'DECREASE', 'UNCHANGED'];
+const availableDirectionFilter = `($14::text IS NULL OR $14 = CASE
+  WHEN on_hand_delta > reserved_delta THEN 'INCREASE'
+  WHEN on_hand_delta < reserved_delta THEN 'DECREASE'
+  ELSE 'UNCHANGED'
+END)`;
 const effectFilter = `($12::text IS NULL OR $12 = CASE
   WHEN on_hand_delta <> 0 AND reserved_delta <> 0 THEN 'BOTH'
   WHEN on_hand_delta <> 0 THEN 'ON_HAND_ONLY'
@@ -40,7 +46,7 @@ WITH zone AS (
   FROM balances CROSS JOIN bounds
   WHERE occurred_at >= starts_at AND occurred_at < ends_at
     AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
-    AND ${effectFilter}
+    AND ${effectFilter} AND ${availableDirectionFilter}
   ORDER BY sort_id DESC LIMIT $7
 ), totals AS (
   SELECT grouping(source_type) AS total, source_type AS "sourceType", count(*)::text AS count,
@@ -60,7 +66,7 @@ WITH zone AS (
   FROM erp_stock_movement CROSS JOIN bounds
   WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at >= starts_at AND occurred_at < ends_at
     AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
-    AND ${effectFilter}
+    AND ${effectFilter} AND ${availableDirectionFilter}
   GROUP BY GROUPING SETS ((source_type), ())
 ), period_position AS (
   SELECT coalesce(sum(on_hand_delta) FILTER (WHERE occurred_at < starts_at), 0)::text AS "openingOnHand",
@@ -104,7 +110,7 @@ function periodBalances({ openingOnHand, openingReserved, closingOnHand, closing
 }
 
 export async function listStockMovements(db, actor,
-  { sku, from, to, sourceType, sourceId, effect, cursor, limit = 50, checkPosition, checkPeriod, grossFlows } = {}) {
+  { sku, from, to, sourceType, sourceId, effect, availableDirection, cursor, limit = 50, checkPosition, checkPeriod, grossFlows } = {}) {
   if (!['warehouse', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso ao histórico de estoque.', 'STOCK_HISTORY_ACCESS_DENIED');
   }
@@ -121,6 +127,9 @@ export async function listStockMovements(db, actor,
   if (effect !== undefined && !movementEffects.includes(effect)) {
     fail(400, 'Selecione um efeito válido para filtrar os movimentos.', 'INVALID_STOCK_HISTORY_EFFECT');
   }
+  if (availableDirection !== undefined && !availableDirections.includes(availableDirection)) {
+    fail(400, 'Selecione uma direção válida para a variação do disponível.', 'INVALID_STOCK_HISTORY_AVAILABLE_DIRECTION');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !movementId.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Cursor do histórico de estoque inválido.', 'INVALID_STOCK_HISTORY_CURSOR');
   }
@@ -135,12 +144,13 @@ export async function listStockMovements(db, actor,
   }
   const { rows: [snapshot] } = await db.query(history,
     [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1, sourceType ?? null, sourceId ?? null,
-      checkPosition === '1', checkPeriod === '1', effect ?? null, grossFlows === '1']);
+      checkPosition === '1', checkPeriod === '1', effect ?? null, grossFlows === '1', availableDirection ?? null]);
   if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
   const movements = snapshot.movements.slice(0, pageSize);
   return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
     ...(sourceType === undefined ? {} : { sourceType }), ...(sourceId === undefined ? {} : { sourceId: sourceId.toLowerCase() }),
     ...(effect === undefined ? {} : { effect }),
+    ...(availableDirection === undefined ? {} : { availableDirection }),
     ...(grossFlows === '1' ? { grossFlows: snapshot.grossFlows } : {}),
     ...(checkPosition === '1' ? { positionCheck: snapshot.positionCheck ?? { status: 'NO_POSITION' } } : {}),
     ...(checkPeriod === '1' ? { periodBalances: periodBalances(snapshot.periodPosition) } : {}),

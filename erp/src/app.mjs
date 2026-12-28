@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalances, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readFinancialPositionSeries, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, readAccountSalesRuleUsage, reviseAccount } from './accounting/chart.mjs';
 import { createSalesRevenueRule, diagnoseHistoricalSalesReturns, diagnoseSalesRevenueRules, listSalesRevenueRules, reportSalesRuleApplications,
@@ -1407,7 +1407,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="razao-contabil.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), request.query));
+  app.get('/api/accounting/trial-balance/export', async (request, reply) => {
+    const report = await exportPeriodBalances(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="balancete-por-conta.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/result-closing-preview', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => previewResultClosing(client, actor, request.query), { consistentSnapshot: true });
@@ -1483,7 +1488,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/accounting/trial-balance/by-type/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportPeriodBalancesByType(client, actor, { period: request.query.period }),
+    const report = await transaction(pool, client => exportPeriodBalancesByType(client, actor, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="balancete-por-tipo.json"')
       .header('Cache-Control', 'private, no-store').send(report);

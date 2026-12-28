@@ -3243,7 +3243,8 @@ function renderIntegrationAlertCoverage() {
     NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado", INVENTORY_POSTING_EVIDENCE: "Minuta de ajuste de inventário rejeitada",
     MASTER_IMPORT_MANIFEST: "Evidência de manifesto cadastral rejeitada",
     ROLLOUT_PARALLEL_REVIEW: "Conferência da operação paralela rejeitada",
-    ROLLOUT_CUTOVER_REHEARSAL: "Ensaio de corte e retorno devolvido" };
+    ROLLOUT_CUTOVER_REHEARSAL: "Ensaio de corte e retorno devolvido",
+    CROSS_BORDER_EVIDENCE: "Evidência Brasil–Portugal devolvida" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -3820,25 +3821,69 @@ function renderResultClosingProposals(month) {
   return panel;
 }
 
+function renderTrialBalanceByAccount(month, initialReport) {
+  const section = element("section", undefined, "accounting-section");
+  const path = "/api/accounting/trial-balance";
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar balancete", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
+  function show({ balances, asOf }) {
+    const query = new URLSearchParams({ period: month, ...(asOf ? { asOf } : {}) });
+    const download = element("a", "Baixar balancete em JSON", "secondary");
+    download.href = `${path}/export?${query}`;
+    output.replaceChildren(balances.length ? makeTable(["Conta", "Moeda", "Saldo anterior", "Abertura do mês",
+      "Saldo inicial", "Débitos", "Créditos", "Saldo final"], balances.map(row => [row.account, row.currency,
+      ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor]
+        .map(amount => accountingMoney(amount, row.currency))]))
+      : element("p", "Nenhum lançamento no recorte.", "empty"), download);
+    if (asOf) output.prepend(element("p", `Lançamentos ocorridos até o fim de ${asOf} (UTC).`));
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams({ period: month });
+    const asOf = new FormData(form).get("asOf");
+    if (asOf) query.set("asOf", asOf);
+    output.textContent = "Consultando balancete…";
+    try { show(await api(`${path}?${query}`)); }
+    catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  show(initialReport);
+  section.append(element("h3", "Balancete por conta"),
+    element("p", "Valores positivos indicam saldo devedor e valores negativos indicam saldo credor."), form, output);
+  return section;
+}
+
 function renderTrialBalanceByType(month) {
   const section = element("details", undefined, "accounting-section");
   const path = "/api/accounting/trial-balance/by-type";
-  const query = new URLSearchParams({ period: month });
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar por tipo", "secondary");
+  submit.type = "submit";
+  form.append(field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa",
     UNCLASSIFIED: "Sem classificação" };
-  let loading = false;
-  section.addEventListener("toggle", async () => {
-    if (!section.open || loading) return;
-    loading = true;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams({ period: month });
+    const requestedCutoff = new FormData(form).get("asOf");
+    if (requestedCutoff) query.set("asOf", requestedCutoff);
     output.textContent = "Consultando balancete por tipo…";
     try {
-      const { groups, unclassifiedAccounts } = await api(`${path}?${query}`);
+      const { groups, unclassifiedAccounts, asOf } = await api(`${path}?${query}`);
       output.replaceChildren(groups.length ? makeTable(["Tipo atual", "Moeda", "Contas", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
         groups.map(row => [labels[row.type], row.currency, row.accountCount,
           ...[row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor].map(amount => accountingMoney(amount, row.currency))]))
-        : element("p", "Nenhum saldo nesta competência."));
+        : element("p", "Nenhum saldo no recorte."));
+      if (asOf) output.prepend(element("p", `Lançamentos ocorridos até o fim de ${asOf} (UTC).`));
       if (unclassifiedAccounts.length) output.append(element("h4", "Contas ausentes do plano atual"),
         makeTable(["Conta", "Moeda"], unclassifiedAccounts.map(row => [row.account, row.currency])));
       const download = element("a", "Baixar balancete em JSON", "secondary");
@@ -3846,9 +3891,14 @@ function renderTrialBalanceByType(month) {
       download.download = "balancete-por-tipo.json";
       output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
-  section.append(element("summary", "Balancete por tipo de conta"), output);
+  section.append(element("summary", "Balancete por tipo de conta"), form, output);
   return section;
 }
 
@@ -4470,7 +4520,8 @@ function renderTrialBalanceComparison(month) {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   form.append(field("from", "Competência inicial", { type: "month", max: "9999-12", min: "1000-01" }),
-    field("to", "Competência final", { type: "month", value: month, max: "9999-12", min: "1000-01" }), submit);
+    field("to", "Competência final", { type: "month", value: month, max: "9999-12", min: "1000-01" }),
+    field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
   section.append(element("summary", "Comparar balancetes por competência"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -4479,13 +4530,15 @@ function renderTrialBalanceComparison(month) {
     output.textContent = "Comparando saldos acumulados…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { from, to, balances } = await api(`${path}?${query}`);
+      if (!query.get("asOf")) query.delete("asOf");
+      const { from, to, balances, asOf } = await api(`${path}?${query}`);
       const download = element("a", "Baixar comparação em JSON", "secondary");
       download.href = `${path}/export?${query}`;
       download.download = "comparacao-balancetes.json";
       output.replaceChildren(balances.length ? makeTable(["Conta", "Moeda", `Saldo até ${from}`, `Saldo até ${to}`, "Variação do saldo"],
         balances.map(row => [row.account, row.currency, ...[row.fromClosingMinor, row.toClosingMinor, row.changeMinor]
-          .map(amount => accountingMoney(amount, row.currency))])) : element("p", "Nenhum saldo nas competências consultadas."), download);
+          .map(amount => accountingMoney(amount, row.currency))])) : element("p", "Nenhum saldo no recorte."), download);
+      if (asOf) output.prepend(element("p", `Lançamentos ocorridos até o fim de ${asOf} (UTC).`));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -5411,14 +5464,7 @@ function renderAccounting(container) {
     const action = closed ? "reopen" : "close";
     header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
   }
-  const balanceSection = element("div", undefined, "accounting-section");
-  balanceSection.append(element("h3", "Balancete por conta"),
-    element("p", "Os saldos são calculados pelo razão. Valores positivos indicam saldo devedor e valores negativos indicam saldo credor."),
-    trialBalance.balances.length ? makeTable(["Conta", "Moeda", "Saldo anterior", "Abertura do mês", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
-      trialBalance.balances.map(row => [row.account, row.currency,
-        ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor]
-          .map(amount => accountingMoney(amount, row.currency))]))
-      : element("p", "Nenhum lançamento até este período.", "empty"));
+  const balanceSection = renderTrialBalanceByAccount(month, trialBalance);
   const entrySection = renderLedgerEntries(month, state.accounting);
   const check = element("section", undefined, "accounting-section");
   const { summary, differences } = reconciliation;

@@ -32,6 +32,8 @@ O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, 
 
 `grossFlows=1` inclui os aumentos e as reduções brutas dos saldos físico, reservado e disponível em todo o recorte filtrado, antes da paginação. Os valores são inteiros em texto, e as reduções são expressas em magnitude positiva. A diferença entre aumentos e reduções corresponde à variação líquida. O disponível usa a diferença entre físico e reservado em cada movimento antes de separar aumentos e reduções.
 
+`availableDirection=INCREASE|DECREASE|UNCHANGED` seleciona a direção da variação do disponível por movimento. Uma reserva pode reduzi-lo sem alterar o físico. Uma baixa que reduz físico e reserva na mesma quantidade mantém o disponível. O filtro é combinável com origem e efeito, aplica-se aos totais do recorte antes da paginação e aparece no JSON exportado. A posição atual, os saldos do período inteiro e os saldos acumulados nas linhas continuam a considerar todos os movimentos pertinentes.
+
 `GET /api/stock/movements/export` usa os mesmos filtros, permissões e paginação. O arquivo JSON com `schemaVersion: 1` inclui o resumo integral do período, os detalhes da página e o próximo cursor. O painel oferece um download por página carregada e consulta o banco com os mesmos parâmetros no momento do download.
 
 # Transferências entre filiais

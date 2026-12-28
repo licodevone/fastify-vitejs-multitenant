@@ -312,9 +312,21 @@ export async function exportLedger(db, actor, selection) {
   return { schemaVersion: 1, ...result, filters };
 }
 
-export async function listPeriodBalances(pool, actor, { period } = {}) {
+function validateTrialBalanceCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_TRIAL_BALANCE_CUTOFF');
+  }
+}
+
+export async function listPeriodBalances(pool, actor, { period, asOf } = {}) {
   requireRead(actor);
-  return readPeriodBalances(pool, actor, period);
+  validateTrialBalanceCutoff(asOf);
+  const report = await readPeriodBalances(pool, actor, period, asOf);
+  return { ...report, ...(asOf === undefined ? {} : { asOf }) };
+}
+
+export async function exportPeriodBalances(db, actor, filters) {
+  return { schemaVersion: 1, ...await listPeriodBalances(db, actor, filters) };
 }
 
 async function readPeriodBalances(pool, actor, period, asOf) {
@@ -341,13 +353,13 @@ async function readPeriodBalances(pool, actor, period, asOf) {
   return { period, balances };
 }
 
-export async function comparePeriodBalances(db, actor, { from, to } = {}) {
+export async function comparePeriodBalances(db, actor, { from, to, asOf } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const previous = await listPeriodBalances(db, actor, { period: from });
-  const current = from === to ? previous : await listPeriodBalances(db, actor, { period: to });
+  const previous = await listPeriodBalances(db, actor, { period: from, asOf });
+  const current = from === to ? previous : await listPeriodBalances(db, actor, { period: to, asOf });
   const pairs = new Map();
   for (const { currency, account, closingMinor } of previous.balances) {
     pairs.set(JSON.stringify([currency, account]), { currency, account, fromClosingMinor: closingMinor, toClosingMinor: '0' });
@@ -360,7 +372,7 @@ export async function comparePeriodBalances(db, actor, { from, to } = {}) {
   const balances = [...pairs.values()].sort((left, right) =>
     left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account))
     .map(pair => ({ ...pair, changeMinor: String(BigInt(pair.toClosingMinor) - BigInt(pair.fromClosingMinor)) }));
-  return { from, to, balances };
+  return { from, to, balances, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function exportPeriodBalanceComparison(db, actor, filters) {
@@ -379,8 +391,8 @@ async function chartForBalances(db, actor, balances, extraAccount) {
   return new Map(rows.map(row => [row.code, row]));
 }
 
-export async function summarizePeriodBalancesByType(db, actor, { period } = {}) {
-  const { balances } = await listPeriodBalances(db, actor, { period });
+export async function summarizePeriodBalancesByType(db, actor, { period, asOf } = {}) {
+  const { balances } = await listPeriodBalances(db, actor, { period, asOf });
   const chart = await chartForBalances(db, actor, balances);
   const totals = new Map();
   const unclassifiedAccounts = [];
@@ -400,7 +412,7 @@ export async function summarizePeriodBalancesByType(db, actor, { period } = {}) 
   const groups = [...totals.values()]
     .sort((left, right) => left.currency.localeCompare(right.currency) || left.type.localeCompare(right.type))
     .map(({ amounts, ...group }) => ({ ...group, ...Object.fromEntries(balanceFields.map(field => [field, String(amounts[field])])) }));
-  return { period, groups, unclassifiedAccounts };
+  return { period, groups, unclassifiedAccounts, ...(asOf === undefined ? {} : { asOf, accountBasis: 'CURRENT_CHART' }) };
 }
 
 export async function exportPeriodBalancesByType(db, actor, filters) {

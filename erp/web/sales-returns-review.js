@@ -295,7 +295,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   details.append(element('summary', 'Conferir fatura e teto compartilhado'), filters, result, download, next);
   function dossierFilters() {
     const data = new FormData(filters);
-    const params = new URLSearchParams({ bankEvidence: '1' });
+    const params = new URLSearchParams({ bankEvidence: '1', invoiceQuantityEvidence: '1' });
     if (data.get('window') === 'BEFORE') params.set('before', period.from);
     if (data.get('window') === 'PERIOD') {
       params.set('from', period.from);
@@ -329,6 +329,16 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       result.append(element('p', `Distribuição simulada da fatura, da devolução mais antiga para a mais recente. Valor distribuído: ${amount(refundAllocation.totalAllocatedMinor)}. Teto restante: ${amount(refundAllocation.unallocatedCeilingMinor)}.`));
       if (report.before) result.append(element('p', `Devoluções anteriores a ${report.before} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
       if (report.from) result.append(element('p', `Devoluções de ${report.from} a ${report.to} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
+      if (report.invoiceQuantities) {
+        const { billedItemsAvailable, rows } = report.invoiceQuantities;
+        const quantityStatuses = { AVAILABLE: 'Com saldo faturado', FULLY_RETURNED: 'Devolvido integralmente',
+          EXCESS_RETURN: 'Devolução acima do faturado', NOT_BILLED: 'Devolução sem item faturado' };
+        result.append(element('h5', 'Saldo faturado da fatura inteira por expedição e SKU'),
+          billedItemsAvailable ? makeTable(['Expedição', 'SKU', 'Faturado', 'Devolvido', 'Saldo', 'Situação'],
+            rows.map(entry => [entry.shipmentId, entry.sku, entry.billedQuantity, entry.returnedQuantity,
+              entry.balanceQuantity, quantityStatuses[entry.status]]))
+            : element('p', 'Fatura sem itens de faturamento disponíveis para conferência.'));
+      }
       if (returns.length) result.append(makeTable(['Devolução', 'Data', 'Crédito', 'Crédito residual', 'Elegível individual',
         'Parcela simulada', 'Estoque por lote'], returns.map(record => [
         record.returnId, record.returnedOn, amount(record.creditMinor), amount(record.residualCreditMinor),

@@ -68,7 +68,7 @@ function reviewedQuery(invoiceId, {
 ), invoice_dossier AS (
   SELECT jsonb_build_object('currency', sale.snapshot->>'currency',
     'totalMinor', invoice->>'totalMinor', 'outstandingMinor', invoice->>'outstandingMinor',
-    'refundableMinor', invoice->>'refundableMinor') AS info
+    'refundableMinor', invoice->>'refundableMinor') AS info, invoice->'items' AS items
   FROM erp_sales_order sale CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'invoices') invoice
   WHERE ${invoiceId} IS NOT NULL AND sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = $8
     AND invoice->>'id' = ${invoiceId}
@@ -187,6 +187,30 @@ function returnLotEvidence(items, returnId) {
   FROM expected FULL JOIN recorded USING (sku, lot_code)`;
 }
 
+const invoiceQuantityEvidenceQuery = `WITH billed AS (
+  SELECT item->>'shipmentId' AS shipment_id, item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+  FROM invoice_dossier
+  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(items) = 'array' THEN items END) item
+  GROUP BY 1, 2
+), returned AS (
+  SELECT item->>'shipmentId' AS shipment_id, item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+  FROM selected CROSS JOIN LATERAL jsonb_array_elements(document->'items') item
+  GROUP BY 1, 2
+), coverage AS (
+  SELECT shipment_id AS "shipmentId", sku, coalesce(billed.quantity, 0)::text AS "billedQuantity",
+    coalesce(returned.quantity, 0)::text AS "returnedQuantity",
+    (coalesce(billed.quantity, 0) - coalesce(returned.quantity, 0))::text AS "balanceQuantity",
+    CASE WHEN billed.quantity IS NULL THEN 'NOT_BILLED'
+      WHEN returned.quantity > billed.quantity THEN 'EXCESS_RETURN'
+      WHEN returned.quantity = billed.quantity THEN 'FULLY_RETURNED'
+      ELSE 'AVAILABLE' END AS status
+  FROM billed FULL JOIN returned USING (shipment_id, sku)
+)
+SELECT jsonb_build_object('scope', 'INVOICE', 'billedItemsAvailable', EXISTS (SELECT 1 FROM billed), 'rows',
+  CASE WHEN EXISTS (SELECT 1 FROM billed)
+    THEN ARRAY(SELECT to_jsonb(coverage) FROM coverage ORDER BY "shipmentId" COLLATE "C", sku COLLATE "C")
+    ELSE ARRAY[]::jsonb[] END)`;
+
 const query = `${reviewedQuery('$12::text', {
   returnId: '$16::text', refundId: '$17::text', refundFrom: '$20::date', refundTo: '$21::date', bankEvidence: '$22::boolean',
   sku: '$25::text', lotCode: '$26::text',
@@ -296,6 +320,7 @@ const query = `${reviewedQuery('$12::text', {
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   (SELECT info FROM invoice_dossier) AS "invoiceInfo",
+  CASE WHEN $28::boolean THEN (${invoiceQuantityEvidenceQuery}) END AS "invoiceQuantities",
   (SELECT to_jsonb(invoice_summary) FROM invoice_summary) AS "invoiceSummary",
   (SELECT all_rows FROM invoice_refund_summary) AS "invoiceRefundSummaryByStatus",
   (SELECT filtered_rows FROM invoice_refund_summary) AS "refundSummaryByStatus",
@@ -508,7 +533,7 @@ export async function listSalesReturnsReview(db, actor, {
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
     refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null,
-    itemSku ?? null, itemLot ?? null, lotStockBreakdown === '1']);
+    itemSku ?? null, itemLot ?? null, lotStockBreakdown === '1', false]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -628,7 +653,7 @@ async function readOrderReturnMovements(db, actor, orderId, selection) {
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
   cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue,
-  returnMovementEvidence, returnMovementStatus, limit = 50,
+  returnMovementEvidence, returnMovementStatus, invoiceQuantityEvidence, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -641,6 +666,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || (bankEvidence !== undefined && bankEvidence !== '1')
     || (returnMovementEvidence !== undefined && returnMovementEvidence !== '1')
+    || (invoiceQuantityEvidence !== undefined && invoiceQuantityEvidence !== '1')
     || (returnMovementStatus !== undefined && !returnMovementSelections.has(returnMovementStatus))
     || (bankIssue !== undefined && !bankEvidenceIssues.has(bankIssue))
     || !Number.isInteger(size) || size < 1 || size > 100) {
@@ -658,7 +684,8 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null, false]);
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null, false,
+      invoiceQuantityEvidence === '1']);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
@@ -677,6 +704,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     },
     refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
     ...(returnMovements === undefined ? {} : { returnMovements }),
+    ...(invoiceQuantityEvidence === '1' ? { invoiceQuantities: report.invoiceQuantities } : {}),
     ...(exception === undefined ? {} : { exception }),
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),

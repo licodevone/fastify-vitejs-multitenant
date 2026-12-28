@@ -53,7 +53,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../inventory/221-inventory-posting-evidence-records.sql', '../inventory/227-inventory-posting-evidence-review.sql',
     './228-inventory-posting-evidence-alert-index.sql', '../migration/215-master-import-manifest-evidence.sql',
     './230-master-import-manifest-alert-index.sql', '../rollout/029-rollout-waves.sql', '../rollout/063-rollout-parallel-run.sql',
-    '../rollout/067-rollout-rehearsals.sql', './231-rollout-parallel-alert-index.sql', './236-rollout-rehearsal-alert-index.sql']) {
+    '../rollout/067-rollout-rehearsals.sql', './231-rollout-parallel-alert-index.sql', './236-rollout-rehearsal-alert-index.sql',
+    '../localization/064-cross-border-evidence.sql', './237-cross-border-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -126,6 +127,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
+    evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -210,6 +212,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
       evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
       evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
+      evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -323,6 +326,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
+    evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -337,6 +341,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
+    evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -707,4 +712,37 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherRehearsal));
+
+  const returnEvidence = async (branch, status, reviewedAt) => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_cross_border_evidence (id, company_id, branch_id, snapshot, created_by, reason, created_at)
+      VALUES ($1, 'co', $2, '{"diagnostic":"CAPTURA-RESERVADA"}', 'operator', 'CAPTURA-MOTIVO-RESERVADO', $3::timestamptz - interval '1 minute')`,
+    [id, branch, reviewedAt]);
+    if (status) await db.query(`INSERT INTO erp_cross_border_evidence_review (evidence_id, status, reviewed_by, reviewed_at, reason)
+      VALUES ($1, $2, 'reviewer', $3, 'PARECER-CAMBIO-RESERVADO')`, [id, status, reviewedAt]);
+    return `CROSS-BORDER-EVIDENCE:${id}`;
+  };
+  const returnedEvidence = await returnEvidence('main', 'RETURNED', recent);
+  const otherReturned = await returnEvidence('other', 'RETURNED', recent);
+  const historicalReturn = await returnEvidence('main', 'RETURNED', '2020-03-29T03:00:00Z');
+  await returnEvidence('main', 'APPROVED', recent);
+  await returnEvidence('main', null, recent);
+  const crossBorderSource = 'CROSS_BORDER_EVIDENCE';
+  const evidenceSelection = { detailSource: crossBorderSource, detailReference: returnedEvidence.toLowerCase() };
+  const pendingCrossBorder = await getIntegrationAlertCoverage(db, actor, evidenceSelection);
+  assert.deepEqual(pendingCrossBorder.sources.find(row => row.source === crossBorderSource), evidenceCounts(crossBorderSource, '1', '0', '1'));
+  assert.deepEqual(pendingCrossBorder.detail.entries.map(row => row.evidenceReference), [returnedEvidence]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: crossBorderSource })).detail.entries
+    .map(row => row.evidenceReference), [historicalReturn]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, evidenceSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredCrossBorder = await getIntegrationAlertCoverage(db, actor, evidenceSelection);
+  const crossBorderAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === returnedEvidence);
+  assert.equal(coveredCrossBorder.detail.entries[0].alertId, crossBorderAlert.id);
+  assert.equal(crossBorderAlert.severity, 'MEDIUM');
+  assert.doesNotMatch(JSON.stringify({ coveredCrossBorder, crossBorderAlert }), /CAPTURA-RESERVADA|CAPTURA-MOTIVO-RESERVADO|PARECER-CAMBIO-RESERVADO/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherReturned));
 });

@@ -354,6 +354,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Qualidade. O dossiê da inspeção e a trilha corretiva seguem a data de corte UTC escolhida na fila.
 - Implantação. O registro de decisões de exceção reconstitui propostas, pareceres e a situação da ocorrência vinculada até a data de corte.
 
+- Contabilidade. Os balancetes por conta e tipo e a comparação entre competências aceitam corte UTC pela ocorrência dos lançamentos, com exportação JSON.
+- Vendas. O dossiê de devoluções confere a quantidade faturada, devolvida e disponível por SKU e expedição para a fatura inteira.
+- Estoque. O histórico de movimentos filtra aumentos, reduções e variações nulas do saldo disponível, com totais e exportação do recorte.
+- Operação técnica. Uma evidência Brasil–Portugal devolvida na conferência independente gera alerta no escopo da filial.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

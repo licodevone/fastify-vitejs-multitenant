@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances,
+import { changePeriod, compareCashMovements, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalances, exportPeriodBalancesByType, listCashMovementEntries, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, readAccumulatedIncomeStatement, readAssetAccountMovements, readCashMovementSeries, readCashMovements, readEquityMovements, readFinancialPositionSeries, readLiabilityAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
@@ -37,6 +37,8 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   await assert.rejects(exportLedger(db, actor, { period: '2026-04', sourceReference: ' ' }), { code: 'INVALID_ACCOUNTING_LEDGER_REFERENCE' });
   await assert.rejects(listPeriodBalances(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(listPeriodBalances(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(listPeriodBalances(db, actor, { period: '2026-04', asOf: '2026-02-30' }),
+    { code: 'INVALID_TRIAL_BALANCE_CUTOFF' });
   await assert.rejects(comparePeriodBalances(db, { ...actor, role: 'treasury' }, { from: '2026-04', to: '2026-05' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(comparePeriodBalances(db, actor, { from: '2026-04', to: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
@@ -309,6 +311,36 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
         VALUES ('other', 'LEGACY_OFFSET', 'Outra empresa', 'LIABILITY', true)`);
     });
+
+    const selection = { period: '2026-05', asOf: '2026-05-06' };
+    const historical = await listPeriodBalances(pool, manager, selection);
+    assert.equal(historical.asOf, selection.asOf);
+    assert.deepEqual(historical.balances.map(row => [row.currency, row.account, row.closingMinor]), [
+      ['BRL', 'INVENTORY', '9007199254741005'], ['BRL', 'RECEIPT_CLEARING', '-9007199254741005'],
+      ['USD', 'INVENTORY', '11'], ['USD', 'RECEIPT_CLEARING', '-11'],
+    ]);
+    assert.deepEqual(await exportPeriodBalances(pool, manager, selection), { schemaVersion: 1, ...historical });
+    const beforeUtcOccurrence = await listPeriodBalances(pool, manager, { ...selection, asOf: '2026-04-30' });
+    assert.deepEqual(beforeUtcOccurrence.balances, []);
+    const openingDay = await listPeriodBalances(pool, manager, { ...selection, asOf: '2026-05-01' });
+    assert.equal(openingDay.balances[0].previousMinor, '9007199254740993');
+    assert.equal(openingDay.balances[0].openingAdjustmentMinor, '7');
+    assert.equal(openingDay.balances[0].closingMinor, '9007199254741000');
+    const anotherBranch = await listPeriodBalances(pool, { ...manager, branchId: 'mg' }, selection);
+    assert.deepEqual(anotherBranch.balances.map(row => [row.currency, row.closingMinor]), [['USD', '20'], ['USD', '-20']]);
+
+    const comparisonSelection = { from: '2026-04', to: '2026-05', asOf: selection.asOf };
+    const historicalComparison = await comparePeriodBalances(pool, manager, comparisonSelection);
+    assert.equal(historicalComparison.asOf, selection.asOf);
+    assert.deepEqual(historicalComparison.balances.map(row => row.changeMinor), ['12', '-12', '11', '-11']);
+    assert.deepEqual(await exportPeriodBalanceComparison(pool, manager, comparisonSelection),
+      { schemaVersion: 1, ...historicalComparison });
+
+    const historicalByType = await summarizePeriodBalancesByType(pool, manager, selection);
+    assert.equal(historicalByType.asOf, selection.asOf);
+    assert.equal(historicalByType.accountBasis, 'CURRENT_CHART');
+    assert.deepEqual(historicalByType.unclassifiedAccounts, []);
+    assert.deepEqual(await exportPeriodBalancesByType(pool, manager, selection), { schemaVersion: 1, ...historicalByType });
 
     const summary = await summarizePeriodBalancesByType(pool, manager, { period: '2026-05' });
     assert.equal(summary.period, '2026-05');
