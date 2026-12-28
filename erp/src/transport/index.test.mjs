@@ -371,6 +371,32 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(exportFreightEstimates(db, other, load.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
     await assert.rejects(exportFreightEstimates(db, { ...receiver, role: 'controller' }, load.id), { code: 'TRANSPORT_FREIGHT_ACCESS_DENIED' });
     await assert.rejects(db.query('UPDATE erp_transport_freight_estimate SET reason = $1 WHERE id = $2', ['alterada', draft.id]), { code: 'P0001' });
+    await freightTest.test('reconstitui revisões e pareceres de estimativas no recorte UTC', async () => {
+      const [previous, latest] = [randomUUID(), randomUUID()];
+      await db.query(`INSERT INTO erp_transport_freight_estimate (id, company_id, branch_id, carrier_id, load_id, revision, currency,
+        base_minor, distance_km, per_km_minor, tolls_minor, surcharge_minor, load_snapshot, created_by, created_at, reason)
+        SELECT dated.id, company_id, branch_id, carrier_id, load_id, dated.revision, currency, base_minor + dated.revision,
+          distance_km, per_km_minor, tolls_minor, surcharge_minor, load_snapshot, created_by, dated.registered, reason
+        FROM erp_transport_freight_estimate CROSS JOIN (VALUES ($2::uuid, 3, '2099-01-01T20:00:00Z'::timestamptz),
+          ($3::uuid, 4, '2099-01-01T23:59:59.999999Z'), ($4::uuid, 5, '2099-01-02T00:00:00Z')) dated(id, revision, registered)
+        WHERE erp_transport_freight_estimate.id = $1`, [draft.id, previous, latest, randomUUID()]);
+      await db.query(`INSERT INTO erp_transport_freight_review (estimate_id, status, reviewed_by, reviewed_at, reason) VALUES
+        ($1, 'APPROVED', $3, '2099-01-01T23:59:59.999998Z', 'Parecer no corte'),
+        ($2, 'REJECTED', $3, '2099-01-02T00:00:00Z', 'Parecer após corte')`, [previous, latest, receiver.id]);
+      const selection = { status: 'DRAFT', asOf: '2099-01-01' };
+      const historical = await listFreightEstimates(db, receiver, load.id, selection);
+      assert.deepEqual(historical.estimates.map(row => [row.id, row.status, row.reviewedAt, row.reviewReason]), [[latest, 'DRAFT', null, null]]);
+      assert.deepEqual(await exportFreightEstimates(db, receiver, load.id, selection), {
+        schemaVersion: 1, loadId: load.id, filters: selection, ...historical,
+      });
+      const historicalComparison = await compareFreightEstimates(db, receiver, load.id, { fromRevision: 3, toRevision: 4, asOf: selection.asOf });
+      assert.deepEqual([historicalComparison.before.status, historicalComparison.after.status, historicalComparison.variation.totalMinor],
+        ['APPROVED', 'DRAFT', '1']);
+      await assert.rejects(compareFreightEstimates(db, receiver, load.id, { fromRevision: 4, toRevision: 5, asOf: selection.asOf }),
+        { code: 'TRANSPORT_FREIGHT_NOT_FOUND' });
+      await assert.rejects(compareFreightEstimates(null, receiver, load.id, { fromRevision: 3, toRevision: 4, asOf: '2099-02-29' }),
+        { code: 'INVALID_TRANSPORT_FREIGHT_CUTOFF' });
+    });
     assert.equal((await getTransportRecord(db, dispatcher, a.id)).status, 'READY');
     assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_ledger_entry')).rows[0].total, '0');
     assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_stock_movement')).rows[0].total, '0');

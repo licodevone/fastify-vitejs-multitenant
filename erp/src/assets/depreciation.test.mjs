@@ -174,4 +174,29 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   await assert.rejects(coverage({ amountState: 'INVALID' }), { code: 'INVALID_ASSET_DEPRECIATION_AMOUNT_STATE' });
   assert.deepEqual((await coverage({}, { ...reviewer, branchId: 'horizonte-mg' })).assets, []);
   await assert.rejects(coverage({}, forRole('requester')), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
+
+  await t.test('reconstitui parecer e status pelo fim da data UTC antes de aplicar o filtro', async () => {
+    const [historicalId, laterId] = [randomUUID(), randomUUID()];
+    await db.query(`INSERT INTO erp_asset_depreciation (id, asset_id, company_id, branch_id, asset_tag, period, currency,
+      amount_minor, debit_account, credit_account, reason, created_by, created_at, status, reviewed_by, reviewed_at, review_reason)
+      VALUES ($1, $3, 'horizonte', 'horizonte-sp', 'ASSET-DEP', DATE '2026-02-01', 'BRL', 3000, $4, $5, 'Solicitação histórica', $6,
+        '2000-01-01T23:59:59.999999Z', 'REJECTED', $7, '2000-01-02T00:00:00Z', 'Parecer posterior'),
+       ($2, $3, 'horizonte', 'horizonte-sp', 'ASSET-DEP', DATE '2026-02-01', 'BRL', 3000, $4, $5, 'Solicitação posterior', $6,
+        '2000-01-02T00:00:00Z', 'PENDING', NULL, NULL, NULL)`, [historicalId, laterId, asset.id, data.debitAccount, data.creditAccount,
+      manager.id, reviewer.id]);
+    const historicFilters = { period: '2026-02', status: 'PENDING', asOf: '2000-01-01' };
+    const historic = await listAssetDepreciation(db, reviewer, asset.id, historicFilters);
+    assert.equal(historic.asOf, historicFilters.asOf);
+    assert.deepEqual(historic.postings.map(({ id, status, reviewedBy, reviewedAt, reviewReason, postedEntryId }) =>
+      [id, status, reviewedBy, reviewedAt, reviewReason, postedEntryId]), [[historicalId, 'PENDING', null, null, null, null]]);
+    assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id, historicFilters), {
+      schemaVersion: 1, assetId: asset.id, filters: historicFilters, ...historic,
+    });
+    assert.deepEqual((await listAssetDepreciation(db, reviewer, asset.id, { ...historicFilters, status: 'REJECTED' })).postings, []);
+    const after = await listAssetDepreciation(db, reviewer, asset.id, { ...historicFilters, asOf: '2000-01-02', status: undefined });
+    assert.deepEqual(after.postings.map(({ id, status, reviewReason }) => [id, status, reviewReason]),
+      [[laterId, 'PENDING', null], [historicalId, 'REJECTED', 'Parecer posterior']]);
+    await assert.rejects(listAssetDepreciation(null, reviewer, asset.id, { asOf: '2000-02-30' }), { code: 'INVALID_ASSET_DEPRECIATION_CUTOFF' });
+    await assert.rejects(listAssetDepreciation(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id, historicFilters), { code: 'ASSET_NOT_FOUND' });
+  });
 });

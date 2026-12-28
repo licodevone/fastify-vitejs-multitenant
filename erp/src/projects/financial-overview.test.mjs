@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectBudgetRevision } from './budget-revisions.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { createProjectLaborCost, reviewProjectLaborCost } from './costs.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './financial-overview.mjs';
@@ -24,7 +25,7 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
     await admin.end();
   });
   for (const file of ['../platform/001-initial.sql', './014-projects.sql', './101-project-labor-costs.sql',
-    '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './113-project-indirect-costs.sql']) {
+    '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './113-project-indirect-costs.sql', './122-project-budget-revisions.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
@@ -47,7 +48,7 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
     const cost = await write(createProjectIndirectCost, manager, project.id, { currency, period: costPeriod, amountMinor, evidenceReference, reason });
     await write(reviewProjectIndirectCost, reviewer, project.id, cost.id, { decision: 'approve', reason });
   }
-  await write(createProjectIndirectCost, manager, project.id, { currency: 'EUR', period, amountMinor: '300', evidenceReference: 'PENDENTE', reason });
+  const pendingCost = await write(createProjectIndirectCost, manager, project.id, { currency: 'EUR', period, amountMinor: '300', evidenceReference: 'PENDENTE', reason });
   await write(createProjectContract, manager, project.id, { reference: 'CONTRATO-01', agreedMinor: '1000', reason });
   const measure = async (reference, measuredOn, amountMinor) => {
     const record = await write(createProjectMeasurement, manager, project.id,
@@ -60,7 +61,7 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
   const review = (item, decision) => write(reviewProjectBilling, reviewer, project.id, item.id, { decision, reason });
   await review(await draft(february, 'FAT-01'), 'reject');
   await review(await draft(february, 'FAT-02'), 'approve');
-  await draft(march, 'FAT-03');
+  const pendingBilling = await draft(march, 'FAT-03');
 
   await assert.rejects(projectFinancialOverview(db, member, project.id), { code: 'PROJECT_FINANCIAL_OVERVIEW_DENIED' });
   await assert.rejects(projectFinancialOverview(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
@@ -118,4 +119,28 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
   await assert.rejects(exportProjectFinancialOverview(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(exportProjectFinancialOverview(db, manager, project.id, { period: '2027-13' }),
     { code: 'INVALID_PROJECT_FINANCIAL_PERIOD' });
+
+  const revision = await write(createProjectBudgetRevision, manager, project.id, { amountMinor: '1500', evidenceReference: 'REV-FUTURA', reason });
+  const { rows: [{ cutoffDay, followingDay }] } = await db.query(`SELECT
+    to_char((now() AT TIME ZONE 'UTC')::date + 1, 'YYYY-MM-DD') AS "cutoffDay",
+    to_char((now() AT TIME ZONE 'UTC')::date + 2, 'YYYY-MM-DD') AS "followingDay"`);
+  const midnight = `${followingDay}T00:00:00Z`;
+  for (const [table, id] of [['erp_project_budget_revision', revision.id], ['erp_project_indirect_cost', pendingCost.id],
+    ['erp_project_billing', pendingBilling.id]]) {
+    await db.query(`UPDATE ${table} SET status = 'APPROVED', reviewed_at = $2, reviewed_by = $3, review_reason = $4 WHERE id = $1`,
+      [id, midnight, reviewer.id, reason]);
+  }
+  await db.query('UPDATE erp_project SET budget_minor = 1500 WHERE id = $1', [project.id]);
+  const historical = { ...detail, asOf: cutoffDay };
+  assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, historical), { ...detailed, asOf: cutoffDay });
+  assert.deepEqual(await exportProjectFinancialOverview(db, manager, project.id, historical), {
+    schemaVersion: 1, projectId: project.id, ...detailed, asOf: cutoffDay,
+  });
+  const after = await projectFinancialOverview(db, reviewer, project.id, { ...detail, asOf: followingDay });
+  assert.deepEqual(after.budget, { currency: 'EUR', amountMinor: '1500', approvedCostMinor: '570', remainingMinor: '930' });
+  assert.equal(after.currencies[1].billingPendingMinor, '0');
+  assert.equal(after.currencies[1].billingApprovedMinor, '900');
+  await assert.rejects(projectFinancialOverview(db, reviewer, project.id, { asOf: '2027-02-29' }),
+    { code: 'INVALID_PROJECT_FINANCIAL_CUTOFF' });
+  await assert.rejects(projectFinancialOverview(db, reviewer, project.id, { asOf: '2000-01-01' }), { code: 'PROJECT_NOT_FOUND' });
 });

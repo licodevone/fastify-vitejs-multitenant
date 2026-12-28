@@ -132,6 +132,8 @@ Combine `period` e `toPeriod` para consultar um intervalo inclusivo. Com apenas 
 
 Use `byPeriod=1` para incluir `periods` na consulta e no JSON. Cada linha traz a competência e a moeda com custos aprovados e preparos de cobrança por situação, usando as mesmas regras e o mesmo recorte dos totais por moeda. O detalhamento lista as competências com registros, em ordem crescente.
 
+Use `asOf=AAAA-MM-DD` para consultar a execução registrada até o fim dessa data em UTC. O orçamento usa a última revisão aprovada disponível ou o valor original. Os custos entram após a aprovação, e um preparo de cobrança ainda sem parecer naquela data aparece em revisão. A competência continua sendo a do custo ou da medição. O JSON inclui o corte utilizado. A conferência dos custos indiretos com o razão fica disponível na consulta atual.
+
 ## Revisão do orçamento
 
 `GET /api/projects/:id/budget-revisions` apresenta o orçamento original, o valor vigente e o histórico de revisões da filial. Em projetos sem revisões, o valor existente é apresentado como original e vigente. O gerente envia uma proposta de valor total em unidades mínimas, com evidência e justificativa. Há uma proposta pendente por projeto, e a controladoria decide com identidade distinta. A aprovação aplica o valor na moeda original do projeto e afeta na mesma transação a listagem e o quadro financeiro. A rejeição preserva o orçamento vigente e mantém o histórico para uma nova solicitação. O fluxo trata o orçamento interno do projeto, com o mesmo limite de valor já aceito para sua criação.

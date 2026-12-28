@@ -42,6 +42,8 @@ Cada estimativa registra a situação da carga, a transportadora e as expediçõ
 
 `GET /api/transport/loads/:id/freight-estimates/comparison?fromRevision=1&toRevision=2` compara duas revisões registradas da mesma carga, independentemente do limite da lista. A consulta preserva a evidência de cada revisão e mostra a diferença de distância e as variações monetárias exatas, calculadas como revisão final menos inicial. `variation` é nulo quando as moedas são diferentes. O painel oferece `download=1` para baixar a comparação em JSON.
 
+Use `asOf=AAAA-MM-DD` na lista, no JSON ou na comparação para consultar as estimativas e os pareceres existentes ao fim da data em UTC. Uma revisão com parecer posterior aparece como rascunho, com os campos do parecer vazios. O filtro de situação usa o estado reconstruído. Para comparar duas revisões, ambas precisam existir na data selecionada.
+
 ## Contratação interna de frete
 
 O perfil de despacho solicita a contratação com a revisão mais recente da estimativa aprovada, uma referência interna e uma justificativa. A carga precisa estar liberada, com transportadora ativa e todas as expedições aguardando despacho. A contratação preserva a estimativa exata e a sua composição, além da moeda e das expedições capturadas.

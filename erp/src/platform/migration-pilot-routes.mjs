@@ -843,11 +843,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/transport/loads/:id/freight-estimates', async request => listFreightEstimates(
-    pool, requireActor(request), request.params.id, { status: request.query.status },
+    pool, requireActor(request), request.params.id, request.query,
   ));
   app.get('/api/transport/loads/:id/freight-estimates/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportFreightEstimates(client, actor, request.params.id, { status: request.query.status }),
+    const report = await transaction(pool, client => exportFreightEstimates(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="estimativas-frete.json"')
       .header('Cache-Control', 'private, no-store').send(report);

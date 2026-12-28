@@ -556,7 +556,7 @@ export function renderFixedAssets(container, {
           postingSubmit.type = "submit";
           postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }));
           if (kind === "depreciation") postingForm.append(field("period", "Competência", { type: "month", optional: true }));
-          if (acquisition || disposal) postingForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }));
+          postingForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }));
           postingForm.append(postingSubmit);
           const result = element("div");
           const notice = element("p");

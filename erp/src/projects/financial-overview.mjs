@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const roles = new Set(['project_manager', 'controller']);
 const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -26,28 +27,45 @@ function finalPeriodDate(period, toPeriod) {
   return final === undefined ? null : `${final}-01`;
 }
 
-export async function projectFinancialOverview(db, actor, projectId, { period, toPeriod, byPeriod } = {}) {
+export async function projectFinancialOverview(db, actor, projectId, { period, toPeriod, byPeriod, asOf } = {}) {
   const scope = overviewScope(actor, projectId, period);
   const finalDate = finalPeriodDate(period, toPeriod);
   if (byPeriod !== undefined && byPeriod !== '1') {
     fail(400, 'Use byPeriod=1 para detalhar a execução por competência.', 'INVALID_PROJECT_FINANCIAL_BREAKDOWN');
   }
-  const { rows: [result] } = await db.query(`WITH project AS (
-      SELECT company_id, branch_id, id, currency, budget_minor FROM erp_project
-      WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC no formato AAAA-MM-DD.', 'INVALID_PROJECT_FINANCIAL_CUTOFF');
+  }
+  const { rows: [result] } = await db.query(`WITH cutoff AS (
+      SELECT ($6::date + 1)::timestamp AT TIME ZONE 'UTC' AS ends_at
+    ), project AS (
+      SELECT source.company_id, source.branch_id, source.id, source.currency, cutoff.ends_at,
+        CASE WHEN cutoff.ends_at IS NULL THEN source.budget_minor ELSE coalesce(
+          (SELECT revision.proposed_amount_minor FROM erp_project_budget_revision revision
+           WHERE revision.project_id = source.id AND revision.status = 'APPROVED' AND revision.reviewed_at < cutoff.ends_at
+           ORDER BY revision.sequence DESC LIMIT 1),
+          (SELECT revision.previous_amount_minor FROM erp_project_budget_revision revision
+           WHERE revision.project_id = source.id ORDER BY revision.sequence LIMIT 1),
+          source.budget_minor) END AS budget_minor
+      FROM erp_project source CROSS JOIN cutoff
+      WHERE source.company_id = $1 AND source.branch_id = $2 AND source.id = $3
+        AND (cutoff.ends_at IS NULL OR source.created_at < cutoff.ends_at)
     ), costs AS (
       SELECT labor.period, labor.currency, labor.cost_minor AS amount_minor, 'LABOR' AS kind
       FROM erp_project_labor_cost labor JOIN project ON (project.company_id, project.branch_id, project.id) =
         (labor.company_id, labor.branch_id, labor.project_id) WHERE labor.status = 'APPROVED'
+        AND (project.ends_at IS NULL OR (labor.created_at < project.ends_at AND labor.reviewed_at < project.ends_at))
       UNION ALL
       SELECT indirect.period, indirect.currency, indirect.amount_minor, 'INDIRECT'
       FROM erp_project_indirect_cost indirect JOIN project ON (project.company_id, project.branch_id, project.id) =
         (indirect.company_id, indirect.branch_id, indirect.project_id) WHERE indirect.status = 'APPROVED'
+        AND (project.ends_at IS NULL OR (indirect.created_at < project.ends_at AND indirect.reviewed_at < project.ends_at))
     ), entries AS (
       SELECT period, currency, amount_minor, kind FROM costs
       WHERE ($4::date IS NULL OR period >= $4) AND ($5::date IS NULL OR period <= $5)
       UNION ALL
-      SELECT date_trunc('month', measurement.measured_on::timestamp)::date, contract.currency, measurement.amount_minor, billing.status
+      SELECT date_trunc('month', measurement.measured_on::timestamp)::date, contract.currency, measurement.amount_minor,
+        CASE WHEN billing.reviewed_at >= project.ends_at THEN 'PENDING' ELSE billing.status END
       FROM erp_project_billing billing JOIN project ON (project.company_id, project.branch_id, project.id) =
         (billing.company_id, billing.branch_id, billing.project_id)
       JOIN erp_project_measurement measurement ON (measurement.company_id, measurement.branch_id, measurement.project_id, measurement.id) =
@@ -56,6 +74,7 @@ export async function projectFinancialOverview(db, actor, projectId, { period, t
         (measurement.company_id, measurement.branch_id, measurement.project_id, measurement.contract_id)
       WHERE ($4::date IS NULL OR measurement.measured_on >= $4)
         AND ($5::date IS NULL OR measurement.measured_on < $5 + interval '1 month')
+        AND (project.ends_at IS NULL OR billing.created_at < project.ends_at)
     ), breakdown AS (
       SELECT currency${byPeriod ? ", to_char(period, 'YYYY-MM') AS period" : ''},
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'LABOR'), 0)::text AS "laborMinor",
@@ -74,9 +93,9 @@ export async function projectFinancialOverview(db, actor, projectId, { period, t
         FROM breakdown WHERE period IS NOT NULL), '[]') AS periods` : ''}
     FROM project CROSS JOIN LATERAL (
       SELECT coalesce(sum(amount_minor), 0) AS cost FROM costs WHERE costs.currency = project.currency
-    ) budget`, [...scope, finalDate]);
+    ) budget`, [...scope, finalDate, asOf ?? null]);
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
-  return { period: period ?? null, ...(toPeriod === undefined ? {} : { toPeriod }), ...result };
+  return { period: period ?? null, ...(toPeriod === undefined ? {} : { toPeriod }), ...(asOf === undefined ? {} : { asOf }), ...result };
 }
 
 export async function exportProjectFinancialOverview(db, actor, projectId, query) {

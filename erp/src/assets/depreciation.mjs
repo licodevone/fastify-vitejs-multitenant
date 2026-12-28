@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { assetPostingStatusFilter, getAsset, projectDepreciation } from './index.mjs';
 import { readAssetPostingDossier } from './posting-dossier.mjs';
@@ -11,9 +12,10 @@ const account = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const coverageStatuses = new Set(['MISSING', 'PENDING', 'APPROVED']);
 const amountStates = new Set(['ALL', 'MATCHED', 'DIVERGENT', 'WITHOUT_POSTING']);
 const assetTag = /^[A-Z0-9][A-Z0-9._-]{0,49}$/;
-const columns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(period, 'YYYY-MM') AS period,
+const baseColumns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(period, 'YYYY-MM') AS period,
   currency, amount_minor::text AS "amountMinor", debit_account AS "debitAccount", credit_account AS "creditAccount",
-  status, reason, created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
+  reason, created_by AS "createdBy", created_at AS "createdAt"`;
+const columns = `${baseColumns}, status, reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason", posted_entry_id::text AS "postedEntryId"`;
 
 function scope(actor, role) {
@@ -51,19 +53,35 @@ async function checkAccounts(client, companyId, debitAccount, creditAccount) {
   }
 }
 
-async function readAssetDepreciation(db, actor, assetId, { status, period } = {}) {
+async function readAssetDepreciation(db, actor, assetId, { status, period, asOf } = {}) {
   const params = scope(actor);
   const statusFilter = assetPostingStatusFilter(status);
   if (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !month.test(period))) {
     fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da depreciação no formato AAAA-MM-DD.', 'INVALID_ASSET_DEPRECIATION_CUTOFF');
+  }
   await getAsset(db, actor, assetId);
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_depreciation
-    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND ($4::text IS NULL OR status = $4)
-      AND ($5::date IS NULL OR period = $5)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter, period ? `${period}-01` : null]);
-  const filters = Object.fromEntries(Object.entries({ status, period }).filter(([, value]) => value !== undefined));
-  return { filters, registry: { postings: rows.slice(0, 100), truncated: rows.length > 100 } };
+  const { rows } = await db.query(`WITH cutoff AS (
+    SELECT (($6::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+  ), visible AS NOT MATERIALIZED (
+    SELECT ${baseColumns}, period AS "periodDate", CASE WHEN review.visible THEN status ELSE 'PENDING' END AS status,
+      CASE WHEN review.visible THEN reviewed_by END AS "reviewedBy",
+      CASE WHEN review.visible THEN reviewed_at END AS "reviewedAt",
+      CASE WHEN review.visible THEN review_reason END AS "reviewReason",
+      CASE WHEN review.visible THEN posted_entry_id::text END AS "postedEntryId"
+    FROM erp_asset_depreciation CROSS JOIN cutoff
+    CROSS JOIN LATERAL (SELECT ends_at IS NULL OR reviewed_at < ends_at AS visible) review
+    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3
+      AND ($5::date IS NULL OR period = $5) AND (ends_at IS NULL OR created_at < ends_at)
+  )
+  SELECT * FROM visible WHERE ($4::text IS NULL OR status = $4)
+  ORDER BY "periodDate" DESC, "createdAt" DESC, id DESC LIMIT 101`,
+  [...params, assetId, statusFilter, period ? `${period}-01` : null, asOf ?? null]);
+  const filters = Object.fromEntries(Object.entries({ status, period, asOf }).filter(([, value]) => value !== undefined));
+  const postings = rows.slice(0, 100).map(({ periodDate, ...row }) => row);
+  return { filters, registry: { postings, truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) } };
 }
 
 export async function listAssetDepreciation(db, actor, assetId, selection) {

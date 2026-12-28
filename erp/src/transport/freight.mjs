@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { getTransportLoad } from './loads.mjs';
 
@@ -6,15 +7,27 @@ const pageSize = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const unsignedAmount = /^(?:0|[1-9][0-9]{0,17})$/;
 const estimateStatus = "coalesce(review.status, 'DRAFT')";
-const selectEstimates = `SELECT estimate.id, estimate.load_id AS "loadId", estimate.revision, estimate.currency,
+const estimateProjection = (historical = false) => `SELECT estimate.id, estimate.load_id AS "loadId", estimate.revision, estimate.currency,
   estimate.base_minor::text AS "baseMinor", estimate.distance_km AS "distanceKm", estimate.per_km_minor::text AS "perKmMinor",
   estimate.distance_minor::text AS "distanceMinor", estimate.tolls_minor::text AS "tollsMinor",
   estimate.surcharge_minor::text AS "surchargeMinor", estimate.total_minor::text AS "totalMinor",
   estimate.load_snapshot AS "loadSnapshot", estimate.created_by AS "createdBy", estimate.created_at AS "createdAt", estimate.reason,
   ${estimateStatus} AS status, review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt",
   review.reason AS "reviewReason"
-  FROM erp_transport_freight_estimate estimate
-  LEFT JOIN erp_transport_freight_review review ON review.estimate_id = estimate.id`;
+  FROM erp_transport_freight_estimate estimate ${historical ? 'CROSS JOIN cutoff' : ''}
+  LEFT JOIN erp_transport_freight_review review ON review.estimate_id = estimate.id
+    ${historical ? 'AND (ends_at IS NULL OR review.reviewed_at < ends_at)' : ''}`;
+const selectEstimates = estimateProjection();
+const historicalEstimates = `WITH cutoff AS (SELECT (($6::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+  ${estimateProjection(true)}
+  WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
+    AND (ends_at IS NULL OR estimate.created_at < ends_at)`;
+
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da estimativa no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_FREIGHT_CUTOFF');
+  }
+}
 
 function scoped(actor, roles) {
   if (!roles.includes(actor?.role) || !actor.id || !actor.companyId || !actor.branchId) {
@@ -64,23 +77,24 @@ async function findEstimate(db, scope, loadId, estimateId) {
   return estimate;
 }
 
-export async function listFreightEstimates(db, actor, loadId, { status } = {}) {
+export async function listFreightEstimates(db, actor, loadId, { status, asOf } = {}) {
   const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
   await loadRow(db, scope, loadId);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as estimativas.', 'INVALID_TRANSPORT_FREIGHT_STATUS');
   }
+  validateCutoff(asOf);
   const { rows } = await db.query(
-    `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
-      AND ($4::text IS NULL OR ${estimateStatus} = $4)
-      ORDER BY estimate.revision DESC LIMIT $5`, [...scope, loadId, status ?? null, pageSize + 1],
+    `${historicalEstimates} AND ($4::text IS NULL OR ${estimateStatus} = $4)
+      ORDER BY estimate.revision DESC LIMIT $5`, [...scope, loadId, status ?? null, pageSize + 1, asOf ?? null],
   );
-  return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function exportFreightEstimates(db, actor, loadId, { status } = {}) {
-  const report = await listFreightEstimates(db, actor, loadId, { status });
-  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...report };
+export async function exportFreightEstimates(db, actor, loadId, { status, asOf } = {}) {
+  const report = await listFreightEstimates(db, actor, loadId, { status, asOf });
+  const filters = { ...(status === undefined ? {} : { status }), ...(asOf === undefined ? {} : { asOf }) };
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 function revisionNumber(value) {
@@ -92,21 +106,22 @@ function revisionNumber(value) {
   return number;
 }
 
-export async function compareFreightEstimates(db, actor, value, { fromRevision, toRevision } = {}) {
+export async function compareFreightEstimates(db, actor, value, { fromRevision, toRevision, asOf } = {}) {
   const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
   const loadId = id(value, 'load').toLowerCase();
   const from = revisionNumber(fromRevision);
   const to = revisionNumber(toRevision);
   if (from >= to) fail(400, 'A revisão final deve ser posterior à inicial.', 'INVALID_TRANSPORT_FREIGHT_REVISION_RANGE');
+  validateCutoff(asOf);
   const { rows: [before, after] } = await db.query(
-    `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
-      AND estimate.revision IN ($4, $5) ORDER BY estimate.revision`, [...scope, loadId, from, to],
+    `${historicalEstimates} AND estimate.revision IN ($4, $5) ORDER BY estimate.revision`, [...scope, loadId, from, to, asOf ?? null],
   );
   if (!before || !after) fail(404, 'Revisão da estimativa não encontrada nesta carga.', 'TRANSPORT_FREIGHT_NOT_FOUND');
   const parts = ['baseMinor', 'distanceMinor', 'perKmMinor', 'tollsMinor', 'surchargeMinor', 'totalMinor'];
   const variation = before.currency === after.currency
     ? Object.fromEntries(parts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))])) : null;
-  return { schemaVersion: 1, loadId, before, after, variation, distanceChangeKm: after.distanceKm - before.distanceKm };
+  return { schemaVersion: 1, loadId, before, after, variation, distanceChangeKm: after.distanceKm - before.distanceKm,
+    ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function createFreightEstimate(client, actor, loadId, payload = {}) {

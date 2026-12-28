@@ -69,7 +69,8 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
       timeline: [{ action: 'approve', occurredAt: '2026-01-01T02:00:00.000Z' }],
       items: [item('A', 3), item('B', 1)],
       receipts: [receipt('2026-01-01T02:30:00.000Z', [item('B', 1)], 'REVERSED'),
-        receipt('2026-01-01T03:00:00.000Z', [item('A', 3)]), receipt('2026-01-02T03:00:00.000Z', [item('B', 1)])],
+        receipt('2026-01-01T03:00:00.000Z', [item('A', 3)]), receipt('2026-01-02T03:00:00.000Z', [item('B', 1)]),
+        receipt('2026-01-03T03:00:00.000Z', [item('B', 1)], 'REVERSED')],
       deliveryDueDate: '2026-01-01', ...overrides };
     await db.query('INSERT INTO erp_purchase (id,company_id,branch_id,snapshot) VALUES ($1,$2,$3,$4)', [id, companyId, branchId, snapshot]);
     return id;
@@ -113,6 +114,20 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   });
   await assert.rejects(getSupplierDeliveryPerformance(db, actor, { ...dueWindow, cursor: onTime }),
     { code: 'INVALID_SUPPLIER_DELIVERY_CURSOR' });
+  const receiptWindow = { ...window, supplierId, lastReceiptFrom: '2026-01-02', lastReceiptTo: '2026-01-02', limit: 1 };
+  const receiptFirstPage = await getSupplierDeliveryPerformance(db, actor, receiptWindow);
+  const receiptNextPage = await getSupplierDeliveryPerformance(db, actor, { ...receiptWindow, cursor: receiptFirstPage.nextCursor });
+  assert.equal(receiptFirstPage.total, '2');
+  assert.equal(receiptNextPage.total, '2');
+  assert.deepEqual([...receiptFirstPage.orders, ...receiptNextPage.orders].map(order => [order.id, order.lastReceiptOn]).sort(),
+    [[late, '2026-01-02'], [onTime, '2026-01-02']].sort());
+  assert.deepEqual(await exportSupplierDeliveryPerformance(db, actor, receiptWindow), {
+    schemaVersion: 1, ...receiptFirstPage, filters: receiptWindow,
+  });
+  const earlyReceipt = await getSupplierDeliveryPerformance(db, actor, { ...window, lastReceiptTo: '2026-01-01' });
+  assert.deepEqual(earlyReceipt.orders.map(order => [order.id, order.lastReceiptOn]), [[incomplete, '2026-01-01']]);
+  await assert.rejects(getSupplierDeliveryPerformance(db, actor, { ...receiptWindow, lastReceiptTo: '2026-01-01' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_LAST_RECEIPT_RANGE' });
   const noTarget = await getSupplierDeliveryPerformance(db, actor, { ...window, targetStatus: 'NO_TARGET' });
   assert.equal(noTarget.total, '1');
   assert.deepEqual(noTarget.orders.map(order => order.id), [undated]);

@@ -276,6 +276,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, ...supplierDuePerformance, filters: { from: deliveryScope.get('from'), to: deliveryScope.get('to'),
       supplierId: null, limit: 100, dueFrom: input.deliveryDueDate, dueTo: input.deliveryDueDate, targetStatus: 'WITH_TARGET' },
   });
+  const latestReceiptAt = receiptAttempts.find(reply => reply.statusCode === 200).json().purchase.receipts[1].occurredAt;
+  const latestReceiptOn = localDay.format(new Date(latestReceiptAt));
+  const supplierReceiptDateQuery = new URLSearchParams({ lastReceiptFrom: latestReceiptOn, lastReceiptTo: latestReceiptOn });
+  const { report: supplierReceiptPerformance } = await get(`${supplierDeliveryPath}&${supplierReceiptDateQuery}`, controller);
+  assert.equal(supplierReceiptPerformance.orders.find(order => order.id === id)?.lastReceiptOn, latestReceiptOn);
+  assert.ok(BigInt(supplierReceiptPerformance.total) >= 1n);
+  assert.deepEqual(await get(`${supplierPerformanceExportPath}&${supplierReceiptDateQuery}`, controller), {
+    schemaVersion: 1, ...supplierReceiptPerformance, filters: { from: deliveryScope.get('from'), to: deliveryScope.get('to'),
+      supplierId: null, limit: 100, ...Object.fromEntries(supplierReceiptDateQuery) },
+  });
   const supplierPerformancePageQuery = `&cursor=${deliveryReport.orders[0].id}&limit=1`;
   const { report: supplierPerformanceNextPage } = await get(`${supplierDeliveryPath}${supplierPerformancePageQuery}`, controller);
   assert.deepEqual(supplierPerformanceNextPage.orders, deliveryReport.orders.slice(1, 2));
@@ -4143,6 +4153,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.deepEqual(await get(`${financialOverviewPath}/export${monthlyFinancialQuery}`, controller),
     { schemaVersion: 1, projectId: projectRes.json().project.id, ...monthlyFinancialOverview });
+  const projectOverviewCutoff = new Date().toISOString().slice(0, 10);
+  const historicalFinancialQuery = `${monthlyFinancialQuery}&asOf=${projectOverviewCutoff}`;
+  const historicalFinancial = await get(`${financialOverviewPath}${historicalFinancialQuery}`, controller);
+  assert.deepEqual(historicalFinancial, { ...monthlyFinancialOverview, asOf: projectOverviewCutoff });
+  assert.deepEqual(await get(`${financialOverviewPath}/export${historicalFinancialQuery}`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, ...historicalFinancial });
+  await get(`${financialOverviewPath}?asOf=2000-01-01`, controller, 404);
   const projectPostingCoveragePath = `${financialOverviewPath}/indirect-postings?period=2026-12&status=NO_PROPOSAL`;
   await get(projectPostingCoveragePath, projectMember, 403);
   const projectPostingCoverage = await get(projectPostingCoveragePath, projectManager);
@@ -5112,6 +5129,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${depreciationExportPath}?${depreciationQuery}`, assetManager), {
     schemaVersion: 1, assetId: fixedAssetId, filters: depreciationFilters, ...scopedDepreciation,
   });
+  const depreciationCutoff = approvedDepreciation.json().posting.reviewedAt.slice(0, 10);
+  const historicalDepreciationFilters = { ...depreciationFilters, asOf: depreciationCutoff };
+  const historicalDepreciationQuery = new URLSearchParams(historicalDepreciationFilters);
+  assert.deepEqual(await get(`${depreciationPath}?${historicalDepreciationQuery}`, assetManager),
+    { ...scopedDepreciation, asOf: depreciationCutoff });
+  assert.deepEqual(await get(`${depreciationExportPath}?${historicalDepreciationQuery}`, assetManager), {
+    schemaVersion: 1, assetId: fixedAssetId, filters: historicalDepreciationFilters, ...scopedDepreciation, asOf: depreciationCutoff,
+  });
+  assert.equal((await get(`${depreciationPath}?asOf=2026-02-30`, assetManager, 400)).code, 'INVALID_ASSET_DEPRECIATION_CUTOFF');
   const depreciationPostingPath = `${depreciationPath}/${approvedDepreciation.json().posting.id}/export`;
   const depreciationPostingFile = await app.inject({ url: depreciationPostingPath, headers: { cookie: assetManager } });
   assert.equal(depreciationPostingFile.statusCode, 200, depreciationPostingFile.payload);
@@ -10049,6 +10075,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const freightComparisonFile = await app.inject({ url: `${freightComparisonPath}&download=1`, headers: { cookie: deliveryReceiver } });
   assert.equal(freightComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-estimativas-frete.json"');
   assert.deepEqual(freightComparisonFile.json(), freightComparison);
+  const freightEstimateCutoff = freightComparison.after.createdAt.slice(0, 10);
+  const historicEstimateComparison = await get(`${freightComparisonPath}&asOf=${freightEstimateCutoff}`, deliveryReceiver);
+  assert.deepEqual(historicEstimateComparison, { ...freightComparison, asOf: freightEstimateCutoff });
+  const freightEstimateHistoryPath = `${freightPath}?asOf=${freightEstimateCutoff}`;
+  const freightEstimateHistory = await get(freightEstimateHistoryPath, deliveryReceiver);
+  assert.ok(freightEstimateHistory.estimates.some(row => row.id === freightComparison.after.id));
+  assert.deepEqual(await get(`${freightEstimateExportPath}?asOf=${freightEstimateCutoff}`, deliveryReceiver), {
+    schemaVersion: 1, loadId: stagedLoad.json().load.id, filters: { asOf: freightEstimateCutoff }, ...freightEstimateHistory,
+  });
 
   const ticketsUrl = '/api/crm/service-tickets';
   const servicePolicy = await post(crmManager, '/api/crm/service-levels', { version: 0, targetMinutes: 120, reason: 'Meta inicial da filial' });

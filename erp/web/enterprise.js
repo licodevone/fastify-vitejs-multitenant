@@ -392,22 +392,26 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar estimativas", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação da estimativa", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  form.append(field("status", "Situação da estimativa", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
   result.setAttribute("aria-live", "polite");
   details.append(element("summary", "Estimativas de frete"), form, result);
-  async function refresh(status = "") {
+  async function refresh({ status, asOf } = {}) {
     if (submit.disabled) return;
     submit.disabled = true;
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    if (asOf) params.set("asOf", asOf);
+    const query = params.size ? `?${params}` : "";
     result.textContent = "Carregando estimativas…";
     try {
       const [{ estimates, truncated }, drafts] = await Promise.all([
         api(`${path}${query}`),
-        dispatcher && status && status !== "DRAFT" ? api(`${path}?status=DRAFT`) : null,
+        !asOf && dispatcher && status && status !== "DRAFT" ? api(`${path}?status=DRAFT`) : null,
       ]);
       const rows = estimates.map(estimate => {
         const controls = element("div", undefined, "filter");
-        if (actor.role === "transport_receiver" && estimate.status === "DRAFT") {
+        if (!asOf && actor.role === "transport_receiver" && estimate.status === "DRAFT") {
           const decisions = load.status === "CANCELLED" ? [["reject", "Rejeitar"]] : [["approve", "Aprovar"], ["reject", "Rejeitar"]];
           for (const [decision, label] of decisions) controls.append(button(label,
             () => openOperationalForm(`${label} estimativa de frete`, `${path}/${encodeURIComponent(estimate.id)}/review`,
@@ -419,9 +423,10 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
           ["Pedágios", estimate.tollsMinor], ["Adicionais", estimate.surchargeMinor],
         ].map(([caption, amount]) => [caption, accountingMoney(amount, estimate.currency)])));
         return [estimate.revision, labels[estimate.status], accountingMoney(estimate.totalMinor, estimate.currency),
-          breakdown, estimate.reviewReason ?? estimate.reason, controls];
+          breakdown, estimate.reviewReason ?? estimate.reason, ...(asOf ? [] : [controls])];
       });
-      result.replaceChildren(rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Registro", "Ações"], rows)
+      result.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []),
+        rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Registro", ...(asOf ? [] : ["Ações"])], rows)
         : element("p", "Nenhuma estimativa nesta carga."));
       if (truncated) result.append(element("p", "Exibindo as revisões mais recentes."));
       const download = element("a", "Baixar estimativas de frete em JSON", "secondary");
@@ -444,6 +449,7 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
           compareSubmit.disabled = true;
           comparisonOutput.textContent = "Comparando estimativas…";
           const selection = new URLSearchParams(new FormData(comparisonForm));
+          if (asOf) selection.set("asOf", asOf);
           const endpoint = `${path}/comparison?${selection}`;
           try {
             const { before, after, variation, distanceChangeKm } = await api(endpoint);
@@ -464,7 +470,7 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
         });
         result.append(compare);
       }
-      if (dispatcher && !(drafts?.estimates ?? estimates).some(item => item.status === "DRAFT")) {
+      if (!asOf && dispatcher && !(drafts?.estimates ?? estimates).some(item => item.status === "DRAFT")) {
         const moneyField = (name, label) => ({ name, label, minor: true, options: { inputMode: "decimal", value: "0,00" } });
         result.prepend(button("Criar estimativa", () => openOperationalForm("Estimar frete da carga", path, [
           { name: "currency", label: "Moeda (código de três letras)", options: { value: "BRL", maxLength: 3 } },
@@ -480,7 +486,7 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void refresh(new FormData(form).get("status"));
+    void refresh(Object.fromEntries(new FormData(form)));
   });
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
   return details;

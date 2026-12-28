@@ -3034,7 +3034,9 @@ function renderSupplierDelivery(container) {
   });
   form.append(field("from", "Aprovação a partir de", { type: "date", value: `${today.slice(0, 7)}-01` }),
     field("to", "Aprovação até", { type: "date", value: today }),
-    field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), target, dueFrom, dueTo, submit);
+    field("supplierId", "UUID do fornecedor", { optional: true, maxLength: 36 }), target, dueFrom, dueTo,
+    field("lastReceiptFrom", "Último recebimento a partir de", { type: "date", optional: true }),
+    field("lastReceiptTo", "Último recebimento até", { type: "date", optional: true }), submit);
   container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output,
     renderSupplierDeliveryWorklist({ api, element, field, makeTable }));
   const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
@@ -3045,17 +3047,19 @@ function renderSupplierDelivery(container) {
     output.textContent = "Consultando entregas…";
     try {
       const { report } = await api(`${path}?${query}`);
+      const showLastReceipt = query.has("lastReceiptFrom") || query.has("lastReceiptTo");
       const rows = report.orders.map(order => {
         const items = element("details");
         items.append(element("summary", "Ver quantidades"), makeTable(["SKU", "Pedido", "Recebido"],
           order.items.map(item => [item.sku, item.orderedQuantity, item.receivedQuantity])));
         return [purchaseNumber(order), order.supplierName, order.approvedOn, order.deliveryDueDate ?? "—", status[order.deliveryStatus],
-          elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), items];
+          elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), ...(showLastReceipt ? [order.lastReceiptOn ?? "—"] : []), items];
       });
-      output.replaceChildren(element("p", `Datas de aprovação no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
+      output.replaceChildren(element("p", `Datas de aprovação e recebimento no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
         ...(report.total === undefined ? [] : [element("p", `Pedidos no recorte: ${report.total}.`)]),
         rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
-          "Até completar o recebimento", "Itens"], rows) : element("p", "Nenhum pedido aprovado neste recorte."));
+          "Até completar o recebimento", ...(showLastReceipt ? ["Último recebimento vigente"] : []), "Itens"], rows)
+          : element("p", "Nenhum pedido aprovado neste recorte."));
       const navigation = element("div", undefined, "filter");
       if (query.has("cursor")) {
         const first = new URLSearchParams(query);
