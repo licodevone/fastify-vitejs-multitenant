@@ -151,6 +151,18 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.equal(current.drafts[0].profileState, 'CURRENT');
   assert.equal(current.drafts[0].profile.id, third.id);
   assert.equal((await listServiceFiscalRegistry(db, remote, supersededSelection)).filteredCount, '0');
+  const summarySelection = { limit: '1', summary: '1' };
+  const firstSummary = await listServiceFiscalRegistry(db, reviewer, summarySelection);
+  assert.deepEqual(firstSummary.summary, [
+    { status: 'CANCELLED', integrationModel: 'NATIONAL_SANDBOX', profileState: 'SUPERSEDED', count: '2' },
+    { status: 'DRAFT', integrationModel: 'MUNICIPAL_SANDBOX', profileState: 'CURRENT', count: '101' },
+  ]);
+  assert.equal(firstSummary.drafts.length, 1);
+  const nextSummary = await exportServiceFiscalDrafts(db, reviewer, { ...summarySelection, cursor: firstSummary.nextCursor });
+  assert.deepEqual(nextSummary.summary, firstSummary.summary);
+  assert.deepEqual((await listServiceFiscalRegistry(db, remote, summarySelection)).summary, []);
+  assert.deepEqual((await listServiceFiscalRegistry(db, external, summarySelection)).summary, []);
+  await assert.rejects(listServiceFiscalRegistry(null, reviewer, { summary: '0' }), { code: 'INVALID_SERVICE_FISCAL_DRAFT_SUMMARY' });
   await assert.rejects(listServiceFiscalRegistry(null, reviewer, { profileState: 'UNKNOWN' }),
     { code: 'INVALID_SERVICE_FISCAL_DRAFT_PROFILE_STATE' });
   const exported = await exportServiceFiscalProfiles(db, biller);
@@ -229,6 +241,10 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.doesNotMatch(JSON.stringify(readyHistorically), /customer|reviewReason|cancelledBy/);
   const cancelledHistorically = await exportServiceFiscalDrafts(db, reviewer, { asOf: '2002-01-03', status: 'CANCELLED', profileState: 'SUPERSEDED' });
   assert.deepEqual(cancelledHistorically.drafts.map(row => row.id), [draft.id]);
+  const historicalSummary = await listServiceFiscalRegistry(db, reviewer, { asOf: '2002-01-02', summary: '1' });
+  assert.deepEqual(historicalSummary.summary, [
+    { status: 'READY', integrationModel: 'NATIONAL_SANDBOX', profileState: 'CURRENT', count: '1' },
+  ]);
   assert.equal((await listServiceFiscalRegistry(db, remote, beforeReviewSelection)).filteredCount, '0');
   await assert.rejects(listServiceFiscalRegistry(db, reviewer, { ...beforeReviewSelection, cursor: staleCustomer.id }),
     { code: 'INVALID_SERVICE_FISCAL_DRAFT_CURSOR' });

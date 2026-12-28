@@ -254,13 +254,21 @@ function renderBudgetInvoiceLedger(budget, { api, element, field, button, makeTa
   const labels = { MATCHED: "Totais conferidos", MISSING: "Lançamento vigente ausente", MISMATCH: "Lançamento divergente" };
   const lineLabels = { MATCHED: "Partidas conferem com a origem", MISMATCH: "Partidas divergem da origem",
     UNAVAILABLE: "Partidas de origem indisponíveis", NOT_POSTED: "Lançamento vigente ausente" };
-  form.append(field("exceptionStatus", "Situação da pendência", { optional: true,
-    choices: [["", "Todas"], ["MISSING", labels.MISSING], ["MISMATCH", labels.MISMATCH]] }), submit);
+  form.append(
+    field("exceptionStatus", "Situação da pendência", { optional: true,
+      choices: [["", "Todas"], ["MISSING", labels.MISSING], ["MISMATCH", labels.MISMATCH]] }),
+    field("minInvoiceMinor", "Valor mínimo da nota (unidades monetárias mínimas)", { optional: true, inputMode: "numeric" }),
+    field("maxInvoiceMinor", "Valor máximo da nota (unidades monetárias mínimas)", { optional: true, inputMode: "numeric" }),
+    submit,
+  );
   const money = value => accountingMoney(value, budget.currency);
   function selection() {
     const query = new URLSearchParams({ limit: "50", expenseDetails: "1" });
-    const status = new FormData(form).get("exceptionStatus");
-    if (status) query.set("exceptionStatus", status);
+    const values = new FormData(form);
+    for (const name of ["exceptionStatus", "minInvoiceMinor", "maxInvoiceMinor"]) {
+      const value = values.get(name);
+      if (value) query.set(name, value);
+    }
     return query;
   }
   async function load(query = selection()) {

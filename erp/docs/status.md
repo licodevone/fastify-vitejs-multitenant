@@ -170,6 +170,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Tesouraria. O cenário de liquidez aceita um teto de aportes e explicita a insuficiência residual e os dias descobertos.
 - Operação. O histórico de métricas e a exportação aceitam uma data final em UTC para consultar janelas anteriores.
 
+- Planejamento. A simulação deixa de reservar minutos para etapas já encerradas e preserva os minutos executados na apuração.
+- Cadastros mestres. O cadastro e a exportação de parceiros filtram pela situação da cobertura da trilha de versões.
+- Fiscal de serviços. A preparação interna agrega os resultados por situação, modelo e vigência do perfil municipal, inclusive no recorte com data de corte em UTC.
+- Orçamento. O razão da dotação filtra pendências por faixa inclusiva de valor da nota antes da paginação e preserva os totais da dotação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -47,12 +47,14 @@ WITH scoped_orders AS (
   FROM actual_by_step GROUP BY order_id
 )
 SELECT scoped_orders.id, scoped_orders.sku, scoped_orders.status, scoped_orders.routing_snapshot AS routing,
-       coalesce(actual_by_order.actual, '{}') AS actual
+       coalesce(actual_by_order.actual, '{}') AS actual,
+       ARRAY(SELECT event.step_sequence FROM erp_production_route_step_event event
+         WHERE event.order_id = scoped_orders.id AND event.action = 'finish') AS finished
 FROM scoped_orders LEFT JOIN actual_by_order ON actual_by_order.order_id = scoped_orders.id
 ORDER BY scoped_orders.sequence
 `;
 
-function calculateDemand({ id, sku, status, routing, actual }) {
+function calculateDemand({ id, sku, status, routing, actual, finished }) {
   const base = { id, sku, status, routingRevision: routing?.revision ?? null, issue: null };
   if (!routing?.steps?.length) return {
     ...base, issue: 'NO_FROZEN_ROUTING', plannedMinutes: null, actualMinutes: '0', remainingMinutes: null,
@@ -60,12 +62,13 @@ function calculateDemand({ id, sku, status, routing, actual }) {
   let plannedMinutes = 0;
   let actualMinutes = 0n;
   let remainingMinutes = 0;
+  const finishedSteps = new Set(finished);
   for (const step of routing.steps) {
     const planned = BigInt(step.durationMinutes);
     const logged = BigInt(actual[step.sequence] ?? '0');
     plannedMinutes += step.durationMinutes;
     actualMinutes += logged;
-    if (logged < planned) remainingMinutes += Number(planned - logged);
+    if (!finishedSteps.has(step.sequence) && logged < planned) remainingMinutes += Number(planned - logged);
   }
   return { ...base, plannedMinutes, actualMinutes: actualMinutes.toString(), remainingMinutes };
 }

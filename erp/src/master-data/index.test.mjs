@@ -56,6 +56,41 @@ test('confere a versão vigente dos produtos antes da paginação e dentro da em
   await assert.rejects(listProducts(db, actor, null, { auditStatus: 'UNKNOWN' }), { code: 'INVALID_CATALOG_AUDIT_STATUS' });
 });
 
+test('confere metadados de parceiros por versão e empresa sem expor dados fiscais na exportação', { skip: !url }, async t => {
+  const db = await setupCatalog(t);
+  const actor = { id: 'cadastro', role: 'master_data', companyId: 'co' };
+  const matched = await createPartner(db, actor, { name: 'Fornecedor reservado', taxId: '04.252.011/0001-10', kind: 'supplier' });
+  const missingId = 'a0000000-0000-4000-8000-000000000102';
+  const divergentId = 'a0000000-0000-4000-8000-000000000103';
+  await db.query(`INSERT INTO erp_partner (company_id, id, name, tax_id, tax_country, kind, version)
+      VALUES ('co', $1, 'Fornecedor reservado ausente', '501964843', 'PT', 'supplier', 2),
+        ('co', $2, 'Fornecedor reservado divergente', '501442600', 'PT', 'supplier', 2)`, [missingId, divergentId]);
+  await db.query(`INSERT INTO erp_master_change (company_id, entity, entity_id, version, actor_id, after_snapshot)
+      VALUES ('other', 'partner', $1, 2, 'cadastro', $2),
+        ('co', 'partner', $1, 1, 'cadastro', $2),
+        ('co', 'partner', $3, 2, 'cadastro', $4)`,
+    [missingId, { id: missingId, taxCountry: 'PT', kind: 'supplier', active: true, version: 2 },
+      divergentId, { id: divergentId, taxCountry: 'PT', kind: 'both', active: true, version: 2 }]);
+
+  const selection = { name: 'FORNECEDOR RESERVADO', limit: '1', auditCoverage: '1' };
+  const first = await listPartners(db, actor, null, selection);
+  assert.equal(first.total, '3');
+  assert.deepEqual(first.auditSummary, { matched: '1', missing: '1', divergent: '1' });
+  const second = await listPartners(db, actor, first.nextCursor, selection);
+  assert.deepEqual(second.auditSummary, first.auditSummary);
+  const divergent = await exportPartnerRegistry(db, actor, { ...selection, auditStatus: 'DIVERGENT' });
+  assert.deepEqual(divergent, {
+    schemaVersion: 1, filters: { cursor: null, nameSearchApplied: true, limit: 1, auditCoverage: '1', auditStatus: 'DIVERGENT' },
+    partners: [{ id: divergentId, taxCountry: 'PT', kind: 'supplier', active: true, version: 2, auditStatus: 'DIVERGENT' }],
+    auditSummary: { matched: '0', missing: '0', divergent: '1' }, nextCursor: null, total: '1',
+  });
+  assert.deepEqual((await listPartners(db, actor, null, { auditStatus: 'MATCHED' })).partners,
+    [{ ...matched, auditStatus: 'MATCHED' }]);
+  assert.deepEqual((await listPartners(db, actor, null, { auditStatus: 'MISSING' })).partners.map(row => row.id), [missingId]);
+  await assert.rejects(exportPartnerRegistry(db, actor, { auditCoverage: '0' }), { code: 'INVALID_CATALOG_AUDIT_COVERAGE' });
+  await assert.rejects(listPartners(db, actor, null, { auditStatus: 'UNKNOWN' }), { code: 'INVALID_CATALOG_AUDIT_STATUS' });
+});
+
 test('exporta a página do cadastro de produtos com o mesmo cursor e escopo da empresa', { skip: !url }, async t => {
   const db = await setupCatalog(t);
   await db.query(`

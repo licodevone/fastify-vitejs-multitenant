@@ -275,11 +275,21 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
-export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exceptionStatus, cursor, limit, expenseDetails } = {}) {
+export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, {
+  exceptionStatus, cursor, limit, expenseDetails, minInvoiceMinor, maxInvoiceMinor,
+} = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   if (exceptionStatus !== undefined && !['MISSING', 'MISMATCH'].includes(exceptionStatus)) {
     fail(400, 'Informe uma situação válida de pendência contábil.', 'INVALID_BUDGET_INVOICE_EXCEPTION_STATUS');
+  }
+  for (const bound of [minInvoiceMinor, maxInvoiceMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(bound) || bound.trim() !== bound)) {
+      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT');
+    }
+  }
+  if (minInvoiceMinor !== undefined && maxInvoiceMinor !== undefined && BigInt(minInvoiceMinor) > BigInt(maxInvoiceMinor)) {
+    fail(400, 'O valor mínimo deve ser menor ou igual ao máximo.', 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT');
   }
   if (expenseDetails !== undefined && expenseDetails !== '1') {
     fail(400, 'Use expenseDetails=1 para consultar as despesas conferidas.', 'INVALID_BUDGET_EXPENSE_DETAILS');
@@ -293,7 +303,8 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
   if (cursor !== undefined && (!uuid.test(afterPurchase) || cursor[36] !== '/' || !afterInvoice || afterInvoice.length > 120 || afterInvoice.includes('\0'))) {
     fail(400, 'Informe um cursor válido para as pendências de notas.', 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR');
   }
-  const paged = limit !== undefined || cursor !== undefined || exceptionStatus !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || exceptionStatus !== undefined ||
+    minInvoiceMinor !== undefined || maxInvoiceMinor !== undefined;
   const { rows: [report] } = await db.query(`${budgetUsageCtes()}, invoices AS (
     SELECT link.purchase_id, link.revision, invoice->>'id' AS invoice_id, invoice->>'journalId' AS journal_id,
       (invoice->>'totalMinor')::numeric AS expected_minor, source.lines AS expected_lines
@@ -352,6 +363,8 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
     GROUP BY evidence.period, line.account
   ), filtered_exceptions AS (
     SELECT * FROM evidence WHERE status <> 'MATCHED' AND ($4::text IS NULL OR status = $4)
+      AND ($10::numeric IS NULL OR expected_minor >= $10)
+      AND ($11::numeric IS NULL OR expected_minor <= $11)
   ), exception_page AS (
     SELECT * FROM filtered_exceptions
     WHERE ($5::uuid IS NULL OR (purchase_id, invoice_id COLLATE "C") > ($5, $6::text COLLATE "C"))
@@ -372,7 +385,7 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
     CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered_exceptions) END AS "filteredCount",
     ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM invoices WHERE purchase_id = $5 AND invoice_id = $6)) AS "cursorFound"
   FROM budget`, [actor.companyId, actor.branchId, id, exceptionStatus ?? null, afterPurchase || null, afterInvoice || null, size + 1, paged,
-    expenseDetails === '1']);
+    expenseDetails === '1', minInvoiceMinor ?? null, maxInvoiceMinor ?? null]);
   assertApprovedBudget(report);
   if (!report.cursorFound) fail(400, 'Use um cursor desta dotação.', 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR');
   const { status, cursorFound, filteredCount, expenseEvidence, exceptions: candidates, ...evidence } = report;
@@ -381,7 +394,8 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
   const last = exceptions.at(-1);
   return { schemaVersion: 1, ...evidence, exceptions, truncated, ...(expenseEvidence && { expenseEvidence }),
     ...(paged ? { filteredCount, nextCursor: truncated ? `${last.purchaseId}/${last.invoiceId}` : null,
-      filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size } } : {}) };
+      filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size,
+        ...(minInvoiceMinor !== undefined && { minInvoiceMinor }), ...(maxInvoiceMinor !== undefined && { maxInvoiceMinor }) } } : {}) };
 }
 
 async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, sourceStatus, cursor, limit, filteredSummary } = {}) {

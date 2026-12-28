@@ -14,6 +14,8 @@ A lista e a exportação aceitam `limit` de 1 a 100 e `cursor` com o UUID de uma
 
 Use `asOf=AAAA-MM-DD` para consultar e exportar as preparações registradas até o fim do dia em UTC. O corte recompõe a situação da preparação e, quando filtrada, a vigência da versão municipal naquela data. Revisões e cancelamentos posteriores ficam fora do recorte. O painel oferece acesso identificado ao dossiê atual e reserva as ações de revisão e cancelamento para a visão atual. O catálogo de perfis permanece disponível para as operações vigentes.
 
+Use `summary=1` na consulta ou na exportação de preparações para obter `summary`. Cada linha contém `status`, `integrationModel`, `profileState` e `count` como texto decimal. O resumo aplica os filtros e o corte UTC ao recorte completo da filial, incluindo as preparações em outras páginas. O painel oferece a opção **Resumo por situação e perfil**.
+
 O download `GET /api/fiscal/services/profiles/export` retorna `schemaVersion: 1` e até 100 perfis municipais de teste da empresa e filial, com código, município, referência declarada, modelo, identificador, versão e indicação da versão vigente. O arquivo inclui somente os campos de configuração dos perfis e exige perfil de faturamento ou revisão fiscal.
 
 A opção **Pré-conferir cadastro e perfil** consulta `GET /api/fiscal/services/drafts/:id/preflight` para comparar o retrato da preparação com as origens atuais. A comparação identifica perfil substituído e cliente alterado ou indisponível, preservando a situação do documento. O painel oferece o relatório em JSON com `download=1`. O relatório de versão 1 inclui apenas metadados da preparação e resultados da comparação. A revisão continua exigindo decisão independente e reconfirma as origens ao gravar.

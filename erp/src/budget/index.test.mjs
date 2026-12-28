@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import Fastify from 'fastify';
 import pg from 'pg';
+import { registerFinancialPilotRoutes } from '../platform/financial-pilot-routes.mjs';
 import { transaction } from '../platform/store.mjs';
 import {
   applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier,
@@ -184,6 +186,38 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(subsequentEvidence.filteredCount, '1');
   assert.deepEqual(subsequentEvidence.summary, evidencePage.summary);
   assert.equal(subsequentEvidence.nextCursor, null);
+  const exactInvoice = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { minInvoiceMinor: '40', maxInvoiceMinor: '40' });
+  assert.deepEqual(exactInvoice.exceptions.map(row => row.invoiceId), ['approved']);
+  assert.equal(exactInvoice.filteredCount, '1');
+  assert.deepEqual(exactInvoice.summary, evidencePage.summary);
+  assert.deepEqual(exactInvoice.filters, { exceptionStatus: null, cursor: null, limit: 100, minInvoiceMinor: '40', maxInvoiceMinor: '40' });
+  await t.test('a conferência das notas usa os mesmos filtros na consulta e no download', async routeTest => {
+    const app = Fastify();
+    routeTest.after(() => app.close());
+    registerFinancialPilotRoutes(app, db, { requireActor: () => manager });
+    const path = `/api/budget/allocations/${draft.id}/invoice-ledger`;
+    const filteredPath = `${path}?minInvoiceMinor=40&maxInvoiceMinor=40`;
+    const response = await app.inject(filteredPath);
+    assert.equal(response.statusCode, 200, response.payload);
+    assert.deepEqual(response.json(), exactInvoice);
+    const download = await app.inject(`${filteredPath}&download=1`);
+    assert.equal(download.statusCode, 200, download.payload);
+    assert.equal(download.headers['content-disposition'], 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
+    assert.deepEqual(download.json(), response.json());
+    assert.equal((await app.inject(`${path}?minInvoiceMinor=2&maxInvoiceMinor=1`)).statusCode, 400);
+  });
+  const affordableInvoices = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id,
+    { maxInvoiceMinor: '8', cursor: evidencePage.nextCursor, exceptionStatus: 'MISSING' });
+  assert.deepEqual(affordableInvoices.exceptions.map(row => row.invoiceId), ['later/test']);
+  assert.equal(affordableInvoices.filteredCount, '1');
+  const noInvoices = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { minInvoiceMinor: '9007199254740993' });
+  assert.deepEqual(noInvoices.exceptions, []);
+  assert.equal(noInvoices.filteredCount, '0');
+  assert.equal(noInvoices.filters.minInvoiceMinor, '9007199254740993');
+  for (const invalid of [{ minInvoiceMinor: '9', maxInvoiceMinor: '8' }, { minInvoiceMinor: '9007199254740993', maxInvoiceMinor: '9007199254740992' },
+    { minInvoiceMinor: '1e2' }, { maxInvoiceMinor: '-1' }, { maxInvoiceMinor: ['1', '2'] }, { minInvoiceMinor: '1\n' }]) {
+    await assert.rejects(getBudgetInvoiceLedgerEvidence(db, manager, draft.id, invalid), { code: 'INVALID_BUDGET_INVOICE_EXCEPTION_AMOUNT' });
+  }
   await assert.rejects(getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { cursor: `${randomUUID()}/approved` }),
     { code: 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR' });
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, billedSnapshot]);

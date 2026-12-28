@@ -259,10 +259,16 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     field('integrationModel', 'Modelo de teste', { optional: true, choices: [['', 'Todos'], ...Object.entries(models)] }),
     field('profileState', 'Versão do perfil municipal', { optional: true, choices: [['', 'Todas'], ...Object.entries(profileStates)] }),
     field('performedFrom', 'Prestação inicial', { type: 'date', optional: true }),
-    field('performedTo', 'Prestação final', { type: 'date', optional: true }), submit);
+    field('performedTo', 'Prestação final', { type: 'date', optional: true }),
+    field('summary', 'Resumo por situação e perfil', { optional: true, choices: [['', 'Ocultar'], ['1', 'Exibir']] }), submit);
 
-  function showDrafts({ drafts, filteredCount, nextCursor, asOf }, params) {
-    results.replaceChildren(drafts.length
+  function showDrafts({ drafts, filteredCount, nextCursor, asOf, summary }, params) {
+    results.replaceChildren();
+    if (summary?.length) results.append(element('h3', 'Resumo do recorte completo'),
+      makeTable(['Situação', 'Modelo de teste', 'Versão do perfil', 'Preparações'], summary.map(group => [
+        states[group.status], models[group.integrationModel], profileStates[group.profileState], group.count,
+      ])));
+    results.append(drafts.length
       ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Versão do perfil', 'Valor', 'Situação', 'Ações'],
         drafts.map(draft => draftRow(draft, Boolean(asOf))))
       : element('p', 'Nenhuma preparação neste recorte da filial.'));

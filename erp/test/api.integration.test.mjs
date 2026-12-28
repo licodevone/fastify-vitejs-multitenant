@@ -637,6 +637,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { cursor: null, id: partner.id, taxCountry: 'BR', kind: 'supplier', active: true },
     partners: partnerMetadata.filter(row => row.id === partner.id), nextCursor: null,
   });
+  const partnerAuditQuery = `${namedPartnerQuery}&auditCoverage=1&auditStatus=MATCHED`;
+  const partnerAudit = await get(`/api/catalog/partners?${partnerAuditQuery}`, otherBranch);
+  assert.deepEqual(partnerAudit, { ...namedPartnerPage, auditSummary: { matched: '1', missing: '0', divergent: '0' },
+    partners: [{ ...namedPartnerPage.partners[0], auditStatus: 'MATCHED' }] });
+  assert.deepEqual(await get(`/api/catalog/partners/export?${partnerAuditQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, id: partner.id, nameSearchApplied: true, limit: 1, auditCoverage: '1', auditStatus: 'MATCHED' },
+    partners: [{ ...partnerMetadata.find(row => row.id === partner.id), auditStatus: 'MATCHED' }],
+    nextCursor: null, total: '1', auditSummary: partnerAudit.auditSummary,
+  });
   const partnerDossierPath = `/api/catalog/partners/${partner.id}/export`;
   const partnerDossierFile = await app.inject({ url: partnerDossierPath, headers: { cookie: masterData } });
   assert.equal(partnerDossierFile.statusCode, 200, partnerDossierFile.payload);
@@ -2367,10 +2376,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.equal(blockedCompletion.json().code, 'PRODUCTION_ROUTE_STEPS_PENDING');
   }
   assert.deepEqual(await stock(), balanceBeforeRejectedCompletion);
-  for (const action of ['start', 'finish']) {
-    const transition = await post(operator, `${executionUrl}/steps/2/actions/${action}`, stepReason);
-    assert.equal(transition.statusCode, 200, transition.payload);
-  }
+  const inspectionActions = `${executionUrl}/steps/2/actions`;
+  const inspectionStarted = await post(operator, `${inspectionActions}/start`, stepReason);
+  assert.equal(inspectionStarted.statusCode, 200, inspectionStarted.payload);
+  const inspectionTime = await post(operator, executionUrl, {
+    stepSequence: 2, actualMinutes: 1, reference: 'TEMPO-02', reason: 'Inspeção concluída em um minuto',
+  });
+  assert.equal(inspectionTime.statusCode, 201, inspectionTime.payload);
+  const inspectionFinished = await post(operator, `${inspectionActions}/finish`, stepReason);
+  assert.equal(inspectionFinished.statusCode, 200, inspectionFinished.payload);
+  const capacityAfterInspection = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }],
+  });
+  assert.equal(capacityAfterInspection.statusCode, 200, capacityAfterInspection.payload);
+  assert.equal(capacityAfterInspection.json().simulation.total.allocatedMinutes, 0);
+  assert.equal(capacityAfterInspection.json().simulation.total.unscheduledMinutes, 0);
   assert.deepEqual((await get(executionUrl, productionManager)).completionGate, { required: true, ready: true, pendingStepSequences: [] });
   const completionKey = randomUUID();
   const completion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
@@ -6876,6 +6896,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const serviceReadyExport = await get(`${serviceDraftRegistryPath}&limit=1`, billing);
   assert.deepEqual(serviceReadyExport.drafts, serviceDraftMetadata.slice(0, 1));
   assert.equal(serviceReadyExport.nextCursor, serviceReadyPage.nextCursor);
+  const serviceSummaryQuery = 'status=READY&municipalityCode=3550308&summary=1&limit=1';
+  const serviceSummaryPage = await get(`${serviceUrl}?${serviceSummaryQuery}`, billing);
+  assert.deepEqual(serviceSummaryPage.summary, [
+    { status: 'READY', integrationModel: 'NATIONAL_SANDBOX', profileState: 'CURRENT', count: '1' },
+  ]);
+  const serviceSummaryFile = await get(`${serviceUrl}/drafts/export?${serviceSummaryQuery}`, billing);
+  assert.equal(serviceSummaryFile.filters.summary, '1');
+  assert.deepEqual(serviceSummaryFile.summary, serviceSummaryPage.summary);
+  assert.equal((await get(`${serviceUrl}?summary=0`, billing, 400)).code, 'INVALID_SERVICE_FISCAL_DRAFT_SUMMARY');
   const serviceHistoricalQuery = '?asOf=2000-01-01&limit=1';
   const serviceHistoricalRegistry = await get(`${serviceUrl}${serviceHistoricalQuery}`, billing);
   assert.equal(serviceHistoricalRegistry.asOf, '2000-01-01');

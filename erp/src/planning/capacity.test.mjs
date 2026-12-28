@@ -37,7 +37,7 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
-    '../manufacturing/050-manufacturing-routings.sql', '../production/052-route-execution.sql']) {
+    '../manufacturing/050-manufacturing-routings.sql', '../production/052-route-execution.sql', '../production/134-route-step-lifecycle.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
 
@@ -93,6 +93,14 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   assert.deepEqual(withReservation.orders[0].allocations, [{ date: '2026-12-22', minutes: 10 }]);
   assert.deepEqual(withReservation.orders[2].allocations, [{ date: '2026-12-22', minutes: 5 }]);
   assert.deepEqual(withReservation.total, { ...report.total, reservedMinutes: 20, allocatedMinutes: 15, unscheduledMinutes: 45 });
+  await db.query(`INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason)
+    VALUES ($1, 1, 'start', 'operator', 'Início'), ($1, 1, 'finish', 'operator', 'Conclusão'),
+           ($1, 2, 'start', 'operator', 'Início'), ($1, 2, 'finish', 'operator', 'Conclusão antecipada')`, [released]);
+  const afterCompletion = await simulateManufacturingCapacity(db, planner, request);
+  assert.deepEqual(afterCompletion.orders[0], { ...report.orders[0], remainingMinutes: 0, scheduledMinutes: 0, allocations: [] });
+  assert.equal(afterCompletion.orders[2].scheduledMinutes, 35);
+  assert.equal(afterCompletion.total.demandMinutes, 50);
+  assert.equal(afterCompletion.total.unscheduledMinutes, 15);
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
   await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [draft, external] }), { statusCode: 404 });
   await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [cancelled] }), { statusCode: 409 });

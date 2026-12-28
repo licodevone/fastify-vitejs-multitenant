@@ -46,6 +46,8 @@ A consulta `GET /api/budget/allocations/:id/invoice-ledger` considera as notas v
 
 O painel e o JSON resumem notas com totais conferidos, faltantes ou divergentes. As partidas das notas conferidas são somadas por conta e pela competência do lançamento, que pode diferir da competência da dotação. O detalhe inclui até 100 notas com pendência. Os valores em unidades monetárias mínimas são textos decimais exatos. O parâmetro `download=1` baixa o mesmo relatório.
 
+Use `minInvoiceMinor` e `maxInvoiceMinor` para limitar as pendências pelo valor total da nota na moeda da dotação. Cada limite é inclusivo, opcional e aceita um inteiro não negativo de até 30 dígitos em unidades monetárias mínimas. Os limites podem ser combinados com a situação, são aplicados antes da paginação e determinam `filteredCount`. O resumo, os saldos e as despesas conferidas abrangem a dotação inteira.
+
 Quando a compra conserva as partidas de origem, a conferência compara a posição, a conta, o débito e o crédito de cada partida com o razão. Uma diferença exclui o lançamento dos saldos conferidos, mesmo que os totais fechem. `lineVerification` resume a comparação, incluindo os registros históricos sem partidas de origem, que conservam a conferência pelos totais; `lineStatus` identifica o resultado nas exceções.
 
 A fila de pendências aceita `exceptionStatus=MISSING|MISMATCH`, `limit` de 1 a 100 e o `nextCursor` da página anterior como `cursor`. `filteredCount` abrange todas as notas com pendência no filtro. A paginação mantém o resumo geral e os saldos das notas conferidas. O painel e o JSON consultam a mesma página.

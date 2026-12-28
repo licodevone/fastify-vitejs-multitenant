@@ -5683,11 +5683,11 @@ const catalogTypes = {
   products: { label: "Produtos", singular: "produto", resource: "product", key: "sku" },
 };
 const partnerKinds = { supplier: "Fornecedor", customer: "Cliente", both: "Fornecedor e cliente" };
-const productAuditStatuses = { MATCHED: "Conferida", MISSING: "Sem registro", DIVERGENT: "Divergente" };
+const catalogAuditStatuses = { MATCHED: "Conferida", MISSING: "Sem registro", DIVERGENT: "Divergente" };
 
 async function loadCatalog(version) {
   const result = await Promise.all(Object.keys(catalogTypes).map(async type => {
-    const filters = { limit: "50", ...(type === "products" ? { auditCoverage: "1" } : {}) };
+    const filters = { limit: "50", auditCoverage: "1" };
     return [type, { ...await api(`/api/catalog/${type}${catalogPageQuery(filters)}`), filters }];
   }));
   if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
@@ -5728,13 +5728,13 @@ function renderCatalogSection(type) {
   } else {
     form.append(field("sku", "SKU exato", { optional: true, maxLength: 80, value: filters.sku ?? "" }),
       field("name", "Trecho do nome", { optional: true, maxLength: 160, value: filters.name ?? "" }),
-      field("unit", "Unidade de medida", { optional: true, maxLength: 12, value: filters.unit ?? "" }),
-      field("auditStatus", "Trilha da versão vigente", { optional: true,
-        choices: [["", "Todas"], ...Object.entries(productAuditStatuses)], value: filters.auditStatus ?? "" }));
+      field("unit", "Unidade de medida", { optional: true, maxLength: 12, value: filters.unit ?? "" }));
   }
   const search = element("button", `Consultar ${label.toLowerCase()}`, "secondary");
   search.type = "submit";
-  form.append(field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativos"], ["false", "Inativos"]], value: filters.active ?? "" }), search);
+  form.append(field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativos"], ["false", "Inativos"]], value: filters.active ?? "" }),
+    field("auditStatus", partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente", { optional: true,
+      choices: [["", "Todas"], ...Object.entries(catalogAuditStatuses)], value: filters.auditStatus ?? "" }), search);
   let loading = false;
   async function loadPage(selection, cursor, trigger) {
     if (loading) return;
@@ -5760,7 +5760,7 @@ function renderCatalogSection(type) {
     const selection = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (selection.sku) selection.sku = selection.sku.toUpperCase();
     selection.limit = "50";
-    if (!partner) selection.auditCoverage = "1";
+    selection.auditCoverage = "1";
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
@@ -5773,12 +5773,13 @@ function renderCatalogSection(type) {
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
       record.active ? "Ativo" : "Inativo", record.version,
-      ...(data.auditSummary ? [productAuditStatuses[record.auditStatus]] : []), evidence];
+      ...(data.auditSummary ? [catalogAuditStatuses[record.auditStatus]] : []), evidence];
   });
   section.append(heading, form);
   if (data.auditSummary) section.append(makeTable(["Trilhas conferidas", "Sem registro", "Divergentes"],
     [[data.auditSummary.matched, data.auditSummary.missing, data.auditSummary.divergent]]));
-  section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? ["Trilha da versão vigente"] : []), "Dossiê"], rows)
+  const auditLabel = partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente";
+  section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? [auditLabel] : []), "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
   if (data.total !== undefined) section.append(element("p", `${data.total} ${label.toLowerCase()} no recorte.`));
   const downloads = element("div", undefined, "filter");
