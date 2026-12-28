@@ -155,7 +155,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours, detailTimingSummary, detailTargetHours, detailTargetStatus, daily, dailySource,
+  detailTiming, detailMinHours, detailTimingSummary, detailTargetHours, detailTargetStatus, detailAlertFrom, detailAlertTo, daily, dailySource,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -179,6 +179,11 @@ export async function getIntegrationAlertCoverage(db, actor, {
   }
   if (detailLifecycle !== undefined && detailLifecycle !== '1') {
     fail(400, 'Use detailLifecycle=1 para consultar o estado dos alertas registrados.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIFECYCLE');
+  }
+  const alertDated = detailAlertFrom !== undefined || detailAlertTo !== undefined;
+  if ((detailAlertFrom !== undefined && !isBusinessDate(detailAlertFrom)) || (detailAlertTo !== undefined && !isBusinessDate(detailAlertTo))
+    || (detailAlertFrom !== undefined && detailAlertTo !== undefined && detailAlertFrom > detailAlertTo)) {
+    fail(400, 'Informe datas válidas em ordem crescente para o registro do alerta em UTC.', 'INVALID_INTEGRATION_COVERAGE_ALERT_DATES');
   }
   if (detailTiming !== undefined && detailTiming !== '1') {
     fail(400, 'Use detailTiming=1 para consultar o tempo até o registro do alerta.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING');
@@ -215,9 +220,10 @@ export async function getIntegrationAlertCoverage(db, actor, {
   const lifecycle = detailLifecycle === '1' || detailAlertStatus !== undefined;
   const timingSummary = detailTimingSummary === '1';
   const target = targetHours !== undefined;
-  const timing = detailTiming === '1' || minimumHours !== undefined || timingSummary || target;
+  const timing = detailTiming === '1' || minimumHours !== undefined || timingSummary || target || alertDated;
   const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined || lifecycle || timing;
   const sourceParameter = params.length + 1;
+  const alertFromParameter = sourceParameter + 7 + Number(target) + Number(detailTargetStatus !== undefined);
   const targetStatusSql = `CASE WHEN elapsed.seconds <= $${sourceParameter + 7}::numeric * 3600 THEN 'WITHIN' ELSE 'EXCEEDED' END`;
   const detailQuery = detailed ? `,
   anchor AS (
@@ -239,6 +245,8 @@ export async function getIntegrationAlertCoverage(db, actor, {
       AND ($${sourceParameter + 5}::text IS NULL OR state.alert_status = $${sourceParameter + 5})
       ${timing ? `AND ($${sourceParameter + 6}::numeric IS NULL OR elapsed.seconds >= $${sourceParameter + 6} * 3600)` : ''}
       ${detailTargetStatus === undefined ? '' : `AND (${targetStatusSql}) = $${sourceParameter + 8}::text`}
+      ${alertDated ? `AND ($${alertFromParameter}::date IS NULL OR alert.created_at >= ($${alertFromParameter}::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($${alertFromParameter + 1}::date IS NULL OR alert.created_at < (($${alertFromParameter + 1}::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
   ), detail_page AS (
     SELECT detail.* FROM filtered_details detail LEFT JOIN anchor ON TRUE
     WHERE ($${sourceParameter + 3}::text IS NULL OR detail.observed_at < anchor.observed_at
@@ -252,7 +260,8 @@ export async function getIntegrationAlertCoverage(db, actor, {
     ${timing ? ", 'alertCreatedAt', page.alert_created_at, 'elapsedHours', page.hours" : ''}
     ${target ? ", 'targetStatus', page.target_status" : ''}
   ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details,
-    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM ${alertDated
+      ? `filtered_details WHERE evidence_reference = $${sourceParameter + 3}` : 'anchor'})) AS "cursorFound"
     ${lifecycle || timing ? ', (SELECT count(*)::text FROM filtered_details) AS "filteredCount"' : ''}
     ${timingSummary ? `, ARRAY(
       SELECT jsonb_build_object('source', source, 'status', CASE WHEN materialized THEN 'MATERIALIZED' ELSE 'PENDING' END,
@@ -273,6 +282,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (timing) params.push(minimumHours ?? null);
   if (target) params.push(targetHours);
   if (detailTargetStatus !== undefined) params.push(detailTargetStatus);
+  if (alertDated) params.push(detailAlertFrom ?? null, detailAlertTo ?? null);
   const dailySourceParameter = params.length + 1;
   if (dailySource !== undefined) params.push(dailySource);
   const dailyQuery = includeDaily ? `,
@@ -315,6 +325,7 @@ export async function getIntegrationAlertCoverage(db, actor, {
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),
       ...(detailTiming === undefined ? {} : { timing: detailTiming }), ...(minimumHours === undefined ? {} : { minHours: minimumHours }),
+      ...(detailAlertFrom === undefined ? {} : { alertFrom: detailAlertFrom }), ...(detailAlertTo === undefined ? {} : { alertTo: detailAlertTo }),
       ...(timingSummary ? { timingSummary: detailTimingSummary } : {}), ...(target ? { targetHours } : {}),
       ...(detailTargetStatus === undefined ? {} : { targetStatus: detailTargetStatus }) },
       entries: report.details.slice(0, size).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString(),

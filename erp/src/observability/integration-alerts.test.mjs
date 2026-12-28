@@ -227,6 +227,24 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const recordedTiming = await getIntegrationAlertCoverage(db, actor, { detailTiming: '1', detailReference: recordedAlert.evidenceReference });
   assert.equal(recordedTiming.detail.entries[0].alertCreatedAt, recordedAlert.createdAt.toISOString());
   assert.equal(recordedTiming.detail.entries[0].elapsedHours, 144);
+  const alertDay = recordedAlert.createdAt.toISOString().slice(0, 10);
+  const alertDates = { detailAlertFrom: alertDay, detailAlertTo: alertDay };
+  const registeredOnDay = await getIntegrationAlertCoverage(db, actor,
+    { ...alertDates, detailReference: recordedAlert.evidenceReference, detailTargetHours: '144', detailTargetStatus: 'EXCEEDED' });
+  assert.deepEqual(registeredOnDay.detail.filters, {
+    source: null, status: null, reference: recordedAlert.evidenceReference, alertFrom: alertDay, alertTo: alertDay,
+    targetHours: 144, targetStatus: 'EXCEEDED',
+  });
+  assert.equal(registeredOnDay.detail.filteredCount, '1');
+  assert.equal(registeredOnDay.detail.entries[0].alertCreatedAt, recordedAlert.createdAt.toISOString());
+  const beforeAlert = { detailAlertTo: '2000-01-01' };
+  const beforeRegistration = await getIntegrationAlertCoverage(db, actor, beforeAlert);
+  assert.equal(beforeRegistration.detail.filteredCount, '0');
+  assert.deepEqual(beforeRegistration.sources, registeredOnDay.sources);
+  await assert.rejects(getIntegrationAlertCoverage(db, actor, { ...beforeAlert, detailCursor: recordedAlert.evidenceReference }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR' });
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailAlertFrom: '2026-02-30' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_ALERT_DATES' });
   const recordedTimingSummary = await getIntegrationAlertCoverage(db, actor,
     { detailTimingSummary: '1', detailReference: recordedAlert.evidenceReference });
   assert.deepEqual(recordedTimingSummary.detail.timingSummary, [

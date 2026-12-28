@@ -892,25 +892,36 @@ export function readLiabilityAccountMovements(db, actor, selection = {}) {
   return readBalanceAccountMovements(db, actor, selection, 'LIABILITY');
 }
 
-function cashMovementEntries(includePreviousPeriods) {
+function validateCashMovementCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_CASH_MOVEMENT_CUTOFF');
+  }
+}
+
+const cashOccurrenceCutoff = parameter =>
+  `(${parameter}::date IS NULL OR entry.occurred_at < ((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC'))`;
+
+function cashMovementEntries(includePreviousPeriods, cutoffParameter) {
   return `SELECT entry.id, entry.currency, entry.period, entry.module, entry.document_id, entry.source_entry_id,
       entry.source_reference, entry.reversal_of, entry.occurred_at, sum(line.debit_minor - line.credit_minor) AS net,
       sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period ${includePreviousPeriods ? '<=' : '='} $3
       AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+      AND ${cashOccurrenceCutoff(cutoffParameter)}
     GROUP BY entry.id`;
 }
 
-export async function readCashMovements(db, actor, { period, accounts, currency, accountBreakdown } = {}) {
+export async function readCashMovements(db, actor, { period, accounts, currency, accountBreakdown, asOf } = {}) {
   requireRead(actor);
   const date = periodDate(period);
+  validateCashMovementCutoff(asOf);
   if (accountBreakdown !== undefined && accountBreakdown !== '1') {
     fail(400, 'Use accountBreakdown=1 para detalhar os saldos por conta de caixa.', 'INVALID_CASH_ACCOUNT_BREAKDOWN');
   }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
-  const parameters = [actor.companyId, actor.branchId, date, codes, currency ?? null];
-  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)})
+  const parameters = [actor.companyId, actor.branchId, date, codes, currency ?? null, asOf ?? null];
+  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true, '$6')})
   SELECT currency, CASE WHEN period = $3 AND module <> 'opening_balance' THEN module END AS module,
     coalesce(sum(net) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
     coalesce(sum(net) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
@@ -951,6 +962,7 @@ export async function readCashMovements(db, actor, { period, accounts, currency,
       FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
         AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+        AND ${cashOccurrenceCutoff('$6')}
       GROUP BY entry.currency, line.account
     ) SELECT currency, account, previous::text AS "previousMinor", adjustment::text AS "openingAdjustmentMinor",
       (previous + adjustment)::text AS "openingMinor", net::text AS "netMinor",
@@ -961,11 +973,13 @@ export async function readCashMovements(db, actor, { period, accounts, currency,
     for (const group of currencies) group.accountBalances = balancesByCurrency.get(group.currency);
   }
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies };
 }
 
-export async function readCashMovementSeries(db, actor, { from, to, accounts, currency, accountBreakdown } = {}) {
+export async function readCashMovementSeries(db, actor, { from, to, accounts, currency, accountBreakdown, asOf } = {}) {
   requireRead(actor);
+  validateCashMovementCutoff(asOf);
   const start = periodDate(from);
   const end = periodDate(to);
   if (start > end) fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
@@ -976,8 +990,8 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
     fail(400, 'Use accountBreakdown=1 para detalhar os saldos por conta de caixa.', 'INVALID_CASH_ACCOUNT_BREAKDOWN');
   }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
-  const parameters = [actor.companyId, actor.branchId, end, codes, currency ?? null, start];
-  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)}), monthly AS (
+  const parameters = [actor.companyId, actor.branchId, end, codes, currency ?? null, start, asOf ?? null];
+  const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true, '$7')}), monthly AS (
     SELECT currency, CASE WHEN period >= $6 THEN period END AS period, sum(net) AS change,
       coalesce(sum(net) FILTER (WHERE module = 'opening_balance'), 0) AS adjustment,
       coalesce(sum(net) FILTER (WHERE module <> 'opening_balance' AND net > 0), 0) AS inflow,
@@ -1018,6 +1032,7 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
       FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
         AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+        AND ${cashOccurrenceCutoff('$7')}
       GROUP BY entry.currency, line.account, CASE WHEN entry.period >= $6 THEN entry.period END
     ), filled AS (
       SELECT accounts.currency, accounts.account, months.period,
@@ -1047,16 +1062,18 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
     }
   }
   return { schemaVersion: 1, from, to, accounts: codes, currency: currency ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies: [...currencies.values()] };
 }
 
 const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);
 
 export async function listCashMovementEntries(db, actor, {
-  period, accounts, currency, module, effect, cursor, limit, minAbsoluteNetMinor, maxAbsoluteNetMinor,
+  period, accounts, currency, module, effect, cursor, limit, minAbsoluteNetMinor, maxAbsoluteNetMinor, asOf,
 } = {}) {
   requireRead(actor);
   const date = periodDate(period);
+  validateCashMovementCutoff(asOf);
   if (module !== undefined && !entryModules.has(module)) {
     fail(400, 'Informe um módulo válido para consultar partidas de caixa.', 'INVALID_CASH_MOVEMENT_MODULE');
   }
@@ -1082,7 +1099,7 @@ export async function listCashMovementEntries(db, actor, {
   }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
   const { rows: [{ entries, total, cursorFound, currencyTotals }] } = await db.query(`
-    WITH entry_movements AS (${cashMovementEntries(false)}), classified AS (
+    WITH entry_movements AS (${cashMovementEntries(false, '$12')}), classified AS (
       SELECT *, CASE WHEN module = 'opening_balance' THEN 'OPENING' WHEN net > 0 THEN 'INFLOW'
         WHEN net < 0 THEN 'OUTFLOW' ELSE 'ZERO_NET' END AS effect
       FROM entry_movements WHERE ($6::text IS NULL OR module = $6)
@@ -1110,10 +1127,11 @@ export async function listCashMovementEntries(db, actor, {
         ) totals
       ), '[]'::jsonb) END AS "currencyTotals"`,
   [actor.companyId, actor.branchId, date, codes, currency ?? null, module ?? null, effect ?? null, cursor ?? null, size + 1,
-    minAbsoluteNetMinor ?? null, maxAbsoluteNetMinor ?? null]);
+    minAbsoluteNetMinor ?? null, maxAbsoluteNetMinor ?? null, asOf ?? null]);
   if (!cursorFound) fail(400, 'Informe um cursor do recorte consultado.', 'INVALID_CASH_MOVEMENT_CURSOR');
   const rows = entries.slice(0, size);
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, module: module ?? null, effect: effect ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(minAbsoluteNetMinor === undefined ? {} : { minAbsoluteNetMinor }), ...(maxAbsoluteNetMinor === undefined ? {} : { maxAbsoluteNetMinor }),
     ...(hasAmountRange ? { currencyTotals } : {}),
     total, entries: rows, nextCursor: entries.length > size ? rows.at(-1).id : null };
@@ -1127,12 +1145,12 @@ function compareCashAmounts(earlier, later, fields) {
   return { from, to, variation };
 }
 
-export async function compareCashMovements(db, actor, { from, to, accounts, currency, accountBreakdown } = {}) {
+export async function compareCashMovements(db, actor, { from, to, accounts, currency, accountBreakdown, asOf } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
-  const selection = { accounts, currency, accountBreakdown };
+  const selection = { accounts, currency, accountBreakdown, asOf };
   const baseline = await readCashMovements(db, actor, { ...selection, period: from });
   const current = from === to ? baseline : await readCashMovements(db, actor, { ...selection, period: to });
   const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
@@ -1157,6 +1175,7 @@ export async function compareCashMovements(db, actor, { from, to, accounts, curr
     return group;
   });
   return { schemaVersion: 1, from, to, accounts: baseline.accounts, currency: baseline.currency,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies };
 }
 

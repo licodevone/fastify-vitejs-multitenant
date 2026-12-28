@@ -6454,6 +6454,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const commercialLedgerDetail = await get(`${commercialLedgerPath}?detail=1`, controller);
   assert.ok(commercialLedgerDetail.entries.length > 0);
   assert.ok(commercialLedgerDetail.entries.every(entry => entry.mismatchFields.length === 0));
+  const commercialLedgerKindsPath = `${commercialLedgerPath}?kind=INVOICE&kindBreakdown=1&limit=1`;
+  const commercialLedgerKinds = await get(commercialLedgerKindsPath, controller);
+  assert.deepEqual(commercialLedgerKinds.kindSummary.map(row => [row.kind, row.matched, row.unmapped]),
+    ['INVOICE', 'COLLECTION', 'RETURN', 'REFUND'].map(kind => [kind,
+      commercialLedgerDetail.entries.filter(row => row.kind === kind && row.status === 'MATCHED').length,
+      commercialLedgerDetail.unmappedOrigins.filter(row => row.kind === kind).length]));
+  assert.deepEqual(await get(`${commercialLedgerKindsPath}&download=1`, controller), commercialLedgerKinds);
+  assert.equal((await get(`${commercialLedgerPath}?kindBreakdown=0`, controller, 400)).code,
+    'INVALID_SALES_INVOICE_LEDGER_KIND_BREAKDOWN');
   const commercialLedgerFilter = '?mismatchField=lines&limit=1';
   const commercialLedgerMismatch = await get(`${commercialLedgerPath}${commercialLedgerFilter}`, controller);
   assert.deepEqual(commercialLedgerMismatch.summary, commercialLedgerDetail.summary);
@@ -9052,6 +9061,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashSeriesDownload.statusCode, 200, cashSeriesDownload.payload);
   assert.equal(cashSeriesDownload.headers['content-disposition'], 'attachment; filename="serie-movimentos-caixa.json"');
   assert.deepEqual(cashSeriesDownload.json(), cashSeries);
+  const cashCutoffDay = '2000-01-01';
+  for (const endpoint of [cashAccountDetailPath, cashEntriesPath, cashAccountComparisonPath, cashSeriesPath]) {
+    const cashCutoffPath = `${endpoint}&asOf=${cashCutoffDay}`;
+    const beforeCash = await get(cashCutoffPath, controller);
+    assert.equal(beforeCash.asOf, cashCutoffDay);
+    assert.deepEqual(beforeCash.currencies ?? beforeCash.entries, []);
+    assert.deepEqual(await get(`${cashCutoffPath}&download=1`, controller), beforeCash);
+  }
   const cashSeriesDetailPath = `${cashSeriesPath}&accountBreakdown=1`;
   const cashSeriesDetail = await get(cashSeriesDetailPath, controller);
   assert.equal(cashSeriesDetail.accountBreakdown, '1');
@@ -10925,6 +10942,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
   assert.deepEqual(scopedExchange.summary, [{ status: 'APPROVED', ready: true, count: '1' }]);
   const exchangeReviewDay = scopedExchange.records[0].reviewedAt.slice(0, 10);
+  const exchangeDossierQuery = `?asOf=${exchangeReviewDay}`;
+  const historicalExchangeDossier = await get(savedEvidencePath + exchangeDossierQuery, controller);
+  assert.deepEqual(historicalExchangeDossier.record, { ...reviewedExchange.json().record, asOf: exchangeReviewDay });
+  const historicalExchangeDossierFile = await get(savedEvidencePath + '/export' + exchangeDossierQuery, controller);
+  assert.deepEqual(historicalExchangeDossierFile.record, historicalExchangeDossier.record);
+  await get(savedEvidencePath + '?asOf=2000-01-01', controller, 404);
+  assert.equal((await get(savedEvidencePath + '/export?asOf=2000-02-30', controller, 400)).code,
+    'INVALID_CROSS_BORDER_EVIDENCE_AS_OF');
   const datedReviewQuery = `${exchangeQuery}&reviewedFrom=${exchangeReviewDay}&reviewedTo=${exchangeReviewDay}`;
   assert.deepEqual(await get(`${evidenceBase}?${datedReviewQuery}`, controller), scopedExchange);
   const datedReviewFile = await get(`${evidenceBase}/export?${datedReviewQuery}`, controller);
@@ -11910,6 +11935,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(filteredStockAlert.detail.entries, []);
   assert.deepEqual(filteredStockAlert.sources, stockAlertCoverage.sources);
   assert.deepEqual((await get(`${integrationCoveragePath}?${stockAlertQuery}`, controller)).detail, stockAlertCoverage.detail);
+  const stockAlertDay = stockAlertCoverage.detail.entries[0].alertCreatedAt.slice(0, 10);
+  const stockEvidenceTime = Date.parse(stockAlertCoverage.detail.entries[0].observedAt);
+  const stockEvidenceFrom = new Date(stockEvidenceTime - 86_400_000).toISOString().slice(0, 10);
+  const stockEvidenceTo = new Date(stockEvidenceTime + 86_400_000).toISOString().slice(0, 10);
+  const registeredStockQuery = new URLSearchParams(stockAlertQuery);
+  registeredStockQuery.set('from', stockEvidenceFrom);
+  registeredStockQuery.set('to', stockEvidenceTo);
+  registeredStockQuery.set('detailAlertFrom', stockAlertDay);
+  registeredStockQuery.set('detailAlertTo', stockAlertDay);
+  const registeredStock = await get(`${integrationCoveragePath}?${registeredStockQuery}`, controller);
+  assert.equal(registeredStock.detail.filters.alertFrom, stockAlertDay);
+  assert.deepEqual(registeredStock.detail.entries, stockAlertCoverage.detail.entries);
+  assert.deepEqual(await get(`${integrationCoveragePath}/export?${registeredStockQuery}`, controller), { schemaVersion: 1, ...registeredStock });
   assert.equal(stockAlertCoverage.detail.entries[0].elapsedHours, 0);
   assert.ok(Date.parse(stockAlertCoverage.detail.entries[0].alertCreatedAt)
     >= Date.parse(stockAlertCoverage.detail.entries[0].observedAt));

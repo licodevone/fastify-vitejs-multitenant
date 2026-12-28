@@ -319,6 +319,13 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
         const draft = historical.records[0];
         assert.ok(fixtures.some(({ id }) => id === draft.id));
         assert.deepEqual([draft.status, draft.reviewedAt, draft.reviewedBy, draft.reviewReason], ['DRAFT', null, null, null]);
+        const historicalDossier = await getCrossBorderEvidence(client, reviewer, draft.id, { asOf: historicalSelection.asOf });
+        assert.deepEqual([historicalDossier.status, historicalDossier.reviewReason, historicalDossier.asOf], ['DRAFT', null, '2000-01-02']);
+        assert.deepEqual(historicalDossier.snapshot, draft.snapshot);
+        await assert.rejects(exportCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-02' }),
+          { code: 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED' });
+        await assert.rejects(getCrossBorderEvidence(client, reviewer, draft.id, { asOf: '1999-12-31' }),
+          { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
         assert.deepEqual(historical.summary, [
           { status: 'APPROVED', ready: true, count: '2' },
           { status: 'DRAFT', ready: true, count: '1' },
@@ -336,6 +343,9 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
         })).records, []);
         const afterReview = await listCrossBorderEvidence(client, reviewer, { asOf: '2000-01-03', evidenceId: draft.id });
         assert.equal(afterReview.records[0].reviewReason, 'Parecer sintético');
+        const dossierExport = await exportCrossBorderEvidence(client, reviewer, draft.id, { asOf: '2000-01-03' });
+        assert.equal(dossierExport.record.asOf, '2000-01-03');
+        assert.equal(dossierExport.record.reviewReason, 'Parecer sintético');
       });
       assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, historicalSelection)).records, []);
       await assert.rejects(listCrossBorderEvidence(null, reviewer, { asOf: '2000-02-30' }),

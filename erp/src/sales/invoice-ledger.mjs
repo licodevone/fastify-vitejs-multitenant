@@ -73,18 +73,26 @@ const reconciliationQuery = `WITH policy AS (
     ))
 ), page AS (
   SELECT * FROM filtered WHERE ($8::text IS NULL OR position > (SELECT position FROM anchor)) ORDER BY position LIMIT $9
+), kind_counts AS (
+  SELECT kind, count(*) FILTER (WHERE status = 'MATCHED')::int AS matched,
+    count(*) FILTER (WHERE status = 'MISSING')::int AS missing,
+    count(*) FILTER (WHERE status = 'EXTRA')::int AS extra,
+    count(*) FILTER (WHERE status = 'MISMATCH')::int AS mismatched
+  FROM compared WHERE $17::boolean GROUP BY kind
 )
 SELECT EXISTS (SELECT 1 FROM policy) AS configured,
   jsonb_build_object('matched', count(*) FILTER (WHERE status = 'MATCHED'), 'missing', count(*) FILTER (WHERE status = 'MISSING'),
     'extra', count(*) FILTER (WHERE status = 'EXTRA'), 'mismatched', count(*) FILTER (WHERE status = 'MISMATCH')) AS summary,
   ($8::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
   CASE WHEN $9::integer IS NOT NULL THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
+  CASE WHEN $17::boolean THEN coalesce((SELECT jsonb_object_agg(kind, to_jsonb(kind_counts) - 'kind') FROM kind_counts), '{}')
+    END AS "kindCounts",
   coalesce((SELECT jsonb_agg(to_jsonb(page) - ARRAY['ordinal', 'position'] ORDER BY position) FROM page), '[]') AS entries
 FROM compared
 `;
 
 export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
-  entryStatus, kind, mismatchField, detail, period, account, occurredFrom, occurredTo, evidenceSide, cursor, limit,
+  entryStatus, kind, mismatchField, detail, period, account, occurredFrom, occurredTo, evidenceSide, kindBreakdown, cursor, limit,
 } = {}) {
   requireInvoiceLedgerReader(actor);
   if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
@@ -95,6 +103,9 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   }
   if (detail !== undefined && detail !== '1') {
     fail(400, 'Use detail=1 para incluir os campos divergentes.', 'INVALID_SALES_INVOICE_LEDGER_DETAIL');
+  }
+  if (kindBreakdown !== undefined && kindBreakdown !== '1') {
+    fail(400, 'Use kindBreakdown=1 para resumir a conferência por tipo de registro.', 'INVALID_SALES_INVOICE_LEDGER_KIND_BREAKDOWN');
   }
   if (period !== undefined && (typeof period !== 'string' || !/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/.test(period) || period.length !== 7)) {
     fail(400, 'Informe uma competência válida no formato AAAA-MM.', 'INVALID_SALES_INVOICE_LEDGER_PERIOD');
@@ -119,7 +130,7 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   }
   const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined
     || mismatchField !== undefined || period !== undefined || account !== undefined
-    || occurredFrom !== undefined || occurredTo !== undefined || evidenceSide !== undefined;
+    || occurredFrom !== undefined || occurredTo !== undefined || evidenceSide !== undefined || kindBreakdown !== undefined;
   const { invoice, receipts, returns, refunds, journal } = exportSalesInvoiceDossier(order, invoiceId);
   const origins = [
     { kind: 'INVOICE', reference: invoice.id },
@@ -127,23 +138,28 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
     ...returns.map(record => ({ kind: 'RETURN', reference: record.id })),
     ...refunds.map(refund => ({ kind: 'REFUND', reference: refund.id })),
   ];
-  const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount }] } = await db.query(reconciliationQuery,
+  const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount, kindCounts }] } = await db.query(reconciliationQuery,
     [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins), entryStatus ?? null, kind ?? null,
       cursor ?? null, paged ? size + 1 : null, mismatchField ?? null, supportedMismatchFields, period ?? null, accountCode,
-      occurredFrom ?? null, occurredTo ?? null, evidenceSide ?? null]);
+      occurredFrom ?? null, occurredTo ?? null, evidenceSide ?? null, kindBreakdown === '1']);
   if (!configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   if (!cursorFound) fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   const originKeys = new Set(journal.map(row => JSON.stringify([row.kind, row.reference])));
   const unmappedOrigins = origins.filter(row => !originKeys.has(JSON.stringify([row.kind, row.reference])));
+  const kindSummary = kindBreakdown === '1' ? Array.from(entryKinds, kind => ({
+    kind, matched: 0, missing: 0, extra: 0, mismatched: 0, ...kindCounts[kind],
+    unmapped: unmappedOrigins.filter(origin => origin.kind === kind).length,
+  })) : undefined;
   const consistent = summary.missing === 0 && summary.extra === 0 && summary.mismatched === 0 && unmappedOrigins.length === 0;
   const entries = paged ? candidates.slice(0, size) : candidates;
   const detailed = detail === '1' || mismatchField !== undefined;
   return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, status: consistent ? 'MATCHED' : 'DIVERGENT',
-    summary, unmappedOrigins, entries: detailed ? entries : entries.map(({ mismatchFields, ...entry }) => entry), ...(paged ? { filteredCount,
+    summary, unmappedOrigins, ...(kindSummary === undefined ? {} : { kindSummary }),
+    entries: detailed ? entries : entries.map(({ mismatchFields, ...entry }) => entry), ...(paged ? { filteredCount,
       nextCursor: candidates.length > size ? entries.at(-1).sourceEntryId : null,
       filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size,
         ...(period === undefined ? {} : { period }), ...(account === undefined ? {} : { account: accountCode }),
         ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
-        ...(evidenceSide === undefined ? {} : { evidenceSide }),
+        ...(evidenceSide === undefined ? {} : { evidenceSide }), ...(kindBreakdown === undefined ? {} : { kindBreakdown }),
         ...(mismatchField === undefined ? {} : { mismatchField }), ...(detail === undefined ? {} : { detail }) } } : {}) };
 }

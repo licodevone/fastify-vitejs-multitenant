@@ -961,7 +961,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('reviewedTo', 'Data final do parecer (UTC)', { optional: true, type: 'date' }), submit);
   const output = element('div');
   output.tabIndex = -1;
-  const evidenceRow = (record, historical) => {
+  const evidenceRow = (record, asOf) => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
     const comparison = element('details');
@@ -1008,7 +1008,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       finally { loadingComparison = false; }
     });
     controls.append(comparison);
-    if (!historical && actor.role === 'accounting_manager' && record.status === 'DRAFT') {
+    if (!asOf && actor.role === 'accounting_manager' && record.status === 'DRAFT') {
       const decisions = record.snapshot.ready ? [['approve', 'Aprovar'], ['return', 'Devolver']] : [['return', 'Devolver']];
       for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,
         [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
@@ -1017,7 +1017,8 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       const download = button('Baixar evidência JSON', async () => {
         download.disabled = true;
         alerts.textContent = '';
-        try { downloadJson(element, await api(`${path}/export`), `conferencia-br-pt-${record.id}.json`); }
+        const query = asOf ? `?${new URLSearchParams({ asOf })}` : '';
+        try { downloadJson(element, await api(`${path}/export${query}`), `conferencia-br-pt-${record.id}.json`); }
         catch (error) { alerts.textContent = error.message; }
         finally { download.disabled = false; }
       });
@@ -1044,7 +1045,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
         row.valuedCount === '0' ? '—' : row.capturedTotalMinor])));
     output.append(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'],
-      records.map(record => evidenceRow(record, Boolean(asOf))),
+      records.map(record => evidenceRow(record, asOf)),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
     const controls = element('div', undefined, 'filter');
     const download = element('a', 'Baixar metadados desta página em JSON', 'secondary');

@@ -836,6 +836,24 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     for (const key of ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'netMinor', 'closingMinor']) {
       assert.equal(String(accountBalances.reduce((total, balance) => total + BigInt(balance[key]), 0n)), cashTotals[key]);
     }
+    const asOf = '2026-10-01';
+    const beforeCashMovements = await readCashMovements(pool, actor, { ...filters, accountBreakdown: '1', asOf });
+    assert.equal(beforeCashMovements.asOf, asOf);
+    assert.equal(beforeCashMovements.currencies[0].totals.closingMinor, '9007199254741000');
+    assert.equal(beforeCashMovements.currencies[0].accountBalances[0].closingMinor, '9007199254741000');
+    assert.deepEqual(beforeCashMovements.currencies[0].origins, []);
+    const beforeCashEntries = await listCashMovementEntries(pool, actor, { ...filters, asOf });
+    assert.equal(beforeCashEntries.total, '1');
+    assert.deepEqual(beforeCashEntries.entries.map(row => row.effect), ['OPENING']);
+    const cashRangeCut = { accounts: filters.accounts, currency: filters.currency, from: '2026-09', to: '2026-10', accountBreakdown: '1', asOf };
+    const seriesCut = await readCashMovementSeries(pool, actor, cashRangeCut);
+    assert.equal(seriesCut.asOf, asOf);
+    assert.equal(seriesCut.currencies[0].periods.at(-1).closingMinor, '9007199254741000');
+    assert.equal(seriesCut.currencies[0].periods.at(-1).accountBalances[0].closingMinor, '9007199254741000');
+    const comparedCut = await compareCashMovements(pool, actor, cashRangeCut);
+    assert.equal(comparedCut.asOf, asOf);
+    assert.equal(comparedCut.currencies[0].totals.to.closingMinor, '9007199254741000');
+    await assert.rejects(readCashMovements(null, actor, { ...filters, asOf: '2026-02-30' }), { code: 'INVALID_CASH_MOVEMENT_CUTOFF' });
     assert.equal(cashTotals.zeroNetEntryCount, '1');
     assert.deepEqual((await readCashMovements(pool, { ...actor, branchId: 'mg' }, { ...filters, accountBreakdown: '1' })).currencies, []);
     await assert.rejects(readCashMovements(null, actor, { ...filters, accountBreakdown: '0' }), { code: 'INVALID_CASH_ACCOUNT_BREAKDOWN' });

@@ -24,6 +24,8 @@ Use `reviewedFrom` ou `reviewedTo` para limitar a consulta à data do parecer em
 
 Use `asOf=AAAA-MM-DD` para consultar as capturas e os pareceres registrados até o fim da data em UTC. A conferência revisada depois do corte aparece em revisão no recorte histórico, e os dados daquele parecer ficam fora da lista. A situação, os filtros de revisão, os resumos e a paginação usam a mesma data no painel e na exportação. O painel conserva a comparação com os dados atuais e oferece os atos de revisão na consulta sem corte histórico.
 
+O dossiê individual e seu JSON também aceitam `asOf`. A consulta mantém a captura original e inclui somente o parecer disponível ao fim do dia em UTC. A exportação individual exige um parecer já registrado na data escolhida. O download pelo painel usa a data selecionada na fila.
+
 `issueCode` filtra pelo código exato de uma pendência registrada na captura. Com esse filtro ou com `summarizeIssues=1`, o painel e o JSON incluem `issueSummary`, com a quantidade de evidências que registraram cada código em todo o recorte, antes da paginação. Uma evidência com códigos diferentes conta uma vez em cada código. O resumo usa as capturas preservadas e não inclui identificadores fiscais.
 
 Os filtros `partnerId`, `originCountry` e `destinationCountry` consultam o UUID e os países preservados na captura. Os países usam duas letras maiúsculas, como `BR` e `PT`. As contagens e a página usam o mesmo recorte. A exportação da fila mantém os filtros escolhidos e os metadados da evidência.

@@ -21,7 +21,6 @@ const comparisonFields = {
 const evidenceSource = `FROM erp_cross_border_evidence evidence
   LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id`;
 const evidenceScope = 'WHERE evidence.company_id = $1 AND evidence.branch_id = $2';
-const scopedRecords = `${evidenceSource} ${evidenceScope}`;
 
 function scope(actor, allowed = roles) {
   if (!allowed.includes(actor?.role)) {
@@ -44,12 +43,24 @@ function readReason(value) {
   return value.trim();
 }
 
-async function getScopedRecord(db, keys) {
+function validateEvidenceCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de referência histórica válida em UTC.', 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF');
+  }
+}
+
+async function getScopedRecord(db, keys, asOf) {
   const { rows: [record] } = await db.query(
-    `SELECT ${registryFields}, ${evidenceDetails} ${scopedRecords} AND evidence.id = $3`, keys,
+    `WITH boundary AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff)
+     SELECT ${registryFields}, ${evidenceDetails}
+     FROM erp_cross_border_evidence evidence CROSS JOIN boundary
+     LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
+       AND (cutoff IS NULL OR review.reviewed_at < cutoff)
+     ${evidenceScope} AND evidence.id = $3 AND (cutoff IS NULL OR evidence.created_at < cutoff)`,
+    [...keys, asOf ?? null],
   );
   if (!record) fail(404, 'Evidência não encontrada nesta filial.', 'CROSS_BORDER_EVIDENCE_NOT_FOUND');
-  return record;
+  return asOf === undefined ? record : { ...record, asOf };
 }
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
@@ -72,9 +83,7 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas de revisão em UTC.', 'INVALID_CROSS_BORDER_EVIDENCE_REVIEW_RANGE');
   }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de referência histórica válida em UTC.', 'INVALID_CROSS_BORDER_EVIDENCE_AS_OF');
-  }
+  validateEvidenceCutoff(asOf);
   if (evidenceId !== undefined && (typeof evidenceId !== 'string' || evidenceId.length !== 36 || !uuid.test(evidenceId))) {
     fail(400, 'Informe o UUID completo da evidência.', 'INVALID_CROSS_BORDER_EVIDENCE_ID');
   }
@@ -206,8 +215,10 @@ export async function exportCrossBorderEvidenceRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function getCrossBorderEvidence(db, actor, id) {
-  return getScopedRecord(db, [...scope(actor), recordId(id)]);
+export async function getCrossBorderEvidence(db, actor, id, { asOf } = {}) {
+  const keys = [...scope(actor), recordId(id)];
+  validateEvidenceCutoff(asOf);
+  return getScopedRecord(db, keys, asOf);
 }
 
 async function compareSnapshot(db, actor, keys, snapshot) {
@@ -303,8 +314,8 @@ export async function reviewCrossBorderEvidence(client, actor, id, payload) {
   return getScopedRecord(client, keys);
 }
 
-export async function exportCrossBorderEvidence(db, actor, id) {
-  const record = await getCrossBorderEvidence(db, actor, id);
+export async function exportCrossBorderEvidence(db, actor, id, selection) {
+  const record = await getCrossBorderEvidence(db, actor, id, selection);
   if (record.status === 'DRAFT') fail(409, 'Revise a evidência antes de exportar.', 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED');
   return { kind: 'INTERNAL_BR_PT_REVIEW_EVIDENCE', formatVersion: 1, record };
 }

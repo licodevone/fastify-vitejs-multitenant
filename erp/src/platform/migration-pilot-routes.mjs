@@ -272,10 +272,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/localization/cross-border/evidence/:id', async request => ({
-    record: await getCrossBorderEvidence(pool, requireActor(request), request.params.id),
+    record: await getCrossBorderEvidence(pool, requireActor(request), request.params.id, request.query),
   }));
   app.get('/api/localization/cross-border/evidence/:id/export', async request => exportCrossBorderEvidence(
-    pool, requireActor(request), request.params.id,
+    pool, requireActor(request), request.params.id, request.query,
   ));
   app.get('/api/localization/cross-border/evidence/:id/comparison', async (request, reply) => {
     const actor = requireActor(request);

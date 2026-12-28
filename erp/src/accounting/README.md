@@ -186,6 +186,8 @@ Use `accountBreakdown=1` na consulta mensal para incluir `accountBalances` por m
 
 O painel permite informar uma competência base para comparar dois meses com as mesmas contas e o mesmo recorte de moeda. `GET /api/accounting/cash-movements/comparison` aceita `from`, `to`, `accounts`, `currency` e `download=1`. Os totais por moeda e os fluxos por origem incluem os valores de cada competência e a variação entre eles. Origens ausentes em uma competência contribuem com zero para o cálculo.
 
+O filtro `asOf` é comum ao relatório de caixa, à comparação, à série mensal e às partidas individuais. Ele inclui lançamentos ocorridos até o fim da data informada em UTC. A competência continua determinando a classificação do saldo anterior, da abertura e dos movimentos. O painel e a exportação aplicam o mesmo corte aos totais, origens e saldos por conta.
+
 Use `accountBreakdown=1` também na comparação para obter `accountBalances` com o saldo anterior, o ajuste de abertura, o saldo inicial, o movimento líquido e o saldo final por conta e moeda. Cada conta inclui os valores de ambas as competências e a variação. Uma conta com histórico em apenas uma competência contribui com zero na outra. O painel solicita esse detalhamento na consulta e no download da comparação.
 
 **Conferir partidas do caixa** abre o recorte mensal com as mesmas contas e moeda, referências de origem e débitos, créditos e líquidos das contas selecionadas. `GET /api/accounting/cash-movements/entries` aceita `period`, `accounts`, `currency`, `module` e `effect` com os valores `OPENING`, `INFLOW`, `OUTFLOW` ou `ZERO_NET`. Avance com `cursor` e `limit` de 1 a 100. A contagem considera todo o recorte antes da paginação, e `download=1` baixa a página consultada.

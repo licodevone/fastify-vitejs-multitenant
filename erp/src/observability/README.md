@@ -60,6 +60,8 @@ Use `detailTargetHours` de 0 a 876000 para comparar a espera com a meta de regis
 
 Com `detailTargetHours`, use `detailTargetStatus=WITHIN` ou `detailTargetStatus=EXCEEDED` para recortar o detalhe e seu resumo pela meta. Os totais gerais de cobertura e a série diária preservam todo o período consultado.
 
+Use `detailAlertFrom` ou `detailAlertTo` para selecionar evidências cujo alerta foi registrado no intervalo inclusivo em UTC. O painel e o JSON mostram a data do registro e a espera em horas completas. O recorte é aplicado antes do total do detalhe e do cursor, enquanto os totais por fonte continuam abrangendo a janela das evidências.
+
 Use `daily=1` com `from` e `to` para obter a série diária no fuso da filial, inclusive em dias sem evidência. A série agrupa pelo dia em que a evidência surgiu e mostra quantas já têm alerta e quantas aguardam registro no momento da consulta. O quadro diário conserva toda a janela da filial, mesmo quando há filtros ou paginação no detalhe. O painel e a exportação JSON usam a mesma série.
 
 Com as datas inicial e final, envie `dailySource` com o código de uma fonte para consultar a série diária dessa integração. O campo `sources` continua com os totais de todas as fontes da filial. No painel, **Consultar dia** abre as evidências da data local escolhida e mantém a fonte selecionada na série.

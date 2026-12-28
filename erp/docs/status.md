@@ -335,6 +335,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Planejamento. A agenda por recurso filtra pela data local de cancelamento da reserva.
 - Manutenção. A cobertura preventiva filtra ativos com planos dentro do horizonte de prazo e mostra quantos planos entram por ativo.
 
+- Contabilidade. O demonstrativo de caixa, a série mensal, a comparação e as partidas aceitam corte UTC pela ocorrência do lançamento.
+- Vendas. A conferência contábil da fatura resume as divergências por etapa antes dos filtros e da paginação.
+- Operação técnica. O detalhe da cobertura de integrações filtra pela data UTC de registro do alerta, com total do recorte.
+- Localização. O dossiê Brasil–Portugal consulta o parecer disponível até a data de corte UTC e preserva a captura original.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -3280,7 +3280,8 @@ function renderIntegrationAlertCoverage() {
             row.lessThan1, row.from1To23, row.from24To71, row.from72])));
       }
       const target = detail.filters.targetHours !== undefined;
-      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1" || target;
+      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1" || target
+        || detail.filters.alertFrom !== undefined || detail.filters.alertTo !== undefined;
       output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência",
         ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), ...(target ? ["Meta de registro"] : []),
         "Estado do alerta", "Alerta"], detail.entries.map(row => {
@@ -3334,6 +3335,8 @@ function renderIntegrationAlertCoverage() {
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
     field("detailAlertStatus", "Estado do alerta registrado", { optional: true, choices: [["", "Todos"], ...Object.entries(alertStatuses)] }),
+    field("detailAlertFrom", "Alertas registrados a partir de (UTC)", { type: "date", optional: true }),
+    field("detailAlertTo", "Alertas registrados até (UTC)", { type: "date", optional: true }),
     field("detailTimingSummary", "Distribuição por tempo de espera", { optional: true, choices: [["", "Ocultar distribuição"],
       ["1", "Mostrar distribuição"]] }),
     field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
@@ -4332,7 +4335,8 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         choices: [["comparison", "Comparar competências inicial e final"], ["series", "Mostrar todas as competências"]],
       }), field("seriesBreakdown", "Saldos por conta na série mensal", {
         choices: [["", "Somente saldo do conjunto"], ["1", "Detalhar por conta"]], optional: true,
-      })] : [field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true })]),
+      })] : []),
+    field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }),
     field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
       { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
@@ -4375,6 +4379,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
           [currency, row.period, ...values(row, currency), row.zeroNetEntryCount]));
         output.replaceChildren(rows.length ? makeTable(["Moeda", "Competência", ...headers, "Partidas sem efeito líquido"], rows)
           : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
+        if (asOf) output.prepend(element("p", `Ocorrências até o fim de ${asOf} (UTC).`));
         const balances = currencies.flatMap(({ currency, periods }) => periods.flatMap(({ period, accountBalances = [] }) =>
           accountBalances.map(row => [row.account, currency, period, ...cashBalanceFields.map(key => accountingMoney(row[key], currency))])));
         if (balances.length) {
@@ -4391,6 +4396,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         const totals = currencies.flatMap(({ currency, totals }) => scopes.map(([key, label]) =>
           [currency, label, ...values(totals[key], currency)]));
         output.replaceChildren(makeTable(["Moeda", "Competência", ...headers], totals));
+        if (asOf) output.prepend(element("p", `Ocorrências até o fim de ${asOf} (UTC).`));
         const balances = currencies.flatMap(({ currency, accountBalances = [] }) => accountBalances.flatMap(row =>
           scopes.map(([key, label]) => [row.account, currency, label,
             ...cashBalanceFields.map(field => accountingMoney(row[key][field], currency))])));
@@ -6689,11 +6695,11 @@ function renderInvoiceLedgerReview(path) {
   const submit = element("button", "Consultar lançamentos", "secondary");
   submit.type = "submit";
   const labels = { MATCHED: "Correspondente", MISSING: "Ausente no razão", EXTRA: "Sem correspondência no diário", MISMATCH: "Divergente" };
+  const kinds = { INVOICE: "Fatura", COLLECTION: "Recebimento", RETURN: "Devolução", REFUND: "Reembolso" };
   const mismatchLabels = { period: "Competência", occurredAt: "Data e hora", currency: "Moeda",
     sourceType: "Tipo de origem", sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas" };
   form.append(field("entryStatus", "Situação no razão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ["INVOICE", "Fatura"],
-      ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }),
+    field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
     field("period", "Competência contábil", { optional: true, type: "month" }),
     field("account", "Código completo da conta contábil", { optional: true, maxLength: 120 }),
     field("occurredFrom", "Data inicial da ocorrência em UTC", { optional: true, type: "date" }),
@@ -6708,6 +6714,7 @@ function renderInvoiceLedgerReview(path) {
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     query.set("limit", "50");
     query.set("detail", "1");
+    query.set("kindBreakdown", "1");
     return query;
   }
   async function load(query = selection()) {
@@ -6715,11 +6722,13 @@ function renderInvoiceLedgerReview(path) {
     submit.disabled = true;
     output.textContent = "Consultando o razão…";
     try {
-      const { status, entries, summary, unmappedOrigins, filteredCount, nextCursor } = await api(`${path}?${query}`);
+      const { status, entries, summary, kindSummary, unmappedOrigins, filteredCount, nextCursor } = await api(`${path}?${query}`);
       const download = element("a", "Baixar conferência contábil em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
       output.replaceChildren(element("p", status === "MATCHED" ? "As partidas conferem com o razão." : "A fatura tem pendências contábeis."),
         makeTable(["Correspondentes", "Ausentes", "Excedentes", "Divergentes"], [[summary.matched, summary.missing, summary.extra, summary.mismatched]]));
+      output.append(makeTable(["Tipo de registro", "Correspondentes", "Ausentes no razão", "Excedentes", "Divergentes", "Origens sem diário"],
+        kindSummary.map(row => [kinds[row.kind], row.matched, row.missing, row.extra, row.mismatched, row.unmapped])));
       output.append(element("p", `${filteredCount} lançamento(s) no recorte.`));
       if (entries.length) {
         output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Campos divergentes", "Partidas"], entries.map(entry => {
