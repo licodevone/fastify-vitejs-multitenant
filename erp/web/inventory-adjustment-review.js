@@ -19,6 +19,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const statuses = { TRACE_CONFIRMED: 'Movimento conferido', ZERO_DIFFERENCE: 'Sem diferença',
     MISSING_MOVEMENT: 'Movimento ausente', DIVERGENT: 'Movimento divergente' };
   const periods = { OPEN: 'Aberta', CLOSED: 'Encerrada', PERIOD_MISSING: 'Sem cadastro', POLICY_MISSING: 'Sem política contábil' };
+  const evidenceLabels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
+    basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
+    pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência',
+    postingDraft: 'Minuta de partidas', quantityDelta: 'Diferença de quantidade', officialValuation: 'Valoração oficial' };
   const steps = { VERIFY_MOVEMENT: 'Conferir o movimento físico', REVIEW_CALENDAR: 'Verificar o calendário contábil',
     REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
     REVIEW_POSTING_AMOUNT: 'Conferir o valor por partida',
@@ -111,12 +115,16 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
       field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
-        ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }), search);
+        ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }),
+      field('changedField', 'Evidência alterada', {
+        choices: [['', 'Qualquer vigência'], ...Object.entries(evidenceLabels)], optional: true,
+      }), search);
     async function load(params, cursor) {
       if (search.disabled) return;
       search.disabled = true;
       const query = new URLSearchParams(params);
       query.set('validity', '1');
+      query.set('validityDetails', '1');
       if (cursor) query.set('cursor', cursor);
       results.textContent = 'Conferindo minutas…';
       try {
@@ -130,24 +138,37 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           `Registros e pareceres até ${report.filters.asOf} (UTC). A vigência e os dossiês refletem a consulta atual.`));
         if (showPendingDays) results.append(element('p',
           `${pendingAtMinimumAge} minuta(s) aguardam parecer há pelo menos ${report.filters.minPendingDays} dia(s).`));
+        const { examined, matched, byField } = report.changeSummary;
+        if (report.filters.changedField) results.append(element('p',
+          `${matched} de ${examined} minuta(s) examinada(s) nesta página têm alteração na evidência selecionada.`));
+        if (byField.length) results.append(makeTable(['Evidência alterada', 'Minutas afetadas na página examinada'],
+          byField.map(({ field, count }) => [evidenceLabels[field] ?? field, count])));
         if (report.approvedDraftTotals?.length) {
-          results.append(makeTable(['Moeda', 'Aprovadas vigentes na página', 'Valor vigente em unidades mínimas',
-            'Aprovadas desatualizadas na página', 'Valor desatualizado em unidades mínimas'],
+          results.append(makeTable(['Moeda', 'Aprovadas vigentes na página examinada', 'Valor vigente em unidades mínimas',
+            'Aprovadas desatualizadas na página examinada', 'Valor desatualizado em unidades mínimas'],
           report.approvedDraftTotals.map(row => [row.currency, row.currentCount, row.currentMinor, row.outdatedCount, row.outdatedMinor])));
         }
         if (report.records.length) {
-          results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Parecer',
+          results.append(makeTable(['SKU', 'Competência', 'Valor em unidades mínimas', 'Registro', 'Vigência', 'Evidências alteradas', 'Parecer',
             ...(showPendingDays ? ['Dias pendentes'] : []), 'Dossiê'],
             report.records.map(record => {
               const recordEndpoint = `${path}/${encodeURIComponent(record.countId)}/posting-evidence/records/${encodeURIComponent(record.id)}`;
               const link = element('a', 'Baixar dossiê em JSON');
               link.href = `${recordEndpoint}?download=1`;
+              const files = element('div');
+              files.append(link);
+              if (record.validity === 'OUTDATED') {
+                const comparison = element('a', 'Baixar comparação em JSON');
+                comparison.href = `${recordEndpoint}/comparison?download=1`;
+                files.append(element('br'), comparison);
+              }
               return [record.sku, record.draft.period, `${record.draft.amountMinor} ${record.draft.currency}`,
                 activityDate(record.recordedAt), record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizada',
+                record.changedFields.map(key => evidenceLabels[key] ?? key).join(', ') || '—',
                 reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint, !report.filters.asOf),
-                ...(showPendingDays ? [record.pendingDays] : []), link];
+                ...(showPendingDays ? [record.pendingDays] : []), files];
             })));
-        } else results.append(element('p', 'Nenhuma minuta corresponde aos filtros.'));
+        } else results.append(element('p', 'Nenhuma minuta desta página corresponde aos filtros.'));
         results.append(file);
         if (cursor) results.append(button('Primeira página', () => void load(params)));
         if (report.nextCursor) results.append(button('Próxima página', () => void load(params, report.nextCursor)));
@@ -232,10 +253,6 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     comparisonNotice.setAttribute('aria-live', 'polite');
     const historicalComparison = element('div');
     historicalComparison.setAttribute('aria-live', 'polite');
-    const labels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
-      basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
-      pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência',
-      postingDraft: 'Minuta de partidas' };
     let baseline;
     let comparisonVersion = 0;
     const comparisonButtons = new Map();
@@ -275,7 +292,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             return link;
           };
           historicalComparison.replaceChildren(element('p', `Referência: ${activityDate(from.recordedAt)}. Comparada: ${activityDate(to.recordedAt)}.`),
-            element('p', changedFields.length ? `Mudanças: ${changedFields.map(key => labels[key] ?? key).join(', ')}.`
+            element('p', changedFields.length ? `Mudanças: ${changedFields.map(key => evidenceLabels[key] ?? key).join(', ')}.`
               : 'As duas minutas têm a mesma documentação.'),
             makeTable(['Referência em unidades mínimas', 'Comparada em unidades mínimas', 'Variação'],
               [[value(from), value(to), amountDeltaMinor ?? 'Moedas distintas']]));
@@ -328,10 +345,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               const download = element('a', 'Baixar comparação em JSON', 'secondary');
               download.href = `${endpoint}?download=1`;
               output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
-                : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`));
+                : `Mudanças detectadas em ${comparison.changedFields.map(key => evidenceLabels[key] ?? key).join(', ')}.`));
               if (comparison.documentChanges.length) output.append(makeTable(['Evidência alterada', 'Registrada', 'Atual'],
                 comparison.documentChanges.map(({ field, recorded, current }) =>
-                  [labels[field] ?? field, evidenceValue(recorded), evidenceValue(current)])));
+                  [evidenceLabels[field] ?? field, evidenceValue(recorded), evidenceValue(current)])));
               const { added, removed } = comparison.blockerChanges;
               if (added.length || removed.length) output.append(makeTable(['Novos bloqueios', 'Bloqueios resolvidos'],
                 [[added.map(code => names[code] ?? code).join(', ') || '—', removed.map(code => names[code] ?? code).join(', ') || '—']]));

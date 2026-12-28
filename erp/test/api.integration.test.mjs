@@ -2899,10 +2899,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const liveDraftTotals = await get(approvedTotalsPath, controller);
   assert.deepEqual(liveDraftTotals.approvedDraftTotals, [draftTotalsRow]);
   assert.deepEqual(await get(`${approvedTotalsPath}&download=1`, controller), liveDraftTotals);
+  const triagePath = `${inventoryPostingDraftQueue}?sku=CAIXA&validity=1&changedField=periodStatus&limit=1`;
+  const emptyTriage = await get(triagePath, controller);
+  assert.deepEqual(emptyTriage.records, []);
+  assert.deepEqual(emptyTriage.changeSummary, { examined: 1, matched: 0, byField: [] });
   await pool.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = $1 AND period = $2", evidencePeriod);
   try {
     assert.deepEqual((await get(approvedTotalsPath, controller)).approvedDraftTotals, [{ ...draftTotalsRow,
       currentCount: 0, currentMinor: '0', outdatedCount: 1, outdatedMinor: draftTotalsRow.currentMinor }]);
+    const triage = await get(triagePath, controller);
+    assert.equal(triage.filters.changedField, 'periodStatus');
+    assert.equal(triage.records[0].id, postingEvidenceRecord.id);
+    assert.equal(triage.records[0].validity, 'OUTDATED');
+    assert.ok(triage.records[0].changedFields.includes('periodStatus'));
+    assert.deepEqual(triage.changeSummary.byField.find(row => row.field === 'periodStatus'), { field: 'periodStatus', count: 1 });
+    assert.deepEqual(await get(`${triagePath}&download=1`, controller), triage);
   } finally {
     await pool.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = $1 AND period = $2", evidencePeriod);
   }
@@ -2918,6 +2929,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const nextDraftPage = await get(`${inventoryPostingDraftQueue}?sku=CAIXA&limit=1&cursor=${firstDraftPage.nextCursor}`, controller);
   assert.equal(nextDraftPage.records[0].id, postingEvidenceRecord.id);
   assert.equal(nextDraftPage.nextCursor, null);
+  const emptyFirstTriagePage = await get(triagePath, controller);
+  assert.deepEqual(emptyFirstTriagePage.records, []);
+  assert.equal(emptyFirstTriagePage.nextCursor, secondEvidence.id);
+  const emptyLastTriagePage = await get(`${triagePath}&cursor=${emptyFirstTriagePage.nextCursor}`, controller);
+  assert.deepEqual(emptyLastTriagePage.records, []);
+  assert.equal(emptyLastTriagePage.changeSummary.examined, 1);
+  assert.equal(emptyLastTriagePage.nextCursor, null);
+  const detailedDrafts = await get(`${inventoryPostingDraftQueue}?sku=CAIXA&validity=1&validityDetails=1`, controller);
+  assert.deepEqual(detailedDrafts.records.map(row => row.changedFields), [[], []]);
+  assert.deepEqual(detailedDrafts.changeSummary, { examined: 2, matched: 2, byField: [] });
+  assert.equal((await get(`${inventoryPostingDraftQueue}?validity=1&changedField=sku`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_CHANGED_FIELD');
+  assert.equal((await get(`${inventoryPostingDraftQueue}?validityDetails=1`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_VALIDITY_DETAILS');
   const approvedDraftPath = `${inventoryPostingDraftQueue}?decision=APPROVED&validity=1`;
   const approvedDrafts = await get(approvedDraftPath, controller);
   assert.deepEqual(approvedDrafts.summary, firstDraftPage.summary);
@@ -5560,6 +5585,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${agedRefundQuery}`, treasury),
     { schemaVersion: 1, ...agedRefund });
   assert.deepEqual((await get(`${invoiceRefundWorklistPath}${agedRefundQuery}`, remoteController)).invoices, []);
+  const noLinkIssueQuery = `${agedRefundQuery}&bankIssue=NO_RECORDED_LINK`;
+  const noLinkIssueQueue = await get(`${invoiceRefundWorklistPath}${noLinkIssueQuery}`, treasury);
+  const noLinkIssue = { code: 'NO_RECORDED_LINK', refundCount: '1', amountMinor: String(saleRefundReport.settlement.amountMinor) };
+  assert.deepEqual(noLinkIssueQueue.invoices[0].bankIssues, [noLinkIssue]);
+  assert.deepEqual(noLinkIssueQueue.bankIssueSummary, [{ ...noLinkIssue, currency: 'BRL', invoiceCount: '1' }]);
+  assert.deepEqual(noLinkIssueQueue.summary, agedRefund.summary);
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${noLinkIssueQuery}`, treasury),
+    { schemaVersion: 1, ...noLinkIssueQueue });
+  assert.deepEqual((await get(`${invoiceRefundWorklistPath}${noLinkIssueQuery}`, remoteController)).bankIssueSummary, []);
+  const otherBankIssueQueue = await get(`${invoiceRefundWorklistPath}${agedRefundQuery}&bankIssue=AMOUNT_MISMATCH`, treasury);
+  assert.deepEqual(otherBankIssueQueue.bankIssueSummary, noLinkIssueQueue.bankIssueSummary);
+  assert.deepEqual(otherBankIssueQueue.summary, []);
+  assert.deepEqual(otherBankIssueQueue.invoices, []);
+  await get(`${invoiceRefundWorklistPath}${agedRefundQuery}&bankIssue=UNKNOWN`, treasury, 400);
+  await get(`${invoiceRefundWorklistPath}${agedRefundQuery}&bankEvidence=0`, treasury, 400);
   assert.deepEqual((await get(`${invoiceRefundWorklistPath}${invoiceRefundExportQuery}&bankStatus=LINK_UNCONFIRMED`, treasury)).invoices, []);
   const unknownCeilingQuery = `?orderId=${refunded.id}&exception=CEILING_UNKNOWN&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   const unknownCeiling = await get(`${invoiceRefundWorklistPath}${unknownCeilingQuery}`, treasury);
@@ -7506,6 +7546,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(BigInt(inventoryAccountMonth.openingMinor) + BigInt(inventoryAccountMonth.movementMinor),
     BigInt(inventoryAccountMonth.closingMinor));
   assert.deepEqual(await get(`${inventoryAccountSeriesPath}&download=1`, controller), inventoryAccountSeries);
+  assert.equal((await get(`${positionSeriesPath}&originBreakdown=1`, controller, 400)).code,
+    'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN');
+  assert.equal((await get(`${inventoryAccountSeriesPath}&originBreakdown=0`, controller, 400)).code,
+    'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN');
+  const inventoryOriginsPath = `${inventoryAccountSeriesPath}&originBreakdown=1`;
+  await get(inventoryOriginsPath, warehouse, 403);
+  const inventoryOrigins = await get(inventoryOriginsPath, controller);
+  assert.equal(inventoryOrigins.originBreakdown, '1');
+  assert.deepEqual(inventoryOrigins.months.map(({ currencies }) => currencies), positionSeries.months.map(({ currencies }) => currencies));
+  const [inventoryOriginsMonth] = inventoryOrigins.months[1].accountBalances;
+  const { origins: inventoryMovementOrigins, ...inventoryBalances } = inventoryOriginsMonth;
+  assert.deepEqual(inventoryBalances, inventoryAccountMonth);
+  assert.ok(inventoryMovementOrigins.every(row => row.module !== 'opening_balance'));
+  assert.equal(inventoryMovementOrigins.reduce((total, row) => total + BigInt(row.netMinor), 0n), BigInt(januaryInventory.movementMinor));
+  assert.equal(inventoryOriginsMonth.openingMinor, januaryInventory.openingMinor);
+  assert.deepEqual(await get(`${inventoryOriginsPath}&download=1`, controller), inventoryOrigins);
   const equityMovementsPath = `/api/accounting/equity-movements?${incomeStatementQuery}`;
   await get(equityMovementsPath, warehouse, 403);
   const equityMovements = await get(equityMovementsPath, controller);
@@ -10027,6 +10083,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeBranchTrailDownload.json(), nfeBranchTrail);
   assert.deepEqual((await get(nfeBranchTrailPath, remoteController)).entries, []);
   await get(nfeBranchTrailPath, warehouse, 403);
+  const nfeReviewTrailPath = `${fiscalUrl}/internal-test-trail?reviewStatus=REJECTED`;
+  const nfeReviewTrail = await get(nfeReviewTrailPath, accounts);
+  assert.deepEqual(nfeReviewTrail.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '1' });
+  assert.deepEqual(nfeReviewTrail.entries.map(row => [row.id, row.reviewStatus]), [[passedInternalNfe.id, 'REJECTED']]);
+  assert.ok(nfeReviewTrail.entries[0].reviewedAt);
+  assert.doesNotMatch(JSON.stringify(nfeReviewTrail), /Retrato do ensaio exige nova conferência|reviewedBy|accessKey/);
+  assert.deepEqual(await get(`${nfeReviewTrailPath}&download=1`, controller), nfeReviewTrail);
+  assert.deepEqual((await get(nfeReviewTrailPath, remoteController)).reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '0' });
+  assert.equal((await get(`${nfeReviewTrailPath}&cursor=${failedInternalNfe.id}`, accounts, 400)).code,
+    'INVALID_NFE_INTERNAL_TEST_CURSOR');
+  assert.equal((await get(`${fiscalUrl}/internal-test-trail?reviewStatus=INVALID`, accounts, 400)).code,
+    'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
   await get(`${failedNfeHistoryPath}&cursor=${passedInternalNfe.id}`, accounts, 400);
   const nfeRetestComparisonQuery = `${nfeRetestComparisonPath}?from=${failedInternalNfe.id}&to=${passedInternalNfe.id}`;
   const nfeRetestComparison = await get(nfeRetestComparisonQuery, accounts);

@@ -442,6 +442,15 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(failedTrail.entries.map(row => row.id), [failedRun.id]);
     assert.deepEqual(failedTrail.summary, trail.summary);
     assert.doesNotMatch(JSON.stringify(trail), /accessKey|preview|declaredUnit|ZZZZZZZZZZZZ00/);
+    const confirmedTrail = await listBranchIncomingNfeInternalTests(db, actor, { outcome: 'PASSED', reviewStatus: 'CONFIRMED' });
+    assert.deepEqual(confirmedTrail.reviewSummary, { unreviewed: '2', confirmed: '1', rejected: '0' });
+    assert.deepEqual(confirmedTrail.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]),
+      [[firstRun.id, 'CONFIRMED', internalReview.reviewedAt]]);
+    const unreviewedTrail = await listBranchIncomingNfeInternalTests(db, actor, { reviewStatus: 'UNREVIEWED', limit: 1 });
+    assert.equal(unreviewedTrail.nextCursor, retest.id);
+    assert.equal(unreviewedTrail.entries[0].reviewedAt, null);
+    assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor,
+      { reviewStatus: 'UNREVIEWED', limit: 1, cursor: unreviewedTrail.nextCursor })).entries.map(row => row.id), [failedRun.id]);
     assert.deepEqual((await listBranchIncomingNfeInternalTests(db, actor, { recordedTo: '2000-01-01' })).summary,
       { passed: '0', failed: '0' });
     assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other)).entries, []);

@@ -278,7 +278,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
     FROM page_with_stock), '[]') AS returns
 FROM bounds`;
 
-const invoiceWorklistQuery = `${reviewedQuery('NULL::text', { pendingAging: true })}, invoice_groups AS (
+const invoiceWorklistQuery = `${reviewedQuery('NULL::text', { pendingAging: true, bankEvidence: '$18::boolean' })}, invoice_groups AS (
   SELECT order_id, document->>'invoiceId' AS invoice_id, currency, zone, max(occurred_at) AS last_returned_at,
     count(*) AS return_count, sum((document->>'amountMinor')::numeric) AS credit,
     sum(residual) AS residual, least(sum(residual), max(refundable)) AS eligible,
@@ -319,7 +319,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text', { pendingAging: true
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
      OR ($7 = 'CEILING_UNKNOWN' AND invoice_found AND NOT ceiling_known AND residual > 0)
-), selected_cases AS (
+), scoped_cases AS MATERIALIZED (
   SELECT *, ("eligibleRefundMinor"::numeric - "allocatedEligibleRefundMinor"::numeric)::text AS "deferredEligibleRefundMinor"
   FROM cases
   WHERE ($12::text IS NULL
@@ -333,6 +333,28 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text', { pendingAging: true
       OR ($13 = 'LINK_UNCONFIRMED' AND "unconfirmedRefundMinor"::numeric > 0)
       OR ($13 = 'RECONCILED' AND "reconciledRefundMinor"::numeric > 0))
     AND ($15::integer IS NULL OR "agedPendingRefundMinor"::numeric > 0)
+), invoice_bank_issues AS MATERIALIZED (
+  SELECT classified.order_id, classified.document->>'invoiceId' AS invoice_id, classified.currency, issue.code,
+    count(*) AS refund_count, sum((refund->>'amountMinor')::numeric) AS amount_minor
+  FROM classified
+  JOIN scoped_cases ON scoped_cases."orderId" = classified.order_id
+    AND scoped_cases."invoiceId" = classified.document->>'invoiceId'
+  CROSS JOIN LATERAL jsonb_array_elements(classified.rows) refund
+  CROSS JOIN LATERAL jsonb_array_elements_text(refund->'bankEvidence'->'issues') issue(code)
+  WHERE $18::boolean AND ($13::text IS NULL OR refund->>'status' = $13)
+    AND ($15::integer IS NULL
+      OR ((refund->>'occurredAt')::timestamptz AT TIME ZONE classified.zone)::date <= classified.aging_day - $15::integer)
+  GROUP BY classified.order_id, classified.document->>'invoiceId', classified.currency, issue.code
+), bank_issue_summary AS (
+  SELECT currency, code, count(*)::text AS "invoiceCount", sum(refund_count)::text AS "refundCount",
+    sum(amount_minor)::text AS "amountMinor"
+  FROM invoice_bank_issues GROUP BY currency, code
+), selected_cases AS (
+  SELECT * FROM scoped_cases
+  WHERE $17::text IS NULL OR EXISTS (
+    SELECT 1 FROM invoice_bank_issues issue
+    WHERE issue.order_id = scoped_cases."orderId" AND issue.invoice_id = scoped_cases."invoiceId" AND issue.code = $17
+  )
 ), page AS (
   SELECT *, to_char(last_returned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
   FROM selected_cases
@@ -358,8 +380,17 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text', { pendingAging: true
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
   to_char(aging_day, 'YYYY-MM-DD') AS "agingAsOf",
-  coalesce((SELECT jsonb_agg(to_jsonb(page) - 'last_returned_at' ORDER BY last_returned_at DESC, "orderId", "invoiceId") FROM page), '[]') AS invoices,
-  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency) FROM summary), '[]') AS summary
+  coalesce((SELECT jsonb_agg((to_jsonb(page) - 'last_returned_at') ||
+    CASE WHEN $18::boolean THEN jsonb_build_object('bankIssues', coalesce((
+      SELECT jsonb_agg(jsonb_build_object('code', issue.code, 'refundCount', issue.refund_count::text,
+        'amountMinor', issue.amount_minor::text) ORDER BY issue.code)
+      FROM invoice_bank_issues issue WHERE issue.order_id = page."orderId" AND issue.invoice_id = page."invoiceId"
+    ), '[]'::jsonb)) ELSE '{}'::jsonb END
+    ORDER BY last_returned_at DESC, "orderId", "invoiceId") FROM page), '[]') AS invoices,
+  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency) FROM summary), '[]') AS summary,
+  CASE WHEN $18::boolean THEN coalesce((
+    SELECT jsonb_agg(to_jsonb(bank_issue_summary) ORDER BY currency, code) FROM bank_issue_summary
+  ), '[]'::jsonb) END AS "bankIssueSummary"
 FROM bounds`;
 
 function authorize(actor) {
@@ -432,6 +463,7 @@ export async function exportSalesReturnsReview(db, actor, filters) {
 
 export async function listSalesInvoiceRefundWorklist(db, actor, {
   from, to, currency, orderId, exception, allocation, bankStatus, bankBreakdown, minimumPendingDays, agingAsOf, cursor, limit = 50,
+  bankEvidence, bankIssue,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -444,20 +476,22 @@ export async function listSalesInvoiceRefundWorklist(db, actor, {
     || (allocation !== undefined && !['AVAILABLE', 'PARTIAL', 'DEFERRED', 'UNKNOWN'].includes(allocation))
     || (bankStatus !== undefined && !['PENDING', 'LINK_UNCONFIRMED', 'RECONCILED'].includes(bankStatus))
     || (bankBreakdown !== undefined && bankBreakdown !== '1')
+    || (bankEvidence !== undefined && bankEvidence !== '1')
+    || (bankIssue !== undefined && !bankEvidenceIssues.has(bankIssue))
     || (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3650 || bankStatus === 'RECONCILED'))
     || (agingAsOf !== undefined && (minimum === undefined || !isBusinessDate(agingAsOf)))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
-  const position = readCursor(cursor, invoiceWorklistCursorScope);
+  const position = readCursor(cursor, invoiceWorklistCursorScope, undefined, bankIssue);
   const { rows: [result] } = await db.query(invoiceWorklistQuery, [
     actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1, exception ?? null, normalizedOrderId ?? null,
     ...position, allocation ?? null, bankStatus ?? null, bankBreakdown === '1' || bankStatus !== undefined,
-    minimum ?? null, agingAsOf ?? null,
+    minimum ?? null, agingAsOf ?? null, bankIssue ?? null, bankEvidence === '1' || bankIssue !== undefined,
   ]);
   if (!result) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
-  const { agingAsOf: referenceDay, ...report } = result;
+  const { agingAsOf: referenceDay, bankIssueSummary, ...report } = result;
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const page = report.invoices.slice(0, size);
   const truncated = report.invoices.length > size;
@@ -475,13 +509,17 @@ export async function listSalesInvoiceRefundWorklist(db, actor, {
     ...(allocation === undefined ? {} : { allocation }),
     ...(bankStatus === undefined ? {} : { bankStatus }),
     ...(bankBreakdown === undefined ? {} : { bankBreakdown }),
+    ...(bankEvidence === undefined ? {} : { bankEvidence }),
+    ...(bankIssue === undefined ? {} : { bankIssue }),
+    ...(bankIssueSummary === null ? {} : { bankIssueSummary }),
     ...(minimum === undefined ? {} : { minimumPendingDays: minimum, agingAsOf: referenceDay }),
     ...(cursor === undefined ? {} : { cursor }),
     summary: report.summary.map(withBankAmounts),
     invoices: page.map(({ cursorAt, ...row }) => withBankAmounts(row)),
     truncated,
     nextCursor: truncated
-      ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.invoiceId, invoiceWorklistCursorScope])).toString('base64url')
+      ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.invoiceId, invoiceWorklistCursorScope,
+        ...(bankIssue === undefined ? [] : [null, bankIssue])])).toString('base64url')
       : null,
   };
 }

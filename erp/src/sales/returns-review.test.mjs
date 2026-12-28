@@ -425,6 +425,13 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(aged.invoices[0].agedPendingRefundMinor, '75');
   assert.equal(aged.invoices[0].oldestAgedPendingRefundOn, '2026-12-21');
   assert.equal(aged.summary[0].agedPendingRefundMinor, '75');
+  const issueQueue = await listSalesInvoiceRefundWorklist(db, actor, { ...bankWindow, bankIssue: 'AMOUNT_MISMATCH' });
+  assert.deepEqual(issueQueue.invoices[0].bankIssues, divergentAudit.bankIssueSummary);
+  assert.equal(issueQueue.invoices[0].pendingRefundMinor, '145');
+  const tooYoungIssue = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, bankIssue: 'AMOUNT_MISMATCH' });
+  assert.deepEqual(tooYoungIssue.invoices, []);
+  assert.deepEqual(tooYoungIssue.bankIssueSummary,
+    [{ code: 'NO_RECORDED_LINK', currency: 'BRL', invoiceCount: '1', refundCount: '1', amountMinor: '75' }]);
   assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, agingSelection), { schemaVersion: 1, ...aged });
   const todayAged = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, minimumPendingDays: '0' });
   assert.equal(todayAged.invoices[0].agedPendingRefundMinor, '145');
@@ -583,4 +590,27 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(unavailableAllocation.refundAllocation.totalAllocatedMinor, null);
   assert.equal(unavailableAllocation.refundAllocation.unallocatedCeilingMinor, null);
   assert.equal(unavailableAllocation.returns[0].allocatedRefundMinor, null);
+
+  const issueReturn = { ...document, occurredAt: '2020-01-01T15:00:00Z' };
+  const issueRefund = { ...refund, occurredAt: issueReturn.occurredAt, amountMinor: Number.MAX_SAFE_INTEGER };
+  const firstIssueOrder = await addSale(actor, 'BRL', [issueReturn], [issueRefund], [invoiceA]);
+  const secondIssueOrder = await addSale(actor, 'BRL', [issueReturn], [issueRefund], [invoiceA]);
+  const usdIssueOrder = await addSale(actor, 'USD', [issueReturn], [{ ...issueRefund, amountMinor: 200 }], [invoiceA]);
+  await addSale({ ...actor, branchId: 'mg' }, 'BRL', [issueReturn], [issueRefund], [invoiceA]);
+  const branchIssueFilters = { from: '2020-01-01', to: '2020-01-01', bankIssue: 'NO_RECORDED_LINK', limit: 1 };
+  const firstIssuePage = await listSalesInvoiceRefundWorklist(db, actor, branchIssueFilters);
+  const secondIssuePage = await listSalesInvoiceRefundWorklist(db, actor, { ...branchIssueFilters, cursor: firstIssuePage.nextCursor });
+  const lastIssuePage = await listSalesInvoiceRefundWorklist(db, actor, { ...branchIssueFilters, cursor: secondIssuePage.nextCursor });
+  assert.deepEqual([firstIssuePage, secondIssuePage, lastIssuePage].map(page => page.invoices[0].orderId).sort(),
+    [firstIssueOrder, secondIssueOrder, usdIssueOrder].sort());
+  assert.deepEqual(firstIssuePage.bankIssueSummary, [
+    { code: 'NO_RECORDED_LINK', currency: 'BRL', invoiceCount: '2', refundCount: '2', amountMinor: '18014398509481982' },
+    { code: 'NO_RECORDED_LINK', currency: 'USD', invoiceCount: '1', refundCount: '1', amountMinor: '200' },
+  ]);
+  assert.deepEqual(secondIssuePage.bankIssueSummary, firstIssuePage.bankIssueSummary);
+  assert.deepEqual(lastIssuePage.bankIssueSummary, firstIssuePage.bankIssueSummary);
+  assert.equal(lastIssuePage.nextCursor, null);
+  await assert.rejects(listSalesInvoiceRefundWorklist(db, actor,
+    { ...branchIssueFilters, bankIssue: 'AMOUNT_MISMATCH', cursor: firstIssuePage.nextCursor }),
+  { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });

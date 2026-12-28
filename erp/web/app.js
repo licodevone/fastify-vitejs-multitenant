@@ -3620,6 +3620,10 @@ function renderTrialBalanceByType(month) {
   return section;
 }
 
+const ledgerOriginLabels = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
+  asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
+  project_indirect_cost: "Custo indireto de projeto" };
+
 function renderMonthlyIncomeStatement(month) {
   const path = "/api/accounting/monthly-income-statement";
   const section = element("details", undefined, "accounting-section");
@@ -3632,9 +3636,7 @@ function renderMonthlyIncomeStatement(month) {
     field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const origins = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
-    asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", project_indirect_cost: "Custo indireto de projeto" };
-  const originLabel = module => origins[module] ?? module;
+  const originLabel = module => ledgerOriginLabels[module] ?? module;
   let loaded = false;
   async function load() {
     if (submit.disabled) return;
@@ -3856,7 +3858,10 @@ function renderFinancialPositionSeries(path, month, statuses) {
     const currency = data.get("currency").trim().toUpperCase();
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
-    if (account) params.set("account", account);
+    if (account) {
+      params.set("account", account);
+      params.set("originBreakdown", "1");
+    }
     submit.disabled = true;
     output.textContent = "Consultando a série patrimonial…";
     try {
@@ -3878,6 +3883,14 @@ function renderFinancialPositionSeries(path, month, statuses) {
         output.append(element("h4", `Saldos devedores líquidos da conta ${account}`), accountRows.length
           ? makeTable(["Competência", "Moeda", "Abertura", "Movimento", "Fechamento"], accountRows)
           : element("p", "Sem lançamentos para a conta no recorte."));
+        if (accountRows.length) {
+          const originRows = months.flatMap(({ period, accountBalances }) => accountBalances.flatMap(({ currency, origins }) =>
+            origins.map(row => [period, currency, ledgerOriginLabels[row.module] ?? row.module,
+              ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, currency))])));
+          output.append(element("h4", "Movimentos da conta por origem"), originRows.length
+            ? makeTable(["Competência", "Moeda", "Origem no razão", "Débitos", "Créditos", "Movimento devedor líquido"], originRows)
+            : element("p", "Sem movimentos por origem no intervalo."));
+        }
       }
       const download = element("a", "Baixar série patrimonial em JSON", "secondary");
       download.href = `${endpoint}?${params}&download=1`;
@@ -4068,9 +4081,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
   const flowHeaders = cash ? ["Entradas", "Saídas"] : ["Débitos", "Créditos"];
   const fields = ["previousMinor", "openingAdjustmentMinor", "openingMinor", ...flowFields, "netMinor", "closingMinor"];
   const headers = ["Saldo anterior", "Ajuste de abertura", "Saldo inicial", ...flowHeaders, "Movimento líquido", "Saldo final"];
-  const origins = { purchase: "Compras", sales: "Vendas", correction: "Retificação contábil", depreciation: "Depreciação",
-    asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
-    project_indirect_cost: "Custo indireto de projeto" };
+  const origins = ledgerOriginLabels;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -6821,9 +6832,11 @@ function incomingNfeInternalTestTrail() {
   const submit = element("button", "Consultar ensaios", "secondary");
   submit.type = "submit";
   const results = { PASSED: "Aprovado", FAILED: "Reprovado" };
+  const reviews = { UNREVIEWED: "Sem parecer", CONFIRMED: "Confirmado", REJECTED: "Rejeitado" };
   form.append(field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
     field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
-    field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }), submit);
+    field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }),
+    field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
   async function load(filters, cursor) {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -6831,17 +6844,19 @@ function incomingNfeInternalTestTrail() {
     if (cursor) query.set("cursor", cursor);
     output.textContent = "Consultando ensaios da filial…";
     try {
-      const { entries, summary, nextCursor } = await api(`${endpoint}?${query}`);
+      const { entries, summary, reviewSummary, nextCursor } = await api(`${endpoint}?${query}`);
       query.set("download", "1");
       const download = element("a", "Baixar página de ensaios em JSON", "secondary");
       download.href = `${endpoint}?${query}`;
       output.replaceChildren(element("p", `${summary.passed} aprovado(s) e ${summary.failed} reprovado(s) no período.`));
-      output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
+      output.append(element("p", `${reviewSummary.unreviewed} sem parecer, ${reviewSummary.confirmed} confirmado(s) e ${reviewSummary.rejected} rejeitado(s) no período.`));
+      output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer", "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
         entries.map(row => {
           const docket = element("a", "Baixar dossiê atual");
           docket.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/homologation-dossier?download=1`;
           docket.setAttribute("aria-label", `Baixar dossiê atual da pré-entrada ${row.documentId}`);
-          return [row.reference, results[row.outcome], row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
+          return [row.reference, results[row.outcome], reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—",
+            row.purchaseRevision ?? "—", activityDate(row.recordedAt), row.recordedBy, docket];
         })) : element("p", "Nenhum ensaio corresponde aos filtros."), download);
       if (cursor) output.append(button("Primeira página", () => void load(filters)));
       if (nextCursor) output.append(button("Próxima página", () => void load(filters, nextCursor)));

@@ -581,12 +581,15 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies: summarizeFinancialPosition(selected, chart) };
 }
 
-export async function readFinancialPositionSeries(db, actor, { from, to, currency, account } = {}) {
+export async function readFinancialPositionSeries(db, actor, { from, to, currency, account, originBreakdown } = {}) {
   requireRead(actor);
   validateFinancialPositionCurrency(currency);
   const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
   if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta contábil.', 'INVALID_FINANCIAL_POSITION_ACCOUNT');
+  }
+  if (originBreakdown !== undefined && (originBreakdown !== '1' || !selectedAccount)) {
+    fail(400, 'Use originBreakdown=1 com uma conta para detalhar os movimentos por origem.', 'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN');
   }
   const start = periodDate(from);
   const end = periodDate(to);
@@ -608,6 +611,22 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     ORDER BY period, entry.currency, line.account`, [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null]);
   const chart = await chartForBalances(db, actor, rows, selectedAccount);
   const accountCurrencies = [...new Set(rows.filter(row => row.account === selectedAccount).map(row => row.currency))].sort();
+  const accountOrigins = new Map();
+  if (originBreakdown && accountCurrencies.length) {
+    const { rows: origins } = await db.query(`SELECT to_char(entry.period, 'YYYY-MM') AS period, entry.currency, entry.module,
+      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor",
+      sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
+      FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period BETWEEN $3::date AND $4::date
+        AND ($5::text IS NULL OR entry.currency = $5) AND line.account = $6 AND entry.module <> 'opening_balance'
+      GROUP BY entry.period, entry.currency, entry.module ORDER BY entry.period, entry.currency, entry.module`,
+    [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount]);
+    for (const { period, currency: code, ...origin } of origins) {
+      const key = JSON.stringify([period, code]);
+      if (!accountOrigins.has(key)) accountOrigins.set(key, []);
+      accountOrigins.get(key).push(origin);
+    }
+  }
   const classification = chart.get(selectedAccount);
   const balances = new Map();
   const months = [];
@@ -633,12 +652,13 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
       summary.accountBalances = accountCurrencies.map(code => {
         const closingMinor = balances.get(JSON.stringify([code, selectedAccount]))?.closingMinor ?? '0';
         const movementMinor = accountMovements.get(code) ?? '0';
-        return { currency: code, openingMinor: String(BigInt(closingMinor) - BigInt(movementMinor)), movementMinor, closingMinor };
+        return { currency: code, openingMinor: String(BigInt(closingMinor) - BigInt(movementMinor)), movementMinor, closingMinor,
+          ...(originBreakdown ? { origins: accountOrigins.get(JSON.stringify([period, code])) ?? [] } : {}) };
       });
     }
     months.push(summary);
   }
-  return { schemaVersion: 1, from, to, currency: currency ?? null, months,
+  return { schemaVersion: 1, from, to, currency: currency ?? null, months, ...(originBreakdown ? { originBreakdown } : {}),
     ...(selectedAccount ? { account: selectedAccount, accountType: classification?.type ?? null, accountActive: classification?.active ?? null } : {}) };
 }
 

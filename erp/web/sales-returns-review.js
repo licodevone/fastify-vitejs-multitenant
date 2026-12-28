@@ -135,6 +135,16 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   return section;
 }
 
+const issueLabels = {
+  NO_RECORDED_LINK: 'Sem vínculo bancário registrado',
+  STATEMENT_ENTRY_UNAVAILABLE: 'Lançamento indisponível na filial',
+  REFUND_LINK_MISMATCH: 'Vínculo com o reembolso divergente',
+  CURRENCY_MISMATCH: 'Moeda divergente',
+  DIRECTION_MISMATCH: 'Direção divergente',
+  AMOUNT_MISMATCH: 'Valor divergente',
+};
+const bankIssueChoices = [['', 'Todas'], ...Object.entries(issueLabels)];
+
 function renderSalesInvoiceRefundWorklist(context) {
   const { api, element, field, button, makeTable, accountingMoney } = context;
   const path = '/api/sales/invoice-refund-worklist';
@@ -155,6 +165,7 @@ function renderSalesInvoiceRefundWorklist(context) {
     field('bankStatus', 'Situação bancária do reembolso', { optional: true, choices: [
       ['', 'Todas'], ['PENDING', 'Sem vínculo bancário'], ['LINK_UNCONFIRMED', 'Vínculo não confirmado'], ['RECONCILED', 'Conciliado'],
     ] }),
+    field('bankIssue', 'Ocorrência na evidência bancária', { optional: true, choices: bankIssueChoices }),
     field('minimumPendingDays', 'Idade mínima sem conciliação em dias', { type: 'number', min: 0, max: 3650, optional: true }),
     field('agingAsOf', 'Data de referência da idade', { type: 'date', optional: true }), submit);
   const output = element('div');
@@ -173,6 +184,7 @@ function renderSalesInvoiceRefundWorklist(context) {
     const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (params.has('currency')) params.set('currency', params.get('currency').toUpperCase());
     params.set('bankBreakdown', '1');
+    params.set('bankEvidence', '1');
     return load(params);
   }
   async function load(params) {
@@ -200,10 +212,16 @@ function renderSalesInvoiceRefundWorklist(context) {
           'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns],
         report.summary.map(row => [row.currency, row.invoiceCount, row.partialAllocationInvoiceCount, row.unknownCeilingInvoiceCount,
           ...values(row), ...ageValues(row)])));
+      if (report.bankIssueSummary.length) output.append(
+        element('p', 'Ocorrências antes do filtro de diagnóstico. Um reembolso pode aparecer em mais de uma ocorrência.'),
+        makeTable(['Moeda', 'Ocorrência', 'Faturas', 'Reembolsos', 'Valor'], report.bankIssueSummary.map(issue =>
+          [issue.currency, issueLabels[issue.code], issue.invoiceCount, issue.refundCount, accountingMoney(issue.amountMinor, issue.currency)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
-        'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns, 'Dossiê'], report.invoices.map(row => [
+        'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns,
+        'Ocorrências bancárias', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row), ...ageValues(row),
-        renderSalesInvoiceReturnsDossier(row, context, { from: report.from, to: report.to }),
+        row.bankIssues.map(issue => `${issueLabels[issue.code]} (${issue.refundCount})`).join(' · ') || '—',
+        renderSalesInvoiceReturnsDossier(row, context, { from: report.from, to: report.to, bankIssue: report.bankIssue }),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));
       if (report.truncated) output.append(element('p', 'Há mais faturas neste recorte. Os totais incluem todas as páginas.'));
       params.set('from', report.from);
@@ -227,33 +245,25 @@ function renderSalesInvoiceRefundWorklist(context) {
 }
 
 function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, makeTable, accountingMoney }, period) {
-  const issueLabels = {
-    NO_RECORDED_LINK: 'Sem vínculo bancário registrado',
-    STATEMENT_ENTRY_UNAVAILABLE: 'Lançamento indisponível na filial',
-    REFUND_LINK_MISMATCH: 'Vínculo com o reembolso divergente',
-    CURRENCY_MISMATCH: 'Moeda divergente',
-    DIRECTION_MISMATCH: 'Direção divergente',
-    AMOUNT_MISMATCH: 'Valor divergente',
-  };
   const path = `/api/sales/${encodeURIComponent(row.orderId)}/returns-review/invoices/${encodeURIComponent(row.invoiceId)}`;
   const details = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   const download = element('a', 'Baixar dossiê da fatura em JSON', 'secondary');
-  download.href = `${path}/export?bankEvidence=1`;
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar fatura', 'secondary');
   submit.type = 'submit';
   filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }),
     ...refundStatusFields(field),
-    field('bankIssue', 'Ocorrência na evidência bancária', { choices: [['', 'Todas'], ...Object.entries(issueLabels)], optional: true }),
+    field('bankIssue', 'Ocorrência na evidência bancária', { choices: bankIssueChoices, optional: true, value: period.bankIssue }),
     field('window', 'Recorte de devoluções', { choices: [
       ['', 'Fatura inteira'], ['PERIOD', `De ${period.from} a ${period.to}`], ['BEFORE', `Anteriores a ${period.from}`],
-    ], optional: true }), submit);
+    ], optional: true, value: period.bankIssue ? 'PERIOD' : '' }), submit);
   let loaded = false;
   let loading = false;
   let nextCursor;
-  let current = new URLSearchParams({ bankEvidence: '1' });
+  let current = dossierFilters();
+  download.href = `${path}/export?${current}`;
   const next = button('Próxima página da fatura', () => {
     const params = new URLSearchParams(current);
     params.set('cursor', nextCursor);

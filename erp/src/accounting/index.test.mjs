@@ -53,6 +53,10 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   await assert.rejects(previewResultClosing(db, { ...actor, role: 'treasury' }, { period: '2026-06' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(previewResultClosing(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(previewResultClosing(db, actor, { period: '2026-06', equityAccount: '' }), { code: 'INVALID_RESULT_CLOSING_ACCOUNT' });
+  await assert.rejects(readFinancialPositionSeries(db, actor, { originBreakdown: '1' }),
+    { code: 'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN' });
+  await assert.rejects(readFinancialPositionSeries(db, actor, { account: 'BANK', originBreakdown: '0' }),
+    { code: 'INVALID_FINANCIAL_POSITION_ORIGIN_BREAKDOWN' });
 });
 
 function post(id, currency = 'BRL', amount = 20, occurredAt = '2026-05-01T01:00:00.000Z') {
@@ -339,6 +343,20 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       { currency: 'BRL', openingMinor: '9007199254741011', movementMinor: '0', closingMinor: '9007199254741011' },
       { currency: 'USD', openingMinor: '11', movementMinor: '0', closingMinor: '11' },
     ]);
+    const withOrigins = await readFinancialPositionSeries(pool, manager,
+      { from: '2026-05', to: '2026-06', account: 'INVENTORY', originBreakdown: '1' });
+    assert.deepEqual(withOrigins.months.map(({ accountBalances }) => accountBalances.map(row => row.origins)), [
+      [[{ module: 'purchase', debitMinor: '11', creditMinor: '0', netMinor: '11' }],
+        [{ module: 'purchase', debitMinor: '11', creditMinor: '0', netMinor: '11' }]],
+      [[], []],
+    ]);
+    const branchOrigins = await readFinancialPositionSeries(pool, { ...manager, branchId: 'mg' },
+      { from: '2026-04', to: '2026-05', account: 'INVENTORY', originBreakdown: '1' });
+    assert.deepEqual(branchOrigins.months.map(({ accountBalances }) => accountBalances), [
+      [{ currency: 'USD', openingMinor: '0', movementMinor: '20', closingMinor: '20',
+        origins: [{ module: 'sales', debitMinor: '20', creditMinor: '0', netMinor: '20' }] }],
+      [{ currency: 'USD', openingMinor: '20', movementMinor: '0', closingMinor: '20', origins: [] }],
+    ]);
     assert.deepEqual(movements.currencies[0].origins, [{ module: 'purchase', debitMinor: '19', creditMinor: '0', netMinor: '19' }]);
     assert.deepEqual((await readAssetAccountMovements(pool, { ...actor, branchId: 'mg' }, movementFilters)).currencies, []);
     await assert.rejects(readAssetAccountMovements(pool, actor, { ...movementFilters, accounts: 'RECEIPT_CLEARING' }),
@@ -600,6 +618,13 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       }] });
     });
     const movements = await readEquityMovements(pool, actor, { period });
+    const closingOrigins = await readFinancialPositionSeries(pool, actor, { ...accountSeriesFilters, originBreakdown: '1' });
+    assert.deepEqual(closingOrigins.months[0].accountBalances, [
+      { ...accountSeries.months[0].accountBalances[0], origins: [
+        { module: 'result_closing', debitMinor: '21', creditMinor: '21', netMinor: '0' },
+        { module: 'sales', debitMinor: '0', creditMinor: '21', netMinor: '-21' },
+      ] },
+    ]);
     const [brl, usd] = movements.currencies;
     assert.deepEqual(brl.totals, { previousMinor: '9007199254740991', openingAdjustmentMinor: '7',
       resultTransferMinor: '21', resultReversalMinor: '-21', otherMovementsMinor: '10', closingMinor: '9007199254741008' });

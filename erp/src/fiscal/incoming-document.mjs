@@ -392,7 +392,7 @@ export async function compareIncomingNfeInternalTests(db, actor, id, { from, to 
     outcomeChanged: before.outcome !== after.outcome, changedFields, checkChanges, unitChanges };
 }
 
-export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFrom, recordedTo, outcome, cursor, limit = 25 } = {}) {
+export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFrom, recordedTo, outcome, reviewStatus, cursor, limit = 25 } = {}) {
   requireRole(actor);
   if ((recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
     || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
@@ -401,6 +401,9 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
   if (outcome !== undefined && !['PASSED', 'FAILED'].includes(outcome)) {
     fail(400, 'Selecione o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST_OUTCOME_FILTER');
   }
+  if (reviewStatus !== undefined && !['ALL', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
+    fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
+  }
   if (cursor !== undefined) checkId(cursor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > internalTestLimit) {
@@ -408,32 +411,47 @@ export async function listBranchIncomingNfeInternalTests(db, actor, { recordedFr
   }
   const { rows } = await db.query(`WITH scoped AS (
       SELECT test.id, test.document_id, document.purchase_id, test.reference, test.outcome, test.recorded_at, test.recorded_by,
-        test.readiness->'purchaseRevision' AS revision, test.readiness->>'status' AS readiness_status
+        test.readiness->'purchaseRevision' AS revision, test.readiness->>'status' AS readiness_status,
+        CASE review.decision WHEN 'confirm' THEN 'CONFIRMED' WHEN 'reject' THEN 'REJECTED' ELSE 'UNREVIEWED' END AS review_status,
+        review.reviewed_at
       FROM erp_incoming_nfe_internal_test test JOIN erp_incoming_nfe document ON document.id = test.document_id
+      LEFT JOIN erp_incoming_nfe_internal_test_review review ON $8::text IS NOT NULL AND review.test_id = test.id
       WHERE document.company_id = $1 AND document.branch_id = $2
         AND ($3::date IS NULL OR test.recorded_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
         AND ($4::date IS NULL OR test.recorded_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
-    ), anchor AS (
-      SELECT recorded_at, id FROM scoped WHERE ($5::text IS NULL OR outcome = $5) AND id = $6::uuid
-    ), page AS (
+    ), filtered AS (
       SELECT * FROM scoped WHERE ($5::text IS NULL OR outcome = $5)
-        AND ($6::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
+        AND ($8::text IS NULL OR $8 = 'ALL' OR review_status = $8)
+    ), anchor AS (
+      SELECT recorded_at, id FROM filtered WHERE id = $6::uuid
+    ), page AS (
+      SELECT * FROM filtered WHERE ($6::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT $7
     ), totals AS (
       SELECT count(*) FILTER (WHERE outcome = 'PASSED')::text AS passed,
-        count(*) FILTER (WHERE outcome = 'FAILED')::text AS failed
+        count(*) FILTER (WHERE outcome = 'FAILED')::text AS failed,
+        count(*) FILTER (WHERE review_status = 'UNREVIEWED')::text AS unreviewed,
+        count(*) FILTER (WHERE review_status = 'CONFIRMED')::text AS confirmed,
+        count(*) FILTER (WHERE review_status = 'REJECTED')::text AS rejected
       FROM scoped
     )
     SELECT page.id, document_id AS "documentId", purchase_id AS "purchaseId", reference, outcome,
       recorded_at AS "recordedAt", recorded_by AS "recordedBy", revision AS "purchaseRevision", readiness_status AS "readinessStatus",
-      to_jsonb(totals) AS summary, ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+      review_status AS "reviewStatus", reviewed_at AS "reviewedAt",
+      jsonb_build_object('passed', passed, 'failed', failed) AS summary,
+      jsonb_build_object('unreviewed', unreviewed, 'confirmed', confirmed, 'rejected', rejected) AS "reviewSummary",
+      ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM totals LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
-  [actor.companyId, actor.branchId, recordedFrom ?? null, recordedTo ?? null, outcome ?? null, cursor ?? null, size + 1]);
+  [actor.companyId, actor.branchId, recordedFrom ?? null, recordedTo ?? null, outcome ?? null, cursor ?? null, size + 1, reviewStatus ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio interno da filial e do recorte consultado.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
-  const entries = rows[0].id ? rows.slice(0, size).map(({ summary, cursorFound, ...entry }) => entry) : [];
+  const entries = rows[0].id ? rows.slice(0, size).map(({ summary, reviewSummary, cursorFound, reviewStatus: status, reviewedAt, ...entry }) => (
+    reviewStatus === undefined ? entry : { ...entry, reviewStatus: status, reviewedAt }
+  )) : [];
   return { schemaVersion: 1, branchId: actor.branchId, companyId: actor.companyId, verification: 'unverified',
-    filters: { recordedFrom: recordedFrom ?? null, recordedTo: recordedTo ?? null, outcome: outcome ?? null, limit: size },
-    summary: rows[0].summary, nextCursor: rows.length > size ? entries.at(-1).id : null, entries };
+    filters: { recordedFrom: recordedFrom ?? null, recordedTo: recordedTo ?? null, outcome: outcome ?? null, limit: size,
+      ...(reviewStatus === undefined ? {} : { reviewStatus }) },
+    summary: rows[0].summary, ...(reviewStatus === undefined ? {} : { reviewSummary: rows[0].reviewSummary }),
+    nextCursor: rows.length > size ? entries.at(-1).id : null, entries };
 }
 
 export async function readIncomingNfeInternalTestValidityPage(db, actor, { purchaseId, from, to, cursor, limit = 10 } = {}) {

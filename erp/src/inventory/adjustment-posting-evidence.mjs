@@ -113,7 +113,12 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   return review ? { ...evidence, review } : evidence;
 }
 
-export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, minPendingDays, asOf, cursor, validity, limit } = {}) {
+const draftChangeFields = ['basis', 'blockers', 'ledgerAmount', 'officialValuation', 'pendingWithdrawalId', 'period',
+  'periodStatus', 'postingDraft', 'quantityDelta', 'reconciliation', 'rule', 'status', 'traceStatus'];
+
+export async function listInventoryPostingDrafts(db, actor, {
+  decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, limit,
+} = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
     fail(400, 'Informe uma situação válida do parecer.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
@@ -139,6 +144,12 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   }
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
+  }
+  if (validityDetails !== undefined && (validityDetails !== '1' || validity !== '1')) {
+    fail(400, 'Use validity=1 e validityDetails=1 para consultar alterações.', 'INVALID_INVENTORY_POSTING_DRAFT_VALIDITY_DETAILS');
+  }
+  if (changedField !== undefined && (validity !== '1' || !draftChangeFields.includes(changedField))) {
+    fail(400, 'Informe um campo documental válido com validity=1.', 'INVALID_INVENTORY_POSTING_DRAFT_CHANGED_FIELD');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para a fila de minutas.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
@@ -190,19 +201,26 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null,
     pendingDays ?? null, asOf ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
+  const page = rows.slice(0, size).filter(row => row.id);
   const records = [];
   const snapshots = new Map();
+  const includeChanges = Boolean(validityDetails || changedField);
+  const changesByField = new Map();
   const summarizeApproved = latest === '1' && validity === '1';
   const approvedByCurrency = new Map();
-  for (const { cursorFound, summary, report, pendingDays: age, ...record } of rows.slice(0, size)) {
-    if (!record.id) break;
+  for (const { cursorFound, summary, report, pendingDays: age, ...record } of page) {
     if (age !== null) record.pendingDays = age;
     if (validity) {
       if (!snapshots.has(record.countId)) {
         const current = await inspectInventoryAdjustmentPostingEvidence(db, actor, record.countId);
         snapshots.set(record.countId, JSON.parse(JSON.stringify(current)));
       }
-      record.validity = changedEvidenceFields(report, snapshots.get(record.countId)).length ? 'OUTDATED' : 'CURRENT';
+      const changedFields = changedEvidenceFields(report, snapshots.get(record.countId));
+      record.validity = changedFields.length ? 'OUTDATED' : 'CURRENT';
+      if (includeChanges) {
+        record.changedFields = changedFields;
+        for (const field of changedFields) changesByField.set(field, (changesByField.get(field) ?? 0) + 1);
+      }
     }
     if (summarizeApproved && record.decision === 'APPROVED') {
       const { currency, amountMinor } = record.draft;
@@ -216,7 +234,7 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
       }
       approvedByCurrency.set(currency, totals);
     }
-    records.push(record);
+    if (changedField === undefined || record.changedFields.includes(changedField)) records.push(record);
   }
   const { pendingAtMinimumAge, ...summary } = rows[0].summary;
   const approvedDraftTotals = [...approvedByCurrency.values()].sort((left, right) => left.currency.localeCompare(right.currency))
@@ -225,10 +243,14 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
     filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
       ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
       ...(asOf === undefined ? {} : { asOf }),
+      ...(includeChanges ? { validityDetails: true } : {}),
+      ...(changedField === undefined ? {} : { changedField }),
       ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },
     summary: { ...summary, ...(pendingDays === undefined ? {} : { pendingAtMinimumAge }) },
     ...(summarizeApproved ? { approvedDraftTotals } : {}),
-    records, nextCursor: rows.length > size ? records.at(-1).id : null };
+    ...(includeChanges ? { changeSummary: { examined: page.length, matched: records.length,
+      byField: [...changesByField.keys()].sort().map(field => ({ field, count: changesByField.get(field) })) } } : {}),
+    records, nextCursor: rows.length > size ? page.at(-1).id : null };
 }
 
 export async function reviewInventoryAdjustmentPostingEvidence(client, actor, countId, evidenceId, { decision, reason } = {}) {
