@@ -21,6 +21,8 @@ test('conciliação de custódia confere o cursor e o perfil antes da consulta',
     { code: 'INVALID_CUSTODY_RECONCILIATION_PAGINATION' });
   await assert.rejects(listCustodyReconciliation(db, destination, { sku: 'AAA', details: '1', cursor: '0|AAA' }),
     { code: 'INVALID_CUSTODY_RECONCILIATION_DETAILS' });
+  await assert.rejects(listCustodyReconciliation(db, destination, { sku: 'AAA', evidenceScope: 'ALL' }),
+    { code: 'INVALID_CUSTODY_RECONCILIATION_EVIDENCE_SCOPE' });
   await assert.rejects(getTransferredLotTrace(db, destination, { sku: 'AAA', lotCode: 'LOT-01', reconcileDispatches: '0' }),
     { code: 'INVALID_CUSTODY_TRACE_RECONCILIATION' });
 });
@@ -103,6 +105,24 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
   const legacy = await listCustodyReconciliation(db, destination, { sku: 'SKU-001', details: '1' });
   assert.deepEqual(Object.keys(legacy), ['rows', 'truncated', 'evidence']);
   assert.equal(legacy.evidence.movements.entries.length, 1);
+  const allEvidence = { sku: 'AAA', details: '1', evidenceScope: 'ALL' };
+  const matchedEvidence = await listCustodyReconciliation(db, destination, allEvidence);
+  assert.deepEqual(matchedEvidence.rows[0].issues, []);
+  assert.equal(matchedEvidence.evidence.receipts.total, '1');
+  assert.equal(matchedEvidence.evidence.receipts.entries[0].lotCode, 'LOT-01');
+  assert.equal(matchedEvidence.evidence.receipts.entries[0].quantityMismatch, false);
+  assert.deepEqual(matchedEvidence.evidence.movements, { entries: [], truncated: false, total: '0' });
+  assert.deepEqual(await listCustodyReconciliation(db, origin, allEvidence), { rows: [], truncated: false });
+  await db.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+    SELECT 'horizonte', 'horizonte-mg', 'SKU-001', 'custody_lot_issue', gen_random_uuid(), -1, 0 FROM generate_series(1, 50)`);
+  const truncatedSelection = { ...allEvidence, sku: 'SKU-001' };
+  const truncatedReport = await listCustodyReconciliation(db, destination, truncatedSelection);
+  assert.equal(truncatedReport.evidence.movements.total, '51');
+  assert.equal(truncatedReport.evidence.movements.entries.length, 50);
+  assert.equal(truncatedReport.evidence.movements.truncated, true);
+  assert.deepEqual(await exportCustodyReconciliation(db, destination, truncatedSelection), {
+    schemaVersion: 1, ...truncatedReport, filters: { ...truncatedSelection, limit: 50 },
+  });
 
   await t.test('estornos filtram a baixa e o SKU e preservam o total entre páginas', async () => {
     const actor = { ...destination, id: 'estoque' };

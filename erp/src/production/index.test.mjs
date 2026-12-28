@@ -233,6 +233,8 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await assert.rejects(exportCostPreview(planner, { currency: 'BR' }), { code: 'INVALID_PRODUCTION_INPUT_COST' });
   await assert.rejects(costPreview(planner, { ...costAssumptions, includeCostVariance: 'true' }),
     { code: 'INVALID_PRODUCTION_INPUT_COST_VARIANCE' });
+  await assert.rejects(costPreview(planner, { ...costAssumptions, includeMovementCost: 'true' }),
+    { code: 'INVALID_PRODUCTION_INPUT_MOVEMENT_COST' });
   const rollbackComparison = new Error('Descartar movimentos sintéticos de divergência');
   await assert.rejects(transaction(db, async client => {
     await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
@@ -276,6 +278,30 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     });
     assert.deepEqual(fullExport.assumptions, { currency: 'BRL', includeCostVariance: true,
       unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }, { sku: 'CC', unitCostMinor: '10' }] });
+    const movementScenario = { ...costAssumptions, includeMovementCost: true };
+    const movementCost = await previewProductionInputCost(client, planner, original.id, movementScenario);
+    assert.equal(movementCost.movementTrace, undefined);
+    assert.deepEqual(movementCost.movementCosts, {
+      complete: false,
+      inputs: [
+        { sku: 'BB', unitCostMinor: '9007199254740993', origins: [{ sourceType: 'production_order',
+          issuedMinor: '45035996273704965', returnedMinor: '0', netMinor: '45035996273704965' }] },
+        { sku: 'CC', unitCostMinor: null, origins: [{ sourceType: 'production_order',
+          issuedMinor: null, returnedMinor: null, netMinor: null }] },
+      ],
+      pricedSubtotals: { issuedMinor: '45035996273704965', returnedMinor: '0', netMinor: '45035996273704965' },
+    });
+    const completeMovementScenario = { ...movementScenario,
+      unitCosts: [...movementScenario.unitCosts, { sku: 'CC', unitCostMinor: '10' }] };
+    const movementExport = await exportProductionInputCostPreview(client, planner, original.id, completeMovementScenario);
+    assert.deepEqual(movementExport.assumptions, { ...completeMovementScenario,
+      unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }, { sku: 'CC', unitCostMinor: '10' }] });
+    assert.equal(movementExport.preview.movementCosts.complete, true);
+    assert.deepEqual(movementExport.preview.movementCosts.inputs[1].origins, [
+      { sourceType: 'production_order', issuedMinor: '40', returnedMinor: '40', netMinor: '0' },
+    ]);
+    assert.deepEqual(movementExport.preview.movementCosts.pricedSubtotals,
+      { issuedMinor: '45035996273705005', returnedMinor: '40', netMinor: '45035996273704965' });
     throw rollbackComparison;
   }), rollbackComparison);
   await assert.rejects(costPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });

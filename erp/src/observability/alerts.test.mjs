@@ -222,6 +222,22 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(closedNext.alerts.map(row => row.reference), ['DATA-ANTES']);
   assert.deepEqual(closedNext.resolution, closedPage.resolution);
   assert.deepEqual(closedNext.filters, { status: null, ...closure, limit: 1, cursor: closedPage.nextCursor });
+  const targetSelection = { ...closure, resolutionTargetMinutes: '119' };
+  const targetPage = await listOperationalAlerts(db, controller, targetSelection);
+  assert.equal(targetPage.alerts[0].resolutionTargetStatus, 'EXCEEDED');
+  assert.deepEqual(targetPage.resolutionTarget, { minutes: 119, withinCount: '1', exceededCount: '1',
+    bySeverity: [{ severity: 'LOW', withinCount: '1', exceededCount: '1' }] });
+  const targetNext = await exportOperationalAlerts(db, operations, { ...targetSelection, cursor: targetPage.nextCursor });
+  assert.deepEqual(targetNext.resolutionTarget, targetPage.resolutionTarget);
+  assert.equal(targetNext.filters.resolutionTargetMinutes, 119);
+  assert.equal(targetNext.alerts[0].resolutionTargetStatus, 'WITHIN');
+  assert.equal((await listOperationalAlerts(db, controller, { ...closure, resolutionTargetMinutes: 120 })).resolutionTarget.withinCount, '2');
+  const openTarget = await listOperationalAlerts(db, controller, { status: 'OPEN', limit: 1, resolutionTargetMinutes: 119 });
+  assert.equal(openTarget.alerts[0].resolutionTargetStatus, null);
+  assert.deepEqual(openTarget.resolutionTarget, { minutes: 119, withinCount: '0', exceededCount: '0', bySeverity: [] });
+  assert.equal((await listOperationalAlerts(db, otherController, targetSelection)).resolutionTarget.exceededCount, '1');
+  await assert.rejects(listOperationalAlerts(null, controller, { resolutionTargetMinutes: '0' }),
+    { code: 'INVALID_OPERATIONAL_ALERT_RESOLUTION_TARGET' });
   const closedEmpty = await listOperationalAlerts(db, controller, { ...closure, status: 'OPEN' });
   assert.deepEqual(closedEmpty.alerts, []);
   assert.deepEqual(closedEmpty.resolution, { count: '0', minimumMinutes: null, maximumMinutes: null, averageMinutes: null });

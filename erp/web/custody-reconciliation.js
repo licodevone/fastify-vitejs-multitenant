@@ -12,15 +12,14 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     ALLOCATION_MISMATCH: 'Alocação divergente', MOVEMENT_MISMATCH: 'Movimento físico divergente',
     CUSTODY_BALANCE_MISMATCH: 'Saldo em custódia divergente', INSUFFICIENT_PHYSICAL: 'Físico livre abaixo do total protegido',
   };
-  function evidencePanel(sku, hasIssues) {
-    const query = new URLSearchParams({ sku, details: '1' });
+  function evidencePanel(sku) {
+    const query = new URLSearchParams({ sku, details: '1', evidenceScope: 'ALL' });
     const download = element('a', `Baixar conferência de ${sku} em JSON`);
     download.href = `${path}/export?${query}`;
-    if (!hasIssues) return download;
     const details = element('details');
     const results = element('div');
     results.setAttribute('aria-live', 'polite');
-    details.append(element('summary', 'Ver evidências da divergência'), results, download);
+    details.append(element('summary', 'Ver evidências da conciliação'), results, download);
     details.addEventListener('toggle', async () => {
       if (!details.open || details.dataset.loading || details.dataset.loaded) return;
       details.dataset.loading = 'true';
@@ -39,10 +38,11 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
         ];
         for (const [title, data, headers, cells] of sections) {
           if (!data?.entries.length) continue;
-          results.append(element('h4', title), makeTable(headers, data.entries.map(row => cells(row).map(value => value ?? '—'))));
-          if (data.truncated) results.append(element('p', 'Exibindo os primeiros 50 registros.'));
+          results.append(element('h4', `${title} (${data.total})`),
+            makeTable(headers, data.entries.map(row => cells(row).map(value => value ?? '—'))));
+          if (data.truncated) results.append(element('p', 'Exibindo até 50 registros, com divergências primeiro.'));
         }
-        if (!results.childElementCount) results.append(element('p', 'Nenhum comprovante, alocação ou movimento individual divergente no momento da consulta.'));
+        if (!results.childElementCount) results.append(element('p', 'Sem comprovantes, alocações ou movimentos neste recorte.'));
         details.dataset.loaded = 'true';
       } catch (error) { results.textContent = error.message; }
       finally { delete details.dataset.loading; }
@@ -70,7 +70,7 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
         'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
         return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
           row.protectedQuantity, row.physicalQuantity, row.reservedQuantity, row.totalProtectedQuantity,
-          row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku, row.issues.length > 0)];
+          row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku)];
       }))
         : element('p', 'Nenhum registro de custódia no recorte.'));
       output.prepend(element('p', `${filteredCount} SKU(s) no recorte completo · ${summary.matched} conferidos · ${summary.divergent} com divergências.`));

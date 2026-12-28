@@ -55,7 +55,8 @@ function validateAlertId(id) {
 }
 
 async function readOperationalAlerts(db, actor, {
-  status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo, cursor, limit = pageSize,
+  status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo,
+  resolutionTargetMinutes, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
@@ -68,6 +69,11 @@ async function readOperationalAlerts(db, actor, {
   }
   const closureDated = closedFrom !== undefined || closedTo !== undefined;
   const dated = closureDated || createdFrom !== undefined || createdTo !== undefined;
+  const target = typeof resolutionTargetMinutes === 'string' && /^[1-9]\d{0,5}$/.test(resolutionTargetMinutes)
+    ? Number(resolutionTargetMinutes) : resolutionTargetMinutes;
+  if (target !== undefined && (!Number.isInteger(target) || target < 1 || target > 525600)) {
+    fail(400, 'Informe uma meta de resolução entre 1 e 525600 minutos.', 'INVALID_OPERATIONAL_ALERT_RESOLUTION_TARGET');
+  }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
   }
@@ -94,12 +100,15 @@ async function readOperationalAlerts(db, actor, {
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do alerta', 120);
   const { rows: [report] } = await db.query(`WITH scoped AS (
       SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status, ${stageAgeColumn},
-        greatest(0, extract(epoch FROM closure.occurred_at - alert.created_at) / 60) AS resolution_minutes,
+        CASE WHEN closure.occurred_at IS NOT NULL THEN
+          greatest(0, extract(epoch FROM closure.occurred_at - alert.created_at) / 60)
+        END AS resolution_minutes,
         CASE WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
           WHEN created_at > statement_timestamp() - interval '72 hours' THEN 'FROM_24H_TO_72H'
           ELSE 'AT_LEAST_72H' END AS "ageBand"
       FROM erp_operational_alert alert
-      LEFT JOIN erp_operational_alert_event closure ON $15::boolean AND closure.alert_id = alert.id AND closure.action = 'close'
+      LEFT JOIN erp_operational_alert_event closure
+        ON ($15::boolean OR $16::integer IS NOT NULL) AND closure.alert_id = alert.id AND closure.action = 'close'
       WHERE alert.company_id = $1 AND alert.branch_id = $2
         AND ($7::text IS NULL OR strpos(lower(alert.reference), lower($7)) > 0)
         AND ($11::date IS NULL OR alert.created_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
@@ -117,6 +126,11 @@ async function readOperationalAlerts(db, actor, {
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
     ), status_counts AS (
       SELECT status, count(*)::text AS count FROM filtered WHERE $11::date IS NOT NULL OR $12::date IS NOT NULL OR $15::boolean GROUP BY status
+    ), target_counts AS (
+      SELECT severity, count(*) FILTER (WHERE resolution_minutes <= $16) AS within_count,
+        count(*) FILTER (WHERE resolution_minutes > $16) AS exceeded_count
+      FROM filtered WHERE $16::integer IS NOT NULL AND resolution_minutes IS NOT NULL
+      GROUP BY severity
     ), anchor AS (
       SELECT created_at, id FROM erp_operational_alert WHERE company_id = $1 AND branch_id = $2 AND id = $9
     ), page AS (
@@ -124,7 +138,10 @@ async function readOperationalAlerts(db, actor, {
       WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $6
     ), details AS (
-      SELECT ${alertColumns}, page.status, page."stageAgeHours", ${alertHistory}
+      SELECT ${alertColumns}, page.status, page."stageAgeHours", ${alertHistory},
+        CASE WHEN $16::integer IS NOT NULL AND page.resolution_minutes IS NOT NULL THEN
+          CASE WHEN page.resolution_minutes <= $16 THEN 'WITHIN' ELSE 'EXCEEDED' END
+        END AS "resolutionTargetStatus"
       FROM page JOIN erp_operational_alert alert ON alert.id = page.id
     )
     SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
@@ -133,21 +150,30 @@ async function readOperationalAlerts(db, actor, {
       CASE WHEN $15::boolean THEN (SELECT jsonb_build_object('count', count(*)::text,
         'minimumMinutes', floor(min(resolution_minutes))::text, 'maximumMinutes', floor(max(resolution_minutes))::text,
         'averageMinutes', floor(avg(resolution_minutes))::text) FROM filtered) END AS "resolution",
+      CASE WHEN $16::integer IS NOT NULL THEN (SELECT jsonb_build_object('minutes', $16::integer,
+        'withinCount', coalesce(sum(within_count), 0)::text,
+        'exceededCount', coalesce(sum(exceeded_count), 0)::text,
+        'bySeverity', coalesce(jsonb_agg(jsonb_build_object('severity', severity, 'withinCount', within_count::text,
+          'exceededCount', exceeded_count::text) ORDER BY severity), '[]'::jsonb)
+      ) FROM target_counts) END AS "resolutionTarget",
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
   [...params, status ?? null, category ?? null, severity ?? null, size + 1, search ?? null, ageBand ?? null, cursor ?? null, minimum ?? null,
-    createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated]);
+    createdFrom ?? null, createdTo ?? null, closedFrom ?? null, closedTo ?? null, closureDated, target ?? null]);
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
-  const alerts = report.alerts.slice(0, size).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
+  const alerts = report.alerts.slice(0, size).map(({ resolutionTargetStatus, ...alert }) => ({
+    ...alert, createdAt: new Date(alert.createdAt), ...(target === undefined ? {} : { resolutionTargetStatus }),
+  }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
     ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
-      closedFrom, closedTo, cursor: cursor?.toLowerCase() })
+      closedFrom, closedTo, resolutionTargetMinutes: target, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
   const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
   return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
     ...(closureDated ? { resolution: report.resolution } : {}),
+    ...(target === undefined ? {} : { resolutionTarget: report.resolutionTarget }),
     ...(truncated ? { nextCursor: alerts.at(-1).id } : {}) } };
 }
 

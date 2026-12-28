@@ -11,6 +11,7 @@ function normalizeAssumptions(input) {
   const includeMovementTrace = input?.includeMovementTrace === undefined ? false : input.includeMovementTrace;
   const includeLotTrace = input?.includeLotTrace === undefined ? false : input.includeLotTrace;
   const includeCostVariance = input?.includeCostVariance === undefined ? false : input.includeCostVariance;
+  const includeMovementCost = input?.includeMovementCost === undefined ? false : input.includeMovementCost;
   if (!/^[A-Z]{3}$/.test(currency) || !Array.isArray(unitCosts) || unitCosts.length > 100) {
     fail(400, 'Informe uma moeda e até 100 premissas de custo unitário.', 'INVALID_PRODUCTION_INPUT_COST');
   }
@@ -23,6 +24,9 @@ function normalizeAssumptions(input) {
   if (typeof includeCostVariance !== 'boolean') {
     fail(400, 'Informe um valor booleano para incluir o desvio monetário.', 'INVALID_PRODUCTION_INPUT_COST_VARIANCE');
   }
+  if (typeof includeMovementCost !== 'boolean') {
+    fail(400, 'Informe um valor booleano para incluir o custo por origem.', 'INVALID_PRODUCTION_INPUT_MOVEMENT_COST');
+  }
 
   const prices = new Map();
   for (const entry of unitCosts) {
@@ -34,7 +38,7 @@ function normalizeAssumptions(input) {
     }
     prices.set(sku, BigInt(amountText));
   }
-  return { currency, prices, includeMovementTrace, includeLotTrace, includeCostVariance };
+  return { currency, prices, includeMovementTrace, includeLotTrace, includeCostVariance, includeMovementCost };
 }
 
 function compareInputCosts(comparison, prices) {
@@ -61,6 +65,29 @@ function compareInputCosts(comparison, prices) {
     consumedMinor: String(consumedSubtotal), varianceMinor: String(consumedSubtotal - expectedSubtotal) } };
 }
 
+function summarizeMovementCosts(trace, prices) {
+  let issuedSubtotal = 0n;
+  let returnedSubtotal = 0n;
+  let complete = true;
+  const inputs = trace.map(({ sku, origins }) => {
+    const price = prices.get(sku);
+    if (price === undefined) complete = false;
+    return {
+      sku, unitCostMinor: price === undefined ? null : String(price),
+      origins: origins.map(({ sourceType, issuedQuantity, returnedQuantity }) => {
+        if (price === undefined) return { sourceType, issuedMinor: null, returnedMinor: null, netMinor: null };
+        const issued = BigInt(issuedQuantity) * price;
+        const returned = BigInt(returnedQuantity) * price;
+        issuedSubtotal += issued;
+        returnedSubtotal += returned;
+        return { sourceType, issuedMinor: String(issued), returnedMinor: String(returned), netMinor: String(issued - returned) };
+      }),
+    };
+  });
+  return { complete, inputs, pricedSubtotals: { issuedMinor: String(issuedSubtotal), returnedMinor: String(returnedSubtotal),
+    netMinor: String(issuedSubtotal - returnedSubtotal) } };
+}
+
 export async function previewProductionInputCost(db, actor, orderId, input) {
   if (!actor?.companyId || !actor.branchId || !readRoles.includes(actor.role)) {
     fail(403, 'Perfil sem acesso à prévia de custo de produção.', 'PRODUCTION_ACCESS_DENIED');
@@ -68,7 +95,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   if (typeof orderId !== 'string' || !validId.test(orderId)) {
     fail(400, 'Informe uma ordem de produção válida.', 'INVALID_PRODUCTION_ORDER');
   }
-  const { currency, prices, includeMovementTrace, includeLotTrace, includeCostVariance } = normalizeAssumptions(input);
+  const { currency, prices, includeMovementTrace, includeLotTrace, includeCostVariance, includeMovementCost } = normalizeAssumptions(input);
 
   const { rows } = await db.query(`
     WITH scoped_order AS (
@@ -141,7 +168,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
       SELECT sku, detail."hasComparison", detail."expectedQuantity", detail."consumedQuantity", detail.origins, lot_coverage.quantities
       FROM detail FULL JOIN lot_coverage USING (sku)
     ) combined ON true ORDER BY combined.sku COLLATE "C"`,
-  [actor.companyId, actor.branchId, orderId, includeMovementTrace, includeLotTrace]);
+  [actor.companyId, actor.branchId, orderId, includeMovementTrace || includeMovementCost, includeLotTrace]);
   if (!rows.length) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
 
   let pricedSubtotal = 0n;
@@ -173,14 +200,19 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   const pricedSubtotalMinor = pricedSubtotal.toString();
   return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null,
     complete, comparison, ...(includeMovementTrace ? { movementTrace } : {}), ...(includeLotTrace ? { lotTrace } : {}),
-    ...(includeCostVariance ? { costVariance: compareInputCosts(comparison.inputs, prices) } : {}) };
+    ...(includeCostVariance ? { costVariance: compareInputCosts(comparison.inputs, prices) } : {}),
+    ...(includeMovementCost ? { movementCosts: summarizeMovementCosts(movementTrace, prices) } : {}) };
 }
 
 export async function exportProductionInputCostPreview(db, actor, orderId, input) {
   const preview = await previewProductionInputCost(db, actor, orderId, input);
-  const unitCosts = (preview.costVariance?.inputs ?? preview.inputs).filter(row => row.unitCostMinor !== null)
-    .map(({ sku, unitCostMinor }) => ({ sku, unitCostMinor }));
+  const pricesBySku = new Map();
+  for (const { sku, unitCostMinor } of [...(preview.costVariance?.inputs ?? preview.inputs), ...(preview.movementCosts?.inputs ?? [])]) {
+    if (unitCostMinor !== null) pricesBySku.set(sku, { sku, unitCostMinor });
+  }
+  const unitCosts = [...pricesBySku.values()];
   return { schemaVersion: 1, assumptions: { currency: preview.currency, unitCosts,
     ...(preview.movementTrace ? { includeMovementTrace: true } : {}), ...(preview.lotTrace ? { includeLotTrace: true } : {}),
-    ...(preview.costVariance ? { includeCostVariance: true } : {}) }, preview };
+    ...(preview.costVariance ? { includeCostVariance: true } : {}),
+    ...(preview.movementCosts ? { includeMovementCost: true } : {}) }, preview };
 }

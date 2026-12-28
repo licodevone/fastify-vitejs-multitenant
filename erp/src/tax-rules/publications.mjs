@@ -1,20 +1,29 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = ['tax_rule_maker', 'tax_rule_checker', 'controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pageSize = 100;
 const statuses = new Set(['PENDING', 'CONFIRMED', 'REJECTED']);
-const projection = `SELECT publication.id, publication.rule_version_id AS "ruleVersionId", version.rule_key AS "ruleKey",
+const cutoffEnd = "(($9::date + 1)::timestamp AT TIME ZONE 'UTC')";
+const reviewedAfterCutoff = `publication.reviewed_at >= ${cutoffEnd}`;
+const historicalStatus = `CASE WHEN ${reviewedAfterCutoff} THEN 'PENDING' ELSE publication.status END`;
+
+function publicationProjection(asOf) {
+  const status = asOf ? historicalStatus : 'publication.status';
+  const reviewField = field => asOf ? `CASE WHEN ${reviewedAfterCutoff} THEN NULL ELSE publication.${field} END` : `publication.${field}`;
+  return `SELECT publication.id, publication.rule_version_id AS "ruleVersionId", version.rule_key AS "ruleKey",
     version.version, rule.jurisdiction, version.source_reference AS "sourceReference", publication.environment,
     publication.regulatory_change_id AS "regulatoryChangeId", publication.reference,
-    publication.evidence_reference AS "evidenceReference", publication.reason, publication.status,
-    publication.created_by AS "createdBy", publication.created_at AS "createdAt", publication.reviewed_by AS "reviewedBy",
-    publication.reviewed_at AS "reviewedAt", publication.review_reason AS "reviewReason"
+    publication.evidence_reference AS "evidenceReference", publication.reason, ${status} AS status,
+    publication.created_by AS "createdBy", publication.created_at AS "createdAt", ${reviewField('reviewed_by')} AS "reviewedBy",
+    ${reviewField('reviewed_at')} AS "reviewedAt", ${reviewField('review_reason')} AS "reviewReason"
   FROM erp_tax_catalog_publication publication
   JOIN erp_tax_rule_version version ON version.id = publication.rule_version_id AND version.company_id = publication.company_id
   JOIN erp_tax_rule rule ON rule.company_id = version.company_id AND rule.rule_key = version.rule_key
   WHERE publication.company_id = $1 AND publication.branch_id = $2`;
+}
 
 function scope(actor, allowed = roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
@@ -45,12 +54,12 @@ function inputFields(input, fields) {
 }
 
 async function findPublication(db, scopeKeys, id, lock = false) {
-  const { rows: [publication] } = await db.query(`${projection} AND publication.id = $3${lock ? ' FOR UPDATE OF publication' : ''}`, [...scopeKeys, id]);
+  const { rows: [publication] } = await db.query(`${publicationProjection()} AND publication.id = $3${lock ? ' FOR UPDATE OF publication' : ''}`, [...scopeKeys, id]);
   if (!publication) fail(404, 'Publicação não encontrada nesta filial.', 'TAX_CATALOG_PUBLICATION_NOT_FOUND');
   return publication;
 }
 
-async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference, cursor, limit } = {}) {
+async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference, cursor, limit, asOf } = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
   const change = regulatoryChangeId === undefined ? undefined : identifier(regulatoryChangeId).toLowerCase();
@@ -64,19 +73,24 @@ async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, re
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   }
-  const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
-    AND ($4::text IS NULL OR publication.status = $4)
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF');
+  }
+  const { rows } = await db.query(`${publicationProjection(asOf)} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
+    AND ($4::text IS NULL OR (${asOf ? historicalStatus : 'publication.status'}) = $4)
     AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
     AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
+    ${asOf ? `AND publication.created_at < ${cutoffEnd}` : ''}
     AND ($8::uuid IS NULL OR (publication.created_at, publication.id) < (
       SELECT anchor.created_at, anchor.id FROM erp_tax_catalog_publication anchor
       WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $8
+        ${asOf ? `AND anchor.created_at < ${cutoffEnd}` : ''}
     ))
     ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [
-    ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null,
+    ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null, ...(asOf === undefined ? [] : [asOf]),
   ]);
   const filters = { ruleVersionId: version,
-    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after,
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after, asOf,
       limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   const publications = rows.slice(0, size);
   const truncated = rows.length > size;
@@ -94,7 +108,7 @@ export async function exportTaxCatalogPublications(db, actor, selection) {
 
 export async function exportTaxCatalogPublicationDossier(db, actor, id) {
   const params = scope(actor);
-  const { rows: [record] } = await db.query(`WITH selected AS (${projection} AND publication.id = $3)
+  const { rows: [record] } = await db.query(`WITH selected AS (${publicationProjection()} AND publication.id = $3)
     SELECT selected.*, (SELECT jsonb_build_object('id', change.id, 'title', change.title, 'jurisdiction', change.jurisdiction,
       'effectiveDate', to_char(change.effective_date, 'YYYY-MM-DD'), 'status', change.status)
       FROM erp_regulatory_change change WHERE change.id = selected."regulatoryChangeId"

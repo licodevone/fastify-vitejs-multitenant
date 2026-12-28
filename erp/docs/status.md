@@ -61,6 +61,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. A comparação de fechamento filtra as filiais por impedimentos novos, resolvidos ou mantidos, ou pela ausência de impedimentos nos dois períodos. O motivo pode ser combinado com a transição.
 - Estoque. A fila de minutas documentais consolida os valores por moeda e situação do parecer antes da paginação, com corte histórico e seleção opcional da última minuta por contagem.
 - Implantação. A fila de aceites filtra a situação atual em conjunto com os impedimentos e conserva o cursor das ondas examinadas quando a página fica vazia.
+- Fiscal. A fila de publicações tributárias de teste recompõe o estado registrado até uma data de corte em UTC, com os mesmos filtros no painel e no JSON.
+- Estoque. O dossiê de conciliação de custódia por SKU inclui evidências conferidas e divergentes, com totais por grupo e indicação de truncamento.
+- Produção. A prévia de custo de insumos detalha baixas e devoluções por origem, inclusive estornos integrais e valores parciais quando falta preço.
+- Operação. A fila de alertas compara o tempo exato de resolução com a meta informada e totaliza os encerramentos por gravidade antes da paginação.
 
 ## Próximas frentes independentes
 

@@ -2250,12 +2250,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const incompleteInputCost = await post(planner, inputCostPath, { currency: 'BRL' });
   assert.equal(incompleteInputCost.statusCode, 200, incompleteInputCost.payload);
   assert.equal(incompleteInputCost.json().totalMinor, null);
-  const inputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }], includeMovementTrace: true };
+  const inputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }],
+    includeMovementTrace: true, includeMovementCost: true };
   const inputCost = await post(productionManager, inputCostPath, inputCostScenario);
   assert.equal(inputCost.statusCode, 200, inputCost.payload);
   assert.equal(inputCost.json().totalMinor, '375');
   assert.deepEqual(inputCost.json().movementTrace.map(row => row.sku), ['CAIXA']);
   assert.equal(inputCost.json().movementTrace[0].origins.reduce((total, row) => total + BigInt(row.issuedQuantity), 0n), 3n);
+  assert.deepEqual(inputCost.json().movementCosts.pricedSubtotals,
+    { issuedMinor: '375', returnedMinor: '0', netMinor: '375' });
   assert.deepEqual(inputCost.json().comparison, { processedQuantity: '3',
     inputs: [{ sku: 'CAIXA', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' }],
   });
@@ -6065,6 +6068,37 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(catalogDossier.json(), { schemaVersion: 1, publication: publicationConfirmed.json().publication, linkedRegulatoryChange: null });
   await get(catalogDossierPath, requester, 403);
   assert.equal((await get(`${catalogPublicationPath}?status=INVALID`, controller, 400)).code, 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
+  const { rows: historicalPublications } = await pool.query(`
+    INSERT INTO erp_tax_catalog_publication (id, company_id, branch_id, rule_version_id,
+      reference, evidence_reference, reason, status, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+    SELECT gen_random_uuid(), publication.company_id, publication.branch_id, publication.rule_version_id,
+      fixture.reference, 'EVID-CORTE', 'Publicação sintética', 'REJECTED', publication.created_by,
+      fixture.created_at, publication.reviewed_by, '2002-01-02T00:00:00Z', 'Parecer posterior ao primeiro corte'
+    FROM erp_tax_catalog_publication publication
+    CROSS JOIN (VALUES ('CAT-CORTE-01', '2002-01-01T23:59:59.999999Z'::timestamptz),
+      ('CAT-CORTE-02', '2002-01-02T00:00:00Z'::timestamptz)) fixture(reference, created_at)
+    WHERE publication.id = $1 RETURNING id, reference`, [catalogPublicationId]);
+  const publicationBeforeCutoff = historicalPublications.find(row => row.reference === 'CAT-CORTE-01');
+  const publicationAtCutoff = historicalPublications.find(row => row.reference === 'CAT-CORTE-02');
+  const historicalPublicationPath = `${catalogPublicationPath}?reference=CAT-CORTE`;
+  const beforeReviewPublication = await get(`${historicalPublicationPath}&asOf=2002-01-01&status=PENDING`, controller);
+  assert.deepEqual(beforeReviewPublication.publications.map(({ id, status, reviewedAt, reviewedBy, reviewReason }) =>
+    [id, status, reviewedAt, reviewedBy, reviewReason]), [[publicationBeforeCutoff.id, 'PENDING', null, null, null]]);
+  assert.deepEqual((await get(`${historicalPublicationPath}&asOf=2002-01-01&status=REJECTED`, controller)).publications, []);
+  assert.deepEqual((await get(`${historicalPublicationPath}&asOf=2002-01-01&cursor=${publicationAtCutoff.id}`, controller)).publications, []);
+  const reviewedPublicationQuery = 'reference=CAT-CORTE&asOf=2002-01-02&status=REJECTED&limit=1';
+  const reviewedPublicationPage = await get(`${catalogPublicationPath}?${reviewedPublicationQuery}`, controller);
+  assert.deepEqual(reviewedPublicationPage.publications.map(row => [row.id, row.status, row.reviewedAt]),
+    [[publicationAtCutoff.id, 'REJECTED', '2002-01-02T00:00:00.000Z']]);
+  assert.equal(reviewedPublicationPage.nextCursor, publicationAtCutoff.id);
+  assert.deepEqual((await get(`${catalogPublicationPath}?${reviewedPublicationQuery}&cursor=${reviewedPublicationPage.nextCursor}`, controller))
+    .publications.map(row => row.id), [publicationBeforeCutoff.id]);
+  assert.deepEqual(await get(`${catalogPublicationPath}/export?${reviewedPublicationQuery}`, controller), {
+    schemaVersion: 1, filters: { ruleVersionId: null, reference: 'CAT-CORTE', asOf: '2002-01-02', status: 'REJECTED', limit: 1 },
+    ...reviewedPublicationPage,
+  });
+  assert.deepEqual((await get(`${catalogPublicationPath}?${reviewedPublicationQuery}`, remoteController)).publications, []);
+  assert.equal((await get(`${historicalPublicationPath}&asOf=2002-02-29`, controller, 400)).code, 'TAX_CATALOG_PUBLICATION_INVALID_CUTOFF');
   const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
   assert.equal(taxResult.json().trace.output.taxMinor, '125');
@@ -10372,6 +10406,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const alertClosureDay = closedAlert.json().alert.history.find(event => event.action === 'close').occurredAt.slice(0, 10);
   const closedAlertQuery = new URLSearchParams({ closedFrom: alertClosureDay, closedTo: alertClosureDay, reference: observedAlert.json().alert.reference });
   const alertClosurePage = await get(`${operationalAlertsPath}?${closedAlertQuery}`, technicalActor);
+  const alertTargetQuery = new URLSearchParams(closedAlertQuery);
+  alertTargetQuery.set('resolutionTargetMinutes', '525600');
+  const alertTargetPage = await get(`${operationalAlertsPath}?${alertTargetQuery}`, technicalActor);
+  assert.equal(alertTargetPage.alerts[0].resolutionTargetStatus, 'WITHIN');
+  assert.equal(alertTargetPage.resolutionTarget.withinCount, '1');
+  assert.equal((await get(`${operationalAlertsPath}/export?${alertTargetQuery}`, technicalActor)).filters.resolutionTargetMinutes, 525600);
   assert.deepEqual(alertClosurePage.alerts.map(row => row.id), [observedAlert.json().alert.id]);
   assert.equal(alertClosurePage.resolution.count, '1');
   assert.deepEqual(await get(`${operationalAlertsPath}/export?${closedAlertQuery}`, technicalActor), {
@@ -10579,6 +10619,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       movements: { entries: [], truncated: false } },
   });
   await get('/api/stock/transferred-lots/reconciliation?details=1', receivingWarehouse, 400);
+  const fullCustodySelection = '&details=1&evidenceScope=ALL';
+  const custodyDossier = await get(`${custodyReconciliationPath}${fullCustodySelection}`, receivingWarehouse);
+  assert.deepEqual(custodyDossier.rows, custodyReconciliation.rows);
+  assert.ok(custodyDossier.evidence.receipts.entries.some(row => row.lotCode === issueLotSelection.lotCode && !row.quantityMismatch));
+  assert.ok(custodyDossier.evidence.allocations.entries.some(row => row.purpose === 'ISSUE' && row.matchesScope));
+  assert.deepEqual(new Set(custodyDossier.evidence.movements.entries.map(row => row.sourceType)),
+    new Set(['custody_lot_issue', 'custody_lot_issue_reversal']));
+  assert.equal(custodyDossier.evidence.movements.total, '2');
+  assert.deepEqual(await get(`${custodyReconciliationExportPath}${fullCustodySelection}`, receivingWarehouse), {
+    schemaVersion: 1, ...custodyDossier, filters: { sku: issueLotSelection.sku, limit: 50, details: '1', evidenceScope: 'ALL' },
+  });
+  assert.deepEqual(await get(`${custodyReconciliationPath}${fullCustodySelection}`, warehouse), { rows: [], truncated: false });
 
   const beforeOutputReversal = (await get('/api/stock', warehouse)).positions;
   const reversibleOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });
@@ -10596,11 +10648,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reversedOutput = await post(productionManager, reverseOutputPath, reverseOutputInput);
   assert.equal(reversedOutput.statusCode, 200, reversedOutput.payload);
   assert.equal(reversedOutput.json().order.producedQuantity, 0);
-  const reversedInputCost = await post(productionManager, `${productionUrl}/${reversibleOrder.json().order.id}/input-cost-preview`, { currency: 'BRL' });
+  const reversedInputCostPath = `${productionUrl}/${reversibleOrder.json().order.id}/input-cost-preview`;
+  const reversedInputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }], includeMovementCost: true };
+  const reversedInputCost = await post(productionManager, reversedInputCostPath, reversedInputCostScenario);
   assert.equal(reversedInputCost.statusCode, 200, reversedInputCost.payload);
   assert.deepEqual(reversedInputCost.json().comparison, { processedQuantity: '0',
     inputs: [{ sku: 'CAIXA', expectedQuantity: '0', consumedQuantity: '0', varianceQuantity: '0' }],
   });
+  assert.deepEqual(reversedInputCost.json().movementCosts.pricedSubtotals,
+    { issuedMinor: '125', returnedMinor: '125', netMinor: '0' });
+  assert.deepEqual(reversedInputCost.json().movementCosts.inputs[0].origins.find(row => row.sourceType === 'production_output_reversal'),
+    { sourceType: 'production_output_reversal', issuedMinor: '0', returnedMinor: '125', netMinor: '-125' });
+  assert.deepEqual((await post(productionManager, `${reversedInputCostPath}/export`, reversedInputCostScenario)).json(),
+    { schemaVersion: 1, assumptions: reversedInputCostScenario, preview: reversedInputCost.json() });
   assert.ok(reversedOutput.json().order.reports.find(row => row.id === outputToReverse.id).reversal);
   const stockAfterOutputReversal = (await get('/api/stock', warehouse)).positions;
   for (const sku of ['KIT', 'CAIXA']) {

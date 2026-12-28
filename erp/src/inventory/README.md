@@ -104,6 +104,8 @@ Com `summary=1`, o painel e o JSON apresentam as contagens exatas de SKUs confer
 
 Com `sku` e `details=1`, a consulta e seu JSON detalham os comprovantes, as alocações aprovadas e os movimentos divergentes do SKU na filial de destino. Cada grupo traz até 50 evidências e indica truncamento. Valores ausentes aparecem como `null`. O painel abre as evidências do SKU e mostra os valores esperados e registrados.
 
+Acrescente `evidenceScope=ALL` para incluir também os registros conferidos, com divergências primeiro. O painel individual usa esse recorte para qualquer resultado de conciliação. Cada grupo inclui `total`, a contagem exata antes do limite, e `truncated` identifica quando o JSON exibe apenas parte das evidências.
+
 A consulta e o JSON também aceitam `status=MATCHED|DIVERGENT` e `issue` com um código da lista de divergências, como `MOVEMENT_MISMATCH`. Os filtros são combináveis, aplicados ao resultado da conferência antes do limite e mantêm todos os códigos encontrados em cada SKU selecionado. Cada linha no painel oferece o download individual da conferência do SKU.
 
 ### Conferência de ajustes de inventário

@@ -1188,7 +1188,8 @@ function renderProductionInputCost(order, path) {
       const unitCostMinor = values.get(`cost-${sku}`).trim();
       return unitCostMinor ? [{ sku, unitCostMinor }] : [];
     });
-    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true, includeLotTrace: true, includeCostVariance: true };
+    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true, includeLotTrace: true,
+      includeCostVariance: true, includeMovementCost: true };
     submit.disabled = true;
     const inputs = form.querySelectorAll("input");
     for (const input of inputs) input.disabled = true;
@@ -1204,7 +1205,7 @@ function renderProductionInputCost(order, path) {
       const { inputs: varianceInputs, pricedSubtotals, complete: varianceComplete } = preview.costVariance;
       const costs = new Map(varianceInputs.map(row => [row.sku, row]));
       const { processedQuantity, inputs: comparison } = preview.comparison;
-      for (const { sku } of preview.inputs) {
+      for (const { sku } of [...comparison, ...preview.movementCosts.inputs]) {
         if (knownSkus.has(sku)) continue;
         knownSkus.add(sku);
         submit.before(costField(sku));
@@ -1228,11 +1229,20 @@ function renderProductionInputCost(order, path) {
           production_order: "Ordem de produção", production_report: "Apontamento de produção", production_loss: "Apontamento de perda",
           production_loss_reversal: "Estorno de perda", production_output_reversal: "Estorno de produção",
         };
+        const { complete, pricedSubtotals: totals, inputs: movementCosts } = preview.movementCosts;
+        const valuedMovements = new Map(movementCosts.flatMap(row => row.origins.map(origin =>
+          [JSON.stringify([row.sku, origin.sourceType]), origin])));
         const trace = element("details");
-        trace.append(element("summary", "Baixas e devoluções por origem"),
-          makeTable(["Insumo", "Origem do movimento", "Baixado", "Devolvido"], preview.movementTrace.flatMap(row => row.origins.map(origin => [
-            row.sku, origins[origin.sourceType] ?? origin.sourceType, format(origin.issuedQuantity), format(origin.returnedQuantity),
-          ]))));
+        trace.append(element("summary", "Baixas, devoluções e custos por origem"),
+          element("p", `Valores em ${unit}${complete ? "." : ". Os totais incluem os insumos com preço informado."}`),
+          makeTable(["Insumo", "Origem do movimento", "Baixado", "Devolvido", "Custo da baixa", "Custo devolvido", "Custo líquido"],
+            preview.movementTrace.flatMap(row => row.origins.map(origin => {
+              const valued = valuedMovements.get(JSON.stringify([row.sku, origin.sourceType]));
+              return [row.sku, origins[origin.sourceType] ?? origin.sourceType, format(origin.issuedQuantity), format(origin.returnedQuantity),
+                format(valued.issuedMinor), format(valued.returnedMinor), format(valued.netMinor)];
+            }))),
+          makeTable(["Custo total das baixas", "Custo total devolvido", "Custo líquido total"],
+            [[format(totals.issuedMinor), format(totals.returnedMinor), format(totals.netMinor)]]));
         result.append(trace);
       }
       if (preview.lotTrace?.length) {
@@ -2972,7 +2982,8 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, nextCursor, summary, statusCounts, resolution }, params = new URLSearchParams()) {
+  function display({ alerts, nextCursor, summary, statusCounts, resolution, resolutionTarget }, params = new URLSearchParams()) {
+    const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
@@ -2989,9 +3000,10 @@ function renderOperationalAlerts(container) {
         openOperationalForm(`${actions[action]} alerta`, `${alertPath}/actions/${action}`, fields);
       }) : "—";
       return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status],
-        alert.stageAgeHours ?? "—", history, control];
+        alert.stageAgeHours ?? "—", ...(resolutionTarget ? [targetLabels[alert.resolutionTargetStatus] ?? "—"] : []), history, control];
     });
-    result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Horas na etapa", "Histórico", "Ação"], rows)
+    result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Horas na etapa",
+      ...(resolutionTarget ? ["Meta de resolução"] : []), "Histórico", "Ação"], rows)
       : element("p", "Nenhum alerta no recorte selecionado."));
     const pending = element("section");
     pending.append(element("h3", "Pendências no recorte"), element("p", `${summary.pendingCount} alertas pendentes.`));
@@ -3003,6 +3015,11 @@ function renderOperationalAlerts(container) {
     if (resolution) result.prepend(makeTable(["Alertas encerrados no recorte", "Resolução mínima (min)", "Resolução média (min)",
       "Resolução máxima (min)"], [[resolution.count, resolution.minimumMinutes ?? "—",
       resolution.averageMinutes ?? "—", resolution.maximumMinutes ?? "—"]]));
+    if (resolutionTarget) result.prepend(element("h3", `Encerramentos na meta de ${resolutionTarget.minutes} min`),
+      makeTable(["Gravidade", "Dentro da meta", "Acima da meta"], [
+        ["Todas", resolutionTarget.withinCount, resolutionTarget.exceededCount],
+        ...resolutionTarget.bySeverity.map(row => [severities[row.severity], row.withinCount, row.exceededCount]),
+      ]));
     const navigation = element("div", undefined, "filter");
     if (params.has("cursor")) {
       const firstPage = new URLSearchParams(params);
@@ -3030,6 +3047,7 @@ function renderOperationalAlerts(container) {
     field("createdTo", "Registro final (UTC)", { type: "date", optional: true }),
     field("closedFrom", "Encerramento inicial (UTC)", { type: "date", optional: true }),
     field("closedTo", "Encerramento final (UTC)", { type: "date", optional: true }),
+    field("resolutionTargetMinutes", "Meta de resolução (min)", { type: "number", min: 1, max: 525600, optional: true }),
     field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }),
     field("minStageHours", "Mínimo de horas na etapa", { type: "number", min: 0, max: 87600, optional: true }), submit);
   async function load(params) {

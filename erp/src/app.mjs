@@ -278,6 +278,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
     reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours,
     createdFrom: query.createdFrom, createdTo: query.createdTo, closedFrom: query.closedFrom, closedTo: query.closedTo,
+    resolutionTargetMinutes: query.resolutionTargetMinutes,
     cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async (request, reply) =>
