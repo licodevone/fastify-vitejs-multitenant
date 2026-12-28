@@ -1584,9 +1584,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="comparacao-balancetes.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
+  const ledgerOccurrenceFilters = ({ query: { period, occurredFrom, occurredTo } }) => ({ period, occurredFrom, occurredTo });
+  app.get('/api/accounting/reconciliation', async request =>
+    reconcileLedger(pool, requireActor(request), ledgerOccurrenceFilters(request)));
   app.get('/api/accounting/reconciliation/export', async (request, reply) => {
-    const report = await exportLedgerReconciliation(pool, requireActor(request), { period: request.query.period });
+    const report = await exportLedgerReconciliation(pool, requireActor(request), ledgerOccurrenceFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="conciliacao-razao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -112,7 +112,8 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
   const submit = element('button', 'Consultar histórico', 'secondary');
   submit.type = 'submit';
   form.append(field('acceptedFrom', 'Aceite a partir de (UTC)', { type: 'date', optional: true }),
-    field('acceptedTo', 'Aceite até (UTC)', { type: 'date', optional: true }), submit);
+    field('acceptedTo', 'Aceite até (UTC)', { type: 'date', optional: true }),
+    field('targetHours', 'Meta após conclusão e confirmação (horas)', { type: 'number', min: 0, max: 87600, optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const historySection = element('div');
@@ -120,13 +121,17 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
   historySection.append(element('h4', 'Histórico de aceites internos'), form, output);
   panel.append(element('summary', 'Prontidão das evidências para o aceite'), result, historySection);
   const utc = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
-  const baseQuery = () => new URLSearchParams({ validity: '1', limit: '50' });
+  const baseQuery = () => new URLSearchParams({ validity: '1', timing: '1', limit: '50' });
   function showHistory(history, query) {
     output.replaceChildren(element('p', `${history.filteredCount} aceite(s) no período consultado.`));
+    const hasTarget = history.filters.targetHours !== undefined;
+    const minutes = value => value === null || value === undefined ? '—' : `${value} min`;
     if (history.acceptances.length) {
-      output.append(makeTable(['Data do aceite (UTC)', 'Responsável pelo aceite', 'Conferência', 'Justificativa', 'Vigência'],
+      output.append(makeTable(['Data do aceite (UTC)', 'Responsável pelo aceite', 'Conferência', 'Justificativa', 'Vigência',
+        'Desde a conclusão', 'Desde a confirmação', ...(hasTarget ? [`Meta de ${history.filters.targetHours} h`] : [])],
         history.acceptances.map(row => [utc.format(new Date(row.acceptedAt)), row.acceptedBy, row.attestationId, row.reason,
-          acceptanceValidityLabels[row.validity.status]])));
+          acceptanceValidityLabels[row.validity.status], minutes(row.timing.minutesSinceConclusion), minutes(row.timing.minutesSinceConfirmation),
+          ...(hasTarget ? [row.timing.targetStatus === 'WITHIN_TARGET' ? 'Dentro da meta' : row.timing.targetStatus === 'OVERDUE' ? 'Fora da meta' : '—'] : [])])));
     }
     const navigation = element('div', undefined, 'filter');
     const download = element('a', 'Baixar página de aceites em JSON', 'secondary');

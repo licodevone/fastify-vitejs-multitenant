@@ -280,6 +280,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. A fila de lotes em custódia na filial de destino permite navegar pelo recorte com totais integrais e exportação paginada.
 - Planejamento. A simulação de capacidade respeita a primeira e a última data de cada ordem e identifica demanda sem alocação até o prazo.
 
+- Contabilidade. A conferência do razão filtra pela ocorrência em UTC e aplica o intervalo, a conta e a moeda ao mesmo lado da divergência.
+- Fiscal. A fila de cobertura de ensaios internos de NF-e aceita o intervalo UTC de importação da pré-entrada.
+- Implantação. O histórico de aceites por onda permite aferir o tempo entre a conclusão, a confirmação e o parecer, com meta opcional.
+- Banco. O dossiê da conferência projetada indica se o vínculo efetivo é compatível, divergente, desfeito ou ainda sem evidência suficiente.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

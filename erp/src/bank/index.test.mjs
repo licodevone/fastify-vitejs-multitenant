@@ -100,6 +100,7 @@ test('compara saldos projetados com linhas bancárias por direção, valor, moed
   assert.equal(recorded.review.reason, 'Nota vinculada para acompanhamento');
   const reviewed = await compareBankStatementProjectedDocuments(db, treasury, debit.id);
   assert.deepEqual(reviewed, { ...outgoing, review: recorded.review,
+    reconciliationAudit: { status: 'AWAITING_MATCH', current: null, latestEvent: null, differences: [] },
     reconciliationCandidates: { kind: 'SUPPLIER_PAYMENT', documents: [], truncated: false } });
   await assert.rejects(db.query('DELETE FROM erp_bank_projected_document_review WHERE statement_entry_id = $1', [debit.id]),
     { code: '55000' });
@@ -111,6 +112,8 @@ test('compara saldos projetados com linhas bancárias por direção, valor, moed
   assert.equal(matched.entry.matched, true);
   assert.deepEqual(matched.documents, []);
   assert.deepEqual(matched.review, recorded.review);
+  assert.equal(matched.reconciliationAudit.status, 'UNVERIFIED');
+  assert.equal(matched.reconciliationAudit.latestEvent.action, 'MATCHED');
   await assert.rejects(review(controller), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
 });
 
@@ -179,6 +182,32 @@ test('concilia conferências somente com registros exatos da mesma fatura, sem n
     assert.deepEqual(confirmed.review, review);
     assert.equal(confirmed.entry.matched, true);
     assert.deepEqual(confirmed.reconciliationCandidates.documents, []);
+    assert.equal(confirmed.reconciliationAudit.status, 'CONFIRMED');
+    assert.equal(confirmed.reconciliationAudit.current.invoiceId, invoiceId);
+    assert.equal(confirmed.reconciliationAudit.latestEvent.documentId, 'EXATO');
+    assert.deepEqual(confirmed.reconciliationAudit.differences, []);
+
+    const idField = { payments: 'paymentId', receipts: 'receiptId', refunds: 'refundId' }[records];
+    const version = matched[records][0].reconciliation.version ?? 1;
+    const storeAction = (action, recordId, extra = {}) => transaction(db, client => store.mutateWithClient(client, {
+      actor: controller, id, action, key: randomUUID(),
+      payload: { statementEntryId: entry.id, [idField]: recordId, ...(isPurchase && action === 'reconcile' ? {} : { reason: 'Conferência' }), ...extra },
+    }));
+    await storeAction('unreconcile', 'EXATO', { version });
+    const unlinked = await compareBankStatementProjectedDocuments(db, treasury, entry.id);
+    assert.deepEqual(unlinked.review, review);
+    assert.equal(unlinked.reconciliationAudit.status, 'UNLINKED');
+    assert.equal(unlinked.reconciliationAudit.current, null);
+    assert.equal(unlinked.reconciliationAudit.latestEvent.action, 'UNMATCHED');
+    assert.equal(unlinked.reconciliationAudit.latestEvent.documentId, 'EXATO');
+
+    await storeAction('reconcile', 'OUTRA-NOTA');
+    const wrongLink = await compareBankStatementProjectedDocuments(db, treasury, entry.id);
+    assert.deepEqual(wrongLink.review, review);
+    assert.equal(wrongLink.reconciliationAudit.status, 'DIVERGENT');
+    assert.equal(wrongLink.reconciliationAudit.current.invoiceId, 'OUTRA');
+    assert.equal(wrongLink.reconciliationAudit.latestEvent.documentId, 'OUTRA-NOTA');
+    assert.deepEqual(wrongLink.reconciliationAudit.differences, ['invoiceId']);
   }
   assert.equal((await db.query('SELECT count(*)::int AS total FROM erp_ledger_entry')).rows[0].total, 0);
 });

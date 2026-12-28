@@ -248,7 +248,7 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerM
 }
 
 export async function inspectBranchClosingReconciliation(db, actor,
-  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField,
+  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, occurredFrom, occurredTo,
     amountSummary, fieldSummary, accountSummary } = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (amountSummary !== undefined && amountSummary !== '1') {
@@ -266,7 +266,7 @@ export async function inspectBranchClosingReconciliation(db, actor,
   if (!branch) fail(404, 'Filial não encontrada na empresa.', 'ACCOUNTING_BRANCH_NOT_FOUND');
 
   const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId },
-    { period, offset, status, documentId, sourceEntryId, account, currency, module, mismatchField,
+    { period, offset, status, documentId, sourceEntryId, account, currency, module, mismatchField, occurredFrom, occurredTo,
       includeModuleSummary: true, includeAmountSummary: amountSummary === '1', includeFieldSummary: fieldSummary === '1',
       includeAccountSummary: accountSummary === '1' });
   const position = Number(offset);
@@ -276,6 +276,7 @@ export async function inspectBranchClosingReconciliation(db, actor,
     ...(account === undefined ? {} : { account: account.trim().toUpperCase() }),
     ...(currency === undefined ? {} : { currency: currency.trim().toUpperCase() }),
     ...(module === undefined ? {} : { module: module.trim().toLowerCase() }),
+    ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
     ...(mismatchField === undefined ? {} : { mismatchField }), ...(amountSummary === undefined ? {} : { amountSummary }),
     ...(fieldSummary === undefined ? {} : { fieldSummary }), ...(accountSummary === undefined ? {} : { accountSummary }) };
   return { ...branch, ...report, offset: position, nextOffset: report.truncated ? position + report.differences.length : null,

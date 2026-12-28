@@ -170,9 +170,23 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.deepEqual(postedOnly.differences, [diffs.get(drift)]);
   const crossed = await seed({ source: [entry('J-CROSS', [
     { account: 'C', debitMinor: 20, creditMinor: 0 }, { account: 'B', debitMinor: 0, creditMinor: 20 },
-  ])], posted: [{ ...entry('J-CROSS'), currency: 'EUR' }] });
+  ])], posted: [{ ...entry('J-CROSS'), currency: 'EUR', occurredAt: '2026-05-02T00:00:00.000Z' }] });
   assert.deepEqual((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'C', currency: 'EUR' })).differences, []);
   assert.equal((await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed, account: 'A', currency: 'EUR' })).filteredCount, 1);
+  const onlySourceDay = { period: '2026-04', documentId: crossed, occurredFrom: '2026-05-01', occurredTo: '2026-05-01' };
+  const datedSource = await reconcileLedger(db, actor, { ...onlySourceDay, account: 'C', currency: 'BRL' });
+  assert.equal(datedSource.filteredCount, 1);
+  assert.deepEqual(datedSource.occurrenceWindow, { fromUtc: '2026-05-01', toUtc: '2026-05-01' });
+  assert.equal((await reconcileLedger(db, actor, { ...onlySourceDay, account: 'A', currency: 'EUR' })).filteredCount, 0);
+  const onlyLedgerDay = { ...onlySourceDay, occurredFrom: '2026-05-02', occurredTo: '2026-05-02', account: 'A', currency: 'EUR' };
+  const datedLedger = await reconcileLedger(db, actor, onlyLedgerDay);
+  assert.deepEqual(datedLedger.differences, datedSource.differences);
+  assert.deepEqual(await exportLedgerReconciliation(db, actor, onlyLedgerDay), { schemaVersion: 1, ...datedLedger });
+  const outOfWindow = await reconcileLedger(db, actor, { period: '2026-04', occurredTo: '2026-04-30' });
+  assert.deepEqual(outOfWindow.differences, []);
+  assert.equal(outOfWindow.balanced, false);
+  await assert.rejects(reconcileLedger(null, actor, { ...onlySourceDay, occurredTo: '2026-04-30' }),
+    { code: 'INVALID_LEDGER_DIFFERENCE_OCCURRENCE_RANGE' });
   const crossedAmounts = await reconcileLedger(db, actor, { period: '2026-04', documentId: crossed,
     includeAmountSummary: true, includeAccountSummary: true });
   assert.deepEqual(crossedAmounts.amountSummary, [

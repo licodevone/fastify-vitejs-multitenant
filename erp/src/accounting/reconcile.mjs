@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const allowedRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
@@ -153,11 +154,15 @@ WITH bounds AS (
   WHERE ($6::text IS NULL OR status = $6) AND ($7::uuid IS NULL OR "documentId" = $7)
     AND ($8::text IS NULL OR "sourceEntryId" = $8)
     AND ($11::text IS NULL OR module = $11)
-    AND (($9::text IS NULL AND $10::text IS NULL)
+    AND (($9::text IS NULL AND $10::text IS NULL AND $17::date IS NULL AND $18::date IS NULL)
       OR (($9 IS NULL OR source_lines @> jsonb_build_array(jsonb_build_object('account', $9)))
-        AND ($10 IS NULL OR source_metadata->>'currency' = $10))
+        AND ($10 IS NULL OR source_metadata->>'currency' = $10)
+        AND ($17 IS NULL OR (source_metadata->>'occurredAt')::timestamptz >= ($17::timestamp AT TIME ZONE 'UTC'))
+        AND ($18 IS NULL OR (source_metadata->>'occurredAt')::timestamptz < (($18 + 1)::timestamp AT TIME ZONE 'UTC')))
       OR (($9 IS NULL OR posted_lines @> jsonb_build_array(jsonb_build_object('account', $9)))
-        AND ($10 IS NULL OR posted_metadata->>'currency' = $10)))
+        AND ($10 IS NULL OR posted_metadata->>'currency' = $10)
+        AND ($17 IS NULL OR (posted_metadata->>'occurredAt')::timestamptz >= ($17::timestamp AT TIME ZONE 'UTC'))
+        AND ($18 IS NULL OR (posted_metadata->>'occurredAt')::timestamptz < (($18 + 1)::timestamp AT TIME ZONE 'UTC'))))
 ), filtered AS (
   SELECT * FROM selected WHERE $13::text IS NULL OR $13 = ANY(fields)
 ), field_totals AS (
@@ -201,7 +206,7 @@ WITH bounds AS (
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
        CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $8::text IS NOT NULL OR $9::text IS NOT NULL
-                 OR $10::text IS NOT NULL OR $11::text IS NOT NULL OR $13::text IS NOT NULL
+                 OR $10::text IS NOT NULL OR $11::text IS NOT NULL OR $13::text IS NOT NULL OR $17 IS NOT NULL OR $18 IS NOT NULL
             THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
        CASE WHEN $12::boolean THEN
          coalesce((SELECT jsonb_agg(to_jsonb(module_totals) ORDER BY module) FROM module_totals), '[]')
@@ -244,7 +249,7 @@ function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
 }
 
 export async function reconcileLedger(db, actor,
-  { period, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField,
+  { period, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, occurredFrom, occurredTo,
     includeModuleSummary = false, includeAmountSummary = false, includeFieldSummary = false, includeAccountSummary = false } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
@@ -276,9 +281,14 @@ export async function reconcileLedger(db, actor,
   if (mismatchField !== undefined && !mismatchFields.has(mismatchField)) {
     fail(400, 'Selecione um campo válido para consultar as divergências.', 'INVALID_LEDGER_MISMATCH_FIELD');
   }
+  if ((occurredFrom !== undefined && !isBusinessDate(occurredFrom)) || (occurredTo !== undefined && !isBusinessDate(occurredTo))
+      || (occurredFrom && occurredTo && occurredFrom > occurredTo)) {
+    fail(400, 'Informe um intervalo válido para a ocorrência em UTC.', 'INVALID_LEDGER_DIFFERENCE_OCCURRENCE_RANGE');
+  }
   const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`,
     detailLimit, start, status ?? null, documentId ?? null, sourceEntryId?.trim() ?? null, accountCode || null, currencyCode || null,
-    moduleCode || null, includeModuleSummary, mismatchField ?? null, includeAmountSummary, includeFieldSummary, includeAccountSummary]);
+    moduleCode || null, includeModuleSummary, mismatchField ?? null, includeAmountSummary, includeFieldSummary, includeAccountSummary,
+    occurredFrom ?? null, occurredTo ?? null]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -291,6 +301,9 @@ export async function reconcileLedger(db, actor,
   }));
   const filteredCount = report.filteredCount ?? differenceCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,
+    ...(occurredFrom !== undefined || occurredTo !== undefined ? {
+      occurrenceWindow: { fromUtc: occurredFrom ?? null, toUtc: occurredTo ?? null },
+    } : {}),
     ...(report.filteredCount == null ? {} : { filteredCount }),
     ...(includeModuleSummary ? { moduleSummary: report.moduleSummary } : {}),
     ...(includeAmountSummary ? { amountSummary: report.amountSummary } : {}),

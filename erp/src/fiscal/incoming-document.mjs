@@ -504,11 +504,18 @@ export async function readIncomingNfeInternalTestValidityPage(db, actor, { purch
     filters, filteredCount, nextCursor, pageSummary, blockersByCheck: Object.fromEntries(blockersByCheck), entries };
 }
 
-export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, outcome, reviewStatus, cursor, limit } = {}) {
+export async function readIncomingNfeInternalTestCoverage(db, actor, {
+  asOf, importedFrom, importedTo, outcome, reviewStatus, cursor, limit,
+} = {}) {
   requireRole(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   }
+  if ((importedFrom !== undefined && !isBusinessDate(importedFrom)) || (importedTo !== undefined && !isBusinessDate(importedTo))
+    || (importedFrom && importedTo && importedFrom > importedTo)) {
+    fail(400, 'Informe um intervalo válido de importação em UTC.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_IMPORT_RANGE');
+  }
+  const byImportDate = importedFrom !== undefined || importedTo !== undefined;
   if (reviewStatus !== undefined && !['ALL', 'NO_TEST', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
     fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
   }
@@ -542,6 +549,8 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, out
         AND (ends_at IS NULL OR review.reviewed_at < ends_at)
       WHERE document.company_id = $1 AND document.branch_id = $2
         AND (ends_at IS NULL OR document.imported_at < ends_at)
+        AND ($8::date IS NULL OR document.imported_at >= ($8::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($9::date IS NULL OR document.imported_at < (($9::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), selected AS (
       SELECT * FROM coverage WHERE ($4::text IS NOT NULL OR $7::text <> 'ALL')
         AND ($4::text IS NULL OR outcome = $4)
@@ -561,10 +570,12 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, out
         'confirmed', count(*) FILTER (WHERE "reviewStatus" = 'CONFIRMED')::text,
         'rejected', count(*) FILTER (WHERE "reviewStatus" = 'REJECTED')::text
       ) AS "reviewSummary",
+      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM selected) END AS "filteredCount",
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       (SELECT coalesce(jsonb_agg(page ORDER BY "importedAt" DESC, "documentId" DESC), '[]'::jsonb) FROM page) AS entries
-    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1, reviewStatus ?? null]);
-  const { cursorFound, entries, reviewSummary, ...counts } = row;
+    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1, reviewStatus ?? null,
+    importedFrom ?? null, importedTo ?? null, byImportDate && showDetail]);
+  const { cursorFound, entries, reviewSummary, filteredCount, ...counts } = row;
   if (!cursorFound) fail(404, 'A pré-entrada do cursor não pertence a este recorte.', 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND');
   const page = entries.slice(0, size).map(({ reviewStatus: status, reviewedAt, ...entry }) => ({
     ...entry, importedAt: new Date(entry.importedAt),
@@ -574,8 +585,10 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, out
   return {
     schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, asOf: asOf ?? null,
     basis: 'LATEST_RECORDED_INTERNAL_TEST', verification: 'unverified', ...counts,
+    ...(byImportDate ? { importedFrom: importedFrom ?? null, importedTo: importedTo ?? null } : {}),
     ...(reviewStatus === undefined ? {} : { reviewStatus, reviewSummary }),
-    ...(showDetail ? { detail: { outcome: outcome ?? null, entries: page, nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
+    ...(showDetail ? { detail: { outcome: outcome ?? null, ...(byImportDate ? { filteredCount } : {}), entries: page,
+      nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
   };
 }
 

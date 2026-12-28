@@ -264,7 +264,7 @@ function latestAcceptanceValidity(acceptance, readiness) {
   return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
 }
 
-export async function listPilotAcceptances(client, actor, waveId, { validity, acceptedFrom, acceptedTo, limit, cursor } = {}) {
+export async function listPilotAcceptances(client, actor, waveId, { validity, acceptedFrom, acceptedTo, limit, cursor, timing, targetHours } = {}) {
   const keys = scope(actor, waveId);
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para consultar a vigência dos aceites.', 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
@@ -280,7 +280,15 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
       || (acceptedFrom && acceptedTo && acceptedFrom > acceptedTo)) {
     fail(400, 'Informe um intervalo válido para a data de aceite em UTC.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_DATES');
   }
-  const paged = cursor !== undefined || limit !== undefined || acceptedFrom !== undefined || acceptedTo !== undefined;
+  if (timing !== undefined && timing !== '1') {
+    fail(400, 'Use timing=1 para consultar os prazos dos aceites.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_TIMING');
+  }
+  const target = typeof targetHours === 'string' && /^(?:0|[1-9][0-9]{0,4})$/.test(targetHours) ? Number(targetHours) : targetHours;
+  if (target !== undefined && (!Number.isInteger(target) || target < 0 || target > 87600)) {
+    fail(400, 'Informe uma meta de zero a 87600 horas para o aceite.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET');
+  }
+  const includeTiming = timing === '1' || target !== undefined;
+  const paged = cursor !== undefined || limit !== undefined || acceptedFrom !== undefined || acceptedTo !== undefined || includeTiming;
   await getRolloutWave(client, actor, waveId);
   const { rows } = await client.query(`WITH filtered AS NOT MATERIALIZED (
       SELECT * FROM erp_rollout_pilot_acceptance WHERE ${scoped}
@@ -298,8 +306,31 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
         CASE WHEN $9::boolean THEN (SELECT id FROM erp_rollout_pilot_acceptance WHERE ${scoped}
           ORDER BY accepted_at DESC, id DESC LIMIT 1) END AS "latestId"
     )
-    SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true ORDER BY page."acceptedAt" DESC, page.id DESC`,
-  [...keys, acceptedFrom ?? null, acceptedTo ?? null, cursor ?? null, size + 1, paged, validity === '1']);
+    SELECT page.*, metadata.*
+      ${includeTiming ? `, jsonb_build_object(
+        'concludedAt', to_char(conclusion.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'confirmedAt', to_char(confirmed.reviewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'minutesSinceConclusion', floor(extract(epoch FROM (page."acceptedAt" - conclusion.occurred_at)) / 60),
+        'minutesSinceConfirmation', floor(extract(epoch FROM (page."acceptedAt" - confirmed.reviewed_at)) / 60),
+        'minutesSincePrerequisites', floor(extract(epoch FROM (page."acceptedAt" - prerequisite.recorded_at)) / 60),
+        'targetStatus', CASE WHEN $10::integer IS NULL OR prerequisite.recorded_at IS NULL THEN NULL
+          WHEN page."acceptedAt" <= prerequisite.recorded_at + $10::integer * interval '1 hour' THEN 'WITHIN_TARGET'
+          ELSE 'OVERDUE' END
+      ) AS timing` : ''}
+    FROM metadata LEFT JOIN page ON true
+    ${includeTiming ? `LEFT JOIN erp_rollout_evidence_attestation confirmed ON confirmed.id = page."attestationId"
+      AND confirmed.company_id = $1 AND confirmed.branch_id = $2 AND confirmed.wave_id = page."waveId"
+      AND confirmed.status = 'CONFIRMED' AND confirmed.reviewed_at <= page."acceptedAt"
+    LEFT JOIN LATERAL (
+      SELECT occurred_at FROM erp_rollout_event WHERE wave_id = page."waveId"
+        AND action = 'conclude' AND occurred_at <= page."acceptedAt"
+      ORDER BY occurred_at DESC, id DESC LIMIT 1
+    ) conclusion ON true
+    CROSS JOIN LATERAL (SELECT CASE WHEN conclusion.occurred_at IS NOT NULL AND confirmed.reviewed_at IS NOT NULL
+      THEN greatest(conclusion.occurred_at, confirmed.reviewed_at) END AS recorded_at) prerequisite` : ''}
+    ORDER BY page."acceptedAt" DESC, page.id DESC`,
+  [...keys, acceptedFrom ?? null, acceptedTo ?? null, cursor ?? null, size + 1, paged, validity === '1',
+    ...(includeTiming ? [target ?? null] : [])]);
   const { cursorFound, filteredCount, latestId } = rows[0];
   if (!cursorFound) {
     fail(400, 'Informe um cursor de aceite desta onda e do período consultado.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR');
@@ -315,7 +346,8 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
   }
   return { schemaVersion: 1, acceptances, truncated,
     ...(paged ? { filters: { acceptedFrom: acceptedFrom ?? null, acceptedTo: acceptedTo ?? null, limit: size,
-      cursor: cursor?.toLowerCase() ?? null }, filteredCount } : {}),
+      cursor: cursor?.toLowerCase() ?? null, ...(includeTiming ? { timing: '1' } : {}),
+      ...(target === undefined ? {} : { targetHours: target }) }, filteredCount } : {}),
     ...(paged || truncated ? { nextCursor: truncated ? acceptances.at(-1).id : null } : {}) };
 }
 

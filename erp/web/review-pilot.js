@@ -547,6 +547,10 @@ function renderBankProjectedDocuments(entry, { actor, api, button, element, fiel
   const path = `/api/bank/statements/${encodeURIComponent(entry.id)}/projected-documents`;
   const labels = { payableMinor: "Pagamento previsto", blockedPayableMinor: "Pagamento bloqueado",
     collectibleMinor: "Recebimento previsto", refundableMinor: "Reembolso previsto" };
+  const auditLabels = { AWAITING_MATCH: "Aguardando conciliação", CONFIRMED: "Vínculo confirmado com a fatura conferida",
+    UNLINKED: "Vínculo desfeito após a conferência", UNVERIFIED: "Vínculo com evidência incompleta", DIVERGENT: "Vínculo divergente" };
+  const auditFields = { documentType: "tipo", orderId: "pedido", invoiceId: "fatura", currency: "moeda", amountMinor: "valor",
+    direction: "direção", statementEntryId: "linha do extrato", paymentStatus: "situação do pagamento", linkHistory: "trilha de conciliação" };
   const details = element("details");
   const form = element("form", undefined, "filter");
   const status = element("p");
@@ -576,6 +580,15 @@ function renderBankProjectedDocuments(entry, { actor, api, button, element, fiel
           makeTable(["Tipo", "Pedido", "Documento", "Saldo conferido", "Responsável", "Data", "Justificativa"],
             [[labels[document.field], document.documentId, document.invoiceId, accountingMoney(document.amountMinor, document.currency),
               reviewedBy, activityDate(reviewedAt), reason]]));
+        const { status: auditStatus, current, latestEvent, differences } = report.reconciliationAudit;
+        output.append(element("p", auditLabels[auditStatus]));
+        if (current) output.append(makeTable(["Pedido vinculado", "Fatura vinculada", "Referência efetiva"],
+          [[current.orderId, current.invoiceId ?? "—", current.documentId]]));
+        if (latestEvent) output.append(makeTable(["Último evento após a conferência", "Referência", "Responsável", "Data"], [[
+          latestEvent.action === "MATCHED" ? "Conciliação" : "Desconciliação", latestEvent.documentId,
+          latestEvent.actorId, activityDate(latestEvent.occurredAt),
+        ]]));
+        if (differences.length) output.append(element("p", `Divergências em ${differences.map(field => auditFields[field]).join(", ")}.`));
       }
       if (report.reconciliationCandidates?.documents.length) {
         const { kind, documents, truncated } = report.reconciliationCandidates;

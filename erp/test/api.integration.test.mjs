@@ -1147,6 +1147,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     entries: [{ documentId: incoming.id, purchaseId: linkedPurchase.id, importedAt: incoming.provenance.importedAt,
       outcome: 'NO_TEST', recordedAt: null }] } });
   assert.deepEqual(await get(`${nfeCoverageDetailPath}&download=1`, controller), nfeCoverageDetail);
+  const nfeCoverageCohortDay = incoming.provenance.importedAt.slice(0, 10);
+  const nfeCoverageCohortPath = `${nfeCoverageDetailPath}&importedFrom=${nfeCoverageCohortDay}&importedTo=${nfeCoverageCohortDay}`;
+  const nfeCoverageCohort = await get(nfeCoverageCohortPath, accounts);
+  assert.deepEqual(nfeCoverageCohort, { ...nfeCoverageDetail, importedFrom: nfeCoverageCohortDay, importedTo: nfeCoverageCohortDay,
+    detail: { ...nfeCoverageDetail.detail, filteredCount: '1' } });
+  assert.deepEqual(await get(`${nfeCoverageCohortPath}&download=1`, controller), nfeCoverageCohort);
+  assert.equal((await get(`${internalNfeCoveragePath}?importedTo=2026-02-30`, accounts, 400)).code,
+    'INVALID_NFE_INTERNAL_TEST_COVERAGE_IMPORT_RANGE');
   assert.deepEqual((await get(nfeCoverageDetailPath, remoteController)).detail.entries, []);
   await get(`${internalNfeCoveragePath}?outcome=FAILED&cursor=${incoming.id}`, accounts, 404);
   const nfeValidityPagePath = `${fiscalUrl}/internal-test-validity`;
@@ -7460,6 +7468,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pilotHistoryPage, { schemaVersion: 1, acceptances: [], truncated: false, nextCursor: null, filteredCount: '0',
     filters: { acceptedFrom: '2026-01-01', acceptedTo: '2026-12-31', limit: 1, cursor: null } });
   assert.deepEqual(await get(`${pilotAcceptancesPath}?${pilotHistoryQuery}&download=1`, rolloutApprover), pilotHistoryPage);
+  const timedPilotHistoryQuery = `${pilotHistoryQuery}&timing=1&targetHours=4`;
+  const timedPilotHistory = await get(`${pilotAcceptancesPath}?${timedPilotHistoryQuery}`, rolloutPlanner);
+  assert.deepEqual(timedPilotHistory, { ...pilotHistoryPage, filters: { ...pilotHistoryPage.filters, timing: '1', targetHours: 4 } });
+  assert.deepEqual(await get(`${pilotAcceptancesPath}?${timedPilotHistoryQuery}&download=1`, rolloutApprover), timedPilotHistory);
+  assert.equal((await get(`${pilotAcceptancesPath}?targetHours=87601`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET');
   assert.equal((await get(`${pilotAcceptancesPath}?acceptedFrom=2026-02-30`, rolloutPlanner, 400)).code,
     'INVALID_PILOT_ACCEPTANCE_HISTORY_DATES');
   assert.equal((await get(`${pilotAcceptancesPath}?cursor=${randomUUID()}`, rolloutPlanner, 400)).code,
@@ -9098,6 +9112,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(moduleReconciliation.filteredCount, 0);
   assert.deepEqual(await get(`${branchReconciliationPath}/export${moduleQuery}`, localAccountingManager),
     { schemaVersion: 1, ...moduleReconciliation });
+  const ledgerDateQuery = '?period=2027-01&occurredFrom=2000-01-01&occurredTo=2000-01-01';
+  const ledgerDateReport = await get(`${branchReconciliationPath}${ledgerDateQuery}`, localAccountingManager);
+  assert.deepEqual(ledgerDateReport.summary, branchReconciliation.summary);
+  assert.deepEqual(ledgerDateReport.differences, []);
+  assert.deepEqual(ledgerDateReport.filters, { occurredFrom: '2000-01-01', occurredTo: '2000-01-01' });
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${ledgerDateQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...ledgerDateReport });
   const mismatchFieldQuery = '?period=2027-01&mismatchField=lines';
   const mismatchFieldReport = await get(`${branchReconciliationPath}${mismatchFieldQuery}`, localAccountingManager);
   assert.deepEqual(mismatchFieldReport.summary, branchReconciliation.summary);
@@ -12176,4 +12197,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const finalizedProjectedReview = await get(`${projectedReviewPath}?download=1`, controller);
   assert.equal(finalizedProjectedReview.entry.matched, true);
   assert.deepEqual(finalizedProjectedReview.review, projectedReviewReport.review);
+  assert.equal(finalizedProjectedReview.reconciliationAudit.status, 'CONFIRMED');
+  assert.equal(finalizedProjectedReview.reconciliationAudit.current.invoiceId, projectedReviewInput.invoiceId);
+  assert.equal(finalizedProjectedReview.reconciliationAudit.latestEvent.action, 'MATCHED');
+  const unlinkProjected = await post(controller, `/api/purchases/${projectedReviewPurchaseId}/actions/unreconcile`, {
+    paymentId: 'P-PROJETADO', statementEntryId: statementForReview.id,
+    version: linkedProjectedPurchase.payments[0].reconciliation.version ?? 1, reason: 'Desconciliação para nova conferência',
+  });
+  assert.equal(unlinkProjected.statusCode, 200, unlinkProjected.payload);
+  const unlinkedProjectedReview = await get(`${projectedReviewPath}?download=1`, treasury);
+  assert.equal(unlinkedProjectedReview.entry.matched, false);
+  assert.equal(unlinkedProjectedReview.reconciliationAudit.status, 'UNLINKED');
+  assert.equal(unlinkedProjectedReview.reconciliationAudit.latestEvent.action, 'UNMATCHED');
+  assert.deepEqual(unlinkedProjectedReview.review, projectedReviewReport.review);
 });

@@ -104,6 +104,8 @@ Use `GET /api/accounting/period-closing-readiness/branches/:branchId/reconciliat
 
 `mismatchField` seleciona divergências entre lançamentos correspondentes na origem e no razão. Os valores aceitos são `period`, `occurredAt`, `currency`, `sourceType`, `sourceReference`, `reversalOf` e `lines`. O filtro é combinado com a seleção existente antes da paginação, preserva as demais evidências de cada lançamento e mantém os totais gerais da filial.
 
+`occurredFrom` e `occurredTo` filtram a ocorrência por datas inclusivas em UTC. Quando combinados com conta ou moeda, todos esses critérios precisam coincidir no mesmo lado da divergência, origem ou razão. O painel de fechamento por filial e o JSON preservam o intervalo e os totais gerais da competência.
+
 Os filtros `account` e `currency` aceitam códigos completos do lançamento de origem ou do razão. Em conjunto, ambos precisam corresponder no mesmo lado da divergência. O resultado preserva a evidência completa de cada divergência selecionada e os totais da filial.
 
 Os detalhes de cada partida em `lineDifferences` identificam os campos divergentes e exibem os dados de origem e do razão em `source` e `ledger`. A conta e a moeda acompanham os valores exatos de débito e crédito em unidades monetárias mínimas. O lado ausente é representado por `null`. Use **Comparar partidas** no painel para consultar os dois lados.

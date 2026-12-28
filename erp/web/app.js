@@ -4450,6 +4450,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
     field("currency", "Código da moeda", { maxLength: 3, optional: true }),
+    field("occurredFrom", "Ocorrência a partir de (UTC)", { type: "date", optional: true }),
+    field("occurredTo", "Ocorrência até (UTC)", { type: "date", optional: true }),
     field("accountSummary", "Totais por conta", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }), submit);
     const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters, amountSummary: "1", fieldSummary: "1" });
     let loading = false;
@@ -7098,6 +7100,8 @@ function incomingNfeInternalTestCoverage() {
   const outcomes = { NO_TEST: "Sem ensaio", PASSED: "Aprovado", FAILED: "Reprovado" };
   const reviews = { NO_TEST: "Sem ensaio", UNREVIEWED: "Ensaio sem parecer", CONFIRMED: "Confirmado", REJECTED: "Rejeitado" };
   form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
+    field("importedFrom", "Importadas a partir de (UTC)", { type: "date", optional: true }),
+    field("importedTo", "Importadas até (UTC)", { type: "date", optional: true }),
     field("outcome", "Detalhar pré-entradas por resultado", { optional: true,
       choices: [["", "Todos"], ...Object.entries(outcomes)] }),
     field("reviewStatus", "Parecer do último ensaio", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
@@ -7124,6 +7128,9 @@ function incomingNfeInternalTestCoverage() {
         [reviews.NO_TEST, noTest], [reviews.UNREVIEWED, unreviewed], [reviews.CONFIRMED, confirmed], [reviews.REJECTED, rejected],
       ]));
       if (report.detail) {
+        if (report.detail.filteredCount !== undefined) {
+          output.append(element("p", `Pré-entradas que correspondem aos filtros: ${report.detail.filteredCount}.`));
+        }
         output.append(report.detail.entries.length
           ? makeTable(["Pré-entrada", "Importação", "Último resultado", "Registro do ensaio", "Parecer", "Data do parecer"], report.detail.entries.map(row => {
             const link = element("a", row.documentId);

@@ -1002,7 +1002,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const accept = (actor, attestationId = candidate.id) => recordPilotAcceptance(client, actor, id,
         { attestationId, reason: 'Validação das evidências de implantação' });
       await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
-      await review(candidate, 'confirm');
+      const confirmedCandidate = await review(candidate, 'confirm');
       const ready = await acceptance();
       assert.equal(ready.status, 'READY');
       assert.equal(ready.comparison.status, 'CURRENT');
@@ -1159,6 +1159,33 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(blockedPage.pageBlockers, branchFirstPage.pageBlockers);
       await assert.rejects(listBranchPilotAcceptances(client, planner, { blocker: 'UNKNOWN' }),
         { code: 'INVALID_PILOT_ACCEPTANCE_BLOCKER' });
+      const firstTimed = await listPilotAcceptances(client, planner, id, { ...historySelection, timing: '1' });
+      assert.equal(firstTimed.acceptances[0].timing.targetStatus, null);
+      assert.equal(Date.parse(firstTimed.acceptances[0].timing.concludedAt), waitingForAcceptance.entries[0].concludedAt.valueOf());
+      assert.equal(Date.parse(firstTimed.acceptances[0].timing.confirmedAt), reacceptanceQueue.entries[0].confirmedAt.valueOf());
+      const timedTail = await listPilotAcceptances(client, planner, id, { ...historySelection, timing: '1', cursor: firstTimed.nextCursor });
+      assert.equal(timedTail.acceptances[0].id, accepted.id);
+      assert.equal(Date.parse(timedTail.acceptances[0].timing.confirmedAt), confirmedCandidate.reviewedAt.valueOf());
+      const timedIds = [randomUUID(), randomUUID()];
+      for (const [index, attestationId] of timedIds.entries()) {
+        await client.query(`INSERT INTO erp_rollout_evidence_attestation
+          (id, company_id, branch_id, wave_id, bundle, reason, created_by, created_at)
+          SELECT $1, company_id, branch_id, wave_id, bundle, reason, created_by, '2099-01-01T10:00:00Z'
+          FROM erp_rollout_evidence_attestation WHERE id = $2`, [attestationId, candidate.id]);
+        await client.query(`UPDATE erp_rollout_evidence_attestation SET status = 'CONFIRMED', reviewed_by = $2,
+          reviewed_at = '2099-01-01T11:00:00Z', review_reason = 'Meta de aceite' WHERE id = $1`, [attestationId, approver.id]);
+        await client.query(`INSERT INTO erp_rollout_pilot_acceptance
+          (id, company_id, branch_id, wave_id, attestation_id, readiness, reason, accepted_by, accepted_at)
+          SELECT $1, company_id, branch_id, wave_id, $2, jsonb_build_object('status', 'READY', 'latestConfirmedId', $2::uuid),
+            'Meta de aceite', accepted_by, $3::timestamptz FROM erp_rollout_pilot_acceptance WHERE id = $4`,
+        [randomUUID(), attestationId, index === 0 ? '2099-01-01T12:00:00Z' : '2099-01-01T12:00:00.000001Z', accepted.id]);
+      }
+      const targetReport = await listPilotAcceptances(client, planner, id, { acceptedFrom: '2099-01-01', targetHours: '1' });
+      assert.equal(targetReport.filteredCount, '2');
+      assert.deepEqual(targetReport.acceptances.map(row => [row.attestationId, row.timing.minutesSincePrerequisites, row.timing.targetStatus]),
+        [[timedIds[1], 60, 'OVERDUE'], [timedIds[0], 60, 'WITHIN_TARGET']]);
+      await assert.rejects(listPilotAcceptances(client, planner, id, { timing: '0' }), { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_TIMING' });
+      await assert.rejects(listPilotAcceptances(client, planner, id, { targetHours: '87601' }), { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET' });
       throw revertClosureTest;
     }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');

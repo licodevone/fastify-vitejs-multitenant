@@ -749,13 +749,13 @@ function auditStatementDocument(entry, document) {
 
 const matchedDocumentEvidence = `SELECT purchase.snapshot->>'currency' AS currency, 'DEBIT' AS direction,
     payment->>'amountMinor' AS "amountMinor", payment->'reconciliation'->'bankStatement'->>'id' AS "statementEntryId",
-    payment->>'status' AS "paymentStatus"
+    payment->>'status' AS "paymentStatus", payment->>'invoiceId' AS "invoiceId"
   FROM erp_purchase purchase CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
   WHERE purchase.id = target.matched_purchase_id AND purchase.company_id = target.company_id
     AND purchase.branch_id = target.branch_id AND payment->>'id' = target.matched_payment_id
   UNION ALL
   SELECT sale.snapshot->>'currency', CASE WHEN target.matched_refund_id IS NULL THEN 'CREDIT' ELSE 'DEBIT' END,
-    record->>'amountMinor', record->'reconciliation'->>'statementEntryId', NULL::text
+    record->>'amountMinor', record->'reconciliation'->>'statementEntryId', NULL::text, record->>'invoiceId'
   FROM erp_sales_order sale CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN target.matched_refund_id IS NULL
     THEN sale.snapshot->'receipts' ELSE sale.snapshot->'refunds' END) record
   WHERE sale.id = target.matched_sale_id AND sale.company_id = target.company_id
@@ -1338,6 +1338,9 @@ const projectedSettlements = {
   collectibleMinor: { kind: 'CUSTOMER_RECEIPT', records: 'receipts', idField: 'receiptId', direction: 'CREDIT' },
   refundableMinor: { kind: 'CUSTOMER_REFUND', records: 'refunds', idField: 'refundId', direction: 'DEBIT' },
 };
+const projectedLinkTypes = {
+  SUPPLIER_PAYMENT: 'PURCHASE_PAYMENT', CUSTOMER_RECEIPT: 'SALE_RECEIPT', CUSTOMER_REFUND: 'SALE_REFUND',
+};
 
 async function readProjectedDocumentEntry(db, actor, id, lock = false) {
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
@@ -1384,6 +1387,56 @@ async function reviewedSettlementCandidates(db, actor, entry, reference = null) 
   return { kind: settlement.kind, documents: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+async function auditProjectedDocumentMatch(db, actor, { id, review }) {
+  const { rows: [entry] } = await db.query(`SELECT target.id, target.currency, target.direction, target.amount_minor::text AS "amountMinor",
+    target.matched_purchase_id AS "matchedPurchaseId", target.matched_sale_id AS "matchedSaleId",
+    target.matched_payment_id AS "matchedPaymentId", target.matched_receipt_id AS "matchedReceiptId",
+    target.matched_refund_id AS "matchedRefundId",
+    ARRAY(SELECT row_to_json(settlement) FROM (${matchedDocumentEvidence}) settlement LIMIT 2) AS settlements,
+    (SELECT row_to_json(event) FROM (
+      SELECT event.id::text, event.action, event.document_type AS "documentType", event.order_id AS "orderId",
+        event.document_id AS "documentId", event.actor_id AS "actorId",
+        to_char(event.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "occurredAt"
+      FROM erp_bank_statement_reconciliation_event event
+      WHERE event.statement_entry_id = target.id AND event.occurred_at >= reviewed.reviewed_at
+      ORDER BY event.id DESC LIMIT 1
+    ) event) AS "latestEvent"
+    FROM erp_bank_statement_entry target
+    JOIN erp_bank_projected_document_review reviewed ON reviewed.statement_entry_id = target.id
+    WHERE target.company_id = $1 AND target.branch_id = $2 AND target.id = $3`, [actor.companyId, actor.branchId, id]);
+  const { latestEvent, settlements } = entry;
+  const link = linkedStatementDocument(entry);
+  const differences = [];
+  if (!link.documentType) {
+    if (latestEvent?.action === 'MATCHED') {
+      return { status: 'DIVERGENT', current: null, latestEvent, differences: ['linkHistory'] };
+    }
+    return { status: latestEvent ? 'UNLINKED' : 'AWAITING_MATCH', current: null, latestEvent, differences };
+  }
+
+  const projected = review.document;
+  const settlement = settlements.length === 1 ? settlements[0] : null;
+  const expectedType = projectedLinkTypes[projectedSettlements[projected.field]?.kind];
+  if (link.documentType !== expectedType) differences.push('documentType');
+  if (link.orderId !== projected.documentId) differences.push('orderId');
+  if (latestEvent && auditStatementLink(entry, latestEvent).status !== 'CONSISTENT') differences.push('linkHistory');
+  if (settlement) {
+    for (const field of ['currency', 'amountMinor']) {
+      if (settlement[field] !== projected[field]) differences.push(field);
+    }
+    if (settlement.invoiceId && settlement.invoiceId !== projected.invoiceId) differences.push('invoiceId');
+    const audit = auditStatementDocument(entry, settlement);
+    for (const { field } of audit.differences) {
+      if (!differences.includes(field)) differences.push(field);
+    }
+  }
+  const current = { ...link, invoiceId: settlement?.invoiceId ?? null };
+  let status = 'UNVERIFIED';
+  if (differences.length) status = 'DIVERGENT';
+  else if (settlement?.invoiceId && latestEvent) status = 'CONFIRMED';
+  return { status, current, latestEvent, differences };
+}
+
 export async function compareBankStatementProjectedDocuments(db, actor, id, { dueFrom, dueTo } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
@@ -1395,7 +1448,8 @@ export async function compareBankStatementProjectedDocuments(db, actor, id, { du
   const filters = { dueFrom: dueFrom ?? null, dueTo: dueTo ?? null };
   const summary = { payable: 0, blockedPayable: 0, collectible: 0, refundable: 0 };
   const view = { schemaVersion: 1, basis, entry, filters, summary,
-    ...(review ? { review, reconciliationCandidates: await reviewedSettlementCandidates(db, actor, { ...entry, review }) } : {}) };
+    ...(review ? { review, reconciliationAudit: await auditProjectedDocumentMatch(db, actor, { ...entry, review }),
+      reconciliationCandidates: await reviewedSettlementCandidates(db, actor, { ...entry, review }) } : {}) };
   if (entry.matched) return { ...view, documents: [], truncated: false };
   const exact = await exactProjectedDocuments(db, actor, entry, { dueFrom, dueTo });
   for (const document of exact) summary[projectedKinds[document.field]]++;
