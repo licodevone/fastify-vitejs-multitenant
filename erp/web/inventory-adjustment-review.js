@@ -614,6 +614,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('reviewAsOf', 'Data de referência para dias em revisão', { type: 'date', optional: true }),
     field('reviewAgeBand', 'Faixa de tempo em revisão', { choices: [['', 'Todas'], ...reviewBands.map(([band, label]) => [band, label])], optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
+    field('minVarianceMinor', 'Diferença absoluta mínima em unidades monetárias mínimas', { maxLength: 43, inputMode: 'numeric', optional: true }),
+    field('maxVarianceMinor', 'Diferença absoluta máxima em unidades monetárias mínimas', { maxLength: 43, inputMode: 'numeric', optional: true }),
     field('direction', 'Diferença física', { choices: [['', 'Todas'], ['SHORTAGE', 'Falta'], ['SURPLUS', 'Sobra']], optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
       ['MISMATCHED', 'Com divergências']], optional: true }),

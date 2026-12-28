@@ -719,6 +719,33 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       });
       assert.deepEqual(secondPending.mappings.map(row => row.id), [pendingMappings.mappings[1].id]);
       assert.equal(secondPending.filteredCount, '100');
+      const [oldId, newId] = [randomUUID(), randomUUID()];
+      for (const [id, created, reviewed] of [
+        [oldId, '2026-01-01T18:00:00Z', '2026-01-02T23:59:59.999999Z'],
+        [newId, '2026-01-02T23:59:59Z', '2026-01-03T00:00:00Z'],
+      ]) {
+        await probeMappings.query(`INSERT INTO erp_maintenance_part_account_mapping
+          (id, company_id, branch_id, currency, debit_account, credit_account, reason, created_by, created_at)
+          VALUES ($1, 'a', 'sp', 'EUR', 'MAINTENANCE_EXPENSE', 'INVENTORY', 'Teste histórico', $2, $3)`,
+        [id, accountingManager.id, created]);
+        await probeMappings.query(`UPDATE erp_maintenance_part_account_mapping
+          SET status = 'APPROVED', reviewed_at = $2, reviewed_by = $3, review_reason = 'Aprovado' WHERE id = $1`,
+        [id, reviewed, controller.id]);
+      }
+      const history = { asOf: '2026-01-02', currency: 'EUR', limit: '1' };
+      const recent = await listMaintenancePartAccountMappings(probeMappings, controller, history);
+      assert.equal(recent.filteredCount, '2');
+      assert.deepEqual(recent.mappings.map(row => [row.id, row.status, row.reviewedAt, row.reviewedBy, row.reviewReason, row.latestApproved]),
+        [[newId, 'PENDING', null, null, null, false]]);
+      const prior = await listMaintenancePartAccountMappings(probeMappings, controller, { ...history, cursor: recent.nextCursor });
+      assert.equal(prior.filteredCount, '2');
+      assert.deepEqual(prior.mappings.map(row => [row.id, row.status, row.latestApproved]), [[oldId, 'APPROVED', true]]);
+      const nextDay = await exportMaintenancePartAccountMappings(probeMappings, controller,
+        { ...history, limit: '2', asOf: '2026-01-03', status: 'APPROVED' });
+      assert.equal(nextDay.filters.asOf, '2026-01-03');
+      assert.deepEqual(nextDay.mappings.map(row => [row.id, row.latestApproved]), [[newId, true], [oldId, false]]);
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { ...history, asOf: '2026-01-01', cursor: newId }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR' });
     } finally {
       await probeMappings.query('ROLLBACK');
       probeMappings.release();

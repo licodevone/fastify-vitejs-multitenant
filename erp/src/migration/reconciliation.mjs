@@ -589,6 +589,9 @@ const manifestEvidenceSource = `FROM erp_master_import_manifest_evidence evidenc
   LEFT JOIN erp_master_import_manifest_review review ON review.evidence_id = evidence.id
     AND (boundary.ends_at IS NULL OR review.reviewed_at < boundary.ends_at)`;
 const manifestPageSize = 50;
+const manifestReadinessChecks = new Set([
+  'manifestMatches', 'originEvidenceComplete', 'recordsWithoutOccurrences', 'independentReviewApproved',
+]);
 const manifestResult = `CASE
   WHEN evidence.report->'collections' @> '[{"status":"INCONCLUSIVE"}]'::jsonb THEN 'INCONCLUSIVE'
   WHEN evidence.report->'collections' @> '[{"status":"DIVERGENT"}]'::jsonb THEN 'DIVERGENT'
@@ -601,7 +604,7 @@ function validateManifestRegistryCutoff(asOf) {
   }
 }
 
-export async function listMasterImportManifestEvidence(db, actor, { asOf, status, result, cursor } = {}) {
+export async function listMasterImportManifestEvidence(db, actor, { asOf, status, result, failedCheck, cursor } = {}) {
   const keys = scope(actor);
   validateManifestRegistryCutoff(asOf);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
@@ -610,10 +613,13 @@ export async function listMasterImportManifestEvidence(db, actor, { asOf, status
   if (result !== undefined && !['ALL', 'MATCHES', 'DIVERGENT', 'INCONCLUSIVE'].includes(result)) {
     fail(400, 'Informe um resultado válido da comparação do manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_RESULT');
   }
+  if (failedCheck !== undefined && !manifestReadinessChecks.has(failedCheck)) {
+    fail(400, 'Selecione uma verificação de prontidão válida.', 'INVALID_MASTER_IMPORT_MANIFEST_CHECK');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as evidências de manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_CURSOR');
   }
-  const summarized = asOf !== undefined || status !== undefined || result !== undefined;
+  const summarized = asOf !== undefined || status !== undefined || result !== undefined || failedCheck !== undefined;
   const { rows } = await db.query(`WITH boundary AS (
       SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), anchor AS (
@@ -624,6 +630,7 @@ export async function listMasterImportManifestEvidence(db, actor, { asOf, status
       SELECT ${manifestEvidenceColumns}, CASE WHEN $8::text IS NOT NULL THEN ${manifestResult} END AS "manifestResult"
       ${manifestEvidenceSource}
       ${manifestEvidenceScope} AND ($4::text IS NULL OR ${reviewStatus} = $4)
+        AND ($9::text IS NULL OR evidence.report->'checks'->$9::text = 'false'::jsonb)
     ), filtered AS NOT MATERIALIZED (
       SELECT * FROM selected WHERE $8::text IS NULL OR $8 = 'ALL' OR "manifestResult" = $8
     ), page AS (
@@ -635,13 +642,14 @@ export async function listMasterImportManifestEvidence(db, actor, { asOf, status
         CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
     )
     SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
-  [...keys, asOf ?? null, status ?? null, cursor ?? null, manifestPageSize + 1, summarized, result ?? null]);
+  [...keys, asOf ?? null, status ?? null, cursor ?? null, manifestPageSize + 1, summarized, result ?? null, failedCheck ?? null]);
   if (!rows[0].cursorFound) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
   const evidence = rows[0].id ? rows.slice(0, manifestPageSize).map(({ cursorFound, total, manifestResult, ...entry }) =>
     ({ ...entry, ...(result === undefined ? {} : { manifestResult }) })) : [];
   return { schemaVersion: 1, evidence, nextCursor: rows.length > manifestPageSize ? evidence.at(-1).id : null,
     ...(summarized ? { filters: { asOf: asOf ?? null, status: status ?? null,
-      ...(result === undefined ? {} : { result }) }, total: rows[0].total } : {}) };
+      ...(result === undefined ? {} : { result }),
+      ...(failedCheck === undefined ? {} : { failedCheck }) }, total: rows[0].total } : {}) };
 }
 
 export async function getMasterImportManifestEvidence(db, actor, id, { asOf } = {}) {

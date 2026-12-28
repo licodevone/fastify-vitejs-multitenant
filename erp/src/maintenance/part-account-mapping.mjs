@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const scopeSql = 'company_id = $1 AND branch_id = $2';
@@ -40,8 +41,11 @@ export async function lockMaintenancePartMappings(client, actor, { shared = fals
   await client.query(`SELECT ${lock}(115180, hashtext($1))`, [key]);
 }
 
-async function readMaintenancePartAccountMappings(db, actor, { status, currency, limit, cursor } = {}) {
+async function readMaintenancePartAccountMappings(db, actor, { status, currency, limit, cursor, asOf } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'MAINTENANCE_PART_MAPPING_INVALID_CUTOFF');
+  }
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o mapeamento.', 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
   }
@@ -56,22 +60,36 @@ async function readMaintenancePartAccountMappings(db, actor, { status, currency,
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 100 mapeamentos.', 'MAINTENANCE_PART_MAPPING_INVALID_LIMIT');
   }
-  const paginate = limit !== undefined || cursor !== undefined;
-  const { rows } = await db.query(`WITH anchor AS (
-      SELECT sequence FROM erp_maintenance_part_account_mapping
-      WHERE ${scopeSql} AND id = $5 AND ($4::text IS NULL OR currency = $4)
+  const historical = asOf !== undefined;
+  const paginate = limit !== undefined || cursor !== undefined || historical;
+  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_maintenance_part_account_mapping WHERE ${scopeSql}
+        AND ($4::text IS NULL OR currency = $4)
+        ${historical ? "AND created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC')" : ''}
+    ), ${historical ? `projected AS (
+      SELECT id, sequence, currency, debit_account, credit_account, reason, created_at, created_by,
+        CASE WHEN known.review_visible THEN status ELSE 'PENDING' END AS status,
+        CASE WHEN known.review_visible THEN reviewed_by END AS reviewed_by,
+        CASE WHEN known.review_visible THEN reviewed_at END AS reviewed_at,
+        CASE WHEN known.review_visible THEN review_reason END AS review_reason,
+        coalesce(known.review_visible AND status = 'APPROVED' AND sequence = max(sequence)
+          FILTER (WHERE known.review_visible AND status = 'APPROVED') OVER (PARTITION BY currency), false) AS "latestApproved"
+      FROM scoped CROSS JOIN LATERAL (
+        SELECT reviewed_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC') AS review_visible
+      ) known
+    ),` : ''} anchor AS (
+      SELECT sequence FROM scoped WHERE id = $5
     ), filtered AS NOT MATERIALIZED (
-      SELECT * FROM erp_maintenance_part_account_mapping
-      WHERE ${scopeSql} AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR currency = $4)
+      SELECT * FROM ${historical ? 'projected' : 'scoped'} WHERE $3::text IS NULL OR status = $3
     ), page AS (
-      SELECT ${columns}, sequence FROM filtered
+      SELECT ${columns}, sequence${historical ? ', "latestApproved"' : ''} FROM filtered
       WHERE ($5::uuid IS NULL OR sequence < (SELECT sequence FROM anchor))
       ORDER BY sequence DESC LIMIT $6
     )
     SELECT page.*, ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
     FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page.sequence DESC`,
-  [...keys, status ?? null, currencyCode, cursor ?? null, size + 1, paginate]);
+  [...keys, status ?? null, currencyCode, cursor ?? null, size + 1, paginate, ...(historical ? [asOf] : [])]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) {
     fail(400, 'Use um cursor da filial e da moeda consultadas.', 'MAINTENANCE_PART_MAPPING_INVALID_CURSOR');
@@ -80,6 +98,7 @@ async function readMaintenancePartAccountMappings(db, actor, { status, currency,
   const truncated = rows.length > size;
   const filters = { status: status ?? null };
   if (currencyCode !== null) filters.currency = currencyCode;
+  if (historical) filters.asOf = asOf;
   if (limit !== undefined) filters.limit = size;
   if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { filters, report: { mappings, truncated, ...(paginate ? { filteredCount } : {}),

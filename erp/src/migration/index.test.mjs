@@ -164,6 +164,20 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, { result: 'ALL' })).total, '0');
   await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { result: 'APPROVED' }),
     { code: 'INVALID_MASTER_IMPORT_MANIFEST_RESULT' });
+  const failedApproval = { status: 'PENDING', result: 'MATCHES', failedCheck: 'independentReviewApproved' };
+  const pendingAtRegistration = await listMasterImportManifestEvidence(db, reviewer, failedApproval);
+  assert.deepEqual(pendingAtRegistration.filters, { asOf: null, ...failedApproval });
+  assert.equal(pendingAtRegistration.total, '1');
+  assert.deepEqual(pendingAtRegistration.evidence.map(row => row.id), [before.id]);
+  const exhausted = await listMasterImportManifestEvidence(db, reviewer, { ...failedApproval, cursor: before.id });
+  assert.equal(exhausted.total, '1');
+  assert.deepEqual(exhausted.evidence, []);
+  const divergence = await listMasterImportManifestEvidence(db, reviewer, { result: 'DIVERGENT', failedCheck: 'manifestMatches' });
+  assert.deepEqual(divergence.evidence.map(row => row.id), [divergent.id]);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, ...failedApproval })).total, '0');
+  assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, failedApproval)).total, '0');
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { failedCheck: 'unknown' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_CHECK' });
 });
 
 test('nega a importação sem o perfil e valida o limite total antes de consultar o banco', async () => {

@@ -50,6 +50,10 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ mismatch: ['AMOUNT'] }, 'MISMATCH'], [{ mismatch: 'constructor' }, 'MISMATCH'], [{ trace: 'INVALID' }, 'TRACE'],
     [{ direction: ['SHORTAGE'] }, 'DIRECTION'], [{ direction: 'INVALID' }, 'DIRECTION'],
     [{ currency: ['BRL'] }, 'CURRENCY'], [{ currency: 'BR12' }, 'CURRENCY'],
+    [{ minVarianceMinor: '1' }, 'VARIANCE_RANGE'],
+    [{ currency: 'BRL', minVarianceMinor: '-1' }, 'VARIANCE_RANGE'],
+    [{ currency: 'BRL', maxVarianceMinor: ['0'] }, 'VARIANCE_RANGE'],
+    [{ currency: 'BRL', minVarianceMinor: '9007199254740992', maxVarianceMinor: '9007199254740991' }, 'VARIANCE_RANGE'],
     [{ createdFrom: '2025-02-29' }, 'DATES'], [{ createdTo: ['2025-12-02'] }, 'DATES'],
     [{ createdFrom: '2025-12-02', createdTo: '2025-12-01' }, 'DATES'],
     [{ reviewedFrom: '2025-02-29' }, 'REVIEW_DATES'], [{ reviewedTo: ['2025-12-02'] }, 'REVIEW_DATES'],
@@ -736,6 +740,12 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.deepEqual(last.summary, queue.summary);
       assert.deepEqual(last.totalsByCurrency, queue.totalsByCurrency);
       assert.deepEqual(last.varianceByCurrency, queue.varianceByCurrency);
+      const zeroVariance = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, {
+        sku: 'ABC-01', currency: 'BRL', maxVarianceMinor: '0',
+      });
+      assert.deepEqual(zeroVariance.reconciliations.map(entry => entry.id), [matching.id]);
+      assert.equal(zeroVariance.summary.total, '1');
+      assert.equal(zeroVariance.varianceByCurrency[0].differentCurrencyCount, '0');
       assert.equal(last.truncated, false);
       assert.equal(last.nextCursor, null);
       assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, next), { schemaVersion: 1, ...last });
@@ -987,6 +997,18 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       { ...varianceFilters, cursor: variance.nextCursor });
     assert.deepEqual(nextVariance.varianceByCurrency, variance.varianceByCurrency);
     assert.equal(nextVariance.reconciliations[0].amountVarianceMinor, '9007199254740990');
+    const minimumVariance = { ...varianceFilters, currency: 'BRL', minVarianceMinor: '9007199254740990' };
+    const bounded = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, minimumVariance);
+    assert.equal(bounded.reconciliations[0].id, below.id);
+    assert.equal(bounded.summary.total, '2');
+    const nextBounded = await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
+      { ...minimumVariance, cursor: bounded.nextCursor });
+    assert.deepEqual(nextBounded.summary, bounded.summary);
+    assert.equal(nextBounded.reconciliations[0].id, above.id);
+    const exactAmount = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
+      { ...minimumVariance, maxVarianceMinor: minimumVariance.minVarianceMinor });
+    assert.deepEqual(exactAmount.reconciliations.map(entry => entry.id), [above.id]);
+    assert.equal(exactAmount.summary.total, '1');
     assert.ok(historicalDossier.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
     await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
       { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });

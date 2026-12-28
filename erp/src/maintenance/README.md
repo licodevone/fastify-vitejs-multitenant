@@ -134,6 +134,8 @@ Consumos divergentes, bases ausentes ou desatualizadas e custos iguais a zero ap
 
 `GET /api/maintenance/part-account-mappings/export` exporta a mesma página e respeita as permissões da filial. O JSON versionado inclui os filtros aplicados, os mapeamentos e os dados de paginação.
 
+Com `asOf`, a consulta e o JSON reconstituem a situação dos mapeamentos ao fim da data UTC. As propostas posteriores ao corte ficam fora do recorte e os pareceres posteriores ficam pendentes. O campo `latestApproved` identifica a aprovação mais recente disponível por moeda no corte, pela ordem de registro. O painel oferece somente consulta no recorte histórico.
+
 A gerência contábil propõe os códigos por filial e moeda. O débito exige conta postável e ativa de despesa e o crédito exige conta postável e ativa de ativo. A controladoria revisa a proposta, com identidade distinta de quem a criou. A aprovação mais recente passa a compor a prévia vigente. Se uma conta ficar indisponível, a prévia sinaliza a invalidação e omite partidas até a regularização.
 
 A competência indicativa usa a data persistida de conclusão da ordem (`finished_at`) convertida pelo fuso da política contábil da empresa, como na apuração do razão. A prévia distingue competência aberta, fechada e sem registro, além de ordem sem conclusão ou política ausente. O período e o mapeamento são consultados na mesma leitura. As partidas permanecem indicativas e a efetivação no razão segue pendente.

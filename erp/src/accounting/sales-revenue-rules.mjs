@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { readPostingRuleRegister } from './posting-rule-register.mjs';
 
 const currencyFormat = /^[A-Z]{3}$/;
 const accountFormat = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const uuidFormat = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
-const columns = `id, currency, revenue_account AS "revenueAccount", return_account AS "returnAccount", status, reason,
-  collection_account AS "collectionAccount", refund_account AS "refundAccount",
+const accounts = `revenue_account AS "revenueAccount", return_account AS "returnAccount",
+  collection_account AS "collectionAccount", refund_account AS "refundAccount"`;
+const columns = `id, currency, ${accounts}, status, reason,
   created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
@@ -46,19 +48,13 @@ async function requireCashAccount(client, companyId, account, operation) {
     `SALES_REVENUE_RULE_INVALID_${operation}_ACCOUNT`);
 }
 
-export async function listSalesRevenueRules(db, actor, { currency, status } = {}) {
+export async function listSalesRevenueRules(db, actor, { currency, status, asOf } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.has(status))) {
     fail(400, 'Informe moeda e situação válidas.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
   }
-  const { rows } = await db.query(`WITH current_rules AS (
-    SELECT DISTINCT ON (currency) id FROM erp_sales_revenue_rule
-    WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED' ORDER BY currency, sequence DESC
-  ) SELECT ${columns}, erp_sales_revenue_rule.id IN (SELECT id FROM current_rules) AS current
-    FROM erp_sales_revenue_rule WHERE company_id = $1 AND branch_id = $2
-      AND ($3::text IS NULL OR currency = $3) AND ($4::text IS NULL OR status = $4)
-    ORDER BY sequence DESC LIMIT 101`, [...keys, currency ?? null, status ?? null]);
-  return { rules: rows.slice(0, 100), truncated: rows.length > 100 };
+  const register = await readPostingRuleRegister(db, keys, { currency, status, asOf }, 'erp_sales_revenue_rule', accounts);
+  return { ...register, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 function checkPostingAccount(code, account, requiredType) {

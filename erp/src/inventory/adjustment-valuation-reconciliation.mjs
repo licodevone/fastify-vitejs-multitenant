@@ -143,7 +143,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
   status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, reviewAsOf, cursor, limit = 50,
-  reviewAgeBand, reviewedFrom, reviewedTo,
+  reviewAgeBand, reviewedFrom, reviewedTo, minVarianceMinor, maxVarianceMinor,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
@@ -170,6 +170,13 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   const documentedCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
   if (currency !== undefined && !/^[A-Z]{3}$/.test(documentedCurrency)) {
     fail(400, 'Informe uma moeda válida da base documental.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CURRENCY');
+  }
+  const varianceBounds = [minVarianceMinor, maxVarianceMinor].filter(value => value !== undefined);
+  if (varianceBounds.length && (!documentedCurrency ||
+      varianceBounds.some(value => typeof value !== 'string' || !/^(0|[1-9]\d{0,42})$/.test(value)) ||
+      (varianceBounds.length === 2 && BigInt(minVarianceMinor) > BigInt(maxVarianceMinor)))) {
+    fail(400, 'Informe a moeda documental e limites inteiros não negativos em ordem para a diferença de valor.',
+      'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_VARIANCE_RANGE');
   }
   if (direction !== undefined && !['SHORTAGE', 'SURPLUS'].includes(direction)) {
     fail(400, 'Informe uma direção válida da diferença física.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DIRECTION');
@@ -198,6 +205,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
     ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
     ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}),
+    ...(minVarianceMinor === undefined ? {} : { minVarianceMinor }), ...(maxVarianceMinor === undefined ? {} : { maxVarianceMinor }),
     ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}),
     ...(reviewedFrom ? { reviewedFrom } : {}), ...(reviewedTo ? { reviewedTo } : {}),
     ...(reviewAsOf ? { reviewAsOf } : {}), ...(reviewAgeBand ? { reviewAgeBand } : {}) };
@@ -234,6 +242,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
       AND ($8::text IS NULL OR $8 = ANY(mismatches))
       AND ($10::text IS NULL OR ($10 = 'SHORTAGE' AND delta < 0) OR ($10 = 'SURPLUS' AND delta > 0))
+      AND ($19::numeric IS NULL OR abs(amount_variance) >= $19)
+      AND ($20::numeric IS NULL OR abs(amount_variance) <= $20)
   ), traced AS (
     SELECT candidate."countId", trace.status, trace.movement_id
     FROM (SELECT DISTINCT "countId", sku, delta FROM documented) candidate
@@ -312,7 +322,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
-    createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null, reviewedFrom ?? null, reviewedTo ?? null]);
+    createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null, reviewedFrom ?? null, reviewedTo ?? null,
+    minVarianceMinor ?? null, maxVarianceMinor ?? null]);
   const { summary, totalsByCurrency, varianceByCurrency, pendingAging, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);

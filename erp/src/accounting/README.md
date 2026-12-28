@@ -190,6 +190,8 @@ O painel **Contas de devolução das faturas emitidas** consulta `GET /api/accou
 
 `GET /api/accounting/sales-revenue-rules` apresenta as propostas e decisões da filial, com filtros opcionais `currency` e `status`. A resposta identifica a aprovação mais recente de cada moeda com `current` e permite baixar o mesmo recorte com `download=1`. O painel de contabilidade usa esses contratos.
 
+O parâmetro opcional `asOf=AAAA-MM-DD` reconstitui o cadastro ao fim do dia UTC, dentro da empresa e da filial autenticadas. Propostas posteriores ficam fora do recorte e pareceres posteriores aparecem como pendentes, sem os dados da decisão. A marca de vigência, o filtro por situação e o limite da consulta consideram o estado reconstituído.
+
 `GET /api/accounting/sales-revenue-rules/diagnosis` verifica as contas de faturamento, devolução, recebimento e reembolso. O painel e a exportação com `download=1` mostram as contas efetivas da filial por moeda e apontam ausência, inatividade, bloqueio de lançamentos ou tipo incompatível. Em uma consulta sem `currency`, a linha de moeda nula corresponde aos valores padrão de moedas sem regra aprovada.
 
 `POST /api/accounting/sales-revenue-rules` permite que a gestão contábil proponha `currency`, `revenueAccount`, `reason` e, opcionalmente, `returnAccount`, `collectionAccount` e `refundAccount`. A controladoria pode aprovar ou rejeitar uma proposta de outra pessoa em `POST /api/accounting/sales-revenue-rules/:id/review`, com `decision` e `reason`. Há uma proposta em revisão por filial e moeda. As decisões preservam o histórico. A aprovação verifica se as contas estão ativas, são postáveis e correspondem ao tipo da operação. Faturamento e devolução exigem contas de receita. Recebimento e reembolso exigem contas de ativo distintas de contas a receber.
@@ -216,6 +218,8 @@ Reembolsos comerciais podem creditar a conta de ativo indicada em `refundAccount
 ## Regras de pagamento de compras
 
 A gestão contábil propõe uma conta de crédito de ativo, ativa e postável, por moeda e filial. A controladoria aprova ou rejeita a proposta com autoria independente. A tela contábil e `GET /api/accounting/purchase-payment-rules` expõem a versão vigente e as decisões anteriores, com filtros por moeda e situação e exportação via `download=1`.
+
+Use `asOf=AAAA-MM-DD` no painel e na exportação para consultar as regras de pagamento conhecidas ao fim do dia UTC, com a mesma semântica do cadastro de vendas.
 
 A simulação de compras usa a regra vigente da moeda ou a conta padrão `BANK`. Pagamentos efetivos registram o identificador da regra no próprio documento, disponível no dossiê do pagamento. O estorno inverte as contas registradas no lançamento original, mesmo que a regra vigente tenha mudado. O plano de contas protege contas com regras de pagamento vigentes, e o resumo histórico de caixa inclui créditos do pagamento em contas configuradas.
 

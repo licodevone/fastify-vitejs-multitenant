@@ -11,18 +11,21 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, fiel
   const submit = element('button', 'Consultar mapeamentos', 'secondary');
   submit.type = 'submit';
   const statusField = field('status', 'Situação do mapeamento', { choices: [['', 'Todos'], ...Object.entries(labels)], optional: true });
-  filters.append(statusField, field('currency', 'Moeda', { optional: true, maxLength: 3 }), submit);
+  filters.append(statusField, field('currency', 'Moeda', { optional: true, maxLength: 3 }),
+    field('asOf', 'Data de corte (UTC)', { type: 'date', optional: true }), submit);
   details.append(element('summary', 'Mapeamento contábil de peças de manutenção'), filters, output);
 
   async function load(params = new URLSearchParams({ limit: '50' })) {
     if (submit.disabled) return;
     const query = `?${params}`;
+    const historical = params.has('asOf');
     submit.disabled = true;
     output.textContent = 'Consultando mapeamentos…';
     try {
       const { mappings, nextCursor, filteredCount } = await api(path + query);
       output.replaceChildren();
-      if (actor.role === 'accounting_manager') output.append(button('Propor mapeamento', () => openOperationalForm(
+      if (historical) output.append(element('p', `Situação ao fim de ${params.get('asOf')} em UTC.`));
+      if (!historical && actor.role === 'accounting_manager') output.append(button('Propor mapeamento', () => openOperationalForm(
         'Propor mapeamento de peças', path, [
           { name: 'currency', label: 'Código da moeda', options: { value: 'BRL', maxLength: 3 } },
           { name: 'debitAccount', label: 'Código da conta de despesa', options: { maxLength: 40 } },
@@ -30,13 +33,14 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, fiel
         ], 'Selecione códigos ativos e postáveis do plano de contas. A aprovação define as contas da prévia para a moeda na filial.')));
       const rows = mappings.map(mapping => {
         const controls = element('div', undefined, 'filter');
-        if (actor.role === 'controller' && mapping.status === 'PENDING' && mapping.createdBy !== actor.id) {
+        if (!historical && actor.role === 'controller' && mapping.status === 'PENDING' && mapping.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
             controls.append(button(label, () => openOperationalForm(`${label} mapeamento`,
               `${path}/${encodeURIComponent(mapping.id)}/review`, [reason], '', { decision })));
           }
         }
-        return [mapping.currency, mapping.debitAccount, mapping.creditAccount, labels[mapping.status],
+        return [mapping.currency, mapping.debitAccount, mapping.creditAccount,
+          mapping.latestApproved ? 'Último aprovado no corte' : labels[mapping.status],
           activityDate(mapping.reviewedAt ?? mapping.createdAt), mapping.reviewReason ?? mapping.reason, controls];
       });
       output.append(rows.length ? makeTable(['Moeda', 'Débito', 'Crédito', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)

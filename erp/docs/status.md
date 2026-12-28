@@ -245,6 +245,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Qualidade. A fila de inspeções e o JSON reconstituem o tratamento, a atribuição e o cumprimento do prazo até a data de corte em UTC.
 - Implantação. O histórico de conferências aceita intervalo UTC da data do parecer e informa o total do recorte antes da paginação.
 
+- Contabilidade. Os cadastros de regras de vendas e pagamentos a fornecedores reconstituem propostas, pareceres e aprovações por filial e moeda até a data de corte em UTC.
+- Manutenção. A consulta de contas de peças reconstitui os pareceres disponíveis no corte UTC e identifica a última aprovação por moeda.
+- Inventário. A fila de valoração filtra pela faixa inclusiva da divergência monetária absoluta, considerando declarações comparáveis na moeda selecionada.
+- Migração. A fila de manifestos filtra pela verificação de prontidão reprovada no retrato original e preserva o recorte ao exportar e paginar.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

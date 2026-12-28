@@ -37,6 +37,34 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
   const sales = createSalesStore(db);
   const manager = { companyId: 'a', branchId: 'sp', id: 'manager', role: 'accounting_manager' };
   const controller = { ...manager, id: 'controller', role: 'controller' };
+  await t.test('reconstitui vigência e pareceres no fim do dia UTC antes de aplicar a situação', async () => {
+    const [original, revised, future] = [randomUUID(), randomUUID(), randomUUID()];
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT historical_sales_rule_register');
+      for (const [id, account, created, reviewed, decision] of [
+        [original, 'SALES-LOCAL', '2025-02-01T15:00:00Z', '2025-02-02T23:59:59.999999Z', 'APPROVED'],
+        [revised, 'SALES-WHOLESALE', '2025-02-02T23:59:59.999999Z', '2025-02-03T00:00:00Z', 'APPROVED'],
+        [future, 'SALES-LOCAL', '2025-02-03T00:00:00Z', '2025-02-03T00:00:01Z', 'REJECTED'],
+      ]) {
+        await client.query(`INSERT INTO erp_sales_revenue_rule (id, company_id, branch_id, currency, revenue_account, reason, created_by, created_at)
+          VALUES ($1, 'a', 'sp', 'BRL', $2, 'Proposta', 'manager', $3)`, [id, account, created]);
+        await client.query(`UPDATE erp_sales_revenue_rule SET status = $2, reviewed_at = $3, reviewed_by = 'controller',
+          review_reason = 'Parecer' WHERE id = $1`, [id, decision, reviewed]);
+      }
+      const asOf = '2025-02-02';
+      const previous = await listSalesRevenueRules(client, controller, { asOf });
+      assert.equal(previous.asOf, asOf);
+      assert.deepEqual(previous.rules.map(({ id, status, current }) => [id, status, current]),
+        [[revised, 'PENDING', false], [original, 'APPROVED', true]]);
+      const [pending] = (await listSalesRevenueRules(client, controller, { asOf, status: 'PENDING' })).rules;
+      assert.deepEqual([pending.id, pending.reviewedBy, pending.reviewedAt, pending.reviewReason], [revised, null, null, null]);
+      assert.deepEqual((await listSalesRevenueRules(client, controller, { asOf: '2025-02-03' })).rules
+        .map(({ id, status, current }) => [id, status, current]),
+      [[future, 'REJECTED', false], [revised, 'APPROVED', true], [original, 'APPROVED', false]]);
+      assert.deepEqual((await listSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).rules, []);
+      await client.query('ROLLBACK TO historical_sales_rule_register');
+    });
+  });
   const propose = (revenueAccount, returnAccount, collectionAccount, refundAccount) => transaction(db, client => createSalesRevenueRule(client, manager,
     { currency: 'BRL', revenueAccount, returnAccount, collectionAccount, refundAccount, reason: 'Configurar faturamento' }));
   const review = (id, decision, actor = controller) => transaction(db, client =>

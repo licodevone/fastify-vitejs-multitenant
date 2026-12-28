@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { readPostingRuleRegister } from './posting-rule-register.mjs';
 
 const currencyFormat = /^[A-Z]{3}$/;
 const accountFormat = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const statuses = ['PENDING', 'APPROVED', 'REJECTED'];
-const columns = 'id, currency, credit_account AS "creditAccount", status, reason, created_by AS "createdBy", created_at AS "createdAt",'
+const accounts = 'credit_account AS "creditAccount"';
+const columns = `id, currency, ${accounts}, status, reason, created_by AS "createdBy", created_at AS "createdAt",`
   + ' reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"';
 
 function scope(actor, roles) {
@@ -32,20 +34,14 @@ async function requireCreditAccount(client, companyId, account) {
   if (!rowCount) fail(409, 'A conta de crédito precisa ser de ativo e estar disponível para lançamento.', 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE');
 }
 
-export async function listPurchasePaymentRules(db, actor, { currency, status } = {}) {
+export async function listPurchasePaymentRules(db, actor, { currency, status, asOf } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if ((currency !== undefined && !validCurrency(currency)) || (status !== undefined && !statuses.includes(status))) {
     fail(400, 'Informe moeda e situação válidas.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
   }
-  const { rows } = await db.query(`WITH current AS (
-    SELECT DISTINCT ON (currency) id FROM erp_purchase_payment_rule
-    WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED' ORDER BY currency, sequence DESC
-  ) SELECT ${columns}, id IN (SELECT id FROM current) AS current
-    FROM erp_purchase_payment_rule WHERE company_id = $1 AND branch_id = $2
-    AND ($3::text IS NULL OR currency = $3) AND ($4::text IS NULL OR status = $4)
-    ORDER BY sequence DESC LIMIT 101`, [...keys, currency ?? null, status ?? null]);
-  return { schemaVersion: 1, filters: { currency: currency ?? null, status: status ?? null }, rules: rows.slice(0, 100),
-    truncated: rows.length > 100 };
+  const register = await readPostingRuleRegister(db, keys, { currency, status, asOf }, 'erp_purchase_payment_rule', accounts);
+  return { schemaVersion: 1, filters: { currency: currency ?? null, status: status ?? null,
+    ...(asOf === undefined ? {} : { asOf }) }, ...register };
 }
 
 export async function diagnosePurchasePaymentRules(db, actor, { currency } = {}) {

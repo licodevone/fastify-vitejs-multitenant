@@ -4814,7 +4814,8 @@ function renderSalesRevenueRules() {
   const simulation = renderSalesRevenueSimulation(path, labels, accountCell);
   output.setAttribute("aria-live", "polite");
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
-    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("asOf", "Data de corte em UTC", { type: "date", optional: true }), submit);
   if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
     openOperationalForm("Propor contas de vendas", path, [
       { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
@@ -4830,24 +4831,26 @@ function renderSalesRevenueRules() {
     output.textContent = "Consultando regras…";
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
       [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    const historical = query.has("asOf");
+    simulation.panel.hidden = historical;
     const diagnosisQuery = new URLSearchParams(query.has("currency") ? { currency: query.get("currency") } : {});
     try {
       const [{ rules, truncated }, { operations }] = await Promise.all([
-        api(`${path}?${query}`), api(`${path}/diagnosis?${diagnosisQuery}`),
+        api(`${path}?${query}`), historical ? {} : api(`${path}/diagnosis?${diagnosisQuery}`),
       ]);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
-        actions.append(button("Simular", () => simulation.selectRule(rule)));
-        if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
+        if (!historical) actions.append(button("Simular", () => simulation.selectRule(rule)));
+        if (!historical && actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
             actions.append(button(label, () => openOperationalForm(`${label} regra de receita`,
               `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
           }
         }
         return [rule.currency, rule.revenueAccount, rule.returnAccount ?? "SALES_RETURNS", rule.collectionAccount ?? "BANK", rule.refundAccount ?? "BANK",
-          rule.current ? "Vigente" : labels[rule.status],
+          rule.current ? (historical ? "Vigente no corte" : "Vigente") : labels[rule.status],
           `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
-          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
+          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", historical ? "—" : actions];
       });
       output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de receita", "Conta de devoluções", "Conta de recebimentos",
         "Conta de reembolsos", "Situação", "Proposta", "Revisão", "Ações"], rows)
@@ -4857,6 +4860,8 @@ function renderSalesRevenueRules() {
       const download = element("a", "Baixar regras em JSON", "secondary");
       download.href = `${path}?${query}`;
       output.append(download);
+      loaded = true;
+      if (historical) return;
       diagnosisQuery.set("download", "1");
       const diagnosisDownload = element("a", "Baixar diagnóstico em JSON", "secondary");
       diagnosisDownload.href = `${path}/diagnosis?${diagnosisQuery}`;
@@ -4867,7 +4872,6 @@ function renderSalesRevenueRules() {
             accountCell(row.collection), accountCell(row.refund), accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
             row.returnReady ? "Contas válidas" : "Contas bloqueadas", row.collectionReady ? "Contas válidas" : "Contas bloqueadas",
             row.refundReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
-      loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
@@ -5088,7 +5092,8 @@ function renderPurchasePaymentRules() {
   const submit = element("button", "Consultar regras", "secondary");
   submit.type = "submit";
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
-    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("asOf", "Data de corte em UTC", { type: "date", optional: true }), submit);
   const actor = state.actor;
   if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
     openOperationalForm("Propor conta de pagamento de compra", path, [
@@ -5102,19 +5107,20 @@ function renderPurchasePaymentRules() {
     output.textContent = "Consultando regras…";
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) =>
       [key, key === "currency" ? value.trim().toUpperCase() : value]).filter(([, value]) => value));
+    const historical = query.has("asOf");
     try {
       const { rules, truncated } = await api(`${path}?${query}`);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
-        if (actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
+        if (!historical && actor.role === "controller" && actor.id !== rule.createdBy && rule.status === "PENDING") {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
             actions.append(button(label, () => openOperationalForm(`${label} regra de pagamento`,
               `${path}/${encodeURIComponent(rule.id)}/review`, [reason], "", { decision })));
           }
         }
-        return [rule.currency, rule.creditAccount, rule.current ? "Vigente" : labels[rule.status],
+        return [rule.currency, rule.creditAccount, rule.current ? (historical ? "Vigente no corte" : "Vigente") : labels[rule.status],
           `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
-          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", actions];
+          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : "—", historical ? "—" : actions];
       });
       output.replaceChildren(rows.length ? makeTable(["Moeda", "Conta de crédito", "Situação", "Proposta", "Revisão", "Ações"], rows)
         : element("p", "Nenhuma regra de pagamento neste recorte."));
@@ -6210,7 +6216,12 @@ function renderMasterImportManifestEvidence(path) {
   form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("status", "Parecer", { optional: true, choices: [["", "Todos"], ["PENDING", "Pendente"],
       ["APPROVED", "Aprovada"], ["REJECTED", "Rejeitada"]] }),
-    field("result", "Comparação do manifesto", { choices: [["ALL", "Todos os resultados"], ...Object.entries(manifestResults)] }), submit);
+    field("result", "Comparação do manifesto", { choices: [["ALL", "Todos os resultados"], ...Object.entries(manifestResults)] }),
+    field("failedCheck", "Verificação de prontidão com falha", { optional: true, choices: [
+      ["", "Qualquer situação"], ["manifestMatches", "Correspondência do manifesto"],
+      ["originEvidenceComplete", "Trilha de origem"], ["recordsWithoutOccurrences", "Ausência de ocorrências"],
+      ["independentReviewApproved", "Aprovação independente dos lotes"],
+    ] }), submit);
   const output = element("div");
   const detail = element("div");
   output.setAttribute("aria-live", "polite");

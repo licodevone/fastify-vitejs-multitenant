@@ -341,6 +341,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const currentPurchaseRules = await get(`${purchaseRulePath}?currency=USD&status=APPROVED`, controller);
   assert.deepEqual(currentPurchaseRules.rules.map(row => [row.id, row.creditAccount, row.current]), [[purchaseRuleId, 'BANK', true]]);
   assert.deepEqual(await get(`${purchaseRulePath}?currency=USD&status=APPROVED&download=1`, controller), currentPurchaseRules);
+  const purchaseRuleCutoff = reviewedPurchaseRule.json().rule.reviewedAt.slice(0, 10);
+  const purchaseRuleHistoryPath = `${purchaseRulePath}?currency=USD&status=APPROVED&asOf=${purchaseRuleCutoff}`;
+  const purchaseRuleHistory = await get(purchaseRuleHistoryPath, controller);
+  assert.deepEqual(purchaseRuleHistory, { ...currentPurchaseRules, filters: { ...currentPurchaseRules.filters, asOf: purchaseRuleCutoff } });
+  assert.deepEqual(await get(`${purchaseRuleHistoryPath}&download=1`, controller), purchaseRuleHistory);
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
   assert.equal(paid.invoices[0].status, 'PAID');
   assert.deepEqual(paymentSimulation.current.paymentLines, paid.journal.at(-1).lines.map(line => ({
@@ -1007,6 +1012,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(divergentManifest.total, '1');
   assert.deepEqual(divergentManifest.evidence.map(row => [row.id, row.manifestResult]), [[manifestEvidence.id, 'DIVERGENT']]);
   assert.deepEqual(await get(`${manifestResultPath}&download=1`, controller), divergentManifest);
+  const manifestFailedCheckPath = `${manifestResultPath}&failedCheck=manifestMatches`;
+  const manifestFailedCheck = await get(manifestFailedCheckPath, controller);
+  assert.deepEqual(manifestFailedCheck, { ...divergentManifest,
+    filters: { ...divergentManifest.filters, failedCheck: 'manifestMatches' },
+  });
+  assert.deepEqual(await get(`${manifestFailedCheckPath}&download=1`, controller), manifestFailedCheck);
+  await get(`${manifestResultPath}&failedCheck=unknown`, controller, 400);
   assert.equal((await get(manifestReviewWindow, remoteController)).total, '0');
   await get(`${manifestDossierPath}?asOf=2000-01-01`, controller, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
@@ -3540,6 +3552,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${valuationQueuePath}?sku=CAIXA&trace=CONFIRMED`, controller)).reconciliations[0].id, valuationReconciliationId);
   assert.deepEqual((await get(`${valuationQueuePath}?mismatch=AMOUNT`, controller)).reconciliations.map(row => row.id),
     [divergentValuationId]);
+  const valuationRangeQuery = '?currency=BRL&minVarianceMinor=1&maxVarianceMinor=1';
+  const valuationByRange = await get(`${valuationQueuePath}${valuationRangeQuery}`, controller);
+  assert.deepEqual(valuationByRange.reconciliations.map(row => row.id), [divergentValuationId]);
+  assert.equal(valuationByRange.summary.total, '1');
+  assert.deepEqual(await get(`${valuationQueuePath}/export${valuationRangeQuery}`, controller),
+    { schemaVersion: 1, ...valuationByRange });
+  assert.equal((await get(`${valuationQueuePath}?minVarianceMinor=1`, controller, 400)).code,
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_VARIANCE_RANGE');
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&direction=SURPLUS`, controller)).reconciliations, []);
   assert.equal((await get(`${valuationQueuePath}?mismatch=UNKNOWN`, controller, 400)).code,
     'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_MISMATCH');
@@ -3576,6 +3596,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partMappingFile.headers['content-disposition'], 'attachment; filename="contas-pecas-manutencao.json"');
   assert.equal(partMappingFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(partMappingFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedPartMappings });
+  const partMappingCutoff = confirmedMapping.json().mapping.reviewedAt.slice(0, 10);
+  const partMappingHistoryQuery = `currency=BRL&asOf=${partMappingCutoff}`;
+  const partMappingHistory = await get(`${mappingPath}?${partMappingHistoryQuery}`, controller);
+  assert.equal(partMappingHistory.mappings.find(row => row.id === mappingId).latestApproved, true);
+  assert.deepEqual(await get(`${mappingPath}/export?${partMappingHistoryQuery}`, controller), {
+    schemaVersion: 1, filters: { status: null, currency: 'BRL', asOf: partMappingCutoff }, ...partMappingHistory,
+  });
+  assert.equal((await get(`${mappingPath}?asOf=2026-02-30`, controller, 400)).code, 'MAINTENANCE_PART_MAPPING_INVALID_CUTOFF');
   const mappingPageQuery = 'status=APPROVED&currency=BRL&limit=1';
   const mappingPage = await get(`${mappingPath}?${mappingPageQuery}`, controller);
   assert.equal(mappingPage.mappings.length, 1);

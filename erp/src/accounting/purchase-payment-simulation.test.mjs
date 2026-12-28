@@ -32,6 +32,29 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
   await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
     VALUES ('co', 'BANK-LOCAL', 'Conta local de pagamento', 'ASSET', true);
     INSERT INTO erp_accounting_period VALUES ('co', '2027-02-01', 'CLOSED');`);
+  await t.test('consulta de regras de compra oculta o parecer posterior ao corte', async () => {
+    const controller = { companyId: 'co', branchId: 'main', id: 'controller', role: 'controller' };
+    await assert.rejects(listPurchasePaymentRules(null, controller, { asOf: '2025-02-30' }),
+      { code: 'INVALID_POSTING_RULE_CUTOFF' });
+    await assert.rejects(listPurchasePaymentRules(null, { ...controller, role: 'treasury' }, { asOf: '2025-02-28' }),
+      { code: 'PURCHASE_PAYMENT_RULE_DENIED' });
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT historical_purchase_payment_rule');
+      const id = randomUUID();
+      await client.query(`INSERT INTO erp_purchase_payment_rule
+        (id, company_id, branch_id, currency, credit_account, reason, created_by, created_at)
+        VALUES ($1, 'co', 'main', 'BRL', 'BANK-LOCAL', 'Proposta', 'manager', '2025-02-28T23:59:59.999999Z')`, [id]);
+      await client.query(`UPDATE erp_purchase_payment_rule SET status = 'REJECTED', reviewed_by = 'controller',
+        reviewed_at = '2025-03-01T00:00:00Z', review_reason = 'Rejeição' WHERE id = $1`, [id]);
+      const previous = await listPurchasePaymentRules(client, controller, { asOf: '2025-02-28', status: 'PENDING' });
+      assert.deepEqual(previous.filters, { asOf: '2025-02-28', status: 'PENDING', currency: null });
+      assert.deepEqual(previous.rules.map(rule => [rule.id, rule.status, rule.current, rule.reviewedAt, rule.reviewReason]),
+        [[id, 'PENDING', false, null, null]]);
+      assert.deepEqual((await listPurchasePaymentRules(client, controller, { asOf: '2025-03-01' })).rules
+        .map(rule => [rule.id, rule.status, rule.current, rule.reviewReason]), [[id, 'REJECTED', false, 'Rejeição']]);
+      await client.query('ROLLBACK TO historical_purchase_payment_rule');
+    });
+  });
   const orderId = randomUUID();
   const snapshot = { id: orderId, companyId: 'co', branchId: 'main', status: 'APPROVED', currency: 'BRL',
     invoices: [{ id: 'N1', status: 'PARTIALLY_PAID', totalMinor: 4000, paidMinor: 750 }],
