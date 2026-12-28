@@ -192,6 +192,35 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
     }
   });
 
+  await t.test('reconstitui uma hora até a meia-noite UTC sem amostra posterior ao corte', async () => {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT company_id, branch_id, observed_at::timestamptz, $1::uuid, requests, 0, errors
+        FROM (VALUES ('co','main','2000-01-28T22:55:00Z',100,0), ('co','main','2000-01-28T23:00:00Z',10,5),
+          ('co','main','2000-01-28T23:55:00Z',5,1), ('co','main','2000-01-29T00:00:00Z',100,50),
+          ('co','other','2000-01-28T23:30:00Z',100,50)) fixture(company_id, branch_id, observed_at, requests, errors)`, [randomUUID()]);
+      const history = await listOperationalMetricsHistory(client, controller, { hours: '1', throughDate: '2000-01-28', hourly: '1', httpAlertStatus: 'MISSING' });
+      assert.equal(history.throughDate, '2000-01-28');
+      assert.equal(history.endBefore, '2000-01-29T00:00:00.000Z');
+      assert.deepEqual(history.buckets.map(row => new Date(row.windowStart).toISOString()),
+        ['2000-01-28T23:00:00.000Z', '2000-01-28T23:55:00.000Z']);
+      assert.deepEqual(history.completeTotals, { requestCount: '15', clientErrorCount: '0', serverErrorCount: '6', intervalsWithServerErrors: 2 });
+      assert.deepEqual(history.coverage, { intervalMinutes: 5, observedIntervals: 2, requestedIntervals: 12, missingIntervals: 10, partialInterval: null });
+      assert.equal(history.hourly[0].endBefore, history.endBefore);
+      assert.equal(history.httpAlertCoverage.filteredCount, 1);
+      assert.equal(history.coverageGaps.longest.intervalCount, 10);
+      assert.equal((await listOperationalMetricsHistory(client, other, { hours: 1, throughDate: '2000-01-28' })).completeTotals.requestCount, '100');
+      await assert.rejects(listOperationalMetricsHistory(client, controller, { throughDate: '9999-01-01' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_CUTOFF' });
+      await assert.rejects(listOperationalMetricsHistory(null, controller, { throughDate: '2001-02-29' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_CUTOFF' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   await t.test('confronta os limiares por instância com o registro genuíno do alerta da filial', async () => {
     const client = await db.connect();
     try {

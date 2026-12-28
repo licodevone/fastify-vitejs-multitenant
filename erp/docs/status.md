@@ -165,6 +165,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Banco. O registro de evidências de saldo filtra pela data do parecer em UTC e pela duração mínima da revisão.
 - Patrimônio. O histórico de propostas de baixa reconstitui a situação, os pareceres e a contabilização até a data de corte em UTC.
 
+- Projetos. A fila filtra marcos ainda sem aceite por dias corridos de atraso e mostra o maior atraso por projeto antes da paginação.
+- Governança. O registro de riscos filtra por responsável e revisor e agrega a distribuição por probabilidade e impacto, inclusive no recorte histórico.
+- Tesouraria. O cenário de liquidez aceita um teto de aportes e explicita a insuficiência residual e os dias descobertos.
+- Operação. O histórico de métricas e a exportação aceitam uma data final em UTC para consultar janelas anteriores.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -16,6 +16,8 @@ O painel e o JSON permitem selecionar uma faixa inclusiva de pontuação com `mi
 
 Use `asOf=AAAA-MM-DD` para consultar e exportar a versão de cada risco registrada até o fim do dia em UTC. Os filtros de situação, parecer, pontuação, título e UUID se aplicam à versão histórica, com total do recorte antes da paginação. Riscos sem evento até a data ficam fora do recorte. A consulta histórica oferece um link identificado para o dossiê atual.
 
+Use `ownerId` e `reviewerId` para filtrar pelos identificadores do responsável e do revisor registrados na versão consultada. Com `matrix=1`, a lista e o JSON incluem a contagem exata de riscos por combinação de probabilidade e impacto antes da paginação. Células ausentes no JSON representam zero riscos e aparecem com zero no painel.
+
 ## Verificação mensal de controles
 
 O responsável designado registra o código do controle, a competência, o procedimento aplicado, a quantidade de elementos examinados, a quantidade aprovada e a referência da evidência. O resultado da amostra é eficaz quando todos os elementos passam. O revisor designado aprova a documentação do teste ou solicita ajustes mediante parecer, inclusive quando a amostra aponta falhas. O parecer confirma a análise interna da evidência apresentada.

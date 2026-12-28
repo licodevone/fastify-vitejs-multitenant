@@ -1579,15 +1579,30 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     return section;
   }
 
-  async function loadProjection(id) {
+  async function loadProjection(id, fundingLimitMinor = "") {
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
       const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
-      const query = "summary=1&monthly=1&fundingSchedule=1";
+      const query = new URLSearchParams({ summary: "1", monthly: "1", fundingSchedule: "1" });
+      if (fundingLimitMinor) query.set("fundingLimitMinor", fundingLimitMinor);
       const { plan, projection, summary, months, fundingSchedule } = await api(`${projectionPath}?${query}`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
+      const fundingForm = element("form", undefined, "filter");
+      const fundingSubmit = element("button", "Simular aportes", "secondary");
+      fundingSubmit.type = "submit";
+      const fundingField = field("fundingLimitMinor", "Teto de aportes em unidades mínimas", {
+        optional: true, maxLength: 30, inputMode: "numeric", value: fundingLimitMinor,
+      });
+      const fundingInput = fundingField.querySelector("input");
+      fundingInput.pattern = "0|[1-9][0-9]{0,29}";
+      fundingInput.title = "Informe um número inteiro não negativo de até 30 dígitos.";
+      fundingForm.append(fundingField, fundingSubmit);
+      fundingForm.addEventListener("submit", event => {
+        event.preventDefault();
+        void loadProjection(id, new FormData(fundingForm).get("fundingLimitMinor").trim());
+      });
       const evidence = element("section");
       evidence.setAttribute("aria-live", "polite");
       let evidenceVersion = 0;
@@ -1648,6 +1663,12 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         `${row.from} a ${row.to}`, ...[row.openingMinor, row.inflowMinor, row.outflowMinor, row.closingMinor].map(amount), row.daysBelowMinimum,
       ])),
       ...(projection.shortfallPeriods.length ? [shortfallBreakdown("Períodos abaixo do mínimo", projection.shortfallPeriods, amount)] : []),
+      fundingForm,
+      ...(fundingSchedule.limitMinor === undefined ? [] : [makeTable(["Indicador após os aportes", "Valor"], [
+        ["Teto de aportes", amount(fundingSchedule.limitMinor)], ["Limite de aportes disponível", amount(fundingSchedule.remainingLimitMinor)],
+        ["Dias abaixo do mínimo", fundingSchedule.unfundedDays], ["Primeira insuficiência", fundingSchedule.firstUnfundedDate ?? "—"],
+        ["Maior insuficiência", amount(fundingSchedule.peakUnfundedMinor)],
+      ])]),
       ...(fundingSchedule.contributions.length ? [
         element("h5", "Cronograma indicativo de aportes"),
         element("p", `Aportes acumulados de ${amount(fundingSchedule.totalMinor)}. Saldo final com aportes de ${amount(fundingSchedule.closingAfterFundingMinor)}.`),

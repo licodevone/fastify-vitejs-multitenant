@@ -503,6 +503,20 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(funding.fundingSchedule.totalMinor, funding.summary.additionalOpeningMinor);
     assert.deepEqual((await projectLiquidityPlan(pool, treasury, funded.id)).projection, funding.projection);
     assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, funded.id, options), { schemaVersion: 1, ...funding });
+    const capped = await projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '1' });
+    assert.deepEqual(capped.projection, funding.projection);
+    assert.deepEqual(capped.fundingSchedule, { totalMinor: '1', closingAfterFundingMinor: '9007199254740949',
+      limitMinor: '1', remainingLimitMinor: '0', firstUnfundedDate: '2026-12-20', peakUnfundedMinor: '2', unfundedDays: 2,
+      contributions: [{ date: '2026-12-20', amountMinor: '1', cumulativeMinor: '1', closingAfterFundingMinor: '9007199254740900' }] });
+    const noFunding = await projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '0' });
+    assert.deepEqual(noFunding.fundingSchedule.contributions, []);
+    assert.equal(noFunding.fundingSchedule.peakUnfundedMinor, '3');
+    const ample = await projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '5' });
+    assert.equal(ample.fundingSchedule.remainingLimitMinor, '2');
+    assert.equal(ample.fundingSchedule.firstUnfundedDate, null);
+    assert.equal(ample.fundingSchedule.unfundedDays, 0);
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, funded.id, { fundingLimitMinor: '1' }), { schemaVersion: 1, ...capped });
+    await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingSchedule: '0' }), { code: 'INVALID_LIQUIDITY_FUNDING_SCHEDULE' });
     await assert.rejects(projectLiquidityPlan(pool, { ...treasury, branchId: 'mg' }, funded.id, options), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
   } finally {

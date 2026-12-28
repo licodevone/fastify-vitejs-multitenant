@@ -18,7 +18,7 @@ const historicalRegistry = `SELECT risk.id, state.*, latest.version
   JOIN LATERAL (
     SELECT event.after_snapshot, event.version FROM erp_risk_event event
     WHERE event.company_id = risk.company_id AND event.branch_id = risk.branch_id AND event.risk_id = risk.id
-      AND event.occurred_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC')
+      AND event.occurred_at < (($15::date + 1)::timestamp AT TIME ZONE 'UTC')
     ORDER BY event.version DESC LIMIT 1
   ) latest ON true
   CROSS JOIN LATERAL jsonb_to_record(latest.after_snapshot) AS state(
@@ -93,7 +93,9 @@ function scoreBound(value) {
   return score;
 }
 
-async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title, minScore, maxScore, review, asOf } = {}) {
+async function readRiskRegistry(db, actor, {
+  cursor = null, status = null, riskId, title, minScore, maxScore, review, ownerId, reviewerId, matrix, asOf,
+} = {}) {
   requireRead(actor);
   if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor de riscos inválido.', 'INVALID_CURSOR');
   if (status !== null && !states.has(status)) fail(400, 'Situação de risco inválida.', 'INVALID_RISK_STATUS');
@@ -113,8 +115,16 @@ async function readRiskRegistry(db, actor, { cursor = null, status = null, riskI
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_RISK_REGISTRY_CUTOFF');
   }
+  const owner = ownerId === undefined ? undefined : text(ownerId, 'o identificador do responsável', 160);
+  const reviewer = reviewerId === undefined ? undefined : text(reviewerId, 'o identificador do revisor', 160);
+  if (owner?.includes('\0') || reviewer?.includes('\0')) {
+    fail(400, 'Informe identificadores válidos para o responsável e o revisor.', 'INVALID_RISK_INPUT');
+  }
+  if (matrix !== undefined && matrix !== '1') {
+    fail(400, 'Use matrix=1 para consultar a matriz do recorte.', 'INVALID_RISK_MATRIX');
+  }
   const id = riskId?.toLowerCase();
-  const includeTotal = minimum !== undefined || maximum !== undefined || review !== undefined || asOf !== undefined;
+  const includeTotal = [minimum, maximum, review, asOf, owner, reviewer, matrix].some(value => value !== undefined);
   const registry = asOf === undefined ? `SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
     AND ($6::uuid IS NULL OR id = $6)` : historicalRegistry;
   const { rows } = await db.query(
@@ -124,20 +134,28 @@ async function readRiskRegistry(db, actor, { cursor = null, status = null, riskI
          AND ($8::int IS NULL OR score >= $8) AND ($9::int IS NULL OR score <= $9)
          AND ($10::text IS NULL OR ($10 = 'PENDING' AND status = 'MITIGATING' AND "reviewDecision" IS NULL)
            OR "reviewDecision" = $10)
+         AND ($12::text IS NULL OR "ownerId" = $12) AND ($13::text IS NULL OR "reviewerId" = $13)
      ), page AS (
        SELECT * FROM filtered WHERE $3::uuid IS NULL OR id > $3 ORDER BY id LIMIT $5
-     ) SELECT page.*, counts.total FROM (
-       SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+     ), assessment AS (
+       SELECT likelihood, impact, count(*)::text AS count FROM filtered WHERE $14::boolean GROUP BY likelihood, impact
+     ) SELECT page.*, counts.total, counts.matrix FROM (
+       SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+         CASE WHEN $14::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(assessment) ORDER BY likelihood, impact), '[]') FROM assessment)
+         END AS matrix
      ) counts LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, actor.branchId, cursor, status, pageSize + 1, id ?? null, search ?? null,
-      minimum ?? null, maximum ?? null, reviewFilters.get(review) ?? null, includeTotal, ...(asOf === undefined ? [] : [asOf])],
+      minimum ?? null, maximum ?? null, reviewFilters.get(review) ?? null, includeTotal, owner ?? null, reviewer ?? null,
+      matrix === '1', ...(asOf === undefined ? [] : [asOf])],
   );
   const filters = { status, cursor: cursor?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ riskId: id, title: search, minScore: minimum, maxScore: maximum, review, asOf })
+    ...Object.fromEntries(Object.entries({ riskId: id, title: search, minScore: minimum, maxScore: maximum, review,
+      ownerId: owner, reviewerId: reviewer, matrix, asOf })
       .filter(([, value]) => value !== undefined)) };
-  const risks = rows[0].id ? rows.slice(0, pageSize).map(({ total, ...risk }) => risk) : [];
+  const risks = rows[0].id ? rows.slice(0, pageSize).map(({ total, matrix: assessment, ...risk }) => risk) : [];
   return { filters, report: { risks, nextCursor: rows.length > pageSize ? risks.at(-1).id : null,
-    ...(includeTotal ? { total: rows[0].total } : {}), ...(asOf === undefined ? {} : { asOf }) } };
+    ...(includeTotal ? { total: rows[0].total } : {}), ...(matrix === undefined ? {} : { matrix: rows[0].matrix }),
+    ...(asOf === undefined ? {} : { asOf }) } };
 }
 
 export async function listRisks(db, actor, selection) {

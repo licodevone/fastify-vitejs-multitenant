@@ -134,6 +134,11 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(beforeDecision.milestones[0].id, past.id);
   const pendingAcceptance = await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'PENDING' });
   assert.deepEqual(pendingAcceptance.milestones.map(row => row.id), [past.id]);
+  const aging = { days: 1, minOverdueDays: '1', projectId: project.id, limit: 1 };
+  const overduePending = await listProjectMilestoneDeadlines(db, reviewer, aging);
+  assert.deepEqual(overduePending.milestones.map(row => row.id), [past.id]);
+  assert.equal(overduePending.projectSummary[0].maxOverdueDays, 1);
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, { ...aging, minOverdueDays: '2' })).projectSummary, []);
   assert.deepEqual(pendingAcceptance.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
     awaitingAcceptance: '1', accepted: '0', overdue: '1', dueToday: '0', upcoming: '0' }]);
   await transaction(db, client => reviewMilestoneAcceptance(client, reviewer, project.id, past.id, acceptance.id,
@@ -142,6 +147,7 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.deepEqual(accepted.milestones.map(row => [row.id, row.deadlineStatus, row.acceptanceStatus, row.acceptanceId]),
     [[past.id, 'OVERDUE', 'APPROVED', acceptance.id]]);
   assert.ok(accepted.milestones[0].acceptedAt);
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, aging)).milestones, []);
   assert.deepEqual(accepted.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
     awaitingAcceptance: '0', accepted: '1', overdue: '0', dueToday: '0', upcoming: '0' }]);
   const afterDecision = await listProjectMilestoneDeadlines(db, manager,
@@ -157,6 +163,13 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(truncated.truncated, true);
   assert.deepEqual(truncated.projectSummary, [{ projectId: crowded.id, projectName: 'Outro projeto', open: '105',
     awaitingAcceptance: '0', accepted: '0', overdue: '105', dueToday: '0', upcoming: '0' }]);
+  const agingCrowded = { ...aging, projectId: crowded.id };
+  const firstAged = await listProjectMilestoneDeadlines(db, reviewer, agingCrowded);
+  const nextAged = await exportProjectMilestoneDeadlines(db, reviewer, { ...agingCrowded, cursor: firstAged.nextCursor });
+  assert.deepEqual(nextAged.projectSummary, firstAged.projectSummary);
+  assert.equal(nextAged.projectSummary[0].overdue, '105');
+  assert.equal(nextAged.filters.minOverdueDays, 1);
+  await assert.rejects(listProjectMilestoneDeadlines(null, reviewer, { minOverdueDays: '0' }), { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_AGE' });
   const narrowed = await listProjectMilestoneDeadlines(db, reviewer, { projectId: project.id.toUpperCase(), days: 1, acceptance: 'OPEN' });
   assert.deepEqual(narrowed.milestones.map(row => row.id), [current.id, next.id]);
   assert.equal(narrowed.truncated, false);

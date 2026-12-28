@@ -584,6 +584,7 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   const statuses = { OPEN: "Aberto", MITIGATING: "Em mitigação", CLOSED: "Encerrado" };
   const labels = { create: "Registro", mitigate: "Registrar mitigação", review: "Revisar", close: "Encerrar", reopen: "Reabrir" };
   const decision = { approve: "Aprovada", changes_requested: "Revisão solicitada" };
+  const personName = id => personas.find(person => person.id === id)?.name ?? id;
   function riskRow(risk, historical) {
     const path = `${base}/${encodeURIComponent(risk.id)}`;
     const actions = element("div", undefined, "filter");
@@ -592,7 +593,7 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     const identity = element("details");
     identity.append(element("summary", "UUID do risco"), element("p", risk.id));
     const cells = [risk.title, risk.description, `${risk.likelihood} × ${risk.impact} = ${risk.score}`, statuses[risk.status],
-      risk.mitigation || "—", decision[risk.reviewDecision] ?? "—", actions];
+      `${personName(risk.ownerId)} / ${personName(risk.reviewerId)}`, risk.mitigation || "—", decision[risk.reviewDecision] ?? "—", actions];
     if (historical) {
       actions.append(dossier, identity);
       return cells;
@@ -626,6 +627,9 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     field("minScore", "Pontuação mínima", { optional: true, type: "number", min: 1, max: 25 }),
     field("maxScore", "Pontuação máxima", { optional: true, type: "number", min: 1, max: 25 }),
     field("title", "Trecho do título", { optional: true, maxLength: 160 }),
+    field("ownerId", "Identificador do responsável", { optional: true, maxLength: 160 }),
+    field("reviewerId", "Identificador do revisor", { optional: true, maxLength: 160 }),
+    field("matrix", "Matriz de probabilidade e impacto", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }),
     field("riskId", "UUID do risco", { optional: true, maxLength: 36 }), search);
   const output = element("div");
   const feedback = element("p");
@@ -640,8 +644,14 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   let nextCursor = null;
   function renderPage(page, query) {
     const rows = page.risks.map(risk => riskRow(risk, Boolean(page.asOf)));
-    output.replaceChildren(rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Mitigação", "Parecer", "Ações"], rows)
+    output.replaceChildren(rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Responsável e revisor", "Mitigação", "Parecer", "Ações"], rows)
       : element("p", "Nenhum risco neste recorte da filial.", "empty"));
+    if (page.matrix?.length) {
+      const scale = [1, 2, 3, 4, 5];
+      const counts = new Map(page.matrix.map(({ likelihood, impact, count }) => [`${likelihood}:${impact}`, count]));
+      output.prepend(element("h3", "Matriz de riscos do recorte"), makeTable(["Probabilidade", ...scale.map(impact => `Impacto ${impact}`)],
+        scale.map(likelihood => [likelihood, ...scale.map(impact => counts.get(`${likelihood}:${impact}`) ?? "0")])));
+    }
     if (page.asOf) output.prepend(element("p", `Situação dos riscos até ${page.asOf} (UTC).`));
     activeQuery = query;
     nextCursor = page.nextCursor;

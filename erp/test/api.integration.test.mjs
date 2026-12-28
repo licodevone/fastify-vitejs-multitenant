@@ -1394,6 +1394,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { date: '2026-12-20', amountMinor: '500', cumulativeMinor: '500', closingAfterFundingMinor: '1500' });
   assert.equal(liquidityFunding.fundingSchedule.totalMinor, liquidityWithSummary.summary.additionalOpeningMinor);
   assert.deepEqual(await get(`${liquidityExportPath}?${fundingScheduleQuery}`, treasury), { schemaVersion: 1, ...liquidityFunding });
+  const cappedFundingQuery = `${fundingScheduleQuery}&fundingLimitMinor=0`;
+  const cappedLiquidity = await get(`${liquidityRecordPath}/projection?${cappedFundingQuery}`, treasury);
+  assert.equal(cappedLiquidity.fundingSchedule.limitMinor, '0');
+  assert.deepEqual(cappedLiquidity.fundingSchedule.contributions, []);
+  assert.equal(cappedLiquidity.fundingSchedule.unfundedDays, liquidityFunding.summary.daysBelowMinimum);
+  assert.equal(cappedLiquidity.fundingSchedule.peakUnfundedMinor, liquidityFunding.summary.additionalOpeningMinor);
+  assert.deepEqual(await get(`${liquidityExportPath}?${cappedFundingQuery}`, treasury), { schemaVersion: 1, ...cappedLiquidity });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -3706,6 +3713,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     days: 90, status: 'ALL', acceptance: 'APPROVED', projectId: projectRes.json().project.id,
   } });
   const withApprovedEvidence = '&approvedEvidence=WITH_APPROVED';
+  const milestoneAgeQuery = '&minOverdueDays=1';
+  const milestoneAge = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}${milestoneAgeQuery}`, controller);
+  assert.deepEqual(milestoneAge.milestones, []);
+  assert.deepEqual(await get(`${projectDeadlinesExportPath}${milestoneAgeQuery}`, controller), { schemaVersion: 1, ...milestoneAge,
+    filters: { ...projectDeadlinesDownload.json().filters, minOverdueDays: 1 } });
   assert.deepEqual(await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}${withApprovedEvidence}`, controller), scopedDeadlines);
   assert.deepEqual(await get(`${projectDeadlinesExportPath}${withApprovedEvidence}`, controller), {
     schemaVersion: 1, ...scopedDeadlines, filters: { ...projectDeadlinesDownload.json().filters, approvedEvidence: 'WITH_APPROVED' },
@@ -4394,6 +4406,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(scoredRisk, { ...riskSearch, total: '1' });
   assert.deepEqual(await get(`${risks}/export?${scoredRiskQuery}`, riskReviewer), {
     schemaVersion: 1, filters: { ...scoredRiskFilters, cursor: null }, ...scoredRisk,
+  });
+  const assessedRisk = scoredRisk.risks[0];
+  const riskMatrixFilters = { ...scoredRiskFilters, ownerId: assessedRisk.ownerId, reviewerId: assessedRisk.reviewerId, matrix: '1' };
+  const riskMatrixQuery = new URLSearchParams(riskMatrixFilters);
+  const riskMatrix = await get(`${risks}?${riskMatrixQuery}`, riskReviewer);
+  assert.deepEqual(riskMatrix, { ...scoredRisk, matrix: [{ likelihood: assessedRisk.likelihood, impact: assessedRisk.impact, count: '1' }] });
+  assert.deepEqual(await get(`${risks}/export?${riskMatrixQuery}`, riskReviewer), {
+    schemaVersion: 1, filters: { ...riskMatrixFilters, cursor: null }, ...riskMatrix,
   });
   const riskDossierFile = await app.inject({ url: `${riskPath}/export`, headers: { cookie: riskReviewer } });
   assert.equal(riskDossierFile.statusCode, 200, riskDossierFile.payload);
@@ -10930,6 +10950,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partialStart, Math.floor(Date.parse(metricsHistory.asOf) / 300_000) * 300_000);
   assert.equal(coverage.partialInterval.observed, metricsHistory.buckets.some(row => Date.parse(row.windowStart) === partialStart));
   const metricsHistoryExportPath = '/api/ops/metrics/history/export?hours=1';
+  const closedMetricsQuery = '&throughDate=2000-01-01&hourly=1';
+  const { asOf: metricsReadAt, ...closedMetrics } = await get(`${metricsHistoryPath}${closedMetricsQuery}`, technicalActor);
+  assert.equal(closedMetrics.throughDate, '2000-01-01');
+  assert.equal(closedMetrics.endBefore, '2000-01-02T00:00:00.000Z');
+  assert.equal(closedMetrics.coverage.partialInterval, null);
+  assert.equal(closedMetrics.hourly[0].endBefore, closedMetrics.endBefore);
+  const { asOf: metricsDownloadAt, ...closedMetricsFile } = await get(`${metricsHistoryExportPath}${closedMetricsQuery}`, technicalActor);
+  assert.deepEqual(closedMetricsFile, { schemaVersion: 1, ...closedMetrics });
+  await get(`${metricsHistoryPath}&throughDate=2001-02-29`, technicalActor, 400);
   const historyDownload = await app.inject({ url: metricsHistoryExportPath, headers: { cookie: technicalActor } });
   assert.equal(historyDownload.statusCode, 200, historyDownload.payload);
   assert.equal(historyDownload.headers['content-disposition'], 'attachment; filename="historico-respostas-http.json"');

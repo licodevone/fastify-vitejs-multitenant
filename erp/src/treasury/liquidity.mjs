@@ -378,22 +378,36 @@ function compareMonthlyCashProjections(baseMonths, alternativeMonths) {
   });
 }
 
-function buildFundingSchedule(days) {
+function buildFundingSchedule(days, limitMinor = null) {
   let total = 0n;
   const contributions = [];
+  const limit = limitMinor === null ? null : BigInt(limitMinor);
+  let firstUnfundedDate = null;
+  let peakUnfunded = 0n;
+  let unfundedDays = 0;
   for (const { date, shortfallMinor, closingMinor } of days) {
     const shortfall = BigInt(shortfallMinor);
-    if (shortfall <= total) continue;
-    const amount = shortfall - total;
-    total = shortfall;
-    contributions.push({ date, amountMinor: String(amount), cumulativeMinor: String(total),
-      closingAfterFundingMinor: String(BigInt(closingMinor) + total) });
+    const funded = limit !== null && shortfall > limit ? limit : shortfall;
+    if (funded > total) {
+      const amount = funded - total;
+      total = funded;
+      contributions.push({ date, amountMinor: String(amount), cumulativeMinor: String(total),
+        closingAfterFundingMinor: String(BigInt(closingMinor) + total) });
+    }
+    if (shortfall > total) {
+      firstUnfundedDate ??= date;
+      unfundedDays++;
+      const residual = shortfall - total;
+      if (residual > peakUnfunded) peakUnfunded = residual;
+    }
   }
   return { totalMinor: String(total), contributions,
-    closingAfterFundingMinor: String(BigInt(days.at(-1).closingMinor) + total) };
+    closingAfterFundingMinor: String(BigInt(days.at(-1).closingMinor) + total),
+    ...(limit === null ? {} : { limitMinor, remainingLimitMinor: String(limit - total), firstUnfundedDate,
+      peakUnfundedMinor: String(peakUnfunded), unfundedDays }) };
 }
 
-export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fundingSchedule } = {}) {
+export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fundingSchedule, fundingLimitMinor } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar o resumo do horizonte.', 'INVALID_LIQUIDITY_PROJECTION_SUMMARY');
@@ -404,10 +418,11 @@ export async function projectLiquidityPlan(db, actor, id, { summary, monthly, fu
   if (fundingSchedule !== undefined && fundingSchedule !== '1') {
     fail(400, 'Use fundingSchedule=1 para consultar o cronograma de aportes.', 'INVALID_LIQUIDITY_FUNDING_SCHEDULE');
   }
+  const fundingLimit = fundingLimitMinor === undefined ? null : amount(fundingLimitMinor, false);
   const projection = projectDays(plan, await projectionFlows(db, actor, plan));
   return { plan, projection, ...(summary === '1' ? { summary: summarizeProjection(projection.days, plan) } : {}),
     ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}),
-    ...(fundingSchedule === '1' ? { fundingSchedule: buildFundingSchedule(projection.days) } : {}) };
+    ...(fundingSchedule === '1' || fundingLimit !== null ? { fundingSchedule: buildFundingSchedule(projection.days, fundingLimit) } : {}) };
 }
 
 export async function exportLiquidityPlanProjection(db, actor, id, selection) {

@@ -3281,7 +3281,8 @@ function renderOperationalMetricsHistory() {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const alertStatuses = { MISSING: "Sem registro", RECORDED: "Com alerta registrado" };
-  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 720, value: 24 }),
+  form.append(field("hours", "Duração da janela em horas", { type: "number", min: 1, max: 720, value: 24 }),
+    field("throughDate", "Último dia completo (UTC)", { optional: true, type: "date" }),
     field("httpAlertStatus", "Situação do alerta automático 5xx", {
       optional: true, choices: [["", "Todas"], ...Object.entries(alertStatuses)],
     }), submit);
@@ -3295,7 +3296,8 @@ function renderOperationalMetricsHistory() {
       const query = new URLSearchParams(new FormData(form));
       query.set("hourly", "1");
       if (!query.get("httpAlertStatus")) query.delete("httpAlertStatus");
-      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
+      if (!query.get("throughDate")) query.delete("throughDate");
+      const { asOf, throughDate, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks, httpAlertCoverage, hourly } =
         await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
@@ -3304,7 +3306,9 @@ function renderOperationalMetricsHistory() {
       form.elements.namedItem("hours").max = maxHours;
       output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de ${intervalMinutes} minutos · até ${maxHours} horas disponíveis para consulta.`),
         element("p", `${observedIntervals} dos ${requestedIntervals} intervalos completos têm amostras. Faltam amostras em ${missingIntervals} intervalos.`),
-        element("p", `Intervalo em curso desde ${activityDate(partialInterval.windowStart)} ${partialInterval.observed ? 'com amostras parciais' : 'sem amostras até a consulta'}.`),
+        partialInterval
+          ? element("p", `Intervalo em curso desde ${activityDate(partialInterval.windowStart)} ${partialInterval.observed ? 'com amostras parciais' : 'sem amostras até a consulta'}.`)
+          : element("p", `Janela encerrada ao fim de ${throughDate} (UTC).`),
         element("p", "Totais dos intervalos completos com amostras"),
         makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
           [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
@@ -3361,7 +3365,8 @@ function renderOperationalMetricsHistory() {
       }
       output.append(
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
-          Date.parse(row.windowStart) === Date.parse(partialInterval.windowStart) ? `${activityDate(row.windowStart)} · Em curso` : activityDate(row.windowStart),
+          partialInterval && Date.parse(row.windowStart) === Date.parse(partialInterval.windowStart)
+            ? `${activityDate(row.windowStart)} · Em curso` : activityDate(row.windowStart),
           row.requestCount, row.clientErrorCount, row.serverErrorCount,
         ])) : element("p", "Nenhuma métrica gravada neste período."), download);
     } catch (error) { output.textContent = error.message; }

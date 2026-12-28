@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { operationalErrorAlert } from './detection.mjs';
 
@@ -183,7 +184,7 @@ function summarizeHours(buckets, partialStart, requestedIntervals) {
     requestCount: String(row.requestCount), clientErrorCount: String(row.clientErrorCount), serverErrorCount: String(row.serverErrorCount) }));
 }
 
-export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly, httpAlertStatus } = {}, maxHours = defaultRetentionDays * 24) {
+export async function listOperationalMetricsHistory(db, actor, { hours = 24, hourly, httpAlertStatus, throughDate } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
   }
@@ -197,18 +198,23 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
   if (httpAlertStatus !== undefined && !['MISSING', 'RECORDED'].includes(httpAlertStatus)) {
     fail(400, 'Informe uma situação válida para a cobertura de alertas HTTP.', 'INVALID_OPERATIONAL_METRICS_HTTP_ALERT_STATUS');
   }
+  if (throughDate !== undefined && !isBusinessDate(throughDate)) {
+    fail(400, 'Informe uma data final em UTC no formato AAAA-MM-DD.', 'INVALID_OPERATIONAL_METRICS_HISTORY_CUTOFF');
+  }
   const { minimumRequests, minimumFailures, failureRateDenominator, referencePrefix, creator } = operationalErrorAlert;
-  const { rows: [report] } = await db.query(`WITH samples AS (
+  const { rows: [report] } = await db.query(`WITH current_window AS (
+    SELECT coalesce((($11::date + 1)::timestamp AT TIME ZONE 'UTC'),
+      date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz)) AS start
+  ), samples AS (
     SELECT window_start, SUM(request_count) AS request_count, SUM(client_error_count) AS client_error_count,
       SUM(server_error_count) AS server_error_count,
       COUNT(*) FILTER (WHERE request_count - client_error_count >= $4::int AND server_error_count >= $5::int
         AND server_error_count::numeric * $6::int >= request_count - client_error_count)::int AS eligible_instances
-    FROM erp_operational_metric_sample WHERE company_id = $1 AND branch_id = $2
-      AND window_start >= date_bin(interval '5 minutes', now() - ($3::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
-      AND window_start <= now()
+    FROM erp_operational_metric_sample CROSS JOIN current_window WHERE company_id = $1 AND branch_id = $2
+      AND window_start >= current_window.start - ($3::integer * interval '1 hour')
+      AND CASE WHEN $11::date IS NULL THEN window_start <= now() ELSE window_start < current_window.start END
+      AND current_window.start <= now()
     GROUP BY window_start
-  ), current_window AS (
-    SELECT date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz) AS start
   ), eligible_windows AS (
     SELECT samples.window_start, samples.eligible_instances, alert.id AS alert_id
     FROM samples CROSS JOIN current_window
@@ -218,7 +224,7 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
     WHERE samples.eligible_instances > 0 AND samples.window_start < current_window.start
   ), selected_windows AS (
     SELECT * FROM eligible_windows WHERE $10::text IS NULL OR (alert_id IS NULL) = ($10 = 'MISSING')
-  ) SELECT now() AS "asOf", current_window.start AS "partialStart",
+  ) SELECT now() AS "asOf", current_window.start AS "partialStart", current_window.start > now() AS "futureCutoff",
     COUNT(samples.window_start) FILTER (WHERE samples.window_start < current_window.start)::int AS "observedIntervals",
     COALESCE(bool_or(samples.window_start = current_window.start), false) AS "partialObserved",
     jsonb_build_object(
@@ -241,14 +247,16 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
       FILTER (WHERE samples.window_start IS NOT NULL), '[]'::jsonb) AS buckets
     FROM current_window LEFT JOIN samples ON true GROUP BY current_window.start`,
   [actor.companyId, actor.branchId, hours, minimumRequests, minimumFailures, failureRateDenominator,
-    referencePrefix, creator, httpAlertCoverageLimit, httpAlertStatus ?? null]);
-  const { asOf, buckets, completeTotals, httpAlertCoverage, partialStart, observedIntervals, partialObserved } = report;
+    referencePrefix, creator, httpAlertCoverageLimit, httpAlertStatus ?? null, throughDate ?? null]);
+  const { asOf, buckets, completeTotals, httpAlertCoverage, partialStart, observedIntervals, partialObserved, futureCutoff } = report;
+  if (futureCutoff) fail(400, 'Escolha uma data final já encerrada em UTC.', 'INVALID_OPERATIONAL_METRICS_HISTORY_CUTOFF');
   const requestedIntervals = hours * 60 / bucketMinutes;
   const selectedCoverage = httpAlertStatus === undefined ? httpAlertCoverage : {
     ...httpAlertCoverage, status: httpAlertStatus,
     filteredCount: httpAlertStatus === 'MISSING' ? httpAlertCoverage.missingCount : httpAlertCoverage.recordedCount,
   };
   return { hours, maxHours, asOf, completeTotals, buckets, httpAlertCoverage: selectedCoverage,
+    ...(throughDate === undefined ? {} : { throughDate, endBefore: partialStart.toISOString() }),
     failureStreaks: summarizeFailureStreaks(buckets, partialStart),
     ...(hourly === '1' ? { hourly: summarizeHours(buckets, partialStart, requestedIntervals) } : {}),
     trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),
@@ -257,6 +265,6 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24, hou
     requestedIntervals,
     observedIntervals,
     missingIntervals: requestedIntervals - observedIntervals,
-    partialInterval: { windowStart: partialStart.toISOString(), observed: partialObserved },
+    partialInterval: throughDate === undefined ? { windowStart: partialStart.toISOString(), observed: partialObserved } : null,
   } };
 }

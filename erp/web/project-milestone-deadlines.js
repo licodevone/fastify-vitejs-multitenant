@@ -53,6 +53,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     field('milestoneName', 'Trecho do nome do marco', { maxLength: 120, optional: true }),
     field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
+    field('minOverdueDays', 'Mínimo de dias em atraso sem aceite', { type: 'number', min: 1, max: 3652058, optional: true }),
     field('approvedEvidence', 'Medição aprovada', { optional: true,
       choices: [['', 'Todas'], ['WITH_APPROVED', 'Com medição aprovada'], ['WITHOUT_APPROVED', 'Sem medição aprovada']] }),
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
@@ -72,7 +73,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
 
   function readFilters() {
     const params = new URLSearchParams(new FormData(filters));
-    for (const key of ['projectId', 'milestoneId', 'milestoneName', 'approvedEvidence']) {
+    for (const key of ['projectId', 'milestoneId', 'milestoneName', 'approvedEvidence', 'minOverdueDays']) {
       const value = params.get(key)?.trim();
       if (value) params.set(key, value);
       else params.delete(key);
@@ -116,9 +117,9 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
       if (projectSummary.length) {
         result.append(element('h3', 'Resumo de marcos por projeto'),
           makeTable(['Projeto', 'Sem solicitação de aceite', 'Aguardando aceite', 'Aceitos', 'Pendentes vencidos',
-            'Pendentes com prazo hoje', 'Pendentes com prazo futuro'], projectSummary.map(project => [
+            'Pendentes com prazo hoje', 'Pendentes com prazo futuro', ...(params.has('minOverdueDays') ? ['Maior atraso (dias)'] : [])], projectSummary.map(project => [
             project.projectName, project.open, project.awaitingAcceptance, project.accepted, project.overdue,
-            project.dueToday, project.upcoming,
+            project.dueToday, project.upcoming, ...(params.has('minOverdueDays') ? [project.maxOverdueDays] : []),
           ])));
       }
       result.append(rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
