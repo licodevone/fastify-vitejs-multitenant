@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
@@ -70,7 +71,7 @@ async function verifyAcyclic(client, actor, bill, components) {
   if (rowCount) fail(409, 'A estrutura formaria uma dependência circular entre produtos.', 'BOM_CYCLE');
 }
 
-async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, status, cursor, limit } = {}) {
+async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, status, cursor, limit, asOf } = {}) {
   authorize(actor, readers);
   const skuFilter = sku === undefined ? null : parseSku(sku);
   const component = componentSku === undefined ? null : parseSku(componentSku);
@@ -82,12 +83,31 @@ async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, statu
   if (cursor !== undefined && (typeof cursor !== 'string' || !idPattern.test(cursor))) {
     fail(400, 'Informe um cursor de revisão da empresa.', 'INVALID_BOM_CURSOR');
   }
-  const paged = cursor !== undefined || limit !== undefined;
-  const { rows } = await db.query(`WITH anchor AS (
-    SELECT sku, revision FROM erp_bill_of_materials WHERE company_id = $1 AND id = $6
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da estrutura no formato AAAA-MM-DD.', 'INVALID_BOM_CUTOFF');
+  }
+  const paged = cursor !== undefined || limit !== undefined || asOf !== undefined;
+  const { rows } = await db.query(`WITH cutoff AS (
+    SELECT (($8::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+  ), scoped AS NOT MATERIALIZED (
+    SELECT bill.id, bill.company_id, bill.sku, bill.revision, bill.created_by, bill.created_at,
+      CASE WHEN ends_at IS NULL THEN bill.status WHEN bill.retired_at < ends_at THEN 'RETIRED'
+        WHEN bill.activated_at < ends_at THEN 'ACTIVE' ELSE 'DRAFT' END AS status,
+      CASE WHEN event.activated THEN bill.activated_by END AS activated_by,
+      CASE WHEN event.activated THEN bill.activated_at END AS activated_at,
+      CASE WHEN event.activated THEN bill.activation_reason END AS activation_reason,
+      CASE WHEN event.retired THEN bill.retired_by END AS retired_by,
+      CASE WHEN event.retired THEN bill.retired_at END AS retired_at,
+      CASE WHEN event.retired THEN bill.retirement_reason END AS retirement_reason
+    FROM erp_bill_of_materials bill CROSS JOIN cutoff
+    CROSS JOIN LATERAL (SELECT ends_at IS NULL OR bill.activated_at < ends_at AS activated,
+      ends_at IS NULL OR bill.retired_at < ends_at AS retired) event
+    WHERE bill.company_id = $1 AND (ends_at IS NULL OR bill.created_at < ends_at)
+  ), anchor AS (
+    SELECT sku, revision FROM scoped WHERE id = $6
   ), filtered AS (
-    SELECT bill.* FROM erp_bill_of_materials bill
-    WHERE bill.company_id = $1 AND ($2::text IS NULL OR bill.sku = $2) AND ($3::text IS NULL OR bill.status = $3)
+    SELECT bill.* FROM scoped bill
+    WHERE ($2::text IS NULL OR bill.sku = $2) AND ($3::text IS NULL OR bill.status = $3)
       AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_bill_of_materials_component part
         WHERE part.company_id = bill.company_id AND part.bill_id = bill.id AND part.sku = $4))
   ), page AS (
@@ -99,13 +119,14 @@ async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, statu
   FROM (SELECT CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
     ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound") totals
   LEFT JOIN page bill ON true ORDER BY ${oldRevisionOrder}`,
-  [actor.companyId, skuFilter, status ?? null, component, size + 1, cursor ?? null, paged]);
+  [actor.companyId, skuFilter, status ?? null, component, size + 1, cursor ?? null, paged, asOf ?? null]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de revisão da empresa.', 'INVALID_BOM_CURSOR');
   const bills = rows[0].id ? rows.slice(0, size).map(expose) : [];
   const truncated = rows.length > size;
-  const filters = { sku: skuFilter, ...Object.fromEntries(Object.entries({ status, componentSku, cursor: cursor?.toLowerCase(),
+  const filters = { sku: skuFilter, ...Object.fromEntries(Object.entries({ status, componentSku, asOf, cursor: cursor?.toLowerCase(),
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
-  return { filters, bills, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? bills.at(-1).id : null } : {}) };
+  return { filters, bills, truncated, ...(asOf === undefined ? {} : { asOf }),
+    ...(paged ? { total: rows[0].total, nextCursor: truncated ? bills.at(-1).id : null } : {}) };
 }
 
 export async function listBillsOfMaterials(db, actor, selection) {
@@ -114,8 +135,8 @@ export async function listBillsOfMaterials(db, actor, selection) {
 }
 
 export async function listBillOfMaterialsPage(db, actor, selection) {
-  const { bills, truncated, total, nextCursor } = await readBillOfMaterialsRegistry(db, actor, selection);
-  return { bills, ...(total === undefined ? {} : { truncated, total, nextCursor }) };
+  const { bills, truncated, total, nextCursor, asOf } = await readBillOfMaterialsRegistry(db, actor, selection);
+  return { bills, ...(asOf === undefined ? {} : { asOf }), ...(total === undefined ? {} : { truncated, total, nextCursor }) };
 }
 
 export async function exportBillOfMaterialsRegistry(db, actor, selection) {

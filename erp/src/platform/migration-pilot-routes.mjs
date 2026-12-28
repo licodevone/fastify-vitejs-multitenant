@@ -334,7 +334,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${stockTransferPath}/:id/export`, async (request, reply) => {
-    const report = await exportStockTransfer(pool, requireActor(request), request.params.id);
+    const report = await exportStockTransfer(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-transferencia-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

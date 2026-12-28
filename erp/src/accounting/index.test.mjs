@@ -778,6 +778,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(second.entries.map(({ sourceEntryId, effect, debitMinor, creditMinor, netMinor }) =>
       [sourceEntryId, effect, debitMinor, creditMinor, netMinor]),
     [['out', 'OUTFLOW', '0', '5', '-5'], ['transfer', 'ZERO_NET', '20', '20', '0']]);
+    const amountFilters = { ...filters, minAbsoluteNetMinor: '5', maxAbsoluteNetMinor: '7', limit: '1' };
+    const amountFirst = await listCashMovementEntries(pool, actor, amountFilters);
+    const amountNext = await listCashMovementEntries(pool, actor, { ...amountFilters, cursor: amountFirst.nextCursor });
+    assert.deepEqual(amountFirst.entries, [first.entries[0]]);
+    assert.deepEqual(amountNext.entries, [second.entries[0]]);
+    assert.deepEqual(amountFirst.currencyTotals, [{ currency: filters.currency, count: '2', debitMinor: '7', creditMinor: '5', netMinor: '2' }]);
+    assert.deepEqual(amountNext.currencyTotals, amountFirst.currencyTotals);
+    assert.equal(amountNext.total, '2');
+    const transferOnly = await listCashMovementEntries(pool, actor, { ...filters, maxAbsoluteNetMinor: '0' });
+    assert.deepEqual(transferOnly.entries, [second.entries[1]]);
+    assert.deepEqual(transferOnly.currencyTotals, [{ currency: filters.currency, count: '1', debitMinor: '20', creditMinor: '20', netMinor: '0' }]);
+    await assert.rejects(listCashMovementEntries(null, actor, { ...filters, minAbsoluteNetMinor: '9007199254740993',
+      maxAbsoluteNetMinor: '9007199254740992' }), { code: 'INVALID_CASH_MOVEMENT_AMOUNT_RANGE' });
+    await assert.rejects(listCashMovementEntries(null, actor, { ...filters, maxAbsoluteNetMinor: '1\n' }),
+      { code: 'INVALID_CASH_MOVEMENT_AMOUNT_RANGE' });
     const zero = await listCashMovementEntries(pool, actor, { ...filters, effect: 'ZERO_NET', module: 'purchase' });
     assert.deepEqual(zero.entries, [second.entries[1]]);
     assert.deepEqual((await listCashMovementEntries(pool, { ...actor, branchId: 'mg' }, filters)).entries, []);

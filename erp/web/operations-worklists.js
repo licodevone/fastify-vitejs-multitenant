@@ -1229,6 +1229,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   search.type = "submit";
   filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("direction", "Sentido na filial", { optional: true, choices: [["", "Entrada e saída"], ["INBOUND", "Entrada"], ["OUTBOUND", "Saída"]] }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("minTransitHours", "Mínimo de horas em trânsito", { optional: true, type: "number", min: 0, max: 87600 }),
     field("sku", "SKU do item", { optional: true, maxLength: 80 }),
     field("lotCode", "Código do lote", { optional: true, maxLength: 80 }),
@@ -1256,19 +1257,20 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     output.textContent = "Consultando transferências…";
     try {
       const query = transferQuery;
-      const [{ branches, transfers, total, nextCursor }, custody, releaseRegistry] = await Promise.all([
-        api(`${path}?${query}`), api(`${custodyPath}?${custodyQuery}`), api(releasePath),
+      const historical = query.has("asOf");
+      const [{ branches, transfers, total, nextCursor, asOf }, custody, releaseRegistry] = await Promise.all([
+        api(`${path}?${query}`), ...(historical ? [] : [api(`${custodyPath}?${custodyQuery}`), api(releasePath)]),
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
         const evidence = element("a", "Baixar dossiê da transferência em JSON", "secondary");
-        evidence.href = `${path}/${encodeURIComponent(transfer.id)}/export`;
+        evidence.href = `${path}/${encodeURIComponent(transfer.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
         controls.append(evidence);
-        if (warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
+        if (!asOf && warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
           for (const action of ["dispatch", "cancel"]) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
             `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));
         }
-        if (warehouse && transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId) controls.append(renderReceiptForm(transfer));
+        if (!asOf && warehouse && transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId) controls.append(renderReceiptForm(transfer));
         const history = element("details");
         const events = [[labels.create, activityDate(transfer.createdAt), transfer.createdBy, transfer.reason, "—", "—"], ...transfer.history.map(event => [
           labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason,
@@ -1279,7 +1281,8 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
           formatItems(transfer.items), formatItems(transfer.receivedItems), formatItems(transfer.remainingItems), history, controls];
       });
       output.replaceChildren();
-      if (warehouse && branches.length) output.append(renderTransferForm(branches));
+      if (!asOf && warehouse && branches.length) output.append(renderTransferForm(branches));
+      if (asOf) output.append(element("p", `Situação registrada até o fim de ${asOf} (UTC).`));
       output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
         : element("p", "Nenhuma transferência neste recorte da filial."));
       output.append(element("p", `${total} transferências no recorte.`));
@@ -1296,6 +1299,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
         transferQuery.set("cursor", nextCursor);
         void refresh();
       }));
+      if (historical) return;
       const custodyForm = element("form", undefined, "filter");
       const custodySubmit = element("button", "Consultar lotes em custódia", "secondary");
       custodySubmit.type = "submit";

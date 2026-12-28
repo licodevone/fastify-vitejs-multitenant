@@ -8,6 +8,8 @@ Um gerente diferente do autor ativa a revisão e informa o motivo. A ativação 
 
 A consulta e o JSON também aceitam `componentSku` para localizar revisões que usam diretamente aquele componente e `status=DRAFT|ACTIVE|RETIRED`. Os filtros são combináveis. A resposta preserva a estrutura completa de cada revisão encontrada. Use `limit` de 1 a 100 e o `nextCursor` retornado para avançar por SKU e revisão decrescente. `total` informa o número de revisões que atendem aos filtros antes do cursor.
 
+Use `asOf=AAAA-MM-DD` na consulta ou na exportação para reconstituir a situação das revisões ao fim dessa data em UTC. A consulta omite revisões criadas depois do corte e decisões posteriores, incluindo seus autores, motivos e horários. O filtro de situação e os totais usam o estado reconstruído. Os comandos de criação, ativação e retirada ficam disponíveis na visão atual.
+
 ## Roteiros de fabricação
 
 O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.

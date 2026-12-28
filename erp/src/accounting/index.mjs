@@ -962,7 +962,9 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
 
 const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);
 
-export async function listCashMovementEntries(db, actor, { period, accounts, currency, module, effect, cursor, limit } = {}) {
+export async function listCashMovementEntries(db, actor, {
+  period, accounts, currency, module, effect, cursor, limit, minAbsoluteNetMinor, maxAbsoluteNetMinor,
+} = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
@@ -971,6 +973,15 @@ export async function listCashMovementEntries(db, actor, { period, accounts, cur
   if (effect !== undefined && !cashEntryEffects.has(effect)) {
     fail(400, 'Informe um efeito válido para consultar partidas de caixa.', 'INVALID_CASH_MOVEMENT_EFFECT');
   }
+  for (const bound of [minAbsoluteNetMinor, maxAbsoluteNetMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound !== bound.trim() || !/^(0|[1-9][0-9]{0,29})$/.test(bound))) {
+      fail(400, 'Informe limites inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_CASH_MOVEMENT_AMOUNT_RANGE');
+    }
+  }
+  if (minAbsoluteNetMinor !== undefined && maxAbsoluteNetMinor !== undefined && BigInt(minAbsoluteNetMinor) > BigInt(maxAbsoluteNetMinor)) {
+    fail(400, 'O valor mínimo deve ser menor ou igual ao valor máximo.', 'INVALID_CASH_MOVEMENT_AMOUNT_RANGE');
+  }
+  const hasAmountRange = minAbsoluteNetMinor !== undefined || maxAbsoluteNetMinor !== undefined;
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor)
     || cursor !== cursor.trim() || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Informe um cursor válido para partidas de caixa.', 'INVALID_CASH_MOVEMENT_CURSOR');
@@ -980,13 +991,14 @@ export async function listCashMovementEntries(db, actor, { period, accounts, cur
     fail(400, 'Informe um limite entre 1 e 100 lançamentos.', 'INVALID_ACCOUNTING_LEDGER_LIMIT');
   }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
-  const { rows: [{ entries, total, cursorFound }] } = await db.query(`
+  const { rows: [{ entries, total, cursorFound, currencyTotals }] } = await db.query(`
     WITH entry_movements AS (${cashMovementEntries(false)}), classified AS (
       SELECT *, CASE WHEN module = 'opening_balance' THEN 'OPENING' WHEN net > 0 THEN 'INFLOW'
         WHEN net < 0 THEN 'OUTFLOW' ELSE 'ZERO_NET' END AS effect
       FROM entry_movements WHERE ($6::text IS NULL OR module = $6)
     ), scoped AS (
       SELECT * FROM classified WHERE ($7::text IS NULL OR effect = $7)
+        AND ($10::numeric IS NULL OR abs(net) >= $10) AND ($11::numeric IS NULL OR abs(net) <= $11)
     ), anchor AS (
       SELECT occurred_at, id FROM scoped WHERE id = $8::bigint
     ), page AS (
@@ -999,11 +1011,21 @@ export async function listCashMovementEntries(db, actor, { period, accounts, cur
         'occurredAt', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
         'debitMinor', debit::text, 'creditMinor', credit::text, 'netMinor', net::text) ORDER BY occurred_at, id) FROM page), '[]') AS entries,
       (SELECT count(*)::text FROM scoped) AS total,
-      ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
-  [actor.companyId, actor.branchId, date, codes, currency ?? null, module ?? null, effect ?? null, cursor ?? null, size + 1]);
+      ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $10::numeric IS NOT NULL OR $11::numeric IS NOT NULL THEN coalesce((
+        SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM (
+          SELECT currency, count(*)::text AS count, sum(debit)::text AS "debitMinor",
+            sum(credit)::text AS "creditMinor", sum(net)::text AS "netMinor"
+          FROM scoped GROUP BY currency
+        ) totals
+      ), '[]'::jsonb) END AS "currencyTotals"`,
+  [actor.companyId, actor.branchId, date, codes, currency ?? null, module ?? null, effect ?? null, cursor ?? null, size + 1,
+    minAbsoluteNetMinor ?? null, maxAbsoluteNetMinor ?? null]);
   if (!cursorFound) fail(400, 'Informe um cursor do recorte consultado.', 'INVALID_CASH_MOVEMENT_CURSOR');
   const rows = entries.slice(0, size);
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, module: module ?? null, effect: effect ?? null,
+    ...(minAbsoluteNetMinor === undefined ? {} : { minAbsoluteNetMinor }), ...(maxAbsoluteNetMinor === undefined ? {} : { maxAbsoluteNetMinor }),
+    ...(hasAmountRange ? { currencyTotals } : {}),
     total, entries: rows, nextCursor: entries.length > size ? rows.at(-1).id : null };
 }
 

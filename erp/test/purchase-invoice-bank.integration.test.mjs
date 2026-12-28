@@ -99,6 +99,28 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.deepEqual(dated.json(), { ...verified, filters: dateFilters,
     selection: { count: 1, amountMinor: '1000' }, records: [verified.records[0]] });
   assert.deepEqual((await get(controller, `${datedPath}&download=1`)).json(), dated.json());
+  const amountPath = `${path}&minAmountMinor=1000&maxAmountMinor=1000&limit=2`;
+  const amountResponse = await get(controller, amountPath);
+  assert.equal(amountResponse.statusCode, 200, amountResponse.payload);
+  const amountFirst = amountResponse.json();
+  assert.deepEqual(amountFirst.filters, { minAmountMinor: '1000', maxAmountMinor: '1000', limit: 2 });
+  assert.deepEqual(amountFirst.selection, { count: 3, amountMinor: '3000' });
+  assert.deepEqual(amountFirst.records, verified.records.slice(0, 2));
+  assert.ok(amountFirst.nextCursor);
+  const amountNextPath = `${amountPath}&cursor=${encodeURIComponent(amountFirst.nextCursor)}`;
+  const amountNext = (await get(controller, amountNextPath)).json();
+  assert.deepEqual(amountNext.records, verified.records.slice(2));
+  assert.deepEqual(amountNext.selection, amountFirst.selection);
+  assert.deepEqual(amountNext.summary, verified.summary);
+  assert.equal(amountNext.nextCursor, null);
+  assert.deepEqual((await get(controller, `${amountNextPath}&download=1`)).json(), amountNext);
+  const invalidCursor = Buffer.from(JSON.stringify([purchase.id, 'OUTRA-NOTA', 'P-REFERENCIA'])).toString('base64url');
+  for (const [suffix, code] of [['minAmountMinor=2000&maxAmountMinor=999', 'AMOUNT_RANGE'], ['minAmountMinor=1%0A', 'AMOUNT_RANGE'],
+    ['limit=101', 'LIMIT'], [`cursor=${invalidCursor}`, 'CURSOR']]) {
+    const invalid = await get(controller, `${path}&${suffix}`);
+    assert.equal(invalid.statusCode, 400, invalid.payload);
+    assert.equal(invalid.json().code, `INVALID_PURCHASE_INVOICE_BANK_${code}`);
+  }
   for (const suffix of ['paymentId=P', 'postedFrom=2026-12-21', 'postedTo=2026-12-19', 'postedFrom=2026-12-20&status=REFERENCE_ONLY']) {
     const excluded = await get(controller, `${path}&${suffix}`);
     assert.equal(excluded.statusCode, 200, excluded.payload);
@@ -124,6 +146,9 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   const datedDivergent = await get(controller, `${divergentPath}&postedFrom=2026-12-20&paymentId=P-INTERNO`);
   assert.equal(datedDivergent.statusCode, 200, datedDivergent.payload);
   assert.deepEqual(datedDivergent.json().records, [divergent]);
+  assert.deepEqual((await get(controller, `${divergentPath}&minAmountMinor=1000&maxAmountMinor=1000`)).json().records, [divergent]);
+  assert.deepEqual((await get(controller, `${divergentPath}&maxAmountMinor=999`)).json().records, []);
+  assert.deepEqual((await get(controller, `${path}&minAmountMinor=9007199254740993`)).json().records, []);
   const empty = (await get(controller, `${path}&issue=LINK_MISMATCH`)).json();
   assert.deepEqual(empty.selection, { count: 0, amountMinor: '0' });
   assert.deepEqual(empty.records, []);

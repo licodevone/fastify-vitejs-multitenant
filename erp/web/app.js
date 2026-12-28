@@ -644,15 +644,17 @@ function renderManufacturing(container) {
   const title = element("h2", "Estruturas de produto");
   title.id = "alternate-title";
   heading.append(title);
-  if (state.actor.role === "manufacturing_planner") heading.append(button("Criar revisão", () => openManufacturingCommand("draft")));
+  const create = state.actor.role === "manufacturing_planner" ? button("Criar revisão", () => openManufacturingCommand("draft")) : null;
+  if (create) heading.append(create);
   const labels = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
-  const billRow = bill => {
+  const billRow = (bill, historical) => {
     let control = "—";
-    if (state.actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(bill.status)) {
+    if (!historical && state.actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(bill.status)) {
       const action = bill.status === "DRAFT" ? "activate" : "retire";
       control = button(action === "activate" ? "Ativar revisão" : "Retirar revisão", () => openManufacturingCommand(action, bill));
     }
-    return [bill.sku, bill.revision, labels[bill.status], bill.components.map(line => `${line.sku} × ${line.quantity}`).join(" · "), control];
+    return [bill.sku, bill.revision, labels[bill.status], bill.components.map(line => `${line.sku} × ${line.quantity}`).join(" · "),
+      ...(historical ? [] : [control])];
   };
   const base = "/api/manufacturing/boms";
   const form = element("form", undefined, "filter");
@@ -660,15 +662,17 @@ function renderManufacturing(container) {
   submit.type = "submit";
   form.append(field("sku", "SKU do produto", { optional: true, maxLength: 80 }),
     field("componentSku", "SKU do componente direto", { optional: true, maxLength: 80 }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function showBills({ bills, total, nextCursor }, params = new URLSearchParams()) {
+  function showBills({ bills, total, nextCursor, asOf }, params = new URLSearchParams()) {
+    if (create) create.hidden = Boolean(asOf);
     const download = element("a", "Baixar este recorte de estruturas em JSON", "secondary");
     download.href = `${base}/export?${params}`;
-    results.replaceChildren(bills.length
-      ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], bills.map(billRow))
+    results.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []), bills.length
+      ? makeTable(["Produto", "Revisão", "Situação", "Componentes", ...(asOf ? [] : ["Ação"])], bills.map(bill => billRow(bill, Boolean(asOf))))
       : element("p", "Nenhuma estrutura de produto neste recorte.", "empty"), download);
     if (params.has("cursor")) {
       const first = new URLSearchParams(params);
@@ -4191,7 +4195,8 @@ function renderCashMovementEntries(params, origins) {
     choices: [["", "Todas"], ["opening_balance", "Abertura"], ...Object.entries(origins)], optional: true,
   }), field("effect", "Efeito sobre as contas selecionadas", {
     choices: [["", "Todos"], ...Object.entries(effects)], optional: true,
-  }), submit);
+  }), field("minAbsoluteNetMinor", "Efeito líquido absoluto mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+  field("maxAbsoluteNetMinor", "Efeito líquido absoluto máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   async function load(query) {
@@ -4199,10 +4204,13 @@ function renderCashMovementEntries(params, origins) {
     submit.disabled = true;
     output.textContent = "Consultando partidas de caixa…";
     try {
-      const { entries, nextCursor, total } = await api(`${path}?${query}`);
+      const { entries, nextCursor, total, currencyTotals } = await api(`${path}?${query}`);
       const download = element("a", "Baixar página em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
       output.replaceChildren(element("p", `${total} partida(s) no recorte.`));
+      if (currencyTotals?.length) output.append(makeTable(["Moeda", "Partidas", "Débito no recorte", "Crédito no recorte", "Líquido no recorte"],
+        currencyTotals.map(row => [row.currency, row.count, ...["debitMinor", "creditMinor", "netMinor"]
+          .map(key => accountingMoney(row[key], row.currency))])));
       if (entries.length) output.append(makeTable(["Data", "Origem no razão", "Referência", "Efeito", "Débito", "Crédito", "Líquido"],
         entries.map(row => [activityDate(row.occurredAt), origins[row.module] ?? (row.module === "opening_balance" ? "Abertura" : row.module),
           row.sourceReference || row.sourceEntryId || row.id, effects[row.effect],
@@ -7602,16 +7610,22 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("paymentId", "Identificador exato do pagamento", { optional: true, maxLength: 120 }),
     field("postedFrom", "Data de lançamento a partir de", { optional: true, type: "date" }),
-    field("postedTo", "Data de lançamento até", { optional: true, type: "date" }), submit);
-  async function load() {
+    field("postedTo", "Data de lançamento até", { optional: true, type: "date" }),
+    field("minAmountMinor", "Valor mínimo do pagamento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }),
+    field("maxAmountMinor", "Valor máximo do pagamento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
+  function selectionQuery() {
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    params.set("invoiceId", invoiceId);
+    params.set("limit", "50");
+    return params;
+  }
+  async function load(params = selectionQuery()) {
     if (loading) return;
     loading = true;
     submit.disabled = true;
-    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
-    params.set("invoiceId", invoiceId);
     output.textContent = "Conferindo pagamentos no extrato…";
     try {
-      const { currency, summary, records, selection } = await api(`${path}?${params}`);
+      const { currency, summary, records, selection, nextCursor } = await api(`${path}?${params}`);
       const download = element("a", "Baixar conferência bancária em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren();
@@ -7628,6 +7642,16 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
       } else {
         output.append(element("p", selection ? "Nenhum pagamento neste recorte." : "Nenhum pagamento nesta nota."));
       }
+      if (params.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
       output.append(download);
     } catch (error) {
       output.textContent = error.message;

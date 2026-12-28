@@ -6,6 +6,8 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const coverageStatuses = new Set(['MATCHED', 'UNMATCHED', 'DIVERGENT', 'REFERENCE_ONLY', 'REVERSED']);
 const coverageIssues = new Set(['STATEMENT_MISSING', 'LINK_MISMATCH', 'PAYMENT_STATUS_MISMATCH',
   'AMOUNT_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH']);
+const pageSize = 100;
+const minorAmount = /^(0|[1-9][0-9]{0,29})$/;
 
 export function requirePurchaseInvoiceBankReader(actor) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
@@ -14,7 +16,7 @@ export function requirePurchaseInvoiceBankReader(actor) {
 }
 
 export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
-  status, issue, paymentId, postedFrom, postedTo,
+  status, issue, paymentId, postedFrom, postedTo, minAmountMinor, maxAmountMinor, limit, cursor,
 } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
@@ -35,7 +37,27 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe datas de lançamento válidas em ordem no formato AAAA-MM-DD.', 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
   }
+  for (const bound of [minAmountMinor, maxAmountMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound !== bound.trim() || !minorAmount.test(bound))) {
+      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_PURCHASE_INVOICE_BANK_AMOUNT_RANGE');
+    }
+  }
+  const minimum = minAmountMinor === undefined ? null : BigInt(minAmountMinor);
+  const maximum = maxAmountMinor === undefined ? null : BigInt(maxAmountMinor);
+  if (minimum !== null && maximum !== null && minimum > maximum) {
+    fail(400, 'O valor mínimo do pagamento deve ser menor ou igual ao máximo.', 'INVALID_PURCHASE_INVOICE_BANK_AMOUNT_RANGE');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 pagamentos.', 'INVALID_PURCHASE_INVOICE_BANK_LIMIT');
+  }
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
+  const paged = limit !== undefined || cursor !== undefined;
+  const cursorFor = id => Buffer.from(JSON.stringify([purchase.id, invoice.id, id])).toString('base64url');
+  const offset = cursor === undefined ? -1 : payments.findIndex(payment => cursorFor(payment.id) === cursor);
+  if (cursor !== undefined && offset < 0) {
+    fail(400, 'Use um cursor desta nota de compra.', 'INVALID_PURCHASE_INVOICE_BANK_CURSOR');
+  }
   const referencedIds = payments.map(payment => payment.reconciliation?.bankStatement?.id)
     .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
   const { rows: statements } = await db.query(`SELECT id, currency, direction, amount_minor::text AS "amountMinor",
@@ -78,17 +100,24 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
-  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo })
+  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo,
+    minAmountMinor, maxAmountMinor, limit: paged ? size : undefined, cursor })
     .filter(([, value]) => value !== undefined));
   if (!Object.keys(filters).length) return report;
   const hasPostedRange = postedFrom !== undefined || postedTo !== undefined;
   const filtered = records.filter(record => (status === undefined || record.status === status)
     && (issue === undefined || record.issues.includes(issue))
     && (selectedPaymentId === undefined || record.paymentId === selectedPaymentId)
+    && (minimum === null || BigInt(record.amountMinor) >= minimum)
+    && (maximum === null || BigInt(record.amountMinor) <= maximum)
     && (!hasPostedRange || (record.statement?.postedOn
       && (postedFrom === undefined || record.statement.postedOn >= postedFrom)
       && (postedTo === undefined || record.statement.postedOn <= postedTo))));
+  const positions = new Map(payments.map((payment, index) => [payment.id, index]));
+  const eligiblePage = offset < 0 ? filtered : filtered.filter(record => positions.get(record.paymentId) > offset);
+  const page = paged ? eligiblePage.slice(0, size) : filtered;
   return { ...report, filters,
     selection: { count: filtered.length, amountMinor: String(filtered.reduce((total, record) => total + BigInt(record.amountMinor), 0n)) },
-    records: filtered };
+    ...(paged ? { nextCursor: eligiblePage.length > size ? cursorFor(page.at(-1).paymentId) : null } : {}),
+    records: page };
 }

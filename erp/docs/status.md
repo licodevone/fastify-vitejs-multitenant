@@ -205,6 +205,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Migração. A fila de importações cadastrais filtra lotes pelas horas completas sem parecer, inclusive no recorte histórico em UTC.
 - Vendas. A conferência bancária da fatura filtra pelo valor do recebimento ou reembolso, preservando os totais e as divergências da fatura inteira.
 
+- Manufatura. O painel e o JSON reconstituem a situação das estruturas de materiais e as decisões disponíveis ao fim de uma data de corte em UTC.
+- Estoque. O histórico de transferências reconstitui expedição, recebimentos parciais, cancelamento e saldo em trânsito até a data de corte em UTC.
+- Compras. A conferência bancária da nota filtra pagamentos por intervalo de valor e pagina os registros preservando os totais da nota e do recorte.
+- Contabilidade. A consulta e o JSON das partidas de caixa filtram por faixa do efeito líquido absoluto e totalizam o recorte por moeda antes do cursor.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

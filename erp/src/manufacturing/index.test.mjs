@@ -99,4 +99,33 @@ test('estrutura versionada separa empresas e funções e bloqueia ciclos increme
   assert.equal(truncated.bills[0].revision, 101);
   assert.equal(truncated.bills.at(-1).revision, 2);
   assert.equal((await exportBillOfMaterialsRegistry(db, planner, { sku: 'B' })).truncated, false);
+  await t.test('reconstitui vigência e decisões ao fim da data em UTC', async () => {
+    await db.query(`UPDATE erp_bill_of_materials bill SET created_at = events.created, activated_at = events.activated,
+      retired_at = events.retired FROM (VALUES
+        ($1::uuid, '2000-01-01'::timestamptz, '2000-01-01T23:59:59.999999Z'::timestamptz, '2000-01-02T00:00:00Z'::timestamptz),
+        ($2::uuid, '2000-01-01T23:00:00Z'::timestamptz, NULL, NULL),
+        ($3::uuid, '2000-01-01T23:30:00Z'::timestamptz, '2000-01-02T00:00:00Z'::timestamptz, '2000-01-03T00:00:00Z'::timestamptz)
+      ) events(id, created, activated, retired) WHERE bill.id = events.id`, [first.id, earlierDraft.id, active.id]);
+    const selection = { sku: 'A', asOf: '2000-01-01', limit: '1' };
+    const page = await listBillOfMaterialsPage(db, planner, selection);
+    assert.equal(page.total, '3');
+    assert.equal(page.nextCursor, active.id);
+    assert.deepEqual(page.bills.map(row => [row.id, row.status, row.activatedBy, row.activationReason, row.retiredBy]),
+      [[active.id, 'DRAFT', null, null, null]]);
+    const dayOneActive = await listBillOfMaterialsPage(db, planner, { ...selection, status: 'ACTIVE', componentSku: 'B' });
+    assert.equal(dayOneActive.total, '1');
+    assert.deepEqual(dayOneActive.bills.map(row => [row.id, row.status, row.activatedBy, row.retiredAt, row.retirementReason]),
+      [[first.id, 'ACTIVE', manager.id, null, null]]);
+    const next = await listBillOfMaterialsPage(db, planner, { ...selection, cursor: page.nextCursor });
+    assert.equal(next.bills[0].id, earlierDraft.id);
+    assert.deepEqual(await exportBillOfMaterialsRegistry(db, planner, { ...selection, cursor: page.nextCursor }), {
+      schemaVersion: 1, filters: { sku: 'A', asOf: selection.asOf, limit: 1, cursor: active.id }, ...next,
+    });
+    const dayTwo = await listBillOfMaterialsPage(db, planner, { ...selection, asOf: '2000-01-02', status: 'ACTIVE' });
+    assert.equal(dayTwo.bills[0].id, active.id);
+    assert.equal(dayTwo.bills[0].retiredBy, null);
+    await assert.rejects(listBillOfMaterialsPage(db, planner, { ...selection, asOf: '1999-12-31', cursor: active.id }),
+      { code: 'INVALID_BOM_CURSOR' });
+    await assert.rejects(listBillOfMaterialsPage(null, planner, { ...selection, asOf: '2000-02-30' }), { code: 'INVALID_BOM_CUTOFF' });
+  });
 });

@@ -138,6 +138,43 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(record.history.find(event => event.action === 'receive').receiptReference, null);
   });
 
+  await t.test('recompõe expedição e recebimentos parciais ao fim da data UTC', async () => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_stock_transfer (id, company_id, origin_branch_id, destination_branch_id, reference,
+        reason, items, created_by, created_at)
+      VALUES ($1, 'co', 'main', 'target', 'CORTE-HIST', $2, '[{"sku":"A","quantity":3}]', $3, '2000-12-18T00:00:00Z')`,
+    [id, reason, main.id]);
+    await db.query(`INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id, occurred_at)
+      VALUES ($1, 'dispatch', $2, $3, '2000-12-19T21:59:59.999999Z')`, [id, reason, main.id]);
+    await db.query(`INSERT INTO erp_stock_transfer_receipt (transfer_id, reference, reason, actor_id, occurred_at, items)
+      VALUES ($1, 'RC-H1', $2, $3, '2000-12-20T00:00:00Z', '[{"sku":"A","quantity":1}]'),
+        ($1, 'RC-H2', $2, $3, '2000-12-21T00:00:00Z', '[{"sku":"A","quantity":2}]')`, [id, reason, target.id]);
+
+    const selection = { reference: 'CORTE-HIST', asOf: '2000-12-18' };
+    assert.deepEqual((await listStockTransfers(db, target, selection)).transfers, []);
+    await assert.rejects(listStockTransfers(db, target, { ...selection, cursor: id }), { code: 'INVALID_STOCK_TRANSFER_CURSOR' });
+    await assert.rejects(exportStockTransfer(db, target, id, selection), { code: 'STOCK_TRANSFER_NOT_FOUND' });
+    assert.equal((await exportStockTransfer(db, main, id, selection)).transfer.status, 'DRAFT');
+
+    const dispatched = await listStockTransfers(db, target, { ...selection, asOf: '2000-12-19', minTransitHours: '2' });
+    assert.equal(dispatched.total, '1');
+    assert.deepEqual(dispatched.transfers[0].remainingItems, [{ sku: 'A', quantity: 3 }]);
+    assert.deepEqual(dispatched.transfers[0].history.map(row => row.action), ['dispatch']);
+    assert.equal((await listStockTransfers(db, target, { ...selection, asOf: '2000-12-19', minTransitHours: '3' })).total, '0');
+
+    const partialSelection = { ...selection, asOf: '2000-12-20', status: 'IN_TRANSIT' };
+    const partial = await listStockTransfers(db, target, partialSelection);
+    assert.deepEqual(partial.transfers[0].receivedItems, [{ sku: 'A', quantity: 1 }]);
+    assert.deepEqual(partial.transfers[0].remainingItems, [{ sku: 'A', quantity: 2 }]);
+    assert.deepEqual(partial.transfers[0].history.map(row => row.receiptReference ?? null), [null, 'RC-H1']);
+    assert.deepEqual(await exportStockTransfers(db, target, partialSelection), { schemaVersion: 1, filters: partialSelection, ...partial });
+    assert.deepEqual(await exportStockTransfer(db, target, id, partialSelection), {
+      schemaVersion: 1, asOf: partialSelection.asOf, transfer: partial.transfers[0],
+    });
+    assert.equal((await exportStockTransfer(db, target, id)).transfer.status, 'RECEIVED');
+    await assert.rejects(exportStockTransfer(null, main, id, { asOf: '2000-02-30' }), { code: 'INVALID_STOCK_TRANSFER_CUTOFF' });
+  });
+
   await t.test('recebimentos concorrentes com referências distintas disputam o saldo por SKU', async () => {
     const draft = await create({ reference: 'CONCORRENCIA', items: [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 1 }] });
     await act(main, draft.id, 'dispatch');

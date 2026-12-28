@@ -1724,6 +1724,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bomComponentPage.nextCursor, null);
   assert.deepEqual(await get(`${billUrl}/export?${bomComponentQuery}`, planner), { schemaVersion: 1,
     filters: { sku: 'KIT', componentSku: 'CAIXA', status: 'ACTIVE', limit: 1 }, ...bomComponentPage });
+  const billCutoff = bomComponentPage.bills[0].activatedAt.slice(0, 10);
+  const historicalBills = await get(`${billUrl}?${bomComponentQuery}&asOf=${billCutoff}`, planner);
+  assert.deepEqual(historicalBills, { ...bomComponentPage, asOf: billCutoff });
+  assert.deepEqual(await get(`${billUrl}/export?${bomComponentQuery}&asOf=${billCutoff}`, planner), { schemaVersion: 1,
+    filters: { sku: 'KIT', componentSku: 'CAIXA', status: 'ACTIVE', limit: 1, asOf: billCutoff }, ...historicalBills });
   const materialScenario = { asOf: '2026-12-20', demands: [
     { sku: 'KIT', quantity: 120, dueDate: '2026-12-25' },
   ] };
@@ -8388,6 +8393,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashEntriesDownload.statusCode, 200, cashEntriesDownload.payload);
   assert.equal(cashEntriesDownload.headers['content-disposition'], 'attachment; filename="partidas-caixa.json"');
   assert.deepEqual(cashEntriesDownload.json(), cashEntries);
+  const cashAmountPath = `${cashEntriesPath}&minAbsoluteNetMinor=0`;
+  const cashAmountEntries = await get(cashAmountPath, controller);
+  assert.equal(cashAmountEntries.minAbsoluteNetMinor, '0');
+  assert.deepEqual(cashAmountEntries.entries, cashEntries.entries);
+  assert.deepEqual(cashAmountEntries.currencyTotals, cashEntries.entries.length ? [{ currency: 'BRL', count: cashEntries.total,
+    ...Object.fromEntries(['debitMinor', 'creditMinor', 'netMinor'].map(key =>
+      [key, String(cashEntries.entries.reduce((sum, entry) => sum + BigInt(entry[key]), 0n))])),
+  }] : []);
+  assert.deepEqual(await get(`${cashAmountPath}&download=1`, controller), cashAmountEntries);
   const cashComparisonPath = '/api/accounting/cash-movements/comparison?from=2026-12&to=2027-01&accounts=BANK&currency=BRL';
   await get(cashComparisonPath, warehouse, 403);
   const cashComparison = await get(cashComparisonPath, controller);
@@ -10453,6 +10467,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const receivedTransfers = await get(`${transferPath}?status=RECEIVED`, receivingWarehouse);
   assert.ok(receivedTransfers.transfers.some(row => row.id === trackedTransferId));
   assert.ok(receivedTransfers.transfers.every(row => row.status === 'RECEIVED'));
+  const transferSnapshot = receivedTransfers.transfers.find(row => row.id === trackedTransferId);
+  const transferLastEvent = transferSnapshot.history.at(-1).occurredAt;
+  const transferCutoff = new Date(transferLastEvent).toISOString().slice(0, 10);
+  const historicalTransferQuery = new URLSearchParams({ asOf: transferCutoff, reference: 'MT-LOTE-01' });
+  const historicalTransfer = await get(`${transferPath}?${historicalTransferQuery}`, receivingWarehouse);
+  assert.deepEqual(historicalTransfer.transfers, [transferSnapshot]);
+  assert.equal(historicalTransfer.total, '1');
+  assert.deepEqual(await get(`${transferPath}/export?${historicalTransferQuery}`, receivingWarehouse), {
+    schemaVersion: 1, filters: { status: null, asOf: transferCutoff, reference: 'MT-LOTE-01' }, ...historicalTransfer,
+  });
+  assert.deepEqual(await get(`${transferPath}/${trackedTransferId}/export?asOf=${transferCutoff}`, receivingWarehouse), {
+    schemaVersion: 1, asOf: transferCutoff, transfer: transferSnapshot,
+  });
+  const beforeTransfer = new Date(Date.parse(transferSnapshot.createdAt.slice(0, 10)) - 86400000).toISOString().slice(0, 10);
+  await get(`${transferPath}/${trackedTransferId}/export?asOf=${beforeTransfer}`, receivingWarehouse, 404);
   assert.equal((await get(`${transferPath}?status=INVALID`, warehouse, 400)).code, 'INVALID_STOCK_TRANSFER_STATUS');
   await get(`${transferPath}?status=RECEIVED`, requester, 403);
   const transferExportPath = `${transferPath}/export?status=RECEIVED`;
