@@ -6,6 +6,8 @@ Um gerente diferente do autor ativa a revisão e informa o motivo. A ativação 
 
 `GET /api/manufacturing/boms/export` baixa em JSON versionado as estruturas da empresa, com componentes, revisões, autoria e decisões. O download aceita o mesmo filtro opcional `sku` da consulta, preserva suas permissões e sinaliza quando o recorte ultrapassa 100 revisões.
 
+A consulta e o JSON também aceitam `componentSku` para localizar revisões que usam diretamente aquele componente e `status=DRAFT|ACTIVE|RETIRED`. Os filtros são combináveis. A resposta preserva a estrutura completa de cada revisão encontrada. Use `limit` de 1 a 100 e o `nextCursor` retornado para avançar por SKU e revisão decrescente. `total` informa o número de revisões que atendem aos filtros antes do cursor.
+
 ## Roteiros de fabricação
 
 O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.

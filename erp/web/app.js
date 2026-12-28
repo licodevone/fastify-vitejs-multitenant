@@ -658,34 +658,48 @@ function renderManufacturing(container) {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar estruturas", "secondary");
   submit.type = "submit";
-  form.append(field("sku", "SKU do produto", { optional: true, maxLength: 80 }), submit);
+  form.append(field("sku", "SKU do produto", { optional: true, maxLength: 80 }),
+    field("componentSku", "SKU do componente direto", { optional: true, maxLength: 80 }),
+    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function showBills(bills, query = "") {
+  function showBills({ bills, total, nextCursor }, params = new URLSearchParams()) {
     const download = element("a", "Baixar este recorte de estruturas em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+    download.href = `${base}/export?${params}`;
     results.replaceChildren(bills.length
       ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], bills.map(billRow))
       : element("p", "Nenhuma estrutura de produto neste recorte.", "empty"), download);
+    if (params.has("cursor")) {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      results.append(button("Primeira página", () => void loadBills(first)));
+    }
+    if (nextCursor) {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      results.append(button("Próximas revisões", () => void loadBills(next)));
+    }
+    if (total !== undefined) status.textContent = `${total} revisões no recorte. ${bills.length} nesta página.`;
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadBills(params) {
     if (submit.disabled) return;
-    const sku = new FormData(form).get("sku").trim();
-    const query = sku ? `?${new URLSearchParams({ sku })}` : "";
     submit.disabled = true;
     try {
-      const { bills } = await api(`${base}${query}`);
-      showBills(bills, query);
-      status.textContent = `Estruturas exibidas: ${bills.length}.`;
+      showBills(await api(`${base}?${params}`), params);
     } catch (error) {
       status.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    void loadBills(params);
   });
-  showBills(state.bills);
+  showBills({ bills: state.bills });
   container.replaceChildren(heading, form, status, results);
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
@@ -1607,7 +1621,7 @@ function renderQuality(container) {
     panel.append(element("summary", "Comparar critérios da inspeção"), output);
     return panel;
   }
-  const inspectionRow = inspection => {
+  const inspectionRow = (inspection, showExcess) => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
     const identifiers = element("details");
@@ -1636,6 +1650,7 @@ function renderQuality(container) {
     }
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
       inspection.inspectedQuantity, inspection.specification?.minSampleQuantity ?? 1, inspection.defectiveQuantity,
+      ...(showExcess ? [inspection.excessDefects] : []),
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—",
       treatment?.assignmentCount ?? "—", showPerson(treatment?.ownerId),
@@ -1645,7 +1660,7 @@ function renderQuality(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  function renderInspections(records, summary, assignmentSummary) {
+  function renderInspections(records, summary, assignmentSummary, showExcess = false) {
     results.replaceChildren();
     if (assignmentSummary) results.append(makeTable(["Histórico de atribuições no recorte", "Tratamentos"], [
       ["Sem atribuição", assignmentSummary.unassignedCount],
@@ -1653,12 +1668,14 @@ function renderQuality(container) {
       ["Reatribuídos", assignmentSummary.reassignedCount],
     ]));
     if (summary.length) results.append(makeTable(["Resultado", "Tratamento", "Inspeções no recorte", "Unidades inspecionadas",
-      "Unidades com defeito", "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
+      "Unidades com defeito", ...(showExcess ? ["Acima da tolerância"] : []), "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
+      ...(showExcess ? [row.excessDefects] : []),
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
-      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Atribuições", "Responsável", "Registros", "Ações"],
-        records.map(inspectionRow))
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito",
+        ...(showExcess ? ["Acima da tolerância"] : []), "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Atribuições", "Responsável", "Registros", "Ações"],
+        records.map(row => inspectionRow(row, showExcess)))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
   const form = element("form", undefined, "filter");
@@ -1693,6 +1710,7 @@ function renderQuality(container) {
   field("sampleCoverage", "Tamanho da amostra", { optional: true, choices: [
     ["", "Todas"], ["AT_MINIMUM", "No mínimo registrado"], ["ABOVE_MINIMUM", "Acima do mínimo registrado"],
   ] }),
+  field("minExcessDefects", "Mínimo de unidades com defeito acima da tolerância", { optional: true, inputMode: "numeric", maxLength: 16 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
@@ -1716,7 +1734,7 @@ function renderQuality(container) {
       const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
-      renderInspections(records, summary, assignmentSummary);
+      renderInspections(records, summary, assignmentSummary, params.has("minExcessDefects"));
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -5513,6 +5531,8 @@ function renderTreasury(container) {
       choices: [["", "Todas"], ...Object.entries(forecastBuckets)] }),
     field("dueFrom", "Vencimento a partir de", { type: "date", optional: true, value: filters.dueFrom ?? "" }),
     field("dueTo", "Vencimento até", { type: "date", optional: true, value: filters.dueTo ?? "" }),
+    field("minOverdueDays", "Mínimo de dias de atraso", { type: "number", min: 1, max: 3652058, optional: true,
+      value: filters.minOverdueDays ?? "" }),
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
     field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }),
@@ -5596,10 +5616,13 @@ function renderTreasury(container) {
     return view;
   };
   const documentColumns = ["Pedido", "Documento", "Contraparte", "Tipo", "Vencimento", "Faixa", "Valor"];
+  const showsOverdueDays = filters.minOverdueDays !== undefined;
+  if (showsOverdueDays) documentColumns.push("Dias de atraso");
   if (showBankWorklist) documentColumns.push("Conciliação");
   details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(documentColumns,
     documents.map((record) => [record.documentId, invoiceReference(record), counterpartyLabel(record.counterparty, record.counterpartyOrdinal), forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency),
+      ...(showsOverdueDays ? [record.overdueDays] : []),
       ...(showBankWorklist ? [bankWorklistButton(record)] : [])])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {
@@ -5628,10 +5651,11 @@ const catalogTypes = {
   products: { label: "Produtos", singular: "produto", resource: "product", key: "sku" },
 };
 const partnerKinds = { supplier: "Fornecedor", customer: "Cliente", both: "Fornecedor e cliente" };
+const productAuditStatuses = { MATCHED: "Conferida", MISSING: "Sem registro", DIVERGENT: "Divergente" };
 
 async function loadCatalog(version) {
   const result = await Promise.all(Object.keys(catalogTypes).map(async type => {
-    const filters = { limit: "50" };
+    const filters = { limit: "50", ...(type === "products" ? { auditCoverage: "1" } : {}) };
     return [type, { ...await api(`/api/catalog/${type}${catalogPageQuery(filters)}`), filters }];
   }));
   if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
@@ -5672,7 +5696,9 @@ function renderCatalogSection(type) {
   } else {
     form.append(field("sku", "SKU exato", { optional: true, maxLength: 80, value: filters.sku ?? "" }),
       field("name", "Trecho do nome", { optional: true, maxLength: 160, value: filters.name ?? "" }),
-      field("unit", "Unidade de medida", { optional: true, maxLength: 12, value: filters.unit ?? "" }));
+      field("unit", "Unidade de medida", { optional: true, maxLength: 12, value: filters.unit ?? "" }),
+      field("auditStatus", "Trilha da versão vigente", { optional: true,
+        choices: [["", "Todas"], ...Object.entries(productAuditStatuses)], value: filters.auditStatus ?? "" }));
   }
   const search = element("button", `Consultar ${label.toLowerCase()}`, "secondary");
   search.type = "submit";
@@ -5702,6 +5728,7 @@ function renderCatalogSection(type) {
     const selection = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     if (selection.sku) selection.sku = selection.sku.toUpperCase();
     selection.limit = "50";
+    if (!partner) selection.auditCoverage = "1";
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
@@ -5713,9 +5740,13 @@ function renderCatalogSection(type) {
     if (record.version > 1) evidence.append(renderCatalogVersionComparison(type, record));
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
-      record.active ? "Ativo" : "Inativo", record.version, evidence];
+      record.active ? "Ativo" : "Inativo", record.version,
+      ...(data.auditSummary ? [productAuditStatuses[record.auditStatus]] : []), evidence];
   });
-  section.append(heading, form, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
+  section.append(heading, form);
+  if (data.auditSummary) section.append(makeTable(["Trilhas conferidas", "Sem registro", "Divergentes"],
+    [[data.auditSummary.matched, data.auditSummary.missing, data.auditSummary.divergent]]));
+  section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? ["Trilha da versão vigente"] : []), "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
   if (data.total !== undefined) section.append(element("p", `${data.total} ${label.toLowerCase()} no recorte.`));
   const downloads = element("div", undefined, "filter");

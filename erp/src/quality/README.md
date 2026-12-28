@@ -18,6 +18,8 @@ O painel e o JSON agrupam o recorte completo por resultado e situação do trata
 
 `sampleCoverage` aceita `AT_MINIMUM` ou `ABOVE_MINIMUM` para selecionar inspeções no mínimo registrado ou acima dele. O painel mostra o mínimo registrado em cada inspeção e usa uma unidade quando vale o critério padrão. A seleção se aplica antes dos totais e da paginação e é preservada no JSON.
 
+Use `minExcessDefects` para selecionar inspeções com pelo menos essa quantidade de unidades defeituosas acima da tolerância registrada. Informe um inteiro positivo. Inspeções sem especificação registrada usam tolerância zero. O painel e o JSON mostram `excessDefects` por inspeção e no resumo do recorte, em texto decimal. O cálculo e o filtro usam os critérios gravados na inspeção e incluem todo o recorte antes da paginação.
+
 `treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.
 
 `assignedDays` seleciona tratamentos em andamento com pelo menos o número informado de períodos completos de 24 horas desde a atribuição mais recente. Aceita inteiros de 0 a 3650. A reatribuição reinicia essa contagem, e o campo retorna `null` antes da primeira atribuição e após a resolução. O painel mostra os dias desde a atribuição atual junto da idade total do tratamento pendente. O filtro é aplicado ao resumo e à lista antes da paginação e é preservado na exportação JSON.

@@ -26,7 +26,7 @@ import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, list
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
-import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
+import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillOfMaterialsPage } from './manufacturing/index.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
   exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
@@ -1655,11 +1655,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { account };
   });
 
-  app.get('/api/manufacturing/boms', async request => ({
-    bills: await listBillsOfMaterials(pool, requireActor(request), { sku: request.query.sku }),
-  }));
+  app.get('/api/manufacturing/boms', async request => listBillOfMaterialsPage(pool, requireActor(request), request.query));
   app.get('/api/manufacturing/boms/export', async (request, reply) => {
-    const report = await exportBillOfMaterialsRegistry(pool, requireActor(request), { sku: request.query.sku });
+    const report = await exportBillOfMaterialsRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="estruturas-materiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1740,6 +1738,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
     inspectionId: query.inspectionId, specification: query.specification, sampleCoverage: query.sampleCoverage,
+    minExcessDefects: query.minExcessDefects,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
     resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo,

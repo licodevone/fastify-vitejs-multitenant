@@ -25,6 +25,37 @@ async function setupCatalog(t) {
   return db;
 }
 
+test('confere a versão vigente dos produtos antes da paginação e dentro da empresa', { skip: !url }, async t => {
+  const db = await setupCatalog(t);
+  const actor = { id: 'cadastro', role: 'master_data', companyId: 'co' };
+  const other = { ...actor, companyId: 'other' };
+  for (const sku of ['P-01', 'P-02', 'P-03']) await createProduct(db, actor, { sku, name: 'Peça', unit: 'UN' });
+  await createProduct(db, other, { sku: 'P-02', name: 'Peça', unit: 'UN' });
+  await reviseProduct(db, other, 'P-02', { version: 1, name: 'Peça da outra empresa' });
+  await db.query(`UPDATE erp_product SET version = 2 WHERE company_id = 'co' AND sku = 'P-02';
+    UPDATE erp_product SET name = 'Peça renomeada fora da trilha' WHERE company_id = 'co' AND sku = 'P-03'`);
+
+  const filters = { auditCoverage: '1', limit: '1', unit: 'un' };
+  const first = await listProducts(db, actor, null, filters);
+  assert.equal(first.products[0].auditStatus, 'MATCHED');
+  assert.equal(first.total, '3');
+  assert.equal(first.nextCursor, 'P-01');
+  assert.deepEqual(first.auditSummary, { matched: '1', missing: '1', divergent: '1' });
+  const next = await listProducts(db, actor, first.nextCursor, filters);
+  assert.equal(next.products[0].auditStatus, 'MISSING');
+  assert.deepEqual(next.auditSummary, first.auditSummary);
+  assert.deepEqual(await exportProductRegistry(db, actor, { ...filters, cursor: first.nextCursor }), {
+    schemaVersion: 1, filters: { ...filters, limit: 1, cursor: first.nextCursor }, ...next,
+  });
+  const divergent = await listProducts(db, actor, null, { auditStatus: 'DIVERGENT', limit: '1' });
+  assert.equal(divergent.total, '1');
+  assert.equal(divergent.products[0].sku, 'P-03');
+  assert.deepEqual(divergent.auditSummary, { matched: '0', missing: '0', divergent: '1' });
+  assert.deepEqual((await listProducts(db, other, null, filters)).auditSummary, { matched: '1', missing: '0', divergent: '0' });
+  await assert.rejects(listProducts(db, actor, null, { auditCoverage: '0' }), { code: 'INVALID_CATALOG_AUDIT_COVERAGE' });
+  await assert.rejects(listProducts(db, actor, null, { auditStatus: 'UNKNOWN' }), { code: 'INVALID_CATALOG_AUDIT_STATUS' });
+});
+
 test('exporta a página do cadastro de produtos com o mesmo cursor e escopo da empresa', { skip: !url }, async t => {
   const db = await setupCatalog(t);
   await db.query(`

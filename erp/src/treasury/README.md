@@ -12,6 +12,8 @@ A consulta e a exportação também aceitam os filtros combináveis `currency` (
 
 `dueFrom` e `dueTo` delimitam um intervalo inclusivo em AAAA-MM-DD, com qualquer limite opcional. Ao informar um limite, o recorte abrange somente os documentos com vencimento conhecido. Para localizar os sem vencimento, deixe as datas vazias e use `bucket=unknownDueDate`. O recorte combina com os demais filtros e vale para os totais antes da paginação.
 
+Use `minOverdueDays` para selecionar posições vencidas há pelo menos o número inteiro positivo de dias informado. Os dias corridos são calculados entre o vencimento da posição e a data de referência `asOf`, inclusive para reembolsos com vencimento próprio. O painel e o JSON incluem `overdueDays` nas linhas desse recorte. O filtro afeta os totais por moeda, por faixa e por contraparte antes da paginação.
+
 `counterparty` localiza documentos por trecho literal do nome registrado do fornecedor ou do cliente, sem distinguir maiúsculas de minúsculas. O nome acompanha o documento no painel e no JSON. O filtro se combina com os demais e é aplicado antes dos totais e da paginação.
 
 `counterpartyRole` seleciona o papel comercial do documento (`supplier` ou `customer`). `counterpartyLink` distingue documentos com identificador cadastral registrado (`LINKED`) dos sem identificador (`UNLINKED`). Ambos podem ser combinados com os demais filtros e se aplicam aos documentos e aos totais antes da paginação. A coluna de vínculo no resumo abre o recorte correspondente ao papel e à situação apresentados, preservando os demais filtros. O saldo usa o vínculo registrado no pedido e a consulta e o JSON preservam a privacidade dos identificadores cadastrais.

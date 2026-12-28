@@ -53,6 +53,13 @@ test('projeta por moeda, por vencimento e separa valor bloqueado sem confundir v
   assert.equal(refundsOnLastDay.currencies[0].refundableMinor, '25');
   const lowerBound = buildCashForecast({ purchases, sales, asOf, dueFrom: '2026-12-28' });
   assert.deepEqual(lowerBound.documents.map(doc => doc.invoiceId), ['F', 'Z']);
+  const aged = buildCashForecast({ purchases, sales, asOf, minOverdueDays: '1' });
+  assert.deepEqual(aged.filters, { minOverdueDays: 1 });
+  assert.deepEqual(aged.documents.map(doc => [doc.invoiceId, doc.overdueDays]), [['A', 1]]);
+  assert.equal(aged.currencies[0].netProjectedMinor, '-500');
+  assert.deepEqual(buildCashForecast({ purchases, sales, asOf, minOverdueDays: '2' }).documents, []);
+  assert.deepEqual(buildCashForecast({ purchases, sales, asOf: '2026-12-29', minOverdueDays: '1', field: 'refundableMinor' })
+    .documents.map(doc => [doc.invoiceId, doc.overdueDays]), [['Z', 1]]);
 });
 
 test('preserva centavos em totais agregados maiores que a precisão inteira de Number', () => {
@@ -187,6 +194,16 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(datedPage.pagination, { offset: 0, limit: 1, total: 1, nextOffset: null });
     assert.deepEqual(await exportCashForecast(pool, treasury, datedFilters), { schemaVersion: 1, ...datedPage });
     assert.deepEqual((await getCashForecast(pool, treasury, { ...datedFilters, bucket: 'unknownDueDate' })).documents, []);
+    const overdueSelection = { asOf: '2026-12-22', minOverdueDays: '2', limit: 1, offset: 1 };
+    const overduePage = await getCashForecast(pool, treasury, overdueSelection);
+    assert.deepEqual(overduePage.documents, []);
+    assert.deepEqual(overduePage.pagination, { offset: 1, limit: 1, total: 1, nextOffset: null });
+    assert.equal(overduePage.currencies[0].payableMinor, '100');
+    assert.equal(overduePage.counterpartySummary[0].payableMinor, '100');
+    assert.deepEqual(await exportCashForecast(pool, treasury, overdueSelection), { schemaVersion: 1, ...overduePage });
+    for (const minOverdueDays of ['0', '1.5', '-1', ['1'], null]) {
+      await assert.rejects(getCashForecast(null, treasury, { minOverdueDays }), { code: 'INVALID_FORECAST_OVERDUE_DAYS' });
+    }
     for (const invalid of [{ dueFrom: '2026-12-21', dueTo: asOf }, { dueTo: '2026-02-29' }, { dueFrom: [asOf] }]) {
       await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_DUE_WINDOW' });
     }

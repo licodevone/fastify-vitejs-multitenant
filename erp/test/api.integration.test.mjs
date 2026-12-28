@@ -679,6 +679,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${productCatalogExport}?${countedProductQuery}`, otherBranch), {
     schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true, unit: 'un', limit: 1 }, ...countedProduct,
   });
+  const productAuditQuery = `${countedProductQuery}&auditCoverage=1&auditStatus=MATCHED`;
+  const productAudit = await get(`/api/catalog/products?${productAuditQuery}`, otherBranch);
+  assert.deepEqual(productAudit.products, [{ ...countedProduct.products[0], auditStatus: 'MATCHED' }]);
+  assert.deepEqual(productAudit.auditSummary, { matched: '1', missing: '0', divergent: '0' });
+  assert.deepEqual(await get(`${productCatalogExport}?${productAuditQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true, unit: 'un', limit: 1,
+      auditCoverage: '1', auditStatus: 'MATCHED' }, ...productAudit,
+  });
   const productUpdate = await post(masterData, '/api/catalog/products/CX-01/revisions', { version: 1, name: 'Caixa revisada' });
   assert.equal(productUpdate.statusCode, 200, productUpdate.payload);
   const productComparisonPath = '/api/catalog/products/CX-01/comparison?fromVersion=1&toVersion=2';
@@ -1282,6 +1290,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(dueWindowForecast.filters.dueFrom, requestedInvoiceForecast.documents[0].dueDate);
   assert.deepEqual(await get(`${cashForecastExportPath}${dueWindowSelection}`, treasury),
     { schemaVersion: 1, ...dueWindowForecast });
+  const overdueCashFilter = `&${new URLSearchParams({ invoiceId: bill.invoiceId, minOverdueDays: '19', limit: '1' })}`;
+  const overdueCash = (await get(`${forecastUrl}${overdueCashFilter}`, treasury)).forecast;
+  assert.equal(overdueCash.filters.minOverdueDays, 19);
+  assert.deepEqual(overdueCash.documents.map(row => [row.invoiceId, row.overdueDays]), [[bill.invoiceId, 19]]);
+  assert.deepEqual(await get(`${cashForecastExportPath}${overdueCashFilter}`, treasury), { schemaVersion: 1, ...overdueCash });
+  await get(`${forecastUrl}&minOverdueDays=0`, treasury, 400);
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
@@ -1658,6 +1672,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(billDownload.headers['cache-control'], 'private, no-store');
   assert.ok(billsForKit.bills.some(bill => bill.id === materialStructure.id));
   assert.deepEqual(billDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...billsForKit, truncated: false });
+  const bomComponentQuery = 'sku=KIT&componentSku=CAIXA&status=ACTIVE&limit=1';
+  const bomComponentPage = await get(`${billUrl}?${bomComponentQuery}`, planner);
+  assert.deepEqual(bomComponentPage.bills.map(bill => bill.id), [materialStructure.id]);
+  assert.equal(bomComponentPage.total, '1');
+  assert.equal(bomComponentPage.nextCursor, null);
+  assert.deepEqual(await get(`${billUrl}/export?${bomComponentQuery}`, planner), { schemaVersion: 1,
+    filters: { sku: 'KIT', componentSku: 'CAIXA', status: 'ACTIVE', limit: 1 }, ...bomComponentPage });
   const materialScenario = { asOf: '2026-12-20', demands: [
     { sku: 'KIT', quantity: 120, dueDate: '2026-12-25' },
   ] };
@@ -2472,6 +2493,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(sampleCoveragePage.inspections.map(row => row.id), [inspected.id]);
   assert.deepEqual(await get(`${qualityUrl}/export?${sampleCoverageQuery}`, inspector), {
     schemaVersion: 1, filters: { productionOrderId: production.id, result: null, sampleCoverage: 'ABOVE_MINIMUM', limit: 1 }, ...sampleCoveragePage,
+  });
+  const defectExcessQuery = `productionOrderId=${production.id}&minExcessDefects=1&limit=1`;
+  const excessQualityPage = await get(`${qualityUrl}?${defectExcessQuery}`, inspector);
+  assert.deepEqual(excessQualityPage.inspections.map(row => [row.id, row.excessDefects]), [[inspected.id, '1']]);
+  assert.equal(excessQualityPage.summary[0].excessDefects, '1');
+  assert.deepEqual(await get(`${qualityUrl}/export?${defectExcessQuery}`, inspector), {
+    schemaVersion: 1, filters: { productionOrderId: production.id, result: null, minExcessDefects: 1, limit: 1 }, ...excessQualityPage,
   });
   const recordedQualityQuery = `productionOrderId=${production.id}&result=FAIL&limit=1&specification=${specificationId}`;
   const recordedQualityInspections = await get(`${qualityUrl}?${recordedQualityQuery}`, inspector);

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry,
-  listActiveBillsOfMaterials, listBillsOfMaterials } from './index.mjs';
+  listActiveBillsOfMaterials, listBillOfMaterialsPage, listBillsOfMaterials } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('estrutura versionada separa empresas e funções e bloqueia ciclos incrementais e concorrentes', { skip: !url }, async t => {
@@ -62,6 +62,22 @@ test('estrutura versionada separa empresas e funções e bloqueia ciclos increme
   });
   await assert.rejects(exportBillOfMaterialsRegistry(db, { ...planner, role: 'requester' }), { code: 'MANUFACTURING_ACCESS_DENIED' });
   await assert.rejects(exportBillOfMaterialsRegistry(db, planner, { sku: '' }), { code: 'INVALID_BOM_SKU' });
+  const componentFilter = { componentSku: 'C', limit: '1' };
+  const componentPage = await listBillOfMaterialsPage(db, planner, componentFilter);
+  assert.deepEqual(componentPage.bills.map(bill => bill.id), [earlierDraft.id]);
+  assert.equal(componentPage.total, '2');
+  assert.equal(componentPage.nextCursor, earlierDraft.id);
+  const continuation = { ...componentFilter, cursor: componentPage.nextCursor };
+  const nextComponentPage = await listBillOfMaterialsPage(db, planner, continuation);
+  assert.deepEqual(nextComponentPage.bills.map(bill => [bill.sku, bill.status]), [['B', 'ACTIVE']]);
+  assert.equal(nextComponentPage.total, '2');
+  assert.equal(nextComponentPage.nextCursor, null);
+  assert.deepEqual(await exportBillOfMaterialsRegistry(db, planner, continuation), {
+    schemaVersion: 1, filters: { sku: null, componentSku: 'C', cursor: earlierDraft.id, limit: 1 }, ...nextComponentPage,
+  });
+  assert.deepEqual((await listBillOfMaterialsPage(db, planner, { ...componentFilter, sku: 'A', status: 'ACTIVE' })).bills, []);
+  await assert.rejects(listBillOfMaterialsPage(db, external, continuation), { code: 'INVALID_BOM_CURSOR' });
+  await assert.rejects(listBillOfMaterialsPage(null, planner, { status: 'ALL' }), { code: 'INVALID_BOM_STATUS' });
   await assert.rejects(decide(earlierDraft.id), { code: 'BOM_REVISION_SUPERSEDED' });
   await decide(active.id, 'retire');
   assert.equal((await listActiveBillsOfMaterials(db, manager)).some(record => record.sku === 'A'), false);

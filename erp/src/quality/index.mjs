@@ -49,6 +49,7 @@ function inspection(row) {
     producedQuantity: Number(row.produced_quantity), inspectedQuantity: Number(row.inspected_quantity), defectiveQuantity: Number(row.defective_quantity),
     result: row.result, observations: row.observations, inspectorId: row.inspector_id, inspectedAt: row.inspected_at,
     specification: specificationSnapshot(row),
+    ...(row.excess_defects == null ? {} : { excessDefects: row.excess_defects }),
     treatment: row.treatment_status === null ? null : {
       status: row.treatment_status, ownerId: row.owner_id, actionPlan: row.action_plan, assignedBy: row.assigned_by,
       assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
@@ -252,11 +253,16 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
+  minExcessDefects,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
   if (sampleCoverage !== undefined && !['AT_MINIMUM', 'ABOVE_MINIMUM'].includes(sampleCoverage)) {
     fail(400, 'Selecione um recorte válido de tamanho da amostra.', 'INVALID_QUALITY_SAMPLE_COVERAGE');
+  }
+  const minimumExcess = typeof minExcessDefects === 'string' && /^[1-9][0-9]{0,15}$/.test(minExcessDefects) ? Number(minExcessDefects) : null;
+  if (minExcessDefects !== undefined && (!Number.isSafeInteger(minimumExcess) || String(minimumExcess) !== minExcessDefects)) {
+    fail(400, 'Informe um mínimo inteiro positivo de unidades acima da tolerância.', 'INVALID_QUALITY_MIN_EXCESS_DEFECTS');
   }
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
@@ -316,6 +322,7 @@ async function readInspectionList(db, actor, {
     ...(selectedSku === undefined ? {} : { sku: selectedSku }),
     ...(criterion === undefined ? {} : { specification: criterion }),
     ...(sampleCoverage === undefined ? {} : { sampleCoverage }),
+    ...(minimumExcess === null ? {} : { minExcessDefects: minimumExcess }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
@@ -332,7 +339,8 @@ async function readInspectionList(db, actor, {
   };
   const { rows } = await db.query(
     `WITH scoped AS (
-     SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status
+     SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status,
+       CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
@@ -354,6 +362,7 @@ async function readInspectionList(db, actor, {
        AND ($22::text IS NULL
          OR ($22 = 'AT_MINIMUM' AND i.inspected_quantity = coalesce(i.min_sample_quantity, 1))
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
+       AND ($24::bigint IS NULL OR i.defective_quantity - coalesce(i.max_defective_quantity, 0) >= $24)
     ), assignment_counts AS (
       SELECT e.inspection_id, count(*) AS assignments
       FROM erp_quality_treatment_event e JOIN scoped ON scoped.id = e.inspection_id
@@ -369,30 +378,32 @@ async function readInspectionList(db, actor, {
         OR ($23 = 'ASSIGNED_ONCE' AND assignment_count = 1)
         OR ($23 = 'REASSIGNED' AND assignment_count > 1)
     ), page AS (
-      SELECT id, assignment_count::text FROM selected
+      SELECT id, assignment_count::text, excess_defects::text FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
       ORDER BY inspected_at DESC, id DESC LIMIT $5
     ), totals AS (
       SELECT result, treatment_status AS "treatmentStatus", count(*)::text AS "inspectionCount",
         sum(inspected_quantity)::text AS "inspectedQuantity", sum(defective_quantity)::text AS "defectiveQuantity",
+        sum(excess_defects)::text AS "excessDefects",
         to_char(min(inspected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestInspectedAt"
       FROM selected GROUP BY result, treatment_status
     )
-    SELECT ${inspectionColumns}, report.summary, page.assignment_count,
+    SELECT ${inspectionColumns}, report.summary, page.assignment_count, page.excess_defects,
        CASE WHEN $23::text IS NOT NULL THEN (SELECT jsonb_build_object(
          'unassignedCount', count(*) FILTER (WHERE assignment_count = 0)::text,
          'assignedOnceCount', count(*) FILTER (WHERE assignment_count = 1)::text,
          'reassignedCount', count(*) FILTER (WHERE assignment_count > 1)::text
        ) FROM classified) END AS "assignmentSummary",
        to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
-    FROM (SELECT coalesce(jsonb_agg(to_jsonb(totals) ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
+    FROM (SELECT coalesce(jsonb_agg(CASE WHEN $24::bigint IS NULL THEN to_jsonb(totals) - 'excessDefects' ELSE to_jsonb(totals) END
+      ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
     LEFT JOIN page ON true LEFT JOIN erp_quality_inspection i ON i.id = page.id
     LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id ORDER BY i.inspected_at DESC, i.id DESC`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
-      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null],
+      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

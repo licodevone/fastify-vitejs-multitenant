@@ -125,6 +125,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Planejamento. O cadastro das sugestões de compra aprovadas tem paginação e filtra pelo período de necessidade das linhas.
 - Migração. A fila e a exportação dos lotes cadastrais reconstituem a situação dos pareceres e as evidências de origem até a data de corte em UTC.
 
+- Manufatura. O cadastro e o JSON de estruturas de materiais filtram pelo componente direto e pela situação da revisão, com total e paginação.
+- Cadastro mestre. A consulta de produtos confere a evidência da versão vigente e distingue trilhas correspondentes, ausentes e divergentes.
+- Tesouraria. A carteira aberta filtra por um mínimo de dias corridos de atraso na data de referência.
+- Qualidade. A fila de inspeções filtra e totaliza unidades com defeito acima da tolerância registrada.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -119,9 +119,15 @@ export async function exportPartnerRegistry(pool, actor, { cursor = null, ...sel
   return { schemaVersion: 1, filters: { ...metadataFilters, ...(name === undefined ? {} : { nameSearchApplied: true }) }, ...page };
 }
 
-function productRegistryFilters(cursor, { sku, name, active, unit, limit }) {
+function productRegistryFilters(cursor, { sku, name, active, unit, limit, auditCoverage, auditStatus }) {
   if (typeof name === 'string' && name.includes('\0')) fail(400, 'Informe um trecho de nome válido.', 'INVALID_MASTER_DATA');
   if (typeof unit === 'string' && unit.includes('\0')) fail(400, 'Informe uma unidade válida.', 'INVALID_MASTER_DATA');
+  if (auditCoverage !== undefined && auditCoverage !== '1') {
+    fail(400, 'Use auditCoverage=1 para incluir a cobertura da trilha.', 'INVALID_CATALOG_AUDIT_COVERAGE');
+  }
+  if (auditStatus !== undefined && !['MATCHED', 'MISSING', 'DIVERGENT'].includes(auditStatus)) {
+    fail(400, 'Informe uma situação válida da trilha de produtos.', 'INVALID_CATALOG_AUDIT_STATUS');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (limit !== undefined && (!Number.isInteger(size) || size < 1 || size > 100)) {
     fail(400, 'Informe um limite de 1 a 100 produtos.', 'INVALID_CATALOG_PRODUCT_LIMIT');
@@ -129,25 +135,43 @@ function productRegistryFilters(cursor, { sku, name, active, unit, limit }) {
   return { cursor: cursor === null ? null : validateSku(cursor), ...(sku === undefined ? {} : { sku: validateSku(sku) }),
     ...(name === undefined ? {} : { name: text(name, 'um trecho do nome', 160) }),
     ...(active === undefined ? {} : { active: catalogActive(active) }),
+    ...(auditCoverage === undefined ? {} : { auditCoverage }), ...(auditStatus === undefined ? {} : { auditStatus }),
     ...(unit === undefined ? {} : { unit: text(unit, 'a unidade', 12) }), ...(limit === undefined ? {} : { limit: size }) };
 }
 
-async function readProductPage(pool, actor, { cursor, sku, name, active, unit, limit }) {
+async function readProductPage(pool, actor, { cursor, sku, name, active, unit, limit, auditCoverage, auditStatus }) {
   const size = limit ?? 100;
+  const includeAudit = auditCoverage === '1' || auditStatus !== undefined;
   const { rows } = await pool.query(
-    `WITH filtered AS NOT MATERIALIZED (
-       SELECT ${productFields} FROM erp_product WHERE company_id = $1
+    `WITH selected AS NOT MATERIALIZED (
+       SELECT ${productFields}, company_id FROM erp_product WHERE company_id = $1
          AND ($3::text IS NULL OR sku = $3) AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
          AND ($5::boolean IS NULL OR active = $5) AND ($6::text IS NULL OR lower(unit) = lower($6))
+     ), checked AS NOT MATERIALIZED (
+       SELECT p.sku, p.name, p.unit, p.active, p.version,
+         CASE WHEN $9::boolean THEN CASE WHEN change.id IS NULL THEN 'MISSING'
+           WHEN change.after_snapshot @> jsonb_build_object('sku', p.sku, 'name', p.name, 'unit', p.unit,
+             'active', p.active, 'version', p.version) THEN 'MATCHED' ELSE 'DIVERGENT' END END AS "auditStatus"
+       FROM selected p LEFT JOIN erp_master_change change ON $9::boolean AND change.company_id = p.company_id
+         AND change.entity = 'product' AND change.entity_id = p.sku AND change.version = p.version
+     ), filtered AS NOT MATERIALIZED (
+       SELECT * FROM checked WHERE $10::text IS NULL OR "auditStatus" = $10
      ), page AS (
        SELECT * FROM filtered WHERE $2::text IS NULL OR sku > $2 ORDER BY sku LIMIT $7
-     ) SELECT page.*, counts.total FROM (
-       SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+     ) SELECT page.*, counts.total, counts."auditSummary" FROM (
+       SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+         CASE WHEN $9::boolean THEN (SELECT jsonb_build_object(
+           'matched', (count(*) FILTER (WHERE "auditStatus" = 'MATCHED'))::text,
+           'missing', (count(*) FILTER (WHERE "auditStatus" = 'MISSING'))::text,
+           'divergent', (count(*) FILTER (WHERE "auditStatus" = 'DIVERGENT'))::text) FROM filtered) END AS "auditSummary"
      ) counts LEFT JOIN page ON true ORDER BY sku`,
-    [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null, unit ?? null, size + 1, limit !== undefined],
+    [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null, unit ?? null, size + 1, limit !== undefined,
+      includeAudit, auditStatus ?? null],
   );
-  const products = rows[0].sku ? rows.slice(0, size).map(({ total, ...product }) => product) : [];
+  const products = rows[0].sku ? rows.slice(0, size).map(({ total, auditSummary, auditStatus, ...product }) =>
+    ({ ...product, ...(includeAudit ? { auditStatus } : {}) })) : [];
   return { products, nextCursor: rows.length > size ? products.at(-1).sku : null,
+    ...(includeAudit ? { auditSummary: rows[0].auditSummary } : {}),
     ...(limit === undefined ? {} : { total: rows[0].total }) };
 }
 

@@ -6,11 +6,10 @@ const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const readers = ['warehouse', 'controller', 'manufacturing_planner', 'manufacturing_manager'];
 const registryLimit = 100;
 const oldRevisionOrder = 'bill.sku, bill.revision DESC';
-const withComponents = `SELECT bill.*,
-  ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
+const componentsColumn = `ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
     FROM erp_bill_of_materials_component part
-    WHERE part.company_id = bill.company_id AND part.bill_id = bill.id ORDER BY part.sku COLLATE "C") AS components
-  FROM erp_bill_of_materials bill`;
+    WHERE part.company_id = bill.company_id AND part.bill_id = bill.id ORDER BY part.sku COLLATE "C") AS components`;
+const withComponents = `SELECT bill.*, ${componentsColumn} FROM erp_bill_of_materials bill`;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de manufatura.', 'MANUFACTURING_ACCESS_DENIED');
@@ -71,19 +70,52 @@ async function verifyAcyclic(client, actor, bill, components) {
   if (rowCount) fail(409, 'A estrutura formaria uma dependência circular entre produtos.', 'BOM_CYCLE');
 }
 
-async function readBillOfMaterialsRegistry(db, actor, { sku } = {}) {
+async function readBillOfMaterialsRegistry(db, actor, { sku, componentSku, status, cursor, limit } = {}) {
   authorize(actor, readers);
   const skuFilter = sku === undefined ? null : parseSku(sku);
-  const { rows } = await db.query(
-    `${withComponents} WHERE bill.company_id = $1 AND ($2::text IS NULL OR bill.sku = $2)
-     ORDER BY ${oldRevisionOrder} LIMIT $3`, [actor.companyId, skuFilter, registryLimit + 1],
-  );
-  return { filters: { sku: skuFilter }, bills: rows.slice(0, registryLimit).map(expose), truncated: rows.length > registryLimit };
+  const component = componentSku === undefined ? null : parseSku(componentSku);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? registryLimit : limit;
+  if (!Number.isInteger(size) || size < 1 || size > registryLimit) fail(400, 'Informe um limite de 1 a 100 revisões.', 'INVALID_BOM_LIMIT');
+  if (status !== undefined && !['DRAFT', 'ACTIVE', 'RETIRED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para a revisão.', 'INVALID_BOM_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !idPattern.test(cursor))) {
+    fail(400, 'Informe um cursor de revisão da empresa.', 'INVALID_BOM_CURSOR');
+  }
+  const paged = cursor !== undefined || limit !== undefined;
+  const { rows } = await db.query(`WITH anchor AS (
+    SELECT sku, revision FROM erp_bill_of_materials WHERE company_id = $1 AND id = $6
+  ), filtered AS (
+    SELECT bill.* FROM erp_bill_of_materials bill
+    WHERE bill.company_id = $1 AND ($2::text IS NULL OR bill.sku = $2) AND ($3::text IS NULL OR bill.status = $3)
+      AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_bill_of_materials_component part
+        WHERE part.company_id = bill.company_id AND part.bill_id = bill.id AND part.sku = $4))
+  ), page AS (
+    SELECT bill.* FROM filtered bill LEFT JOIN anchor ON true
+    WHERE $6::uuid IS NULL OR bill.sku > anchor.sku OR (bill.sku = anchor.sku AND bill.revision < anchor.revision)
+    ORDER BY ${oldRevisionOrder} LIMIT $5
+  )
+  SELECT bill.*, ${componentsColumn}, totals.total, totals."cursorFound"
+  FROM (SELECT CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+    ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound") totals
+  LEFT JOIN page bill ON true ORDER BY ${oldRevisionOrder}`,
+  [actor.companyId, skuFilter, status ?? null, component, size + 1, cursor ?? null, paged]);
+  if (!rows[0].cursorFound) fail(400, 'Informe um cursor de revisão da empresa.', 'INVALID_BOM_CURSOR');
+  const bills = rows[0].id ? rows.slice(0, size).map(expose) : [];
+  const truncated = rows.length > size;
+  const filters = { sku: skuFilter, ...Object.fromEntries(Object.entries({ status, componentSku, cursor: cursor?.toLowerCase(),
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+  return { filters, bills, truncated, ...(paged ? { total: rows[0].total, nextCursor: truncated ? bills.at(-1).id : null } : {}) };
 }
 
 export async function listBillsOfMaterials(db, actor, selection) {
   const { bills } = await readBillOfMaterialsRegistry(db, actor, selection);
   return bills;
+}
+
+export async function listBillOfMaterialsPage(db, actor, selection) {
+  const { bills, truncated, total, nextCursor } = await readBillOfMaterialsRegistry(db, actor, selection);
+  return { bills, ...(total === undefined ? {} : { truncated, total, nextCursor }) };
 }
 
 export async function exportBillOfMaterialsRegistry(db, actor, selection) {

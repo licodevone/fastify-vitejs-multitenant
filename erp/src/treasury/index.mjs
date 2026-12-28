@@ -26,7 +26,7 @@ function maturity(dueDate, referenceMillis) {
   if (due === null) return { dueDate: null, bucket: 'unknownDueDate' };
   const days = (due - referenceMillis) / millisPerDay;
   const bucket = days < 0 ? 'overdue' : days === 0 ? 'dueToday' : days <= 7 ? 'next7Days' : days <= 30 ? 'next30Days' : 'later';
-  return { dueDate, bucket };
+  return { dueDate, bucket, ...(days < 0 ? { overdueDays: -days } : {}) };
 }
 
 function toMinor(value) {
@@ -121,13 +121,23 @@ function validateDueWindow(dueFrom, dueTo) {
   }
 }
 
+function validateOverdueDays(value) {
+  if (value === undefined) return undefined;
+  const days = typeof value === 'string' && /^[1-9]\d{0,6}$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(days) || days < 1 || days > 3652058) {
+    fail(400, 'Informe um número inteiro positivo de dias de atraso.', 'INVALID_FORECAST_OVERDUE_DAYS');
+  }
+  return days;
+}
+
 export function buildCashForecast({
   purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
-  counterparty, counterpartyRole, counterpartyLink,
+  counterparty, counterpartyRole, counterpartyLink, minOverdueDays,
 }) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   validateDueWindow(dueFrom, dueTo);
+  const minimumDays = validateOverdueDays(minOverdueDays);
   const name = counterparty?.normalize('NFC').toLowerCase();
   const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
     ...sales.flatMap(sale => salesPositions(sale, reference))].filter(position =>
@@ -139,6 +149,7 @@ export function buildCashForecast({
     && (counterpartyRole === undefined || position.role === counterpartyRole)
     && (counterpartyLink === undefined || (position.counterpartyId !== null) === (counterpartyLink === 'LINKED'))
     && (invoiceId === undefined || position.invoiceId === invoiceId)
+    && (minimumDays === undefined || position.overdueDays >= minimumDays)
     && (dueFrom === undefined || (position.dueDate !== null && position.dueDate >= dueFrom))
     && (dueTo === undefined || (position.dueDate !== null && position.dueDate <= dueTo)));
   const grouped = new Map();
@@ -152,7 +163,7 @@ export function buildCashForecast({
   }
 
   const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo,
-    counterparty, counterpartyRole, counterpartyLink })
+    counterparty, counterpartyRole, counterpartyLink, minOverdueDays: minimumDays })
     .filter(([, value]) => value !== undefined));
   const { summary, ordinals } = groupCounterparties(positions);
   return {
@@ -164,9 +175,10 @@ export function buildCashForecast({
     })),
     counterpartySummary: summary,
     documents: positions.map(position => {
-      const { amount, role, counterpartyId, ...record } = position;
+      const { amount, role, counterpartyId, overdueDays, ...record } = position;
       const ordinal = ordinals.get(position);
-      return { ...record, amountMinor: String(amount), ...(ordinal !== undefined ? { counterpartyOrdinal: ordinal } : {}) };
+      return { ...record, amountMinor: String(amount), ...(minimumDays === undefined ? {} : { overdueDays }),
+        ...(ordinal !== undefined ? { counterpartyOrdinal: ordinal } : {}) };
     }),
   };
 }
@@ -181,7 +193,8 @@ function pageInteger(value, fallback, min, max) {
 }
 
 export async function getCashForecast(pool, actor, {
-  asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty, counterpartyRole, counterpartyLink, limit, offset,
+  asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, counterparty, counterpartyRole, counterpartyLink, minOverdueDays,
+  limit, offset,
 } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
@@ -189,6 +202,7 @@ export async function getCashForecast(pool, actor, {
   const reference = asOf === undefined ? today(actor.timeZone) : asOf;
   if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   validateDueWindow(dueFrom, dueTo);
+  const minimumDays = validateOverdueDays(minOverdueDays);
   if ((currency !== undefined && (typeof currency !== 'string' || (currency !== 'UNKNOWN' && !/^[A-Z]{3}$/.test(currency))))
     || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))
     || (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId)))
@@ -215,7 +229,7 @@ export async function getCashForecast(pool, actor, {
   );
   const forecast = buildCashForecast({
     asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(), dueFrom, dueTo,
-    counterparty: counterparty?.trim().normalize('NFC'), counterpartyRole, counterpartyLink,
+    counterparty: counterparty?.trim().normalize('NFC'), counterpartyRole, counterpartyLink, minOverdueDays: minimumDays,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });

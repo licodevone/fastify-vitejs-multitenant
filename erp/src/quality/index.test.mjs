@@ -417,6 +417,22 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual(await exportQualityInspections(db, manager, aboveMinimum), {
       schemaVersion: 1, filters: { ...aboveMinimum, productionOrderId: null, result: null, limit: 1 }, ...abovePage,
     });
+    const excessSelection = { sku: 'AA', minExcessDefects: '1', limit: '1' };
+    const excessPage = await listInspectionPage(db, manager, excessSelection);
+    assert.deepEqual(excessPage.inspections.map(row => [row.id, row.excessDefects]), [[failed.id, String(failed.defectiveQuantity)]]);
+    assert.ok(excessPage.summary.every(row => row.result === 'FAIL' && BigInt(row.excessDefects) >= BigInt(row.inspectionCount)));
+    assert.ok(excessPage.nextCursor);
+    const nextExcessPage = await exportQualityInspections(db, manager, { ...excessSelection, cursor: excessPage.nextCursor });
+    assert.deepEqual(nextExcessPage.summary, excessPage.summary);
+    assert.equal(nextExcessPage.filters.minExcessDefects, 1);
+    assert.equal(nextExcessPage.inspections[0].specification, null);
+    assert.equal(nextExcessPage.inspections[0].excessDefects, String(nextExcessPage.inspections[0].defectiveQuantity));
+    assert.deepEqual((await listInspectionPage(db, manager, { ...excessSelection, specification: specification.id })).inspections, []);
+    assert.deepEqual((await listInspectionPage(db, manager, { ...excessSelection, minExcessDefects: '9007199254740991' })).summary, []);
+    assert.deepEqual((await listInspectionPage(db, other, excessSelection)).summary, []);
+    for (const invalid of ['0', '1.0', '1\n', '9007199254740992']) {
+      await assert.rejects(listInspectionPage(null, manager, { minExcessDefects: invalid }), { code: 'INVALID_QUALITY_MIN_EXCESS_DEFECTS' });
+    }
     await assert.rejects(listInspectionPage(null, manager, { sampleCoverage: 'UNKNOWN' }), { code: 'INVALID_QUALITY_SAMPLE_COVERAGE' });
     const defaultCriteria = await listInspectionPage(db, manager, { sku: 'AA', specification: 'default', limit: '1' });
     assert.ok(defaultCriteria.inspections.every(row => row.specification === null));
