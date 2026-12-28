@@ -261,10 +261,13 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar fatura', 'secondary');
   submit.type = 'submit';
+  const movementStatuses = { MATCHED: 'Conferido', MISSING: 'Entrada ausente', EXTRA: 'Entrada sem devolução', DIVERGENT: 'Quantidade divergente' };
   filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }),
     ...refundStatusFields(field),
     field('bankIssue', 'Ocorrência na evidência bancária', { choices: bankIssueChoices, optional: true, value: period.bankIssue }),
-    field('returnMovementEvidence', 'Conferência física do pedido', { choices: [['', 'Sem conferência física'], ['1', 'Incluir entradas de estoque']], optional: true }),
+    field('returnMovementStatus', 'Conferência física do pedido', { choices: [
+      ['', 'Sem conferência física'], ['ALL', 'Todos os SKUs'], ['ISSUES', 'Somente divergências'], ...Object.entries(movementStatuses),
+    ], optional: true }),
     field('window', 'Recorte de devoluções', { choices: [
       ['', 'Fatura inteira'], ['PERIOD', `De ${period.from} a ${period.to}`], ['BEFORE', `Anteriores a ${period.from}`],
     ], optional: true, value: period.bankIssue ? 'PERIOD' : '' }), submit);
@@ -288,7 +291,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       params.set('from', period.from);
       params.set('to', period.to);
     }
-    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus', 'bankIssue', 'returnMovementEvidence']) {
+    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus', 'bankIssue', 'returnMovementStatus']) {
       const value = data.get(key);
       if (value) params.set(key, value);
     }
@@ -323,11 +326,15 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
         record.lotStockEvidence.length ? lotStockTable(record.lotStockEvidence, makeTable) : '—',
       ])));
       if (report.returnMovements) {
-        const movementStatuses = { MATCHED: 'Conferido', MISSING: 'Entrada ausente', EXTRA: 'Entrada sem devolução', DIVERGENT: 'Quantidade divergente' };
-        result.append(element('p', 'Entradas de estoque por SKU no pedido inteiro. Consulte a evidência por lote para identificar retornos específicos.'),
-          report.returnMovements.rows.length ? makeTable(['SKU', 'Devolvido', 'Registrado', 'Diferença', 'Movimentos', 'Situação'],
-            report.returnMovements.rows.map(entry => [entry.sku, entry.expectedQuantity, entry.recordedQuantity,
-              entry.differenceQuantity, entry.movementCount, movementStatuses[entry.status]])) : element('p', 'Nenhuma entrada de devolução no pedido.'));
+        const { rows, countsByStatus } = report.returnMovements;
+        result.append(element('p', 'Conferência das devoluções do pedido inteiro, por SKU.'));
+        if (countsByStatus) {
+          result.append(makeTable(['Situação', 'SKUs no pedido antes do filtro'],
+            Object.entries(movementStatuses).map(([status, label]) => [label, countsByStatus[status]])));
+        }
+        result.append(rows.length ? makeTable(['SKU', 'Devolvido', 'Registrado', 'Diferença', 'Movimentos', 'Situação'],
+          rows.map(entry => [entry.sku, entry.expectedQuantity, entry.recordedQuantity, entry.differenceQuantity,
+            entry.movementCount, movementStatuses[entry.status]])) : element('p', 'Nenhum SKU no recorte da conferência física.'));
       }
       if (report.bankIssueSummary.length) result.append(makeTable(['Ocorrência antes do filtro bancário', 'Reembolsos', 'Valor'],
         report.bankIssueSummary.map(group => [issueLabels[group.code], group.refundCount, amount(group.amountMinor)])));

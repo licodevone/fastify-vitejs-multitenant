@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { readInventoryAdjustmentCostSources } from './adjustment-cost-sources.mjs';
-import { inspectInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts } from './adjustment-posting-evidence.mjs';
+import { inspectInventoryAdjustmentPostingEvidence, inspectInventoryAdjustmentValuationReadiness, listInventoryPostingDrafts } from './adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -284,6 +284,11 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(staleEvidence.pendingWithdrawalId, withdrawal.id);
       assert.ok(staleEvidence.blockers.includes('RECEIPT_SOURCE_UNCONFIRMED'));
       assert.ok(staleEvidence.blockers.includes('BASIS_WITHDRAWAL_PENDING'));
+      const valuationReadiness = await inspectInventoryAdjustmentValuationReadiness(client, reviewer, trace);
+      assert.equal(valuationReadiness.status, 'BLOCKED');
+      assert.equal(valuationReadiness.basis.receiptSourceStatus, 'REVERSED_REFERENCE');
+      assert.ok(valuationReadiness.blockers.includes('RECEIPT_SOURCE_UNCONFIRMED'));
+      assert.ok(valuationReadiness.blockers.includes('APPROVED_POSTING_DRAFT_OUTDATED'));
       const decideWithdrawal = (request = withdrawal, decision = 'approve', by = reviewer) =>
         reviewInventoryAdjustmentBasisWithdrawal(client, by, trace, approved.id, request.id, { decision, reason: 'Origem reavaliada' });
       await assert.rejects(requestWithdrawal(), { code: 'INVENTORY_ADJUSTMENT_BASIS_WITHDRAWAL_EXISTS' });
@@ -326,6 +331,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   const noAdjustmentEvidence = await inspectInventoryAdjustmentPostingEvidence(db, actor, noDifference);
   assert.equal(noAdjustmentEvidence.status, 'NOT_REQUIRED');
   assert.equal(noAdjustmentEvidence.officialValuation, 'NOT_REQUIRED');
+  const noValuation = await inspectInventoryAdjustmentValuationReadiness(db, actor, noDifference);
+  assert.equal(noValuation.status, 'NOT_REQUIRED');
+  assert.deepEqual(noValuation.blockers, []);
   const missingEvidence = await inspectInventoryAdjustmentPostingEvidence(db, actor, trace);
   assert.equal(missingEvidence.status, 'BLOCKED');
   assert.ok(missingEvidence.blockers.includes('DOCUMENTARY_BASIS_REQUIRED'));
@@ -889,6 +897,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(postingEvidence.status, 'BLOCKED');
     assert.ok(postingEvidence.blockers.includes('LEDGER_AMOUNT_OUT_OF_RANGE'));
     assert.equal(postingEvidence.officialValuation, 'PENDING');
+    const manualCostReadiness = await inspectInventoryAdjustmentValuationReadiness(db, reviewer, trace);
+    assert.equal(manualCostReadiness.basis.receiptSource, null);
+    assert.ok(manualCostReadiness.blockers.includes('LEDGER_COST_SOURCE_REQUIRED'));
     assert.equal(posting.adjustment.reviewStep, 'REVIEW_POSTING_AMOUNT');
     assert.deepEqual(posting.adjustment.postingReadiness.ledgerAmount, {
       status: 'OUT_OF_RANGE', amountMinor: '18014398509481986', maxLineAmountMinor: '9007199254740991',

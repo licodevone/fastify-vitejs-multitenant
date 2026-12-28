@@ -255,6 +255,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O histórico de aceites internos por onda filtra pela data UTC do parecer e pagina preservando a referência ao último aceite da onda.
 - Recuperação. O GitHub Actions ensaia a restauração com 25.000 produtos sintéticos e publica a evidência JSON da execução aprovada.
 
+- Tesouraria. A simulação de aportes aplica teto diário junto ao limite acumulado e à primeira data disponível, com insuficiência residual por cenário.
+- Vendas. O dossiê da fatura filtra SKUs pela situação da conferência física das devoluções e preserva os totais do pedido.
+- Inventário. A consulta de prontidão da valoração confere origem de custo no razão, conciliação documental e vigência da minuta aprovada.
+- Operação técnica. A revisão independente rejeitada na operação paralela pode gerar um alerta de integração vinculado à filial.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

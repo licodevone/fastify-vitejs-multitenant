@@ -569,6 +569,28 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(delayedWithCap.fundingSchedule.contributions.map(row => [row.date, row.amountMinor]), [['2026-12-21', '2']]);
     assert.equal(delayedWithCap.fundingSchedule.remainingLimitMinor, '0');
     assert.equal(delayedWithCap.fundingSchedule.unfundedDays, 2);
+    const dailyCap = { fundingDailyLimitMinor: '1' };
+    const dailyFunding = await projectLiquidityPlan(pool, treasury, funded.id, dailyCap);
+    assert.deepEqual(dailyFunding.projection, funding.projection);
+    assert.equal(dailyFunding.fundingSchedule.dailyLimitMinor, '1');
+    assert.equal(dailyFunding.fundingSchedule.unfundedDays, 2);
+    assert.equal(dailyFunding.fundingSchedule.peakUnfundedMinor, '1');
+    assert.deepEqual(dailyFunding.fundingSchedule.contributions.map(row => [row.date, row.amountMinor, row.cumulativeMinor]), [
+      ['2026-12-20', '1', '1'], ['2026-12-21', '1', '2'],
+    ]);
+    const constrained = { ...available, fundingLimitMinor: '2', ...dailyCap };
+    const dailyComparison = await compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, ...constrained });
+    assert.deepEqual(dailyComparison.fundingComparison.baseline,
+      (await projectLiquidityPlan(pool, treasury, funded.id, constrained)).fundingSchedule);
+    assert.equal(dailyComparison.fundingComparison.baseline.peakUnfundedMinor, '2');
+    assert.equal(dailyComparison.fundingComparison.alternative.unfundedDays, 0);
+    assert.deepEqual(await exportLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, ...constrained }),
+      { schemaVersion: 1, ...dailyComparison });
+    const zeroDaily = await projectLiquidityPlan(pool, treasury, funded.id, { fundingDailyLimitMinor: '0' });
+    assert.deepEqual(zeroDaily.fundingSchedule.contributions, []);
+    assert.equal(zeroDaily.fundingSchedule.peakUnfundedMinor, '3');
+    await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingDailyLimitMinor: '-1' }),
+      { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
     for (const date of ['2026-12-19', '2027-01-03', '2026-02-29']) {
       await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingAvailableFrom: date }),
         { code: 'INVALID_LIQUIDITY_FUNDING_AVAILABILITY' });

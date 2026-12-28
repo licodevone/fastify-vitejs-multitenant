@@ -1497,6 +1497,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityWithDeferredFunding.fundingSchedule.firstUnfundedDate, '2026-12-20');
   assert.ok(liquidityWithDeferredFunding.fundingSchedule.contributions.every(row => row.date >= '2026-12-21'));
   assert.deepEqual(await get(`${liquidityExportPath}?${delayedFundingQuery}`, treasury), { schemaVersion: 1, ...liquidityWithDeferredFunding });
+  const dailyFundingQuery = 'fundingDailyLimitMinor=250';
+  const liquidityWithDailyCap = await get(`${liquidityRecordPath}/projection?${dailyFundingQuery}`, treasury);
+  assert.equal(liquidityWithDailyCap.fundingSchedule.dailyLimitMinor, '250');
+  assert.equal(liquidityWithDailyCap.fundingSchedule.contributions[0].amountMinor, '250');
+  assert.equal(liquidityWithDailyCap.fundingSchedule.firstUnfundedDate, '2026-12-20');
+  assert.deepEqual(await get(`${liquidityExportPath}?${dailyFundingQuery}`, treasury), { schemaVersion: 1, ...liquidityWithDailyCap });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
   assert.equal(cashProjection.shortfallPeriods[0].from, '2026-12-20');
@@ -3143,6 +3149,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { status: 'WITHIN_LIMIT', amountMinor: '2400', maxLineAmountMinor: '9007199254740991' });
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const inventoryPostingEvidencePath = `/api/stock/inventory-adjustments/${count.id}/posting-evidence`;
+  const inventoryValuationReadinessPath = `/api/stock/inventory-adjustments/${count.id}/valuation-readiness`;
+  const awaitingValuationApproval = await get(inventoryValuationReadinessPath, controller);
+  assert.equal(awaitingValuationApproval.status, 'BLOCKED');
+  assert.deepEqual(awaitingValuationApproval.blockers, ['APPROVED_POSTING_DRAFT_REQUIRED']);
+  await get(inventoryValuationReadinessPath, warehouse, 403);
+  await get(inventoryValuationReadinessPath, remoteController, 404);
   const documentedPostingEvidence = await get(inventoryPostingEvidencePath, controller);
   assert.equal(documentedPostingEvidence.status, 'DOCUMENTARY_READY');
   assert.equal(documentedPostingEvidence.officialValuation, 'PENDING');
@@ -3312,6 +3324,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedEvidence.review.decision, 'APPROVED');
   assert.equal(reviewedEvidence.review.reviewedBy, 'horizonte-sp-accounting_manager');
   assert.equal(reviewedEvidence.review.reason, evidenceReviewInput.reason);
+  const readyForValuation = await get(inventoryValuationReadinessPath, controller);
+  assert.equal(readyForValuation.status, 'EVIDENCE_COMPLETE');
+  assert.equal(readyForValuation.officialValuation, 'PENDING');
+  assert.deepEqual(readyForValuation.basis.receiptSource, documentedPostingEvidence.basis.receiptSource);
+  assert.equal(readyForValuation.approval.id, postingEvidenceRecord.id);
+  assert.deepEqual(await get(`${inventoryValuationReadinessPath}?download=1`, controller), readyForValuation);
   assert.deepEqual((await post(localAccountingManager, evidenceReviewPath, evidenceReviewInput,
     evidenceReviewKeys[successfulReviewIndex])).json(), reviewedEvidence);
   assert.deepEqual(await get(`${evidenceRecordPath}?download=1`, controller), reviewedEvidence);
@@ -3331,6 +3349,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   try {
     assert.deepEqual((await get(approvedTotalsPath, controller)).approvedDraftTotals, [{ ...draftTotalsRow,
       currentCount: 0, currentMinor: '0', outdatedCount: 1, outdatedMinor: draftTotalsRow.currentMinor }]);
+    const outdatedValuation = await get(inventoryValuationReadinessPath, controller);
+    assert.equal(outdatedValuation.status, 'BLOCKED');
+    assert.ok(outdatedValuation.blockers.includes('APPROVED_POSTING_DRAFT_OUTDATED'));
+    assert.ok(outdatedValuation.approval.changedFields.includes('periodStatus'));
     const triage = await get(triagePath, controller);
     assert.equal(triage.filters.changedField, 'periodStatus');
     assert.equal(triage.records[0].id, postingEvidenceRecord.id);
@@ -3346,6 +3368,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { decision: 'reject', reason: 'A revisão requer documentação complementar' });
   assert.equal(rejectedEvidence.statusCode, 200, rejectedEvidence.payload);
   assert.equal(rejectedEvidence.json().review.decision, 'REJECTED');
+  assert.deepEqual(await get(inventoryValuationReadinessPath, controller), readyForValuation);
   const firstDraftPage = await get(`${inventoryPostingDraftQueue}?sku=CAIXA&limit=1`, controller);
   assert.deepEqual(firstDraftPage.summary, { pending: '0', approved: '1', rejected: '1' });
   assert.equal(firstDraftPage.records[0].decision, 'REJECTED');
@@ -6462,6 +6485,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { sku: 'CAIXA', expectedQuantity: '60', recordedQuantity: '60', differenceQuantity: '0', movementCount: '1', status: 'MATCHED' },
   ] });
   assert.deepEqual(await get(`${invoiceReturnsPath}/export?returnMovementEvidence=1`, treasury), returnMovementDossier);
+  const returnMovementIssues = await get(`${invoiceReturnsPath}?returnMovementStatus=ISSUES`, treasury);
+  assert.deepEqual(returnMovementIssues.returnMovements, { scope: 'ORDER', statusFilter: 'ISSUES',
+    countsByStatus: { MATCHED: 1, MISSING: 0, EXTRA: 0, DIVERGENT: 0 }, rows: [] });
+  assert.deepEqual(returnMovementIssues.returns, returnMovementDossier.returns);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export?returnMovementStatus=ISSUES`, treasury), returnMovementIssues);
   const refundEvidence = await get(`${invoiceReturnsPath}?bankEvidence=1`, treasury);
   const confirmedRefundEvidence = refundEvidence.returns.flatMap(row => row.refunds)
     .find(refund => refund.refundId === relinkedRefund.refunds[0].id);
@@ -11199,7 +11227,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const integrationCoverage = await get(integrationCoveragePath, technicalActor);
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
-      'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST']);
+      'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST',
+      'ROLLOUT_PARALLEL_REVIEW']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -11366,6 +11395,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(nfeRetestComparisonQuery, remoteController, 404);
   await get(nfeRetestComparisonQuery, warehouse, 403);
   await get(`${nfeRetestComparisonPath}?from=${failedInternalNfe.id}`, accounts, 400);
+  const parallelAlertWave = randomUUID();
+  await pool.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by)
+    VALUES ($1,'horizonte','horizonte-sp','Onda de conferência operacional','IN_PROGRESS','planner')`, [parallelAlertWave]);
+  const parallelAlertObservationPath = `${rolloutUrl}/${parallelAlertWave}/parallel-run/observations`;
+  const parallelAlertObservation = await post(rolloutPlanner, parallelAlertObservationPath, {
+    businessDate: '2026-12-18', legacyReference: 'COMPARAÇÃO-LEGADO-RESERVADA', erpReference: 'COMPARAÇÃO-ERP-RESERVADA',
+    checks: [{ metric: 'CONTAGEM-RESERVADA', legacyCount: 5, erpCount: 4 }], reason: 'Divergência observada',
+  });
+  assert.equal(parallelAlertObservation.statusCode, 201, parallelAlertObservation.payload);
+  const parallelAlertObservationId = parallelAlertObservation.json().observation.id;
+  const rejectedParallelReview = await post(rolloutApprover, `${parallelAlertObservationPath}/${parallelAlertObservationId}/review`, {
+    decision: 'reject', reason: 'PARECER-PARALELO-RESERVADO',
+  });
+  assert.equal(rejectedParallelReview.statusCode, 200, rejectedParallelReview.payload);
   assert.equal((await post(controller, scanPath)).statusCode, 403);
   const firstScan = await post(technicalActor, scanPath);
   assert.equal(firstScan.statusCode, 200, firstScan.payload);
@@ -11379,6 +11422,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(manifestAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]), [[manifestAlertReference, 'MATERIALIZED']]);
   const manifestOperationalDossier = await get(`${operationalAlertsPath}/${manifestAlertCoverage.detail.entries[0].alertId}/export`, controller);
   assert.doesNotMatch(JSON.stringify({ manifestAlertCoverage, manifestOperationalDossier }), /Extracao-piloto-01|Manifesto divergente/);
+  const parallelAlertReference = `ROLLOUT-PARALLEL-REVIEW:${parallelAlertObservationId}`;
+  const parallelAlertQuery = new URLSearchParams({ detailSource: 'ROLLOUT_PARALLEL_REVIEW', detailReference: parallelAlertReference });
+  const parallelAlertCoverage = await get(`${integrationCoveragePath}/export?${parallelAlertQuery}`, controller);
+  assert.deepEqual(parallelAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]), [[parallelAlertReference, 'MATERIALIZED']]);
+  const parallelAlertDossier = await get(`${operationalAlertsPath}/${parallelAlertCoverage.detail.entries[0].alertId}/export`, controller);
+  assert.doesNotMatch(JSON.stringify({ parallelAlertCoverage, parallelAlertDossier }),
+    /COMPARAÇÃO-LEGADO-RESERVADA|COMPARAÇÃO-ERP-RESERVADA|CONTAGEM-RESERVADA|PARECER-PARALELO-RESERVADO/);
   const bankAlertReference = `BANK-BALANCE-EVIDENCE:${rejectedBankEvidenceId}`;
   const bankAlertQuery = new URLSearchParams({ detailSource: 'BANK_BALANCE_EVIDENCE', detailReference: bankAlertReference.toLowerCase() });
   const bankAlertResult = await get(`${integrationCoveragePath}/export?${bankAlertQuery}`, controller);

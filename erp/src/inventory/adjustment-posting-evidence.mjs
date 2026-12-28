@@ -10,6 +10,37 @@ export async function inspectInventoryAdjustmentPostingEvidence(client, actor, c
   return inspectAdjustmentEvidence(client, actor, adjustment);
 }
 
+export async function inspectInventoryAdjustmentValuationReadiness(client, actor, countId) {
+  const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
+  const report = {
+    schemaVersion: 1, countId: current.countId, sku: current.sku, quantityDelta: current.quantityDelta,
+    period: current.period, officialValuation: current.officialValuation,
+  };
+  if (current.status === 'NOT_REQUIRED') {
+    return { ...report, status: 'NOT_REQUIRED', blockers: [], basis: null, reconciliationId: null, approval: null };
+  }
+
+  const { rows: [approved] } = await client.query(`SELECT evidence.id, evidence.report,
+      review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"
+    FROM erp_inventory_posting_evidence_record evidence
+    JOIN erp_inventory_posting_evidence_review review ON review.evidence_id = evidence.id
+    WHERE evidence.count_id = $1 AND review.decision = 'APPROVED'
+    ORDER BY evidence.recorded_at DESC, evidence.id DESC LIMIT 1`, [current.countId]);
+  const blockers = [...current.blockers];
+  if (current.basis && !current.basis.receiptSource) blockers.push('LEDGER_COST_SOURCE_REQUIRED');
+  if (!approved) blockers.push('APPROVED_POSTING_DRAFT_REQUIRED');
+  const changedFields = approved ? changedEvidenceFields(approved.report, JSON.parse(JSON.stringify(current))) : [];
+  if (changedFields.length) blockers.push('APPROVED_POSTING_DRAFT_OUTDATED');
+  const basis = current.basis ? {
+    id: current.basis.id, currency: current.basis.currency, unitCostMinor: current.basis.unitCostMinor,
+    valueDeltaMinor: current.basis.valueDeltaMinor, receiptSource: current.basis.receiptSource ?? null,
+    receiptSourceStatus: current.basis.receiptSourceStatus ?? null,
+  } : null;
+  const approval = approved ? { id: approved.id, reviewedBy: approved.reviewedBy, reviewedAt: approved.reviewedAt, changedFields } : null;
+  return { ...report, status: blockers.length ? 'BLOCKED' : 'EVIDENCE_COMPLETE', blockers, basis,
+    reconciliationId: current.reconciliation?.id ?? null, approval };
+}
+
 async function inspectAdjustmentEvidence(client, actor, adjustment) {
   const countId = adjustment.countId;
   const { blockers: postingBlockers, period, periodStatus, rule, valuationBasis, valuationReconciliation, ledgerAmount } = adjustment.postingReadiness;

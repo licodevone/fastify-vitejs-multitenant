@@ -52,7 +52,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     './226-nfe-internal-test-alert-index.sql', '../inventory/007-inventory-counts.sql',
     '../inventory/221-inventory-posting-evidence-records.sql', '../inventory/227-inventory-posting-evidence-review.sql',
     './228-inventory-posting-evidence-alert-index.sql', '../migration/215-master-import-manifest-evidence.sql',
-    './230-master-import-manifest-alert-index.sql']) {
+    './230-master-import-manifest-alert-index.sql', '../rollout/029-rollout-waves.sql', '../rollout/063-rollout-parallel-run.sql',
+    './231-rollout-parallel-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -123,6 +124,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -205,6 +207,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
       evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
       evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
+      evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -298,6 +301,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -310,6 +314,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('NFE_INTERNAL_TEST', '0', '0', '0'),
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -343,7 +348,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   SELECT id, 'reject', 'Confirmação de teste', 'ref', 'reviewer', now() - interval '1 day' FROM batches
   UNION ALL
   SELECT id, 'reject', 'Confirmação de teste', 'ref', 'reviewer',
-    CASE WHEN id = $1 THEN now() - interval '6 days' ELSE now() END FROM edge`, [oldestPending, newestPending]);
+    now() - CASE WHEN id = $1 THEN interval '6 days' ELSE interval '1 minute' END FROM edge`, [oldestPending, newestPending]);
   assert.deepEqual(await scanBranchIntegrationAlerts(db, { ...actor, branchId: 'other' }), { created: 250, batchLimit: 250 });
   const edgeAlerts = () => db.query(`SELECT evidence_reference AS reference FROM erp_operational_alert
     WHERE company_id = 'co' AND branch_id = 'other' AND evidence_reference = ANY($1)
@@ -409,9 +414,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       (id, company_id, branch_id, rule_version_id, reference, evidence_reference, reason, status, created_by,
        created_at, reviewed_by, reviewed_at, review_reason)
     VALUES ($1, 'co', 'main', $2, 'PUB-RESERVADA', 'EVIDÊNCIA-RESERVADA', 'Teste', 'REJECTED', 'analyst',
-      now() - interval '9 days', 'reviewer', now(), 'PARECER-RESERVADO'),
+      now() - interval '9 days', 'reviewer', now() - interval '1 minute', 'PARECER-RESERVADO'),
       (gen_random_uuid(), 'co', 'main', $2, 'PUB-2', 'EVIDÊNCIA-2', 'Teste', 'CONFIRMED', 'analyst',
-      now() - interval '1 day', 'reviewer', now(), 'Teste');`, [taxPublication, taxRuleVersion]);
+      now() - interval '1 day', 'reviewer', now() - interval '1 minute', 'Teste');`, [taxPublication, taxRuleVersion]);
   const taxSelection = { detailSource: 'TAX_CATALOG_PUBLICATION', detailReference: taxReference.toLowerCase() };
   const taxCoverage = await getIntegrationAlertCoverage(db, actor, taxSelection);
   assert.deepEqual(taxCoverage.sources.find(row => row.source === 'TAX_CATALOG_PUBLICATION'),
@@ -447,8 +452,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       'BR-SP', '{"shipmentId":"EXP-RESERVADA"}', 'operator', preview.reviewed_at - interval '9 days', 'reviewer',
       preview.reviewed_at, 'PARECER-RESERVADO'
     FROM transport CROSS JOIN (VALUES
-      ($1::uuid, 'CTE', 1, 'RETURNED', now()),
-      (gen_random_uuid(), 'CTE', 2, 'APPROVED', now()),
+      ($1::uuid, 'CTE', 1, 'RETURNED', now() - interval '1 minute'),
+      (gen_random_uuid(), 'CTE', 2, 'APPROVED', now() - interval '1 minute'),
       ($2::uuid, 'MDFE', 1, 'RETURNED', '2020-03-29T03:00:00Z'::timestamptz)
     ) preview(id, model, version, status, reviewed_at)`, [returnedPreview, historicalPreview]);
   const transportSource = 'TRANSPORT_FISCAL_PREVIEW';
@@ -477,8 +482,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     SELECT id, 'co', 'main', 'EXTRATO-RESERVADO', '{"openingMinor":"983279"}', 'treasury', '2020-01-01'
     FROM unnest($1::uuid[]) AS entry(id)`, [[rejectedBank, approvedBank, historicalBank]]);
   await db.query(`INSERT INTO erp_bank_balance_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
-    VALUES ($1, 'reject', 'PARECER-BANCARIO-RESERVADO', 'controller', now()),
-      ($2, 'approve', 'Aprovação', 'controller', now()),
+    VALUES ($1, 'reject', 'PARECER-BANCARIO-RESERVADO', 'controller', now() - interval '1 minute'),
+      ($2, 'approve', 'Aprovação', 'controller', now() - interval '1 minute'),
       ($3, 'reject', 'Histórico', 'controller', '2020-03-29T03:00:00Z')`, [rejectedBank, approvedBank, historicalBank]);
   const bankSource = 'BANK_BALANCE_EVIDENCE';
   const bankReference = `BANK-BALANCE-EVIDENCE:${rejectedBank}`;
@@ -578,14 +583,16 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
 
   const [rejectedManifest, approvedManifest, foreignManifest, historicalManifest] = Array.from({ length: 4 }, () => randomUUID());
   await db.query(`INSERT INTO erp_master_import_manifest_evidence
-      (id, company_id, branch_id, source_reference, report, created_by)
-    VALUES ($1,'co','main','EXTRACAO-RESERVADA','{"dados":"RELATORIO-RESERVADO"}','operator'),
-      ($2,'co','main','Publicação conferida','{}','operator'),
-      ($3,'external','main','Outra empresa','{}','operator'),
-      ($4,'co','main','Manifesto histórico','{}','operator')`, [rejectedManifest, approvedManifest, foreignManifest, historicalManifest]);
+      (id, company_id, branch_id, source_reference, report, created_by, created_at)
+    VALUES ($1,'co','main','EXTRACAO-RESERVADA','{"dados":"RELATORIO-RESERVADO"}','operator',now() - interval '2 minutes'),
+      ($2,'co','main','Publicação conferida','{}','operator',now() - interval '2 minutes'),
+      ($3,'external','main','Outra empresa','{}','operator',now() - interval '2 minutes'),
+      ($4,'co','main','Manifesto histórico','{}','operator','2020-03-28T03:00:00Z')`, [rejectedManifest, approvedManifest, foreignManifest, historicalManifest]);
   await db.query(`INSERT INTO erp_master_import_manifest_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
-    VALUES ($1,'reject','MOTIVO-MANIFESTO-RESERVADO','reviewer',now()), ($2,'approve','Conferido','reviewer',now()),
-      ($3,'reject','Conferência divergente','reviewer',now()), ($4,'reject','Conferência histórica','reviewer','2020-03-29T03:00:00Z')`,
+    VALUES ($1,'reject','MOTIVO-MANIFESTO-RESERVADO','reviewer',now() - interval '1 minute'),
+      ($2,'approve','Conferido','reviewer',now() - interval '1 minute'),
+      ($3,'reject','Conferência divergente','reviewer',now() - interval '1 minute'),
+      ($4,'reject','Conferência histórica','reviewer','2020-03-29T03:00:00Z')`,
   [rejectedManifest, approvedManifest, foreignManifest, historicalManifest]);
   const manifestSource = 'MASTER_IMPORT_MANIFEST';
   const manifestReference = `MASTER-IMPORT-MANIFEST:${rejectedManifest}`;
@@ -604,4 +611,40 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.doesNotMatch(JSON.stringify({ coveredManifest, manifestAlert }), /EXTRACAO-RESERVADA|RELATORIO-RESERVADO|MOTIVO-MANIFESTO-RESERVADO/);
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
+
+  const [mainWave, otherWave] = [randomUUID(), randomUUID()];
+  await db.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by)
+    VALUES ($1,'co','main','Onda reservada','IN_PROGRESS','planner'),
+      ($2,'co','other','Outra onda','IN_PROGRESS','planner')`, [mainWave, otherWave]);
+  const addParallelReview = async (waveId, revision, status, reviewedAt) => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_rollout_parallel_observation
+      (id, wave_id, business_date, revision, legacy_reference, erp_reference, checks, has_difference, reason, created_by)
+      VALUES ($1,$2,'2020-03-28',$3,'LEGADO-RESERVADO','ERP-RESERVADO','[{"metric":"MÉTRICA-RESERVADA"}]',true,
+        'REGISTRO-PARALELO-RESERVADO','planner')`, [id, waveId, revision]);
+    await db.query(`INSERT INTO erp_rollout_parallel_review (observation_id, status, reason, reviewed_by, reviewed_at)
+      VALUES ($1,$2,'PARECER-PARALELO-RESERVADO','approver',$3)`, [id, status, reviewedAt]);
+    return `ROLLOUT-PARALLEL-REVIEW:${id}`;
+  };
+  const rejectedParallel = await addParallelReview(mainWave, 1, 'REJECTED', recent);
+  await addParallelReview(mainWave, 2, 'APPROVED', recent);
+  const oldParallel = await addParallelReview(mainWave, 3, 'REJECTED', '2020-03-29T03:00:00Z');
+  const otherParallel = await addParallelReview(otherWave, 1, 'REJECTED', recent);
+  const parallelSource = 'ROLLOUT_PARALLEL_REVIEW';
+  const parallelSelection = { detailSource: parallelSource, detailReference: rejectedParallel.toLowerCase() };
+  const pendingParallel = await getIntegrationAlertCoverage(db, actor, parallelSelection);
+  assert.deepEqual(pendingParallel.sources.find(row => row.source === parallelSource), evidenceCounts(parallelSource, '1', '0', '1'));
+  assert.deepEqual(pendingParallel.detail.entries.map(row => row.evidenceReference), [rejectedParallel]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: parallelSource })).detail.entries
+    .map(row => row.evidenceReference), [oldParallel]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, parallelSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredParallel = await getIntegrationAlertCoverage(db, actor, parallelSelection);
+  const parallelAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === rejectedParallel);
+  assert.equal(coveredParallel.detail.entries[0].alertId, parallelAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredParallel, parallelAlert }), /LEGADO-RESERVADO|ERP-RESERVADO|MÉTRICA-RESERVADA|PARECER-PARALELO-RESERVADO/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherParallel));
 });

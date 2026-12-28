@@ -57,6 +57,7 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentPostingEvidence,
+  inspectInventoryAdjustmentValuationReadiness,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
   reviewInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts }
   from './inventory/adjustment-posting-evidence.mjs';
@@ -960,6 +961,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => inspectInventoryAdjustmentPostingEvidence(client, actor, request.params.id), { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="prontidao-documental-ajuste.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/stock/inventory-adjustments/:id/valuation-readiness', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool,
+      client => inspectInventoryAdjustmentValuationReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="prontidao-integracao-valoracao.json"');
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

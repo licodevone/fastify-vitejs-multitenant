@@ -1436,6 +1436,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
       field("fundingLimitMinor", "Teto de aportes por cenário em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
+      field("fundingDailyLimitMinor", "Teto diário de aportes em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
       field("fundingAvailableFrom", "Primeira data disponível para aportes", { type: "date", optional: true, min: plan.asOf, max: plan.through }),
       field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
@@ -1474,6 +1475,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             makeTable(["Indicador após os aportes", "Plano aprovado", "Cenário alternativo"], [
               ...(baseline.availableFrom ? [["Disponíveis a partir de", ...scenarios.map(row => row.availableFrom)]] : []),
               ["Total de aportes", ...scenarios.map(row => amount(row.totalMinor))],
+              ...(baseline.dailyLimitMinor === undefined ? [] : [["Teto diário", ...scenarios.map(row => amount(row.dailyLimitMinor))]]),
               ...(baseline.limitMinor === undefined ? [] : [
                 ["Teto de aportes", ...scenarios.map(row => amount(row.limitMinor))],
                 ["Limite disponível", ...scenarios.map(row => amount(row.remainingLimitMinor))],
@@ -1538,7 +1540,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       }));
       for (const key of ["adjustmentDate", "adjustmentDirection", "adjustmentMinor"]) params.delete(key);
       if (movements.length) params.set("adjustments", JSON.stringify(movements));
-      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "fundingLimitMinor", "fundingAvailableFrom"]) {
+      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "fundingLimitMinor", "fundingAvailableFrom", "fundingDailyLimitMinor"]) {
         const value = params.get(key)?.trim();
         if (value) params.set(key, value);
         else params.delete(key);
@@ -1609,7 +1611,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     return section;
   }
 
-  async function loadProjection(id, { fundingLimitMinor = "", fundingAvailableFrom = "" } = {}) {
+  async function loadProjection(id, { fundingLimitMinor = "", fundingAvailableFrom = "", fundingDailyLimitMinor = "" } = {}) {
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
@@ -1617,6 +1619,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const query = new URLSearchParams({ summary: "1", monthly: "1", fundingSchedule: "1" });
       if (fundingLimitMinor) query.set("fundingLimitMinor", fundingLimitMinor);
       if (fundingAvailableFrom) query.set("fundingAvailableFrom", fundingAvailableFrom);
+      if (fundingDailyLimitMinor) query.set("fundingDailyLimitMinor", fundingDailyLimitMinor);
       const { plan, projection, summary, months, fundingSchedule } = await api(`${projectionPath}?${query}`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
@@ -1629,7 +1632,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const fundingInput = fundingField.querySelector("input");
       fundingInput.pattern = "0|[1-9][0-9]{0,29}";
       fundingInput.title = "Informe um número inteiro não negativo de até 30 dígitos.";
-      fundingForm.append(fundingField, field("fundingAvailableFrom", "Primeira data disponível para aportes", {
+      fundingForm.append(fundingField, field("fundingDailyLimitMinor", "Teto diário de aportes em unidades mínimas", {
+        optional: true, maxLength: 30, inputMode: "numeric", value: fundingDailyLimitMinor,
+      }), field("fundingAvailableFrom", "Primeira data disponível para aportes", {
         type: "date", optional: true, min: plan.asOf, max: plan.through, value: fundingAvailableFrom,
       }), fundingSubmit);
       fundingForm.addEventListener("submit", event => {
@@ -1704,6 +1709,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       fundingForm,
       ...(fundingSchedule.unfundedDays === undefined ? [] : [makeTable(["Indicador após os aportes", "Valor"], [
         ...(fundingSchedule.availableFrom ? [["Disponíveis a partir de", fundingSchedule.availableFrom]] : []),
+        ...(fundingSchedule.dailyLimitMinor === undefined ? [] : [["Teto diário", amount(fundingSchedule.dailyLimitMinor)]]),
         ...(fundingSchedule.limitMinor === undefined ? [] : [
           ["Teto de aportes", amount(fundingSchedule.limitMinor)], ["Limite de aportes disponível", amount(fundingSchedule.remainingLimitMinor)],
         ]),

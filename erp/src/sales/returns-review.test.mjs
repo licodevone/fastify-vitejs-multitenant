@@ -35,6 +35,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { returnMovementEvidence: '0' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { returnMovementStatus: ['ISSUES'] }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -194,6 +196,19 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
     { sku: 'B', expectedQuantity: '2', recordedQuantity: '0', differenceQuantity: '-2', movementCount: '0', status: 'MISSING' },
     { sku: 'C', expectedQuantity: '0', recordedQuantity: '1', differenceQuantity: '1', movementCount: '1', status: 'EXTRA' },
   ] });
+  const issueMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { limit: '1', returnMovementStatus: 'ISSUES' });
+  assert.deepEqual(issueMovements.returnMovements, {
+    scope: 'ORDER', statusFilter: 'ISSUES', countsByStatus: { MATCHED: 1, MISSING: 1, EXTRA: 1, DIVERGENT: 0 },
+    rows: movements.returnMovements.rows.slice(1),
+  });
+  assert.deepEqual(issueMovements.returns, movements.returns);
+  assert.equal(issueMovements.nextCursor, movements.nextCursor);
+  const extras = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { before: '2026-12-18', returnMovementStatus: 'EXTRA' });
+  assert.equal(extras.returns.length, 0);
+  assert.deepEqual(extras.returnMovements, { ...issueMovements.returnMovements, statusFilter: 'EXTRA',
+    rows: movements.returnMovements.rows.slice(2) });
   const filteredMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
     { ...movementOptions, before: '2026-12-18' });
   assert.equal(filteredMovements.returns.length, 0);
@@ -203,6 +218,12 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   const updatedMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, movementOptions);
   assert.deepEqual(updatedMovements.returnMovements.rows[0],
     { sku: 'A', expectedQuantity: '4', recordedQuantity: '5', differenceQuantity: '1', movementCount: '2', status: 'DIVERGENT' });
+  const allMovements = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { returnMovementStatus: 'ALL' });
+  assert.deepEqual(allMovements.returnMovements, {
+    scope: 'ORDER', statusFilter: 'ALL', countsByStatus: { MATCHED: 0, MISSING: 1, EXTRA: 1, DIVERGENT: 1 },
+    rows: updatedMovements.returnMovements.rows,
+  });
   const auditOptions = { limit: 1, bankEvidence: '1' };
   const audit = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, auditOptions);
   assert.equal(audit.bankEvidence, '1');

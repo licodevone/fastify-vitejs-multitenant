@@ -8,6 +8,8 @@ const refundReconciliationStates = new Set(['NO_REFUND', 'PENDING', 'PARTIAL', '
 const bankEvidenceIssues = new Set(['NO_RECORDED_LINK', 'STATEMENT_ENTRY_UNAVAILABLE', 'REFUND_LINK_MISMATCH',
   'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH', 'AMOUNT_MISMATCH']);
 const lotStockStatuses = new Set(['MATCHED', 'MISSING', 'DIVERGENT', 'NO_LOT']);
+const returnMovementStatuses = new Set(['MATCHED', 'MISSING', 'EXTRA', 'DIVERGENT']);
+const returnMovementSelections = new Set(['ALL', 'ISSUES', ...returnMovementStatuses]);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
@@ -579,7 +581,7 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...await listSalesInvoiceRefundWorklist(db, actor, filters) };
 }
 
-async function readOrderReturnMovements(db, actor, orderId) {
+async function readOrderReturnMovements(db, actor, orderId, selection) {
   const { rows } = await db.query(`WITH expected AS (
     SELECT item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
     FROM erp_sales_order sale
@@ -600,12 +602,17 @@ async function readOrderReturnMovements(db, actor, orderId) {
     CASE WHEN expected.quantity IS NULL THEN 'EXTRA' WHEN recorded.quantity IS NULL THEN 'MISSING'
       WHEN expected.quantity = recorded.quantity THEN 'MATCHED' ELSE 'DIVERGENT' END AS status
   FROM expected FULL JOIN recorded USING (sku) ORDER BY sku COLLATE "C"`, [actor.companyId, actor.branchId, orderId]);
-  return { scope: 'ORDER', rows };
+  if (selection === undefined) return { scope: 'ORDER', rows };
+  const statusCounts = Object.fromEntries([...returnMovementStatuses].map(status => [status, 0]));
+  for (const row of rows) statusCounts[row.status]++;
+  const selectedRows = selection === 'ALL' ? rows
+    : rows.filter(row => selection === 'ISSUES' ? row.status !== 'MATCHED' : row.status === selection);
+  return { scope: 'ORDER', statusFilter: selection, countsByStatus: statusCounts, rows: selectedRows };
 }
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
   cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue,
-  returnMovementEvidence, limit = 50,
+  returnMovementEvidence, returnMovementStatus, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -618,6 +625,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || (bankEvidence !== undefined && bankEvidence !== '1')
     || (returnMovementEvidence !== undefined && returnMovementEvidence !== '1')
+    || (returnMovementStatus !== undefined && !returnMovementSelections.has(returnMovementStatus))
     || (bankIssue !== undefined && !bankEvidenceIssues.has(bankIssue))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -639,7 +647,8 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
   const totalAllocatedMinor = invoiceSummary.eligibleRefundMinor;
-  const returnMovements = returnMovementEvidence === '1' ? await readOrderReturnMovements(db, actor, normalizedOrderId) : undefined;
+  const returnMovements = returnMovementEvidence === '1' || returnMovementStatus !== undefined
+    ? await readOrderReturnMovements(db, actor, normalizedOrderId, returnMovementStatus) : undefined;
   return {
     schemaVersion: 1, orderId: normalizedOrderId, invoiceId, currency, timeZone: report.timeZone, invoice,
     summary: invoiceTotals(report.summary[0], invoice.refundableMinor),

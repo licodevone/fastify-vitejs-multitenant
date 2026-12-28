@@ -9,7 +9,7 @@ const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
   'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST',
-  'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST'];
+  'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST', 'ROLLOUT_PARALLEL_REVIEW'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
 const evidenceReferencePattern = new RegExp(`^(${sources.map(source => source.replaceAll('_', '-')).join('|')}):([a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12})$`, 'i');
 
@@ -120,6 +120,17 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     CROSS JOIN bounds
     WHERE ${when('review.reviewed_at')}
       AND review.decision = 'reject' ${scope('manifest')}
+    UNION ALL
+    SELECT 'ROLLOUT_PARALLEL_REVIEW', wave.company_id, wave.branch_id,
+      'AUTO-INTEGRATION:ROLLOUT-PARALLEL-REVIEW:' || observation.id,
+      'ROLLOUT-PARALLEL-REVIEW:' || observation.id, review.reviewed_at,
+      'Uma comparação entre o legado e o ERP na operação paralela foi rejeitada na conferência independente.'
+    FROM erp_rollout_parallel_review review
+    JOIN erp_rollout_parallel_observation observation ON observation.id = review.observation_id
+    JOIN erp_rollout_wave wave ON wave.id = observation.wave_id
+    CROSS JOIN bounds
+    WHERE ${when('review.reviewed_at')}
+      AND review.status = 'REJECTED' ${scope('wave')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

@@ -258,7 +258,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     const names = { ...postingBlockers, DOCUMENTARY_BASIS_REQUIRED: 'Base documental aprovada pendente',
       VALUATION_RECONCILIATION_REQUIRED: 'Conferência da declaração pendente',
       ZERO_DOCUMENTED_AMOUNT: 'Base documental com valor zero',
-      RECEIPT_SOURCE_UNCONFIRMED: 'Recebimento de origem sem confirmação atual', BASIS_WITHDRAWAL_PENDING: 'Retirada da base aguardando parecer' };
+      RECEIPT_SOURCE_UNCONFIRMED: 'Recebimento de origem sem confirmação atual', BASIS_WITHDRAWAL_PENDING: 'Retirada da base aguardando parecer',
+      LEDGER_COST_SOURCE_REQUIRED: 'Base sem vínculo com recebimento e lançamento no razão',
+      APPROVED_POSTING_DRAFT_REQUIRED: 'Minuta aguardando aprovação independente',
+      APPROVED_POSTING_DRAFT_OUTDATED: 'A última minuta aprovada está desatualizada' };
     const inspect = button('Consultar prontidão documental do ajuste', async () => {
       inspect.disabled = true;
       result.textContent = 'Conferindo a documentação…';
@@ -287,6 +290,33 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         }
       } catch (error) { result.textContent = error.message; }
       finally { inspect.disabled = false; }
+    });
+    const readinessOutput = element('div');
+    readinessOutput.setAttribute('aria-live', 'polite');
+    const readinessUrl = `${path}/${encodeURIComponent(countId)}/valuation-readiness`;
+    const inspectValuation = button('Conferir evidências para integração da valoração', async () => {
+      inspectValuation.disabled = true;
+      readinessOutput.textContent = 'Conferindo origem e aprovação…';
+      try {
+        const report = await api(readinessUrl);
+        const states = { NOT_REQUIRED: 'Sem ajuste a valorar', BLOCKED: 'Evidências com pendências',
+          EVIDENCE_COMPLETE: 'Evidências conferidas para integração' };
+        readinessOutput.replaceChildren(element('p', states[report.status]));
+        if (report.blockers.length) {
+          const list = element('ul');
+          list.append(...report.blockers.map(code => element('li', names[code] ?? code)));
+          readinessOutput.append(list);
+        }
+        if (report.basis?.receiptSource) {
+          readinessOutput.append(element('p', `Recebimento ${report.basis.receiptSource.receiptId} · ${report.basis.currency}`));
+        }
+        if (report.approval) readinessOutput.append(element('p', `Minuta aprovada em ${activityDate(report.approval.reviewedAt)}.`));
+        if (report.officialValuation === 'PENDING') readinessOutput.append(element('p', 'Valoração oficial pendente.'));
+        const download = element('a', 'Baixar evidências para integração em JSON', 'secondary');
+        download.href = `${readinessUrl}?download=1`;
+        readinessOutput.append(download);
+      } catch (error) { readinessOutput.textContent = error.message; }
+      finally { inspectValuation.disabled = false; }
     });
     const history = element('details');
     const entries = element('div');
@@ -432,7 +462,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     }
     history.append(element('summary', 'Histórico de prontidão documental'), comparisonNotice, entries, historicalComparison);
     history.addEventListener('toggle', () => { if (history.open) void loadHistory(); });
-    section.append(inspect, result, history);
+    section.append(inspect, result, inspectValuation, readinessOutput, history);
     return section;
   }
 

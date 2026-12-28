@@ -93,3 +93,5 @@ Cada ensaio interno reprovado de pré-entrada de NF-e entra na cobertura e na va
 O parecer de rejeição de uma minuta de ajuste de inventário entra na cobertura e na varredura como `INVENTORY_POSTING_EVIDENCE`, pela data da conferência independente. O alerta usa apenas o UUID do registro documental. A justificativa, as partidas propostas e os dados do ajuste permanecem no dossiê de estoque.
 
 O parecer de rejeição de uma evidência de manifesto cadastral entra na cobertura e na varredura como `MASTER_IMPORT_MANIFEST`, pela data da revisão. A referência `MASTER-IMPORT-MANIFEST:<UUID>` identifica a evidência. O relatório de origem, a referência da extração e o motivo do parecer permanecem no módulo de migração.
+
+O parecer de rejeição de uma comparação entre o legado e o ERP entra na cobertura e na varredura como `ROLLOUT_PARALLEL_REVIEW`, pela data da revisão. A referência `ROLLOUT-PARALLEL-REVIEW:<UUID>` identifica a observação na onda. O alerta usa o escopo da filial da onda. As referências dos sistemas, as métricas comparadas e o motivo do parecer permanecem na implantação.
