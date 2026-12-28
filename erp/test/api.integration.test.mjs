@@ -678,6 +678,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(partnerDossierFile.json().history.map(event => event.version), [2, 1]);
   assert.deepEqual(partnerDossierFile.json().history[0].after, partnerMetadata.find(row => row.id === partner.id));
   assert.ok(!partnerDossierFile.payload.includes(partner.taxId));
+  const partnerAuditDay = new Date(partnerDossierFile.json().history[0].occurredAt).toISOString().slice(0, 10);
+  const partnerAuditWindowQuery = `${partnerAuditQuery}&auditFrom=${partnerAuditDay}&auditTo=${partnerAuditDay}`;
+  const partnerAuditWindow = await get(`/api/catalog/partners?${partnerAuditWindowQuery}`, otherBranch);
+  assert.equal(partnerAuditWindow.total, '1');
+  assert.equal(partnerAuditWindow.partners[0].auditRecordedAt.slice(0, 10), partnerAuditDay);
+  const partnerAuditWindowExport = await get(`/api/catalog/partners/export?${partnerAuditWindowQuery}`, otherBranch);
+  assert.equal(partnerAuditWindowExport.filters.auditFrom, partnerAuditDay);
+  assert.equal(partnerAuditWindowExport.partners[0].auditRecordedAt, partnerAuditWindow.partners[0].auditRecordedAt);
+  assert.ok(!JSON.stringify(partnerAuditWindowExport).includes(partner.taxId));
   await get(partnerDossierPath, requester, 403);
   await get(partnerDossierPath, externalController, 404);
   const partnerComparisonPath = `/api/catalog/partners/${partner.id}/comparison?fromVersion=1&toVersion=2`;
@@ -1505,6 +1514,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scenarioDownload.headers['content-disposition'], 'attachment; filename="comparacao-cenarios-liquidez.json"');
   assert.equal(scenarioDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(scenarioDownload.json(), { schemaVersion: 1, ...scenarioComparison });
+  const fundingScenarioReport = await get(`${scenarioPath}&fundingLimitMinor=0`, treasury);
+  const { fundingComparison: scenarioFunding, ...comparisonWithoutFunding } = fundingScenarioReport;
+  assert.deepEqual(comparisonWithoutFunding, scenarioComparison);
+  assert.equal(scenarioFunding.baseline.limitMinor, '0');
+  assert.deepEqual(scenarioFunding.baseline.contributions, []);
+  assert.equal(scenarioFunding.baseline.unfundedDays, scenarioComparison.shortfall.baseline.daysBelowMinimum);
+  assert.equal(scenarioFunding.alternative.unfundedDays, 0);
+  assert.deepEqual(await get(`${scenarioExportPath}&fundingLimitMinor=0`, controller), { schemaVersion: 1, ...fundingScenarioReport });
   const monthlyLiquidityScenario = await get(`${scenarioPath}&monthly=1`, treasury);
   assert.equal(monthlyLiquidityScenario.months[0].month, '2026-12');
   assert.equal(monthlyLiquidityScenario.months[0].variation.openingMinor, '2000');
@@ -4639,6 +4656,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${controlSchedulesPath}&status=INVALID`, controller, 400)).code, 'CONTROL_TEST_SCHEDULE_INVALID_STATUS');
   const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
   assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
+  const scheduleCutoff = reviewedSchedule.json().schedule.reviewedAt.slice(0, 10);
+  const historicalScheduleQuery = `&asOf=${scheduleCutoff}&riskId=${plannedTest.json().schedule.riskId}`;
+  const schedulesAtCutoff = await get(`${controlSchedulesPath}${historicalScheduleQuery}`, controller);
+  assert.equal(schedulesAtCutoff.asOf, scheduleCutoff);
+  assert.deepEqual(schedulesAtCutoff.schedules, [await currentSchedule()]);
+  assert.deepEqual(await get(`${scheduleRegistryExportPath}${historicalScheduleQuery}`, controller), {
+    schemaVersion: 1, filters: { period: '2026-12', riskId: plannedTest.json().schedule.riskId, asOf: scheduleCutoff }, ...schedulesAtCutoff,
+  });
   const scheduledControlFilters = { riskId: plannedTest.json().schedule.riskId, controlCode: 'COLETA', fulfillment: 'AWAITING_TEST' };
   const scheduledControlQuery = new URLSearchParams(scheduledControlFilters);
   const scheduledControlScope = await get(`${controlSchedulesPath}&${scheduledControlQuery}`, controller);
@@ -9992,6 +10017,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(freightContractDownload.json(), { schemaVersion: 1, loadId: stagedLoad.json().load.id, ...freightContractRegistry });
   const confirmedContracts = await get(`${contractsPath}?status=CONFIRMED`, deliveryReceiver);
   assert.deepEqual(confirmedContracts.contracts.map(row => row.id), [contractId]);
+  const freightContractCutoff = confirmedContract.json().contract.history.at(-1).occurredAt.slice(0, 10);
+  const contractHistoryQuery = `status=CONFIRMED&asOf=${freightContractCutoff}`;
+  const freightContractHistory = await get(`${contractsPath}?${contractHistoryQuery}`, deliveryReceiver);
+  assert.deepEqual(freightContractHistory, { ...confirmedContracts, asOf: freightContractCutoff, total: '1', activeContract: true, nextCursor: null });
+  assert.deepEqual(await get(`${freightContractExportPath}?${contractHistoryQuery}`, deliveryReceiver), {
+    schemaVersion: 1, loadId: stagedLoad.json().load.id, filters: { status: 'CONFIRMED', asOf: freightContractCutoff }, ...freightContractHistory,
+  });
   assert.deepEqual((await get(`${contractsPath}?status=PENDING`, dispatcher)).contracts, []);
   assert.equal((await get(`${contractsPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_FREIGHT_CONTRACT_STATUS');
   assert.deepEqual(await get(`${freightContractExportPath}?status=CONFIRMED`, deliveryReceiver),

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { exportControlCheckDossier } from './control-effectiveness.mjs';
 
@@ -10,24 +11,41 @@ const pageSize = 100;
 const scheduleStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const overdueStatuses = ['AWAITING_TEST', 'IN_REVIEW', 'REWORK'];
 const fulfillmentStatuses = ['NOT_ACTIVE', ...overdueStatuses, 'TEST_REVIEWED'];
-const projection = `SELECT schedule.id, schedule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
-    risk.reviewer_id AS "reviewerId", schedule.control_code AS "controlCode", to_char(schedule.period, 'YYYY-MM') AS period,
-    schedule.evidence_reference AS "evidenceReference", schedule.reason, schedule.status, schedule.created_by AS "createdBy",
-    schedule.created_at AS "createdAt", schedule.reviewed_by AS "reviewedBy", schedule.reviewed_at AS "reviewedAt",
-    schedule.review_note AS "reviewNote", check_row.id AS "checkId", check_row.status AS "checkStatus",
-    CASE WHEN schedule.status <> 'APPROVED' THEN 'NOT_ACTIVE' WHEN check_row.id IS NULL THEN 'AWAITING_TEST'
+const scheduleProjection = (cutoff = 'NULL::timestamptz') => `SELECT schedule.id, schedule.risk_id AS "riskId",
+    CASE WHEN bounds.until IS NULL THEN risk.title ELSE state.snapshot->>'title' END AS "riskTitle",
+    CASE WHEN bounds.until IS NULL THEN risk.owner_id ELSE state.snapshot->>'ownerId' END AS "ownerId",
+    CASE WHEN bounds.until IS NULL THEN risk.reviewer_id ELSE state.snapshot->>'reviewerId' END AS "reviewerId",
+    schedule.control_code AS "controlCode", to_char(schedule.period, 'YYYY-MM') AS period,
+    schedule.evidence_reference AS "evidenceReference", schedule.reason, lifecycle.status, schedule.created_by AS "createdBy",
+    schedule.created_at AS "createdAt", CASE WHEN lifecycle.review_visible THEN schedule.reviewed_by END AS "reviewedBy",
+    CASE WHEN lifecycle.review_visible THEN schedule.reviewed_at END AS "reviewedAt",
+    CASE WHEN lifecycle.review_visible THEN schedule.review_note END AS "reviewNote", check_row.id AS "checkId", check_row.status AS "checkStatus",
+    CASE WHEN lifecycle.status <> 'APPROVED' THEN 'NOT_ACTIVE' WHEN check_row.id IS NULL THEN 'AWAITING_TEST'
          WHEN check_row.status = 'PENDING' THEN 'IN_REVIEW' WHEN check_row.status = 'CHANGES_REQUESTED' THEN 'REWORK'
          ELSE 'TEST_REVIEWED' END AS fulfillment
   FROM erp_control_test_schedule schedule JOIN erp_risk_register risk ON risk.company_id = schedule.company_id
     AND risk.branch_id = schedule.branch_id AND risk.id = schedule.risk_id
+  CROSS JOIN (SELECT ${cutoff} AS until) bounds
+  CROSS JOIN LATERAL (SELECT CASE WHEN schedule.reviewed_at >= bounds.until THEN 'PENDING' ELSE schedule.status END AS status,
+    (bounds.until IS NULL OR schedule.reviewed_at < bounds.until) AS review_visible) lifecycle
+  LEFT JOIN LATERAL (
+    SELECT event.after_snapshot AS snapshot FROM erp_risk_event event
+    WHERE bounds.until IS NOT NULL AND event.company_id = risk.company_id AND event.branch_id = risk.branch_id
+      AND event.risk_id = risk.id AND event.occurred_at < bounds.until
+    ORDER BY event.version DESC LIMIT 1
+  ) state ON true
   LEFT JOIN LATERAL (
     SELECT item.id, CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END AS status
     FROM erp_control_check item LEFT JOIN erp_control_check_review review ON review.check_id = item.id
+      AND (bounds.until IS NULL OR review.reviewed_at < bounds.until)
     WHERE item.company_id = schedule.company_id AND item.branch_id = schedule.branch_id AND item.risk_id = schedule.risk_id
       AND item.control_code = schedule.control_code AND item.period = schedule.period
+      AND (bounds.until IS NULL OR item.created_at < bounds.until)
     ORDER BY item.revision DESC LIMIT 1
-  ) check_row ON schedule.status = 'APPROVED'
-  WHERE schedule.company_id = $1 AND schedule.branch_id = $2`;
+  ) check_row ON lifecycle.status = 'APPROVED'
+  WHERE schedule.company_id = $1 AND schedule.branch_id = $2
+    AND (bounds.until IS NULL OR (schedule.created_at < bounds.until AND state.snapshot IS NOT NULL))`;
+const projection = scheduleProjection();
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -84,7 +102,7 @@ export async function exportControlTestScheduleDossier(db, actor, riskId, schedu
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, schedule, recurrence: recurrence ?? null, verification };
 }
 
-async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment, limit, cursor } = {}) {
+async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment, limit, cursor, asOf } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (status !== undefined && !scheduleStatuses.includes(status)) {
@@ -95,6 +113,9 @@ async function readControlTestSchedules(db, actor, { period, status, riskId, con
   }
   if (fulfillment !== undefined && !fulfillmentStatuses.includes(fulfillment)) {
     fail(400, 'Informe uma situação válida do teste vigente.', 'CONTROL_TEST_SCHEDULE_INVALID_FULFILLMENT');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da programação no formato AAAA-MM-DD.', 'CONTROL_TEST_SCHEDULE_INVALID_CUTOFF');
   }
   const code = controlCode === undefined ? undefined : requiredText(controlCode, 'o código do controle', 60).toUpperCase();
   if (code !== undefined && !codePattern.test(code)) fail(400, 'Informe um código de controle válido.', 'CONTROL_TEST_SCHEDULE_INVALID_INPUT');
@@ -107,30 +128,31 @@ async function readControlTestSchedules(db, actor, { period, status, riskId, con
   }
   const id = riskId?.toLowerCase();
   const anchor = cursor?.toLowerCase();
-  const paged = limit !== undefined || cursor !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const cutoff = "(($11::date + 1)::timestamp AT TIME ZONE 'UTC')";
   const { rows } = await db.query(`WITH matching AS NOT MATERIALIZED (
-      ${projection} AND ($3::date IS NULL OR schedule.period = $3) AND ($4::text IS NULL OR schedule.status = $4)
+      ${scheduleProjection(cutoff)} AND ($3::date IS NULL OR schedule.period = $3) AND ($4::text IS NULL OR lifecycle.status = $4)
         AND ($6::uuid IS NULL OR schedule.risk_id = $6) AND ($7::text IS NULL OR schedule.control_code = $7)
     ), filtered AS NOT MATERIALIZED (
       SELECT * FROM matching WHERE ($8::text IS NULL OR fulfillment = $8)
     ), anchor AS (
       SELECT to_char(period, 'YYYY-MM') AS period, created_at, id FROM erp_control_test_schedule
-      WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+      WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid AND ($11::date IS NULL OR created_at < ${cutoff})
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR (period, "createdAt", id) < (SELECT period, created_at, id FROM anchor)
       ORDER BY period DESC, "createdAt" DESC, id DESC LIMIT $5
     ) SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", counts.total
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) counts
     LEFT JOIN page ON true ORDER BY period DESC, "createdAt" DESC, id DESC`, [
-    ...keys, date, status ?? null, size + 1, id ?? null, code ?? null, fulfillment ?? null, anchor ?? null, paged,
+    ...keys, date, status ?? null, size + 1, id ?? null, code ?? null, fulfillment ?? null, anchor ?? null, paged, asOf ?? null,
   ]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de programação desta filial.', 'CONTROL_TEST_SCHEDULE_INVALID_CURSOR');
   const schedules = rows[0].id === null ? [] : rows.slice(0, size).map(({ cursorFound, total, ...row }) => row);
   const truncated = rows.length > size;
   const filters = { period: period ?? null,
-    ...Object.fromEntries(Object.entries({ status, riskId: id, controlCode: code, fulfillment,
+    ...Object.fromEntries(Object.entries({ status, riskId: id, controlCode: code, fulfillment, asOf,
       limit: limit === undefined ? undefined : size, cursor: anchor }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { schedules, truncated,
+  return { filters, report: { schedules, truncated, ...(asOf === undefined ? {} : { asOf }),
     ...(paged ? { total: rows[0].total, nextCursor: truncated ? schedules.at(-1).id : null } : {}) } };
 }
 

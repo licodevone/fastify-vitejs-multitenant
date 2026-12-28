@@ -1435,6 +1435,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     });
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
+      field("fundingLimitMinor", "Teto de aportes por cenário em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }),
       field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       adjustments, addAdjustment, submit);
@@ -1444,7 +1445,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       result.textContent = "Comparando saldos diários…";
       try {
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
-        const { projection, scenario, shortfall, months } = await api(`${scenarioPath}?${params}`);
+        const { projection, scenario, shortfall, months, fundingComparison } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
         const amount = value => accountingMoney(value, plan.currency);
         const download = element("a", "Baixar comparação em JSON", "secondary");
@@ -1465,6 +1466,19 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             const alternate = scenario.projection.days[index];
             return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
           })), download);
+        if (fundingComparison) {
+          const { baseline, alternative } = fundingComparison;
+          const scenarios = [baseline, alternative];
+          result.prepend(element("h6", `Aportes com teto de ${amount(baseline.limitMinor)} por cenário`),
+            makeTable(["Indicador após os aportes", "Plano aprovado", "Cenário alternativo"], [
+              ["Total de aportes", ...scenarios.map(row => amount(row.totalMinor))],
+              ["Limite disponível", ...scenarios.map(row => amount(row.remainingLimitMinor))],
+              ["Saldo final", ...scenarios.map(row => amount(row.closingAfterFundingMinor))],
+              ["Primeira insuficiência", ...scenarios.map(row => row.firstUnfundedDate ?? "—")],
+              ["Maior insuficiência", ...scenarios.map(row => amount(row.peakUnfundedMinor))],
+              ["Dias abaixo do mínimo", ...scenarios.map(row => row.unfundedDays)],
+            ]));
+        }
         if (months?.length) {
           const monthly = element("details");
           monthly.append(element("summary", "Comparação mensal"),
@@ -1519,8 +1533,10 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       }));
       for (const key of ["adjustmentDate", "adjustmentDirection", "adjustmentMinor"]) params.delete(key);
       if (movements.length) params.set("adjustments", JSON.stringify(movements));
-      for (const key of ["receiptDelayDays", "outflowAdvanceDays"]) {
-        if (!params.get(key)?.trim()) params.delete(key);
+      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "fundingLimitMinor"]) {
+        const value = params.get(key)?.trim();
+        if (value) params.set(key, value);
+        else params.delete(key);
       }
       if (params.has("receiptDelayDays") || params.has("outflowAdvanceDays")) params.set("shiftedLimit", "25");
       params.set("monthly", "1");

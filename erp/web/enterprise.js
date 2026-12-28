@@ -498,6 +498,7 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
   const submit = element("button", "Consultar contratações", "secondary");
   submit.type = "submit";
   form.append(field("status", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), submit);
   result.setAttribute("aria-live", "polite");
   details.append(element("summary", "Contratação de frete"), form, result);
@@ -514,7 +515,7 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
     const query = `?${params}`;
     result.textContent = "Carregando contratações…";
     try {
-      const { contracts, total, nextCursor, activeContract } = await api(`${path}${query}`);
+      const { contracts, total, nextCursor, activeContract, asOf } = await api(`${path}${query}`);
       const actions = { create: "Solicitação", confirm: "Confirmar", reject: "Rejeitar", cancel: "Cancelar" };
       const rows = contracts.map(contract => {
         const controls = element("div", undefined, "filter");
@@ -525,11 +526,12 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
         controls.append(history);
         const offered = contract.status === "PENDING" ? (dispatcher ? ["cancel"] : ["confirm", "reject", "cancel"])
           : contract.status === "CONFIRMED" && !dispatcher ? ["cancel"] : [];
-        for (const action of offered) controls.append(button(actions[action],
+        for (const action of asOf ? [] : offered) controls.append(button(actions[action],
           () => openOperationalForm(`${actions[action]} contratação de frete`, `${path}/${encodeURIComponent(contract.id)}/actions/${action}`, [reason])));
         return [contract.reference, labels[contract.status], accountingMoney(contract.totalMinor, contract.currency), controls];
       });
-      result.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Valor", "Ações"], rows)
+      result.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []),
+        rows.length ? makeTable(["Referência", "Situação", "Valor", asOf ? "Histórico" : "Ações"], rows)
         : element("p", "Nenhuma contratação neste recorte."));
       result.append(element("p", `${total} contratações no recorte.`));
       const visit = cursor => {
@@ -543,7 +545,7 @@ function renderFreightContracts(load, loadPath, { actor, api, element, field, bu
       const download = element("a", "Baixar contratações de frete em JSON", "secondary");
       download.href = `${path}/export${query}`;
       result.append(download);
-      if (canRequest && !activeContract) {
+      if (canRequest && !asOf && !activeContract) {
         const { estimates } = await api(`${loadPath}/freight-estimates`);
         const latest = estimates[0];
         if (latest?.status === "APPROVED") result.prepend(button("Solicitar contratação", () => openOperationalForm("Solicitar contratação de frete", path, [

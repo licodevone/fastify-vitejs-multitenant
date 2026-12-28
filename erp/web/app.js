@@ -5798,7 +5798,9 @@ function renderCatalogSection(type) {
   search.type = "submit";
   form.append(field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativos"], ["false", "Inativos"]], value: filters.active ?? "" }),
     field("auditStatus", partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente", { optional: true,
-      choices: [["", "Todas"], ...Object.entries(catalogAuditStatuses)], value: filters.auditStatus ?? "" }), search);
+      choices: [["", "Todas"], ...Object.entries(catalogAuditStatuses)], value: filters.auditStatus ?? "" }),
+    field("auditFrom", "Registro da trilha a partir de (UTC)", { optional: true, type: "date", value: filters.auditFrom ?? "" }),
+    field("auditTo", "Registro da trilha até (UTC)", { optional: true, type: "date", value: filters.auditTo ?? "" }), search);
   let loading = false;
   async function loadPage(selection, cursor, trigger) {
     if (loading) return;
@@ -5828,6 +5830,7 @@ function renderCatalogSection(type) {
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
+  const dated = Boolean(filters.auditFrom || filters.auditTo);
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
     dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
@@ -5837,13 +5840,15 @@ function renderCatalogSection(type) {
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
       record.active ? "Ativo" : "Inativo", record.version,
-      ...(data.auditSummary ? [catalogAuditStatuses[record.auditStatus]] : []), evidence];
+      ...(data.auditSummary ? [catalogAuditStatuses[record.auditStatus]] : []),
+      ...(dated ? [record.auditRecordedAt?.slice(0, 10) ?? "—"] : []), evidence];
   });
   section.append(heading, form);
   if (data.auditSummary) section.append(makeTable(["Trilhas conferidas", "Sem registro", "Divergentes"],
     [[data.auditSummary.matched, data.auditSummary.missing, data.auditSummary.divergent]]));
   const auditLabel = partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente";
-  section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? [auditLabel] : []), "Dossiê"], rows)
+  section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? [auditLabel] : []),
+    ...(dated ? ["Registro da trilha (UTC)"] : []), "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
   if (data.total !== undefined) section.append(element("p", `${data.total} ${label.toLowerCase()} no recorte.`));
   const downloads = element("div", undefined, "filter");

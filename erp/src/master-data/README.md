@@ -15,4 +15,6 @@ O cadastro de parceiros também aceita `name` para buscar um trecho literal da r
 
 O cadastro de produtos aceita `unit` para consultar a unidade de medida completa, sem distinção de maiúsculas. Quando `limit` está presente (1 a 100), a consulta e a exportação informam `total` como texto decimal para todo o recorte da empresa, inclusive quando a página está vazia.
 
+O painel, a API e o JSON de produtos e parceiros aceitam `auditFrom` e `auditTo` em dias inclusivos em UTC. A faixa seleciona a data do registro da trilha da versão vigente. Cadastros sem registro nessa versão ficam fora da faixa. O recorte traz a data em `auditRecordedAt`, o total e o resumo da conferência antes do cursor. A exportação de parceiros mantém apenas os metadados do cadastro.
+
 Use `auditCoverage=1` para conferir a trilha da versão vigente do produto. `auditStatus` seleciona `MATCHED` quando o evento da mesma versão confirma SKU, nome, unidade e situação, `MISSING` quando o evento está ausente, ou `DIVERGENT` quando os dados divergem. O filtro também habilita a conferência. O painel e o JSON mostram a classificação de cada item e `auditSummary` com contagens exatas do recorte antes do cursor. Os registros da trilha são consultados no escopo da empresa. O relatório verifica a versão vigente, e os eventos de versões anteriores ficam no dossiê.

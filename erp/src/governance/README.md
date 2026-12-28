@@ -48,6 +48,8 @@ As situações de acompanhamento distinguem espera por teste, revisão, ajustes 
 
 `GET /api/governance/control-test-schedules/export` baixa a programação da filial em JSON versionado. A consulta e a exportação combinam os filtros opcionais da última consulta por competência (`period`) e situação da programação (`status`: `PENDING`, `APPROVED` ou `REJECTED`). O arquivo inclui evidências, pareceres e situação do teste vigente, preserva a ordenação da consulta e indica truncamento acima de 100 programações no recorte.
 
+Use `asOf=AAAA-MM-DD` para consultar ou baixar a programação registrada até o fim daquela data em UTC. O resultado recompõe o risco, o parecer da programação e o cumprimento pela revisão de teste disponível no corte. O filtro por situação e o total usam o recorte histórico antes da paginação. Para abrir o dossiê vigente ou propor e revisar programações, consulte a visão atual.
+
 A programação também pode ser filtrada pelo UUID do risco (`riskId`), código completo do controle (`controlCode`) e situação do teste vigente (`fulfillment`: `NOT_ACTIVE`, `AWAITING_TEST`, `IN_REVIEW`, `REWORK` ou `TEST_REVIEWED`). Os filtros da consulta e do JSON se aplicam antes do limite.
 
 Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` para avançar por competência, data de registro e UUID em ordem decrescente. Com paginação, o painel e o JSON preservam o total do recorte antes do cursor. O painel exibe até 50 registros por página e baixa a página corrente.

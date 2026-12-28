@@ -90,12 +90,14 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
   const status = { PENDING: 'Em revisão', APPROVED: 'Programado', REJECTED: 'Rejeitado' };
   const fulfillment = { NOT_ACTIVE: '—', AWAITING_TEST: 'Aguardando teste', IN_REVIEW: 'Em revisão', REWORK: 'Ajustes solicitados', TEST_REVIEWED: 'Teste revisado' };
   form.append(field('period', 'Competência', { type: 'month', optional: true }),
+    field('asOf', 'Situação até (UTC)', { type: 'date', optional: true }),
     field('status', 'Situação da programação', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }),
     field('riskId', 'UUID do risco', { optional: true, maxLength: 36 }),
     field('controlCode', 'Código completo do controle', { optional: true, maxLength: 60 }),
     field('fulfillment', 'Situação do teste vigente', { optional: true, choices: [['', 'Todas'],
       ...Object.entries({ ...fulfillment, NOT_ACTIVE: 'Programação sem aprovação' })] }), search);
   const owned = (data.risks ?? []).filter(risk => risk.ownerId === actor.id);
+  let source;
   let loaded = false;
 
   function selection() {
@@ -109,25 +111,27 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
     search.disabled = true;
     output.textContent = 'Consultando programação…';
     try {
-      const { schedules, total, nextCursor } = await api(`${path}?${params}`);
+      const { schedules, total, nextCursor, asOf } = await api(`${path}?${params}`);
+      if (source) source.hidden = Boolean(asOf);
       const rows = schedules.map(item => {
         const evidence = element('details');
         evidence.append(element('summary', item.evidenceReference), element('p', `UUID do risco: ${item.riskId}`), element('p', item.reason),
           element('p', `${item.createdBy} · ${activityDate(item.createdAt)}`));
         if (item.reviewNote) evidence.append(element('p', `${item.reviewedBy} · ${activityDate(item.reviewedAt)} · ${item.reviewNote}`));
         const actions = element('div', undefined, 'filter');
-        actions.append(scheduleDossier(element, item));
-        if (item.status === 'PENDING' && actor.role === 'risk_reviewer' && actor.id === item.reviewerId && actor.id !== item.createdBy) {
+        if (!asOf) actions.append(scheduleDossier(element, item));
+        if (!asOf && item.status === 'PENDING' && actor.role === 'risk_reviewer' && actor.id === item.reviewerId && actor.id !== item.createdBy) {
           for (const [decision, label] of [['approve', 'Aprovar programação'], ['reject', 'Rejeitar programação']]) {
             actions.append(button(label, () => openOperationalForm(label, `${schedulePath(item.riskId)}/${encodeURIComponent(item.id)}/review`,
               [{ name: 'note', label: 'Parecer', options: { maxLength: 800 } }], '', { decision })));
           }
         }
-        return [item.riskTitle, item.controlCode, item.period, status[item.status], fulfillment[item.fulfillment], evidence, actions];
+        return [item.riskTitle, item.controlCode, item.period, status[item.status], fulfillment[item.fulfillment], evidence, ...(asOf ? [] : [actions])];
       });
-      output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Programação', 'Teste vigente', 'Evidência', 'Ações'], rows)
+      output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Programação', 'Teste vigente', 'Evidência', ...(asOf ? [] : ['Ações'])], rows)
         : element('p', 'Nenhuma programação registrada no recorte.'));
       output.prepend(element('p', `${total} programações no recorte. ${rows.length} nesta página.`));
+      if (asOf) output.prepend(element('p', `Situação registrada até o fim de ${asOf} (UTC).`));
       const visit = cursor => {
         const page = new URLSearchParams(params);
         if (cursor) page.set('cursor', cursor);
@@ -149,7 +153,7 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
   section.append(element('summary', 'Programação de testes de controle'));
   if (actor.role === 'risk_owner' && owned.length) {
     const selector = field('risk', 'Risco', { choices: owned.map(risk => [risk.id, risk.title]) });
-    const source = element('div', undefined, 'filter');
+    source = element('div', undefined, 'filter');
     source.append(selector, button('Propor programação', () => openOperationalForm('Propor programação de teste', schedulePath(selector.querySelector('select').value), [
       { name: 'controlCode', label: 'Código do controle', options: { maxLength: 60 } },
       { name: 'period', label: 'Competência', options: { type: 'month' } },

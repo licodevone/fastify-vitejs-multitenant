@@ -54,6 +54,19 @@ test('confere a versão vigente dos produtos antes da paginação e dentro da em
   assert.deepEqual((await listProducts(db, other, null, filters)).auditSummary, { matched: '1', missing: '0', divergent: '0' });
   await assert.rejects(listProducts(db, actor, null, { auditCoverage: '0' }), { code: 'INVALID_CATALOG_AUDIT_COVERAGE' });
   await assert.rejects(listProducts(db, actor, null, { auditStatus: 'UNKNOWN' }), { code: 'INVALID_CATALOG_AUDIT_STATUS' });
+  await db.query(`UPDATE erp_master_change SET occurred_at = CASE entity_id WHEN 'P-01' THEN '2000-01-01T23:59:59.999999Z'::timestamptz
+    ELSE '2000-01-02T00:00:00Z'::timestamptz END WHERE company_id = 'co' AND entity = 'product'`);
+  const auditWindow = { auditFrom: '2000-01-01', auditTo: '2000-01-01' };
+  const dated = await listProducts(db, actor, null, auditWindow);
+  assert.equal(dated.total, '1');
+  assert.equal(dated.nextCursor, null);
+  assert.deepEqual(dated.auditSummary, { matched: '1', missing: '0', divergent: '0' });
+  assert.deepEqual(dated.products.map(row => [row.sku, row.auditRecordedAt.toISOString()]), [['P-01', '2000-01-01T23:59:59.999Z']]);
+  assert.deepEqual(await exportProductRegistry(db, actor, auditWindow), {
+    schemaVersion: 1, filters: { cursor: null, ...auditWindow }, ...dated,
+  });
+  assert.deepEqual((await listProducts(db, actor, null, { auditFrom: '2000-01-02', auditTo: '2000-01-02' })).products.map(row => row.sku), ['P-03']);
+  await assert.rejects(listProducts(null, actor, null, { auditFrom: '2000-02-30' }), { code: 'INVALID_CATALOG_AUDIT_WINDOW' });
 });
 
 test('confere metadados de parceiros por versão e empresa sem expor dados fiscais na exportação', { skip: !url }, async t => {
@@ -89,6 +102,15 @@ test('confere metadados de parceiros por versão e empresa sem expor dados fisca
   assert.deepEqual((await listPartners(db, actor, null, { auditStatus: 'MISSING' })).partners.map(row => row.id), [missingId]);
   await assert.rejects(exportPartnerRegistry(db, actor, { auditCoverage: '0' }), { code: 'INVALID_CATALOG_AUDIT_COVERAGE' });
   await assert.rejects(listPartners(db, actor, null, { auditStatus: 'UNKNOWN' }), { code: 'INVALID_CATALOG_AUDIT_STATUS' });
+  await db.query(`UPDATE erp_master_change SET occurred_at = '2000-01-02T00:00:00Z' WHERE company_id = 'co' AND entity_id = $1`, [divergentId]);
+  const auditWindow = { auditFrom: '2000-01-02', auditTo: '2000-01-02', auditStatus: 'DIVERGENT' };
+  const historical = await exportPartnerRegistry(db, actor, { ...selection, ...auditWindow });
+  assert.deepEqual(historical.partners, [{ ...divergent.partners[0], auditRecordedAt: new Date('2000-01-02T00:00:00Z') }]);
+  assert.deepEqual(historical.filters, { ...divergent.filters, ...auditWindow });
+  assert.equal(historical.total, '1');
+  assert.deepEqual(historical.auditSummary, divergent.auditSummary);
+  await assert.rejects(listPartners(null, actor, null, { auditFrom: '2000-01-03', auditTo: '2000-01-02' }),
+    { code: 'INVALID_CATALOG_AUDIT_WINDOW' });
 });
 
 test('exporta a página do cadastro de produtos com o mesmo cursor e escopo da empresa', { skip: !url }, async t => {

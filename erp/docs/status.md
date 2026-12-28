@@ -225,6 +225,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. A comparação de minutas de inventário explicita os bloqueios de aprovação e rejeição antes do parecer.
 - Contabilidade. O razão filtra lançamentos pelo valor integral na moeda selecionada e mantém todas as partidas no resultado.
 
+- Tesouraria. A comparação de cenários de liquidez aplica o mesmo teto de aportes a cada cenário e mostra a insuficiência residual de cada um.
+- Cadastros mestres. Produtos e parceiros podem ser filtrados pelo intervalo UTC da evidência de auditoria da versão vigente.
+- Governança. O cadastro de programações de testes reconstitui risco, pareceres e situação de cumprimento até a data de corte em UTC.
+- Transporte. O painel e o JSON reconstituem o estado e os eventos das contratações de frete até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -558,13 +558,14 @@ function scenarioAdjustmentList(plan, input, hasSingleAdjustment) {
 
 export async function compareLiquidityPlanScenario(db, actor, id, {
   openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays, shiftedLimit, shiftedOffset,
-  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments, monthly,
+  adjustmentDate, adjustmentDirection, adjustmentMinor, adjustments, monthly, fundingLimitMinor,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (monthly !== undefined && monthly !== '1') {
     fail(400, 'Use monthly=1 para comparar os cenários por mês.', 'INVALID_LIQUIDITY_SCENARIO_MONTHLY');
   }
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
+  const fundingLimit = fundingLimitMinor === undefined ? null : amount(fundingLimitMinor, false);
   const hasSingleAdjustment = [adjustmentDate, adjustmentDirection, adjustmentMinor].some(value => value !== undefined);
   const adjustment = hasSingleAdjustment && adjustments === undefined
     ? scenarioAdjustment(plan, adjustmentDate, adjustmentDirection, adjustmentMinor) : undefined;
@@ -593,6 +594,10 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
     ...(listedAdjustments ? { adjustments: listedAdjustments } : {}),
     ...(includeShifted ? { shiftedDocuments: documentPage(shiftedDocuments, size, start) } : {}) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) },
+    ...(fundingLimit === null ? {} : { fundingComparison: {
+      baseline: buildFundingSchedule(projection.days, fundingLimit),
+      alternative: buildFundingSchedule(alternative.days, fundingLimit),
+    } }),
     ...(monthly === '1' ? { months: compareMonthlyCashProjections(
       monthlyCashProjection(projection.days, plan), monthlyCashProjection(alternative.days, alternativePlan),
     ) } : {}) };

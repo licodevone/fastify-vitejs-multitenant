@@ -658,8 +658,35 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       assert.deepEqual(revised.checks.map(row => [row.revision, row.status, row.outcome]), [[2, 'PENDING', 'EFFECTIVE']]);
       assert.equal((await listControlCheckQueue(client, outsider, selection)).summary.total, '0');
       assert.equal((await listControlCheckQueue(client, reviewer, { ...selection, asOf: '2000-12-31' })).summary.total, '0');
+
+      const [approvedId, laterApprovalId, futureScheduleId] = Array.from({ length: 3 }, () => randomUUID());
+      await client.query(`INSERT INTO erp_control_test_schedule (id, company_id, branch_id, risk_id, control_code, period,
+        evidence_reference, reason, created_by, created_at)
+        VALUES ($1, 'a', 'sp', $4, 'CORTE', '2001-01-01', 'PLANO-CORTE', 'Planejamento', 'owner', '2001-01-01T20:00:00Z'),
+        ($2, 'a', 'sp', $4, 'CORTE-EXTRA', '2001-01-01', 'PLANO-EXTRA', 'Planejamento', 'owner', '2001-01-01T21:00:00Z'),
+        ($3, 'a', 'sp', $4, 'CORTE-FUTURO', '2001-01-01', 'PLANO-FUTURO', 'Planejamento', 'owner', '2001-01-02T00:00:00Z')`,
+      [approvedId, laterApprovalId, futureScheduleId, lastHistoricalId]);
+      await client.query(`UPDATE erp_control_test_schedule SET status = 'APPROVED', reviewed_by = 'reviewer',
+        review_note = 'Programação conferida', reviewed_at = CASE WHEN id = $1 THEN '2001-01-01T22:00:00Z'::timestamptz
+          ELSE '2001-01-02T00:00:00Z'::timestamptz END WHERE id IN ($1, $2)`, [approvedId, laterApprovalId]);
+      const schedulePage = await listControlTestSchedules(client, reviewer, selection);
+      assert.equal(schedulePage.total, '2');
+      assert.equal(schedulePage.nextCursor, laterApprovalId);
+      assert.deepEqual(schedulePage.schedules.map(row => [row.id, row.status, row.reviewNote, row.checkId, row.fulfillment]),
+        [[laterApprovalId, 'PENDING', null, null, 'NOT_ACTIVE']]);
+      const tailSelection = { ...selection, cursor: schedulePage.nextCursor };
+      const scheduleTail = await exportControlTestSchedules(client, reviewer, tailSelection);
+      assert.deepEqual(scheduleTail.filters, { ...tailSelection, limit: 1 });
+      assert.deepEqual(scheduleTail.schedules.map(row => [row.id, row.riskTitle, row.status, row.checkId, row.fulfillment]),
+        [[approvedId, 'Risco de corte', 'APPROVED', previous, 'IN_REVIEW']]);
+      const rework = await listControlTestSchedules(client, reviewer, { ...selection, asOf: '2001-01-02', fulfillment: 'REWORK' });
+      assert.deepEqual(rework.schedules.map(row => [row.id, row.checkId]), [[approvedId, previous]]);
+      await assert.rejects(listControlTestSchedules(client, reviewer, { ...selection, cursor: futureScheduleId }),
+        { code: 'CONTROL_TEST_SCHEDULE_INVALID_CURSOR' });
+      assert.equal((await listControlTestSchedules(client, outsider, selection)).total, '0');
     });
     await assert.rejects(listControlCheckQueue(null, reviewer, { asOf: '2001-02-29' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_CUTOFF' });
+    await assert.rejects(listControlTestSchedules(null, reviewer, { asOf: '2001-02-29' }), { code: 'CONTROL_TEST_SCHEDULE_INVALID_CUTOFF' });
   });
 
   await t.test('filtra programações vencidas pelo risco no escopo antes do limite', async () => {

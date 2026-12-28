@@ -536,6 +536,22 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(ample.fundingSchedule.firstUnfundedDate, null);
     assert.equal(ample.fundingSchedule.unfundedDays, 0);
     assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, funded.id, { fundingLimitMinor: '1' }), { schemaVersion: 1, ...capped });
+    const fundingScenario = { openingMinor: String(BigInt(funded.openingMinor) + 2n), minimumMinor: funded.minimumMinor };
+    const scenarioWithoutCap = await compareLiquidityPlanScenario(pool, treasury, funded.id, fundingScenario);
+    const comparisonWithCap = await compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingLimitMinor: '1' });
+    const { fundingComparison, ...unchangedScenario } = comparisonWithCap;
+    assert.deepEqual(unchangedScenario, scenarioWithoutCap);
+    assert.deepEqual(fundingComparison.baseline, capped.fundingSchedule);
+    assert.deepEqual(fundingComparison.alternative, {
+      totalMinor: '1', closingAfterFundingMinor: '9007199254740951', limitMinor: '1', remainingLimitMinor: '0',
+      firstUnfundedDate: null, peakUnfundedMinor: '0', unfundedDays: 0,
+      contributions: [{ date: '2026-12-21', amountMinor: '1', cumulativeMinor: '1', closingAfterFundingMinor: funded.minimumMinor }],
+    });
+    const zeroCap = await compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingLimitMinor: 0 });
+    assert.deepEqual(zeroCap.fundingComparison.baseline, noFunding.fundingSchedule);
+    assert.equal(zeroCap.fundingComparison.alternative.peakUnfundedMinor, '1');
+    await assert.rejects(compareLiquidityPlanScenario(pool, treasury, funded.id, { ...fundingScenario, fundingLimitMinor: '-1' }),
+      { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingLimitMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, funded.id, { fundingSchedule: '0' }), { code: 'INVALID_LIQUIDITY_FUNDING_SCHEDULE' });
     await assert.rejects(projectLiquidityPlan(pool, { ...treasury, branchId: 'mg' }, funded.id, options), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });

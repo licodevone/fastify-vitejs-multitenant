@@ -10,13 +10,13 @@ const rowsLimit = 100;
 const coverageStatuses = new Set(['CONFIRMED', 'PENDING', 'APPROVED_ESTIMATE', 'ESTIMATE_NOT_APPROVED', 'NO_ESTIMATE']);
 const coveragePageSize = 50;
 const utcCursor = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
-const selectContracts = `SELECT contract.id, contract.load_id AS "loadId", contract.estimate_id AS "estimateId",
+const contractFields = `contract.id, contract.load_id AS "loadId", contract.estimate_id AS "estimateId",
   contract.reference, contract.currency, contract.total_minor::text AS "totalMinor", contract.estimate_snapshot AS "estimateSnapshot",
-  contract.status, contract.created_by AS "createdBy", contract.created_at AS "createdAt", contract.reason,
-  ARRAY(SELECT jsonb_build_object('action', event.action, 'status', event.status, 'actorId', event.actor_id,
+  contract.created_by AS "createdBy", contract.created_at AS "createdAt", contract.reason`;
+const contractHistory = (cutoff = '') => `ARRAY(SELECT jsonb_build_object('action', event.action, 'status', event.status, 'actorId', event.actor_id,
     'reason', event.reason, 'occurredAt', event.occurred_at)
-    FROM erp_transport_freight_contract_event event WHERE event.contract_id = contract.id ORDER BY event.id) AS history
-  FROM erp_transport_freight_contract contract`;
+    FROM erp_transport_freight_contract_event event WHERE event.contract_id = contract.id ${cutoff} ORDER BY event.id) AS history`;
+const selectContracts = `SELECT ${contractFields}, contract.status, ${contractHistory()} FROM erp_transport_freight_contract contract`;
 
 function scope(actor, roles = readers) {
   if (!roles.includes(actor?.role) || !actor.companyId || !actor.branchId || !actor.id) {
@@ -83,7 +83,7 @@ async function recordEvent(client, actor, id, action, status, reason) {
   );
 }
 
-async function readFreightContracts(db, actor, loadId, { status, reference, limit, cursor } = {}) {
+async function readFreightContracts(db, actor, loadId, { status, reference, limit, cursor, asOf } = {}) {
   const scoped = scope(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as contratações de frete.', 'INVALID_FREIGHT_CONTRACT_STATUS');
@@ -96,35 +96,48 @@ async function readFreightContracts(db, actor, loadId, { status, reference, limi
   if (cursor !== undefined && (!validId(cursor) || cursor.length !== 36)) {
     fail(400, 'Informe um cursor de contratação desta carga.', 'INVALID_FREIGHT_CONTRACT_CURSOR');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da contratação no formato AAAA-MM-DD.', 'INVALID_FREIGHT_CONTRACT_CUTOFF');
+  }
   const after = cursor?.toLowerCase();
-  const paged = limit !== undefined || after !== undefined;
+  const paged = limit !== undefined || after !== undefined || asOf !== undefined;
   await loadRow(db, scoped, loadId);
-  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
-      SELECT id, reference, status, created_at FROM erp_transport_freight_contract
+  const { rows } = await db.query(`WITH cutoff AS (
+      SELECT (($9::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), scoped AS NOT MATERIALIZED (
+      SELECT contract.id, reference, created_at, ends_at,
+        CASE WHEN ends_at IS NULL THEN contract.status ELSE coalesce(last_event.status, 'PENDING') END AS status
+      FROM erp_transport_freight_contract contract CROSS JOIN cutoff
+      LEFT JOIN LATERAL (
+        SELECT event.status FROM erp_transport_freight_contract_event event
+        WHERE event.contract_id = contract.id AND event.occurred_at < ends_at ORDER BY event.id DESC LIMIT 1
+      ) last_event ON ends_at IS NOT NULL
       WHERE company_id = $1 AND branch_id = $2 AND load_id = $3
+        AND (ends_at IS NULL OR created_at < ends_at)
     ), filtered AS NOT MATERIALIZED (
       SELECT * FROM scoped WHERE ($4::text IS NULL OR status = $4)
         AND ($6::text IS NULL OR strpos(lower(reference), lower($6)) > 0)
     ), anchor AS (
       SELECT id, created_at FROM scoped WHERE id = $7::uuid
     ), page AS (
-      SELECT id FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      SELECT id, status, ends_at FROM filtered WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY (NOT $8::boolean AND status IN ('PENDING','CONFIRMED')) DESC, created_at DESC, id DESC LIMIT $5
     ), details AS (
-      ${selectContracts} JOIN page ON page.id = contract.id
+      SELECT ${contractFields}, page.status, ${contractHistory('AND (page.ends_at IS NULL OR event.occurred_at < page.ends_at)')}
+      FROM erp_transport_freight_contract contract JOIN page ON page.id = contract.id
     ) SELECT details.*, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
       CASE WHEN $8::boolean THEN EXISTS (SELECT 1 FROM scoped WHERE status IN ('PENDING','CONFIRMED')) END AS "activeContract"
     FROM (SELECT 1) meta LEFT JOIN details ON true
     ORDER BY (NOT $8::boolean AND details.status IN ('PENDING','CONFIRMED')) DESC, "createdAt" DESC, id DESC`,
-    [...scoped, loadId, status ?? null, size + 1, term ?? null, after ?? null, paged],
+    [...scoped, loadId, status ?? null, size + 1, term ?? null, after ?? null, paged, asOf ?? null],
   );
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de contratação desta carga.', 'INVALID_FREIGHT_CONTRACT_CURSOR');
   const contracts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, activeContract, ...row }) => row) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, reference: term, limit: limit === undefined ? undefined : size, cursor: after })
+  const filters = Object.fromEntries(Object.entries({ status, reference: term, limit: limit === undefined ? undefined : size, cursor: after, asOf })
     .filter(([, value]) => value !== undefined));
-  return { filters, registry: { contracts, truncated, ...(paged ? { total: rows[0].total,
+  return { filters, registry: { contracts, truncated, ...(asOf === undefined ? {} : { asOf }), ...(paged ? { total: rows[0].total,
     activeContract: rows[0].activeContract, nextCursor: truncated ? contracts.at(-1).id : null } : {}) } };
 }
 

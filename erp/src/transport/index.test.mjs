@@ -263,11 +263,15 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       const exported = await exportFreightContracts(db, receiver, load.id.toUpperCase());
       assert.deepEqual(exported, { schemaVersion: 1, loadId: load.id, ...registry });
       assert.equal(exported.contracts[0].totalMinor, '9007199254750471');
-      await db.query(`INSERT INTO erp_transport_freight_contract
+      await db.query(`WITH rejected AS (INSERT INTO erp_transport_freight_contract
         (id, company_id, branch_id, carrier_id, load_id, estimate_id, reference, currency, total_minor, estimate_snapshot, status, created_by, reason)
         SELECT gen_random_uuid(), company_id, branch_id, carrier_id, load_id, estimate_id, 'REJEITADA-' || seq,
           currency, total_minor, estimate_snapshot, 'REJECTED', created_by, reason
-        FROM erp_transport_freight_contract CROSS JOIN generate_series(1, 101) AS seq WHERE id = $1`, [contract.id]);
+        FROM erp_transport_freight_contract CROSS JOIN generate_series(1, 101) AS seq WHERE id = $1 RETURNING id, created_at)
+        INSERT INTO erp_transport_freight_contract_event (contract_id, action, status, actor_id, reason, occurred_at)
+        SELECT rejected.id, event.action, event.status, event.actor, 'Evidência sintética', rejected.created_at
+        FROM rejected CROSS JOIN (VALUES (1, 'create', 'PENDING', 'dispatcher'), (2, 'reject', 'REJECTED', 'receiver'))
+          event(position, action, status, actor) ORDER BY rejected.id, event.position`, [contract.id]);
       const rejected = await listFreightContracts(db, receiver, load.id, { status: 'REJECTED' });
       assert.equal(rejected.contracts.length, 100);
       assert.equal(rejected.truncated, true);
@@ -295,6 +299,29 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       await assert.rejects(exportFreightContracts(db, other, load.id, { status: 'CANCELLED' }), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
       await assert.rejects(exportFreightContracts(db, other, load.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
       await assert.rejects(exportFreightContracts(db, { ...receiver, role: 'controller' }, load.id), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
+      const datedContractId = randomUUID();
+      await db.query(`INSERT INTO erp_transport_freight_contract
+        (id, company_id, branch_id, carrier_id, load_id, estimate_id, reference, currency, total_minor, estimate_snapshot, status, created_by, reason, created_at)
+        SELECT $2, company_id, branch_id, carrier_id, load_id, estimate_id, 'CORTE-FRETE', currency, total_minor, estimate_snapshot,
+          'CANCELLED', created_by, reason, '2099-01-01T23:00:00Z' FROM erp_transport_freight_contract WHERE id = $1`, [contract.id, datedContractId]);
+      await db.query(`INSERT INTO erp_transport_freight_contract_event (contract_id, action, status, actor_id, reason, occurred_at) VALUES
+        ($1, 'create', 'PENDING', 'dispatcher', 'Registro datado', '2099-01-01T23:00:00Z'),
+        ($1, 'confirm', 'CONFIRMED', 'receiver', 'Confirmação datada', '2099-01-01T23:59:59.999999Z'),
+        ($1, 'cancel', 'CANCELLED', 'receiver', 'Cancelamento posterior', '2099-01-02T00:00:00Z')`, [datedContractId]);
+      const cutoff = { asOf: '2099-01-01', status: 'CONFIRMED', reference: 'CORTE-FRETE' };
+      const asOfRegistry = await listFreightContracts(db, receiver, load.id, cutoff);
+      assert.equal(asOfRegistry.activeContract, true);
+      assert.equal(asOfRegistry.total, '1');
+      assert.deepEqual(asOfRegistry.contracts.map(row => [row.id, row.status, row.history.map(event => event.action)]),
+        [[datedContractId, 'CONFIRMED', ['create', 'confirm']]]);
+      assert.deepEqual(await exportFreightContracts(db, receiver, load.id, cutoff), {
+        schemaVersion: 1, loadId: load.id, filters: cutoff, ...asOfRegistry,
+      });
+      const afterCutoff = await listFreightContracts(db, receiver, load.id, { ...cutoff, asOf: '2099-01-02', status: 'CANCELLED' });
+      assert.equal(afterCutoff.contracts[0].history.at(-1).action, 'cancel');
+      assert.equal(afterCutoff.activeContract, false);
+      await assert.rejects(listFreightContracts(db, receiver, load.id, { ...cutoff, asOf: '2098-12-31', cursor: datedContractId }),
+        { code: 'INVALID_FREIGHT_CONTRACT_CURSOR' });
     });
 
     const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });
