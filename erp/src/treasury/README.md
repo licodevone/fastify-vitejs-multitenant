@@ -64,6 +64,8 @@ O detalhamento aceita `direction=INFLOW|OUTFLOW` e `timing=OVERDUE|DUE_ON_DAY`. 
 
 Os documentos de um dia e os excluídos da projeção também aceitam `documentId`, com o UUID completo do pedido, e `invoiceId`, com a referência exata da nota ou fatura e distinção entre maiúsculas e minúsculas. Esses filtros são combináveis com a seleção existente e são aplicados antes dos totais e da paginação. O campo `day` mantém a projeção integral do dia. A API e o JSON informam os filtros aplicados no campo `filters`.
 
+O painel, a API e a exportação também aceitam `minAmountMinor` e `maxAmountMinor` para filtrar pelo valor remanescente de cada documento. Informe limites inclusivos, em unidades mínimas da moeda do plano, com inteiros não negativos de até 30 dígitos. A faixa é aplicada antes dos totais e da paginação de documentos. A projeção diária continua refletindo a carteira inteira.
+
 A consulta `GET /api/treasury/liquidity-plans/:id/scenario` compara um plano aprovado com o saldo inicial e o mínimo alternativos informados em `openingMinor` e `minimumMinor`. As projeções usam a mesma carteira, moeda e datas. Na tela do plano, a comparação destaca a primeira insuficiência e mostra os saldos de fechamento e as insuficiências lado a lado. A consulta é somente leitura.
 
 O painel oferece o download da comparação em `GET /api/treasury/liquidity-plans/:id/scenario/export`. O arquivo JSON versionado usa os valores alternativos da última comparação e recalcula ambas as projeções com a carteira vigente no momento do download. Inclui o plano aprovado, suas premissas e revisão, as premissas alternativas e os resultados diários em unidades monetárias mínimas, com as mesmas permissões da consulta.

@@ -1442,6 +1442,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(exactLiquidityDocument.documents.length && exactLiquidityDocument.documents.every(row =>
     row.documentId === projectedOrderId && row.invoiceId === projectedInvoiceId));
   assert.deepEqual(await get(`${liquidityDayPath}/export?${liquidityDocumentQuery}`, treasury), { schemaVersion: 1, ...exactLiquidityDocument });
+  const projectedDocumentAmount = exactLiquidityDocument.documents[0].amountMinor;
+  liquidityDocumentQuery.set('minAmountMinor', projectedDocumentAmount);
+  liquidityDocumentQuery.set('maxAmountMinor', projectedDocumentAmount);
+  const amountFilteredLiquidity = await get(`${liquidityDayPath}?${liquidityDocumentQuery}`, treasury);
+  assert.deepEqual(amountFilteredLiquidity.day, liquidityDay.day);
+  assert.ok(amountFilteredLiquidity.documents.length > 0 && amountFilteredLiquidity.documents.every(row => row.amountMinor === projectedDocumentAmount));
+  assert.deepEqual(await get(`${liquidityDayPath}/export?${liquidityDocumentQuery}`, treasury), { schemaVersion: 1, ...amountFilteredLiquidity });
   await get(liquidityDayPath, requester, 403);
   const liquidityExclusionsPath = `${liquidityRecordPath}/exclusions`;
   const liquidityExclusionQuery = '?reason=BLOCKED&limit=1';
@@ -3768,6 +3775,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(projectDeadlinesDownload.json(), { schemaVersion: 1, ...scopedDeadlines, filters: {
     days: 90, status: 'ALL', acceptance: 'APPROVED', projectId: projectRes.json().project.id,
   } });
+  const timingQuery = '&acceptanceTiming=ALL';
+  const acceptedTiming = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}${timingQuery}`, controller);
+  assert.equal(acceptedTiming.milestones[0].id, milestone.json().milestone.id);
+  assert.ok(['ON_TIME', 'LATE'].includes(acceptedTiming.milestones[0].acceptanceTiming));
+  assert.deepEqual(await get(`${projectDeadlinesExportPath}${timingQuery}`, controller), {
+    schemaVersion: 1, ...acceptedTiming,
+    filters: { ...projectDeadlinesDownload.json().filters, acceptanceTiming: 'ALL' },
+  });
   const withApprovedEvidence = '&approvedEvidence=WITH_APPROVED';
   const milestoneAgeQuery = '&minOverdueDays=1';
   const milestoneAge = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}${milestoneAgeQuery}`, controller);
@@ -4976,6 +4991,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedCapitalization.statusCode, 200, approvedCapitalization.payload);
   assert.equal(approvedCapitalization.json().posting.amountMinor, '10001');
   const acquisitionReport = await get(acquisitionPath, assetManager);
+  const historicalAcquisition = await get(`${acquisitionPath}?asOf=2000-01-01`, assetManager);
+  assert.deepEqual(historicalAcquisition, { asOf: '2000-01-01', postings: [], truncated: false });
+  assert.deepEqual(await get(`${acquisitionPath}/export?asOf=2000-01-01`, assetManager), {
+    schemaVersion: 1, assetId: acquired.json().asset.id, filters: { asOf: '2000-01-01' }, ...historicalAcquisition,
+  });
+  assert.equal((await get(`${acquisitionPath}?asOf=2000-02-30`, assetManager, 400)).code, 'INVALID_ASSET_ACQUISITION_CUTOFF');
   await get(`${acquisitionPath}/export`, budgetManager, 403);
   const acquisitionDownload = await app.inject({ url: `${acquisitionPath}/export`, headers: { cookie: assetManager } });
   assert.equal(acquisitionDownload.statusCode, 200, acquisitionDownload.payload);
@@ -5292,6 +5313,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bilateralCurrencyExport = await get(`${bilateralPath}/export?${bilateralCurrencyQuery}`, groupReviewer);
   assert.equal(bilateralCurrencyExport.filters.currency, 'BRL');
   assert.deepEqual(bilateralCurrencyExport.summary, bilateralCurrencyPage.summary);
+  const bilateralPendingQuery = `${bilateralCurrencyQuery}&minPendingHours=0`;
+  assert.deepEqual(await get(`${bilateralPath}?${bilateralPendingQuery}`, groupReviewer), bilateralCurrencyPage);
+  assert.deepEqual(await get(`${bilateralPath}/export?${bilateralPendingQuery}`, groupReviewer), {
+    ...bilateralCurrencyExport, filters: { ...bilateralCurrencyExport.filters, minPendingHours: 0 },
+  });
   const bilateralCutoff = bilateralRecord.createdAt.slice(0, 10);
   const historicBilateral = await get(`${bilateralPath}?period=${date}&asOf=${bilateralCutoff}`, groupReviewer);
   assert.deepEqual(historicBilateral.records, [bilateralRecord]);

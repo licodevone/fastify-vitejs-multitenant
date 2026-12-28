@@ -46,6 +46,8 @@ O painel pagina as conciliações da mais recente para a mais antiga e aceita fi
 
 Com `currency`, use `minAmountMinor` ou `maxAmountMinor` para filtrar pelo valor registrado na conciliação. Os limites são inclusivos e aceitam inteiros decimais em texto, em unidades monetárias mínimas. A faixa é aplicada ao resumo antes da paginação. O painel e a exportação JSON preservam os limites exatos.
 
+O filtro `minPendingHours` inclui conciliações sem parecer há pelo menos o número informado de horas completas, de 0 a 87600. O cálculo usa o momento da consulta ou, com `asOf`, o último instante da data em UTC. Um parecer posterior à data de corte mantém a conciliação pendente naquela data. O resumo e a exportação consideram todo o recorte antes do cursor.
+
 O painel oferece um dossiê JSON versionado por conciliação em `GET /api/consolidation/groups/:id/reconciliations/:recordId/export`. O arquivo reúne a prévia preservada no registro, as referências de evidência de cada empresa, a justificativa, a autoria e o parecer disponível no momento do download. Os valores permanecem em texto. A consulta exige papel de controle ou revisão do grupo e concessão vigente para o usuário na empresa e filial.
 
 Use `asOf=AAAA-MM-DD` para consultar o registro, o JSON da fila ou o dossiê até o fim do dia em UTC. Registros posteriores ficam fora do recorte. Registros já capturados e ainda sem parecer naquele dia aparecem em revisão, com o resumo calculado nessa situação antes da paginação. O painel histórico oferece consulta e exportação.

@@ -23,6 +23,8 @@ test('protege a fila e valida o recorte antes de consultar o banco', async () =>
     { code: 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED' });
   await assert.rejects(exportProjectMilestoneDeadlines(null, manager, { acceptance: 'UNKNOWN' }),
     { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  await assert.rejects(exportProjectMilestoneDeadlines(null, manager, { acceptanceTiming: 'PENDING' }),
+    { code: 'INVALID_PROJECT_MILESTONE_ACCEPTANCE_TIMING' });
   for (const projectId of ['', 'invalid-id', [randomUUID()]]) {
     await assert.rejects(listProjectMilestoneDeadlines(null, manager, { projectId }),
       { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
@@ -243,4 +245,29 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.deepEqual((await searchMilestoneDeadlineProjects(db, reviewer, { q: '%' })).projects,
     [{ id: literalName.id, name: literalName.name }]);
   assert.deepEqual(await searchMilestoneDeadlineProjects(db, reviewer, { q: 'Outra filial' }), { projects: [], truncated: false });
+
+  const onTime = await add(manager, project, 'Aceite no fim do dia', dates.yesterday);
+  const onTimeAcceptanceId = randomUUID();
+  await db.query(`INSERT INTO erp_project_milestone_acceptance
+    (id, company_id, branch_id, project_id, milestone_id, evidence_reference, reason, created_by, created_at)
+    VALUES ($1, 'co', 'main', $2, $3, 'TERMO-02', 'Solicitar aceite', 'manager', $4::date::timestamp AT TIME ZONE 'Pacific/Honolulu')`,
+  [onTimeAcceptanceId, project.id, onTime.id, dates.yesterday]);
+  await db.query(`UPDATE erp_project_milestone_acceptance SET status = 'APPROVED', reviewed_by = 'reviewer',
+    review_reason = 'Termo aprovado', reviewed_at = ($2::date + time '23:59:59') AT TIME ZONE 'Pacific/Honolulu' WHERE id = $1`,
+  [onTimeAcceptanceId, dates.yesterday]);
+  const onTimeSelection = { projectId: project.id, acceptanceTiming: 'ON_TIME' };
+  const onTimeQueue = await listProjectMilestoneDeadlines(db, reviewer, onTimeSelection);
+  assert.deepEqual(onTimeQueue.milestones.map(row => [row.id, row.acceptanceTiming]), [[onTime.id, 'ON_TIME']]);
+  assert.equal(new Date(onTimeQueue.milestones[0].acceptedAt).toISOString().slice(0, 10), dates.today);
+  assert.deepEqual(await exportProjectMilestoneDeadlines(db, reviewer, onTimeSelection), {
+    schemaVersion: 1, ...onTimeQueue, filters: { ...onTimeSelection, days: 30, status: 'ALL', acceptance: 'ALL' },
+  });
+  const lateQueue = await listProjectMilestoneDeadlines(db, reviewer, { ...onTimeSelection, acceptanceTiming: 'LATE' });
+  assert.deepEqual(lateQueue.milestones.map(row => [row.id, row.acceptanceTiming]), [[past.id, 'LATE']]);
+  const timingSelection = { ...onTimeSelection, acceptanceTiming: 'ALL', limit: 1 };
+  const timingPage = await listProjectMilestoneDeadlines(db, reviewer, timingSelection);
+  const nextTimingPage = await listProjectMilestoneDeadlines(db, reviewer, { ...timingSelection, cursor: timingPage.nextCursor });
+  assert.equal(timingPage.projectSummary[0].accepted, '2');
+  assert.deepEqual(nextTimingPage.projectSummary, timingPage.projectSummary);
+  assert.deepEqual([...timingPage.milestones, ...nextTimingPage.milestones].map(row => row.id).sort(), [onTime.id, past.id].sort());
 });

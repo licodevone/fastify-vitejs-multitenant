@@ -6,6 +6,7 @@ const pageSize = 100;
 const roles = new Set(['project_manager', 'controller']);
 const deadlineStatuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING']);
 const acceptanceStatuses = new Set(['ALL', 'OPEN', 'PENDING', 'APPROVED']);
+const acceptanceTimings = new Set(['ALL', 'ON_TIME', 'LATE']);
 const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
 function requirePortfolioRead(actor) {
@@ -25,7 +26,8 @@ export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}
 }
 
 async function readProjectMilestoneDeadlines(db, actor,
-  { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName, approvedEvidence, minOverdueDays, limit, cursor } = {}) {
+  { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName, approvedEvidence, minOverdueDays,
+    acceptanceTiming, limit, cursor } = {}) {
   requirePortfolioRead(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
@@ -38,6 +40,9 @@ async function readProjectMilestoneDeadlines(db, actor,
   }
   if (approvedEvidence !== undefined && !['WITH_APPROVED', 'WITHOUT_APPROVED'].includes(approvedEvidence)) {
     fail(400, 'Escolha marcos com ou sem medição aprovada.', 'INVALID_PROJECT_MILESTONE_APPROVED_EVIDENCE');
+  }
+  if (acceptanceTiming !== undefined && !acceptanceTimings.has(acceptanceTiming)) {
+    fail(400, 'Escolha uma opção válida de prazo do aceite.', 'INVALID_PROJECT_MILESTONE_ACCEPTANCE_TIMING');
   }
   const overdueMinimum = typeof minOverdueDays === 'string' && /^[1-9][0-9]{0,6}$/.test(minOverdueDays)
     ? Number(minOverdueDays) : minOverdueDays;
@@ -67,6 +72,9 @@ async function readProjectMilestoneDeadlines(db, actor,
       SELECT mark.id, mark.name, mark.project_id AS "projectId", project.name AS "projectName", mark.due_date,
              coalesce(request.status, 'OPEN') AS "acceptanceStatus", request.id AS "acceptanceId",
              request.reviewed_at AS "acceptedAt",
+             CASE WHEN $14::text IS NOT NULL AND request.status = 'APPROVED' THEN
+               CASE WHEN (request.reviewed_at AT TIME ZONE clock.time_zone)::date <= mark.due_date
+                 THEN 'ON_TIME' ELSE 'LATE' END END AS "acceptanceTiming",
              mark.due_date - clock.as_of AS "daysUntilDue",
              CASE WHEN mark.due_date < clock.as_of THEN 'OVERDUE' WHEN mark.due_date = clock.as_of THEN 'DUE_TODAY'
                ELSE 'UPCOMING' END AS "deadlineStatus"
@@ -85,6 +93,7 @@ async function readProjectMilestoneDeadlines(db, actor,
     ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
         AND ($13::integer IS NULL OR ("acceptanceStatus" <> 'APPROVED' AND -"daysUntilDue" >= $13))
+        AND ($14::text IS NULL OR "acceptanceTiming" = $14 OR ($14 = 'ALL' AND "acceptanceTiming" IS NOT NULL))
     ), project_summary AS (
       SELECT "projectId", "projectName",
              count(*) FILTER (WHERE "acceptanceStatus" = 'OPEN')::text AS open,
@@ -101,6 +110,7 @@ async function readProjectMilestoneDeadlines(db, actor,
     ), details AS (
       SELECT page.id, page.name, page."projectId", page."projectName", to_char(page.due_date, 'YYYY-MM-DD') AS "dueOn",
              page."daysUntilDue", page."deadlineStatus", page."acceptanceStatus", page."acceptanceId", page."acceptedAt",
+             page."acceptanceTiming",
              evidence.counts AS "measurementCounts",
              evidence.latest AS "latestEvidence", evidence.approved AS "latestApprovedEvidence"
       FROM page CROSS JOIN LATERAL (
@@ -132,10 +142,11 @@ async function readProjectMilestoneDeadlines(db, actor,
       coalesce((SELECT jsonb_agg(CASE WHEN $13::integer IS NULL THEN to_jsonb(project_summary) - 'maxOverdueDays'
         ELSE to_jsonb(project_summary) END ORDER BY "projectName" COLLATE "C", "projectId")
         FROM project_summary), '[]') AS "projectSummary",
-      coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
+      coalesce((SELECT jsonb_agg(CASE WHEN $14::text IS NULL THEN to_jsonb(details) - 'acceptanceTiming'
+        ELSE to_jsonb(details) END ORDER BY "dueOn", id) FROM details), '[]') AS milestones
     FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, size + 1, acceptance, projectId ?? null, id ?? null,
     name ?? null, cursorDate ?? null, cursorId ?? null, approvedEvidence === undefined ? null : approvedEvidence === 'WITH_APPROVED',
-    overdueMinimum ?? null]);
+    overdueMinimum ?? null, acceptanceTiming ?? null]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
   const { milestones, cursorFound, ...window } = result;
   if (!cursorFound) {
@@ -148,6 +159,7 @@ async function readProjectMilestoneDeadlines(db, actor,
     ...(id === undefined ? {} : { milestoneId: id }), ...(name === undefined ? {} : { milestoneName: name }),
     ...(approvedEvidence === undefined ? {} : { approvedEvidence }),
     ...(overdueMinimum === undefined ? {} : { minOverdueDays: overdueMinimum }),
+    ...(acceptanceTiming === undefined ? {} : { acceptanceTiming }),
     ...(cursor === undefined ? {} : { cursor: `${cursorDate}|${cursorId.toLowerCase()}` }),
     ...(limit === undefined ? {} : { limit: size }) };
   return { filters, report: { ...window, days: horizon, status, acceptance, milestones: page, truncated,

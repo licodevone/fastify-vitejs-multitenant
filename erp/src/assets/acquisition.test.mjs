@@ -93,6 +93,31 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
     { postings: [], truncated: false });
   await assert.rejects(listAssetAcquisition(db, registrar, accepted.assetId, { status: 'INVALID' }),
     { code: 'INVALID_ASSET_POSTING_STATUS' });
+  await assert.rejects(listAssetAcquisition(null, registrar, accepted.assetId, { asOf: '2026-02-30' }),
+    { code: 'INVALID_ASSET_ACQUISITION_CUTOFF' });
+  await t.test('reconstitui proposta e parecer na data de corte em UTC', async () => {
+    const rollback = new Error('Encerrar cenário de corte da aquisição');
+    await assert.rejects(transaction(db, async client => {
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      await client.query('ALTER TABLE erp_asset_acquisition DISABLE TRIGGER erp_asset_acquisition_guard');
+      await client.query(`UPDATE erp_asset_acquisition SET created_at = '2026-03-01T23:59:59.999999Z',
+        reviewed_at = '2026-03-02T00:00:00Z' WHERE id = $1`, [accepted.id]);
+      const pendingFilter = { asOf: '2026-03-01', status: 'PENDING' };
+      const pending = await listAssetAcquisition(client, registrar, accepted.assetId, pendingFilter);
+      assert.equal(pending.asOf, pendingFilter.asOf);
+      assert.deepEqual(pending.postings.map(({ id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId }) =>
+        [id, status, reviewedAt, reviewedBy, reviewReason, postedEntryId]), [[accepted.id, 'PENDING', null, null, null, null]]);
+      assert.deepEqual(await exportAssetAcquisition(client, registrar, accepted.assetId, pendingFilter),
+        { schemaVersion: 1, assetId: accepted.assetId, filters: pendingFilter, ...pending });
+      assert.deepEqual((await listAssetAcquisition(client, registrar, accepted.assetId,
+        { ...pendingFilter, status: 'APPROVED' })).postings, []);
+      assert.deepEqual((await listAssetAcquisition(client, registrar, accepted.assetId, { asOf: '2026-02-28' })).postings, []);
+      const approved = await listAssetAcquisition(client, registrar, accepted.assetId, { asOf: '2026-03-02', status: 'APPROVED' });
+      assert.deepEqual(approved.postings.map(({ status, postedEntryId }) => [status, postedEntryId]),
+        [['APPROVED', posting.postedEntryId]]);
+      throw rollback;
+    }), error => error === rollback);
+  });
   const otherBranch = winner === 0 ? 'horizonte-mg' : 'horizonte-sp';
   const otherAsset = winner === 0 ? other : asset;
   await assert.rejects(exportAssetAcquisitionPosting(db, actor('asset_registrar', otherBranch), accepted.assetId, accepted.id),

@@ -103,6 +103,8 @@ O filtro opcional `projectId` recebe o UUID do projeto e pode ser combinado com 
 
 Use `minOverdueDays` para selecionar marcos ainda sem aceite aprovado com pelo menos esse número de dias corridos de atraso. A data local da filial determina o atraso. `projectSummary.maxOverdueDays` informa o maior atraso do recorte por projeto antes da paginação. O painel e o JSON preservam o mesmo filtro.
 
+Use `acceptanceTiming=ON_TIME` para consultar marcos aceitos até o fim da data limite local da filial, ou `LATE` para aceites em datas posteriores. `ALL` inclui os dois grupos de marcos aceitos. A fila e o JSON identificam a situação em `acceptanceTiming` por marco. O resumo por projeto considera todo o recorte filtrado antes da paginação.
+
 `approvedEvidence=WITH_APPROVED` seleciona marcos com ao menos uma medição aprovada, inclusive quando a medição mais recente está em análise ou foi rejeitada. `WITHOUT_APPROVED` seleciona marcos sem medição aprovada. O filtro pode ser combinado com prazo, aceite e projeto e é aplicado antes dos totais e da paginação no painel e no JSON.
 
 O seletor do painel permite buscar projetos antigos em `GET /api/projects/milestone-deadlines/projects`. O parâmetro opcional `q` pesquisa até 120 caracteres como trecho literal do nome, sem distinguir maiúsculas e minúsculas, ou localiza um projeto pelo UUID completo. A consulta usa as mesmas permissões e filial da fila e devolve até 100 projetos. Quando `truncated` for verdadeiro, refine o nome ou informe o UUID.

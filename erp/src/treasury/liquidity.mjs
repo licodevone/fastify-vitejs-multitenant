@@ -444,16 +444,25 @@ function documentPage(documents, limit, offset) {
     nextOffset: end < documents.length ? end : null } };
 }
 
-function documentFilters(documentId, invoiceId) {
+function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor }) {
   if (documentId !== undefined && (typeof documentId !== 'string' || documentId.length !== 36 || !uuid.test(documentId))) {
     fail(400, 'Informe o UUID completo do pedido para consultar os documentos de liquidez.', 'INVALID_LIQUIDITY_DOCUMENT_ID');
   }
+  const minimum = minAmountMinor === undefined ? null : amount(minAmountMinor, false);
+  const maximum = maxAmountMinor === undefined ? null : amount(maxAmountMinor, false);
+  if (minimum !== null && maximum !== null && BigInt(minimum) > BigInt(maximum)) {
+    fail(400, 'O valor mínimo do documento deve ser menor ou igual ao máximo.', 'INVALID_LIQUIDITY_DOCUMENT_AMOUNT_RANGE');
+  }
   return { ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
-    ...(invoiceId === undefined ? {} : { invoiceId: requiredText(invoiceId, 'a referência completa da nota ou fatura', 120) }) };
+    ...(invoiceId === undefined ? {} : { invoiceId: requiredText(invoiceId, 'a referência completa da nota ou fatura', 120) }),
+    ...(minimum === null ? {} : { minAmountMinor: minimum }), ...(maximum === null ? {} : { maxAmountMinor: maximum }) };
 }
 
-function selectEvidenceDocuments(documents, { documentId, invoiceId }) {
-  return documents.filter(row => (!documentId || row.documentId === documentId) && (!invoiceId || row.invoiceId === invoiceId));
+function selectEvidenceDocuments(documents, { documentId, invoiceId, minAmountMinor, maxAmountMinor }) {
+  const minimum = minAmountMinor === undefined ? null : BigInt(minAmountMinor);
+  const maximum = maxAmountMinor === undefined ? null : BigInt(maxAmountMinor);
+  return documents.filter(row => (!documentId || row.documentId === documentId) && (!invoiceId || row.invoiceId === invoiceId)
+    && (minimum === null || BigInt(row.amountMinor) >= minimum) && (maximum === null || BigInt(row.amountMinor) <= maximum));
 }
 
 function documentTotals(documents) {
@@ -462,7 +471,7 @@ function documentTotals(documents) {
   return { inflowMinor: String(sums.inflow), outflowMinor: String(sums.outflow) };
 }
 
-export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, offset = 0, direction, timing, documentId, invoiceId } = {}) {
+export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, offset = 0, direction, timing, ...selection } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (!isBusinessDate(date) || date < plan.asOf || date > plan.through) {
     fail(400, 'Selecione uma data dentro do horizonte do plano aprovado.', 'INVALID_LIQUIDITY_DAY_DATE');
@@ -473,28 +482,28 @@ export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, off
     || (timing !== undefined && !['OVERDUE', 'DUE_ON_DAY'].includes(timing))) {
     fail(400, 'Informe uma direção ou situação de vencimento válida.', 'INVALID_LIQUIDITY_DAY_FILTER');
   }
-  const documentSelection = documentFilters(documentId, invoiceId);
+  const documentSelection = documentFilters(selection);
   const { selectedDocuments, ...flows } = await projectionFlows(db, actor, plan, { detailDate: date });
   const projection = projectDays(plan, flows);
   const selectedDirection = direction?.toLowerCase();
   const documents = selectEvidenceDocuments(selectedDocuments, documentSelection).filter(row => (!selectedDirection || row.direction === selectedDirection)
     && (timing === undefined || row.carriedForward === (timing === 'OVERDUE')));
   const filters = { ...(direction === undefined ? {} : { direction }), ...(timing === undefined ? {} : { timing }), ...documentSelection };
-  const selection = Object.keys(filters).length ? { filters, totals: documentTotals(documents) } : {};
+  const evidence = Object.keys(filters).length ? { filters, totals: documentTotals(documents) } : {};
   return { planId: plan.id, currency: plan.currency, basis: projection.basis, day: projection.days.find(row => row.date === date),
-    ...selection, ...documentPage(documents, size, start) };
+    ...evidence, ...documentPage(documents, size, start) };
 }
 
 export async function exportLiquidityPlanDay(db, actor, id, date, selection) {
   return { schemaVersion: 1, ...await getLiquidityPlanDay(db, actor, id, date, selection) };
 }
 
-export async function getLiquidityPlanExclusions(db, actor, id, { reason, limit = 50, offset = 0, documentId, invoiceId } = {}) {
+export async function getLiquidityPlanExclusions(db, actor, id, { reason, limit = 50, offset = 0, ...selection } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (!exclusionReasons.has(reason)) fail(400, 'Selecione um motivo de exclusão válido.', 'INVALID_LIQUIDITY_EXCLUSION_REASON');
   const size = dayPageInteger(limit, 100, 1);
   const start = dayPageInteger(offset, Number.MAX_SAFE_INTEGER, 0);
-  const filters = documentFilters(documentId, invoiceId);
+  const filters = documentFilters(selection);
   const { basis, selectedDocuments } = await projectionFlows(db, actor, plan, { exclusionReason: reason });
   const documents = selectEvidenceDocuments(selectedDocuments, filters);
   return { planId: plan.id, currency: plan.currency, basis, reason, totals: documentTotals(documents),

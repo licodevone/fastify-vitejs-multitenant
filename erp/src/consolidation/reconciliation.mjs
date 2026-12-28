@@ -76,7 +76,7 @@ async function getRecord(client, groupId, id) {
 }
 
 async function readIntercompanyReconciliations(db, actor, {
-  groupId, period, status, evidenceReference, recordId, currency, minAmountMinor, maxAmountMinor, asOf, cursor, limit,
+  groupId, period, status, evidenceReference, recordId, currency, minAmountMinor, maxAmountMinor, asOf, minPendingHours, cursor, limit,
 } = {}) {
   validateGroupPeriod(actor, groupId, period);
   validateCutoff(asOf);
@@ -97,6 +97,11 @@ async function readIntercompanyReconciliations(db, actor, {
     || (minAmountMinor !== undefined && maxAmountMinor !== undefined && BigInt(minAmountMinor) > BigInt(maxAmountMinor))) {
     fail(400, 'Informe uma moeda e limites monetários inteiros em ordem crescente.', 'INVALID_INTERCOMPANY_RECONCILIATION_AMOUNT_RANGE');
   }
+  const pendingHours = minPendingHours === undefined ? undefined : Number(minPendingHours);
+  if (pendingHours !== undefined && (String(pendingHours) !== minPendingHours || !Number.isInteger(pendingHours)
+      || pendingHours < 0 || pendingHours > 87600)) {
+    fail(400, 'Informe de 0 a 87600 horas completas sem parecer.', 'INVALID_INTERCOMPANY_RECONCILIATION_PENDING_HOURS');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !idFormat.test(cursor))) {
     fail(400, 'Informe um cursor válido para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
   }
@@ -108,7 +113,7 @@ async function readIntercompanyReconciliations(db, actor, {
   const term = evidenceReference?.trim();
   const id = recordId?.toLowerCase();
   const anchorId = cursor?.toLowerCase();
-  const paged = currency !== undefined || asOf !== undefined || cursor !== undefined || limit !== undefined;
+  const paged = currency !== undefined || asOf !== undefined || pendingHours !== undefined || cursor !== undefined || limit !== undefined;
   const { rows } = await db.query(`
     WITH allowed AS (${authorizedGroups} AND groups.id = $4), cutoff AS (
       SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
@@ -134,6 +139,8 @@ async function readIntercompanyReconciliations(db, actor, {
         )) AND ($9::uuid IS NULL OR record.id = $9)
         AND ($10::text IS NULL OR record.snapshot->>'currency' = $10)
         AND ($14::numeric IS NULL OR valuation.amount >= $14) AND ($15::numeric IS NULL OR valuation.amount <= $15)
+        AND ($16::int IS NULL OR (decision.reconciliation_id IS NULL
+          AND record.created_at <= coalesce(ends_at - interval '1 microsecond', statement_timestamp()) - $16::int * interval '1 hour'))
     ), page AS (
       SELECT filtered.* FROM filtered
       WHERE $11::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
@@ -154,7 +161,7 @@ async function readIntercompanyReconciliations(db, actor, {
     FROM allowed LEFT JOIN page ON true
     ORDER BY page."createdAt" DESC, page.id DESC
   `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, size + 1, term ?? null, id ?? null,
-    currency ?? null, anchorId ?? null, paged, asOf ?? null, minAmountMinor ?? null, maxAmountMinor ?? null]);
+    currency ?? null, anchorId ?? null, paged, asOf ?? null, minAmountMinor ?? null, maxAmountMinor ?? null, pendingHours ?? null]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const { cursorFound, summary } = rows[0];
   if (!cursorFound) fail(400, 'Informe um cursor do grupo e da competência consultados.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
@@ -164,6 +171,7 @@ async function readIntercompanyReconciliations(db, actor, {
     ...(term === undefined ? {} : { evidenceReference: term }), ...(id === undefined ? {} : { recordId: id }),
     ...(currency === undefined ? {} : { currency }), ...(anchorId === undefined ? {} : { cursor: anchorId }),
     ...(minAmountMinor === undefined ? {} : { minAmountMinor }), ...(maxAmountMinor === undefined ? {} : { maxAmountMinor }),
+    ...(pendingHours === undefined ? {} : { minPendingHours: pendingHours }),
     ...(asOf === undefined ? {} : { asOf }), ...(limit === undefined ? {} : { limit: size }) };
   return { filters, report: { records, truncated, ...(asOf === undefined ? {} : { asOf }),
     ...(paged ? { summary, nextCursor: truncated ? records.at(-1).id : null } : {}) } };

@@ -556,7 +556,7 @@ export function renderFixedAssets(container, {
           postingSubmit.type = "submit";
           postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }));
           if (kind === "depreciation") postingForm.append(field("period", "Competência", { type: "month", optional: true }));
-          if (disposal) postingForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }));
+          if (acquisition || disposal) postingForm.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }));
           postingForm.append(postingSubmit);
           const result = element("div");
           const notice = element("p");
@@ -1189,6 +1189,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     field("minAmountMinor", "Valor mínimo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("maxAmountMinor", "Valor máximo em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 19 }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
+    field("minPendingHours", "Horas completas sem parecer", { optional: true, type: "number", min: 0, max: 87600 }),
     field("evidenceReference", "Trecho da referência de evidência", { optional: true, maxLength: 240 }),
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);
   details.append(element("summary", "Conciliações entre empresas"), form, output);
@@ -1617,7 +1618,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const reasonLabels = { BLOCKED: "Bloqueados", UNDATED: "Sem vencimento", AFTER_HORIZON: "Após o horizonte" };
       async function loadDocuments(selection, offset = 0) {
         const request = ++evidenceVersion;
-        const { date, reason, direction, timing, documentId, invoiceId } = selection;
+        const { date, reason, direction, timing, documentId, invoiceId, minAmountMinor, maxAmountMinor } = selection;
         const evidencePath = `${path}/${encodeURIComponent(id)}${reason ? "/exclusions" : `/days/${encodeURIComponent(date)}`}`;
         const query = new URLSearchParams({ limit: "50", offset: String(offset) });
         if (reason) query.set("reason", reason);
@@ -1625,6 +1626,8 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         if (timing) query.set("timing", timing);
         if (documentId) query.set("documentId", documentId);
         if (invoiceId) query.set("invoiceId", invoiceId);
+        if (minAmountMinor) query.set("minAmountMinor", minAmountMinor);
+        if (maxAmountMinor) query.set("maxAmountMinor", maxAmountMinor);
         evidence.textContent = "Consultando documentos…";
         try {
           const { day, totals = day, documents, pagination } = await api(`${evidencePath}?${query}`);
@@ -1646,7 +1649,10 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
               field("timing", "Vencimento", { optional: true, value: timing ?? "",
                 choices: [["", "Todos"], ["OVERDUE", "Vencidos na abertura"], ["DUE_ON_DAY", "Vencem no dia"]] }));
           documentFilter.append(field("documentId", "UUID do pedido", { optional: true, maxLength: 36, value: documentId ?? "" }),
-            field("invoiceId", "Referência exata da nota ou fatura", { optional: true, maxLength: 120, value: invoiceId ?? "" }), filterSubmit);
+            field("invoiceId", "Referência exata da nota ou fatura", { optional: true, maxLength: 120, value: invoiceId ?? "" }),
+            field("minAmountMinor", "Valor mínimo do documento em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30, value: minAmountMinor ?? "" }),
+            field("maxAmountMinor", "Valor máximo do documento em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30, value: maxAmountMinor ?? "" }),
+            filterSubmit);
           documentFilter.addEventListener("submit", event => {
             event.preventDefault();
             const values = Object.fromEntries([...new FormData(documentFilter)].map(([key, value]) => [key, value.trim()]));

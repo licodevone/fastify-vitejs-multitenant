@@ -190,6 +190,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Compras. O desempenho de fornecedores filtra por presença de data prometida e por intervalo inclusivo, mantendo entregas concluídas no conjunto avaliado.
 - Implantação. A fila de ocorrências graves da prontidão filtra pela data de abertura em UTC e preserva o resultado global da onda.
 
+- Consolidação. A fila e o JSON filtram conciliações pelas horas completas sem parecer, inclusive na situação histórica ao fim da data de corte em UTC.
+- Tesouraria. Os documentos da projeção de liquidez, inclusive exclusões, aceitam faixa inclusiva por valor remanescente antes dos totais e da paginação.
+- Projetos. O aceite formal de marcos pode ser filtrado por cumprimento do prazo na data local da filial, no painel e no JSON.
+- Patrimônio. O histórico de propostas de capitalização reconstitui a situação, o parecer e o vínculo ao razão disponíveis até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

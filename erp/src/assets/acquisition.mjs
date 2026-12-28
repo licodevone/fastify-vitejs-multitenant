@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { isPostedInvoice } from '../procurement/index.mjs';
 import { assetPostingStatusFilter, getAsset } from './index.mjs';
@@ -8,10 +9,11 @@ import { readAssetPostingDossier } from './posting-dossier.mjs';
 const readers = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const account = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
-const columns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(acquisition_date, 'YYYY-MM-DD') AS "acquisitionDate",
+const baseColumns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(acquisition_date, 'YYYY-MM-DD') AS "acquisitionDate",
   to_char(acquisition_date, 'YYYY-MM') AS period, source_type AS "sourceType", source_reference AS "sourceReference",
   currency, amount_minor::text AS "amountMinor", debit_account AS "debitAccount", credit_account AS "creditAccount",
-  status, reason, created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
+  reason, created_by AS "createdBy", created_at AS "createdAt"`;
+const columns = `${baseColumns}, status, reviewed_by AS "reviewedBy",
   reviewed_at AS "reviewedAt", review_reason AS "reviewReason", posted_entry_id::text AS "postedEntryId"`;
 
 function scope(actor, role) {
@@ -47,19 +49,34 @@ async function checkAccounts(client, companyId, debitAccount, creditAccount) {
   }
 }
 
-export async function listAssetAcquisition(db, actor, assetId, { status } = {}) {
+export async function listAssetAcquisition(db, actor, assetId, { status, asOf } = {}) {
   const params = scope(actor);
   const statusFilter = assetPostingStatusFilter(status);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe a data de corte da aquisição no formato AAAA-MM-DD.', 'INVALID_ASSET_ACQUISITION_CUTOFF');
+  }
   await getAsset(db, actor, assetId);
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_acquisition
-    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND ($4::text IS NULL OR status = $4)
-    ORDER BY created_at DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter]);
-  return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
+  const { rows } = await db.query(`WITH cutoff AS (
+    SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+  ), visible AS (
+    SELECT ${baseColumns}, CASE WHEN review_visible THEN status ELSE 'PENDING' END AS status,
+      CASE WHEN review_visible THEN reviewed_by END AS "reviewedBy",
+      CASE WHEN review_visible THEN reviewed_at END AS "reviewedAt",
+      CASE WHEN review_visible THEN review_reason END AS "reviewReason",
+      CASE WHEN review_visible THEN posted_entry_id::text END AS "postedEntryId"
+    FROM erp_asset_acquisition CROSS JOIN cutoff
+    CROSS JOIN LATERAL (SELECT ends_at IS NULL OR reviewed_at < ends_at AS review_visible) review
+    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND (ends_at IS NULL OR created_at < ends_at)
+  )
+  SELECT * FROM visible WHERE ($4::text IS NULL OR status = $4)
+  ORDER BY "createdAt" DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter, asOf ?? null]);
+  return { postings: rows.slice(0, 100), truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function exportAssetAcquisition(db, actor, assetId, { status } = {}) {
-  const report = await listAssetAcquisition(db, actor, assetId, { status });
-  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
+export async function exportAssetAcquisition(db, actor, assetId, { status, asOf } = {}) {
+  const report = await listAssetAcquisition(db, actor, assetId, { status, asOf });
+  const filters = { ...(status === undefined ? {} : { status }), ...(asOf === undefined ? {} : { asOf }) };
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function exportAssetAcquisitionPosting(db, actor, assetId, id, selection) {

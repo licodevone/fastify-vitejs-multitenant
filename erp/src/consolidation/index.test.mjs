@@ -555,6 +555,23 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       const historicalDossier = await exportIntercompanyReconciliation(db, reviewer, { ...april, asOf: '2000-01-01', id: onCutoff });
       assert.deepEqual(historicalDossier, { schemaVersion: 1, asOf: '2000-01-01', record: historical.records[0] });
       assert.equal((await dossier(onCutoff)).record.decision.reason, 'Parecer posterior ao corte');
+      const waiting = randomUUID();
+      await db.query(`INSERT INTO erp_intercompany_reconciliation (id, group_id, period, snapshot, evidence, reason, created_by, created_at)
+        VALUES ($1, $2, $3, $4, $5, 'Ensaio de espera', $6, '2000-01-01T22:59:59.999999Z')`,
+      [waiting, april.groupId, `${april.period}-01`, JSON.stringify({ currency: 'USD', amountMinor: String(max) }),
+        JSON.stringify(input.evidence), controller.id]);
+      const pendingSelection = { ...historicalSelection, minPendingHours: '1' };
+      const pending = await listIntercompanyReconciliations(db, reviewer, pendingSelection);
+      assert.deepEqual(pending.records.map(row => row.id), [waiting]);
+      assert.equal(pending.nextCursor, null);
+      assert.deepEqual(pending.summary, [historical.summary[1]]);
+      assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, pendingSelection), {
+        schemaVersion: 1, filters: { period: april.period, status: null, asOf: historicalSelection.asOf, currency: 'USD',
+          minPendingHours: 1, limit: 1 }, ...pending,
+      });
+      assert.deepEqual((await listIntercompanyReconciliations(db, reviewer, { ...pendingSelection, minPendingHours: '2' })).records, []);
+      await assert.rejects(listIntercompanyReconciliations(null, reviewer, { ...april, minPendingHours: '-1' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_PENDING_HOURS' });
       await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...historicalSelection, cursor: afterCutoff }),
         { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR' });
       await assert.rejects(exportIntercompanyReconciliation(db, reviewer, { ...april, asOf: '2000-01-01', id: afterCutoff }),

@@ -46,6 +46,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   submit.type = 'submit';
   const statuses = { OVERDUE: 'Prazo vencido', DUE_TODAY: 'Prazo de hoje', UPCOMING: 'Prazo futuro' };
   const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
+  const acceptanceTimings = { ON_TIME: 'Aceito no prazo', LATE: 'Aceito após o prazo' };
   const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const { searchForm, searchMessage, projectField } = buildProjectLookup({ api, element, field, projects });
   filters.append(projectField,
@@ -56,7 +57,9 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     field('minOverdueDays', 'Mínimo de dias em atraso sem aceite', { type: 'number', min: 1, max: 3652058, optional: true }),
     field('approvedEvidence', 'Medição aprovada', { optional: true,
       choices: [['', 'Todas'], ['WITH_APPROVED', 'Com medição aprovada'], ['WITHOUT_APPROVED', 'Sem medição aprovada']] }),
-    field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
+    field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }),
+    field('acceptanceTiming', 'Cumprimento do prazo de aceite', { optional: true,
+      choices: [['', 'Qualquer marco'], ['ALL', 'Todos os aceitos'], ...Object.entries(acceptanceTimings)] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   result.tabIndex = -1;
@@ -73,7 +76,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
 
   function readFilters() {
     const params = new URLSearchParams(new FormData(filters));
-    for (const key of ['projectId', 'milestoneId', 'milestoneName', 'approvedEvidence', 'minOverdueDays']) {
+    for (const key of ['projectId', 'milestoneId', 'milestoneName', 'approvedEvidence', 'minOverdueDays', 'acceptanceTiming']) {
       const value = params.get(key)?.trim();
       if (value) params.set(key, value);
       else params.delete(key);
@@ -107,7 +110,8 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
         if (row.latestApprovedEvidence && row.latestApprovedEvidence.id !== row.latestEvidence?.id) {
           evidence.append(evidenceDetail('Última aprovação', row.latestApprovedEvidence));
         }
-        const acceptance = [acceptanceStatuses[row.acceptanceStatus], row.acceptedAt ? activityDate(row.acceptedAt) : null].filter(Boolean).join(' · ');
+        const acceptance = [acceptanceTimings[row.acceptanceTiming] ?? acceptanceStatuses[row.acceptanceStatus],
+          row.acceptedAt ? activityDate(row.acceptedAt) : null].filter(Boolean).join(' · ');
         const milestone = element('details');
         milestone.append(element('summary', row.name), element('p', `UUID do marco: ${row.id}`));
         return [row.projectName, milestone, row.dueOn, statuses[row.deadlineStatus], acceptance, pending, approved, rejected,
