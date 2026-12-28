@@ -69,3 +69,57 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
   section.append(element('summary', 'Fila de ordens de manutenção abertas'), form, output);
   return section;
 }
+
+const downtimePath = '/api/maintenance/downtime';
+const downtimeStates = { IN_PROGRESS: 'Em andamento', COMPLETED: 'Concluída', CANCELLED: 'Cancelada' };
+const downtimeTimestamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
+
+export function renderMaintenanceDowntime({ api, element, field, makeTable }) {
+  const section = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar indisponibilidade', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Data inicial (UTC)', { type: 'date' }), field('to', 'Data final (UTC)', { type: 'date' }),
+    field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+
+  async function load(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando intervalos…';
+    try {
+      const { filters, intervals, total, totalSeconds, nextCursor } = await api(`${downtimePath}?${query}`);
+      const captured = new URLSearchParams(query);
+      captured.set('observedAt', filters.observedAt);
+      const download = element('a', 'Baixar página em JSON', 'secondary');
+      const downloadQuery = new URLSearchParams(captured);
+      downloadQuery.set('download', '1');
+      download.href = `${downtimePath}?${downloadQuery}`;
+      download.download = 'indisponibilidade-manutencao.json';
+      output.replaceChildren(element('p', `${total} intervalo(s) no recorte · ${totalSeconds.replace('.', ',')} s de indisponibilidade ao todo`),
+        element('p', `Apurado em ${downtimeTimestamp.format(new Date(filters.observedAt))} UTC`));
+      if (intervals.length) output.append(makeTable(['Ativo', 'Ordem', 'Situação na apuração', 'Início no recorte (UTC)', 'Fim no recorte (UTC)', 'Duração (s)'],
+        intervals.map(row => [row.assetCode, row.id, downtimeStates[row.status], downtimeTimestamp.format(new Date(row.coveredFrom)),
+          downtimeTimestamp.format(new Date(row.coveredTo)), row.durationSeconds.replace('.', ',')])));
+      output.append(download);
+      if (nextCursor) {
+        const next = element('button', 'Próximos intervalos', 'secondary');
+        next.type = 'button';
+        const nextQuery = new URLSearchParams(captured);
+        nextQuery.set('cursor', nextCursor);
+        next.addEventListener('click', () => void load(nextQuery));
+        output.append(next);
+      }
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(query);
+  });
+  section.append(element('summary', 'Histórico de indisponibilidade de equipamentos'), form, output);
+  return section;
+}

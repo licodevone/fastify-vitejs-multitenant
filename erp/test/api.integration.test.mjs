@@ -2280,6 +2280,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reservedCapacity.json().simulation.total.reservedMinutes, 1);
   assert.equal(reservedCapacity.json().simulation.total.allocatedMinutes, 1);
   assert.equal(reservedCapacity.json().simulation.total.unscheduledMinutes, 2);
+  const delayedCapacity = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }, { date: '2026-12-21', minutes: 4 }],
+    availability: [{ orderId: production.id, earliestDate: '2026-12-21' }],
+  });
+  assert.equal(delayedCapacity.statusCode, 200, delayedCapacity.payload);
+  assert.deepEqual(delayedCapacity.json().simulation.orders[0].allocations, [{ date: '2026-12-21', minutes: 3 }]);
   const forecastPath = '/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&months=2';
   assert.equal((await app.inject({ url: forecastPath, headers: { cookie: warehouse } })).statusCode, 403);
   const { forecast } = await get(forecastPath, planner);
@@ -2628,6 +2634,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${qualityUrl}/export?${resolutionHoursQuery}`, inspector), {
     schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null, minResolutionHours: 0, limit: 1 }, ...resolutionHoursPage,
   });
+  const targetQuery = `${exactQualityDocument}&targetResolutionHours=48&resolutionTargetStatus=RESOLVED_ON_TIME&limit=1`;
+  const targetPage = await get(`${qualityUrl}?${targetQuery}`, inspector);
+  assert.deepEqual(targetPage.inspections.map(row => [row.id, row.treatment.resolutionTargetStatus]), [[inspected.id, 'RESOLVED_ON_TIME']]);
+  assert.deepEqual(targetPage.resolutionTargetSummary, {
+    pendingOnTimeCount: '0', pendingOverdueCount: '0', resolvedOnTimeCount: '1', resolvedLateCount: '0',
+  });
+  assert.deepEqual(await get(`${qualityUrl}/export?${targetQuery}`, inspector), {
+    schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null,
+      targetResolutionHours: 48, resolutionTargetStatus: 'RESOLVED_ON_TIME', limit: 1 }, ...targetPage,
+  });
   const assignmentScopeReport = await get(`${qualityUrl}?${assignmentScopeQuery}`, inspector);
   assert.equal(assignmentScopeReport.inspections[0].treatment.assignmentCount, '1');
   assert.deepEqual(assignmentScopeReport.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '1', reassignedCount: '0' });
@@ -2693,6 +2709,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistPath, requester, 403);
   const activeMaintenanceWorklist = await get(maintenanceWorklistPath, technician);
+  const downtimePath = '/api/maintenance/downtime?from=2000-01-01&to=2000-01-01&observedAt=2000-01-02T00:00:00.000Z';
+  await get(downtimePath, requester, 403);
+  const downtime = await get(downtimePath, technician);
+  assert.equal(downtime.totalSeconds, '0');
+  const downtimeDownload = await app.inject({ url: `${downtimePath}&download=1`, headers: { cookie: technician } });
+  assert.equal(downtimeDownload.statusCode, 200, downtimeDownload.payload);
+  assert.equal(downtimeDownload.headers['content-disposition'], 'attachment; filename="indisponibilidade-manutencao.json"');
+  assert.equal(downtimeDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(downtimeDownload.json(), { schemaVersion: 1, ...downtime });
   assert.ok(activeMaintenanceWorklist.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
   const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistExportPath, requester, 403);
@@ -9587,6 +9612,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(BigInt(scopedTransportPage.total) >= 1n);
   assert.deepEqual(await get(`${transportListPath}/export?${transportPageQuery}`, dispatcher),
     { schemaVersion: 1, filters: { ...transportPageFilters, limit: 1 }, ...scopedTransportPage });
+  const promisedFilters = { status: 'DELIVERED', promisedFrom: promisedDeliveryOn, promisedTo: promisedDeliveryOn, promiseStatus: 'WITH_PROMISE' };
+  const promisedQuery = new URLSearchParams({ ...promisedFilters, limit: '1' });
+  const promisedPage = await get(`${transportListPath}?${promisedQuery}`, deliveryReceiver);
+  assert.equal(promisedPage.total, '1');
+  assert.deepEqual(promisedPage.records.map(row => row.id), [delivered.json().record.id]);
+  assert.deepEqual(await get(`${transportListPath}/export?${promisedQuery}`, deliveryReceiver), {
+    schemaVersion: 1, filters: { ...promisedFilters, limit: 1 }, ...promisedPage,
+  });
   const loadDeadlinesPath = '/api/transport/load-deadlines';
   await get(loadDeadlinesPath, requester, 403);
   await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);

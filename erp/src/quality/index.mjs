@@ -6,6 +6,7 @@ import { lockActiveQualitySpecification } from './specifications.mjs';
 const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_operator']);
 const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
 const inspectionLimit = 100;
+const resolutionTargetStatuses = ['PENDING_ON_TIME', 'PENDING_OVERDUE', 'RESOLVED_ON_TIME', 'RESOLVED_LATE'];
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const cursorTimePattern = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
 const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
@@ -56,6 +57,7 @@ function inspection(row) {
       pendingDays: row.pending_days, assignedDays: row.assigned_days,
       ...(row.assignment_count == null ? {} : { assignmentCount: row.assignment_count }),
       ...(row.resolution_hours == null ? {} : { resolutionHours: row.resolution_hours }),
+      ...(row.resolution_target_status == null ? {} : { resolutionTargetStatus: row.resolution_target_status }),
     },
   };
 }
@@ -254,7 +256,7 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
-  minExcessDefects, minResolutionHours,
+  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
@@ -290,6 +292,15 @@ async function readInspectionList(db, actor, {
   if (minimumResolution !== null && (String(minimumResolution) !== minResolutionHours || !Number.isInteger(minimumResolution)
       || minimumResolution < 0 || minimumResolution > 87600)) {
     fail(400, 'Informe um mínimo entre 0 e 87600 horas completas até a resolução.', 'INVALID_QUALITY_RESOLUTION_HOURS');
+  }
+  const resolutionHoursTarget = targetResolutionHours === undefined ? null : Number(targetResolutionHours);
+  if (resolutionHoursTarget !== null && (String(resolutionHoursTarget) !== targetResolutionHours
+      || !Number.isInteger(resolutionHoursTarget) || resolutionHoursTarget < 1 || resolutionHoursTarget > 87600)) {
+    fail(400, 'Informe uma meta de 1 a 87600 horas para a resolução.', 'INVALID_QUALITY_RESOLUTION_TARGET');
+  }
+  if (resolutionTargetStatus !== undefined
+      && (resolutionHoursTarget === null || !resolutionTargetStatuses.includes(resolutionTargetStatus))) {
+    fail(400, 'Informe uma meta de resolução e uma situação válida para o filtro.', 'INVALID_QUALITY_RESOLUTION_TARGET_STATUS');
   }
   if ((assignedFrom !== undefined && !isBusinessDate(assignedFrom)) || (assignedTo !== undefined && !isBusinessDate(assignedTo))
       || (assignedFrom && assignedTo && assignedFrom > assignedTo)) {
@@ -336,6 +347,8 @@ async function readInspectionList(db, actor, {
     ...(resolvedFrom === undefined ? {} : { resolvedFrom }),
     ...(resolvedTo === undefined ? {} : { resolvedTo }),
     ...(minimumResolution === null ? {} : { minResolutionHours: minimumResolution }),
+    ...(resolutionHoursTarget === null ? {} : { targetResolutionHours: resolutionHoursTarget }),
+    ...(resolutionTargetStatus === undefined ? {} : { resolutionTargetStatus }),
     ...(assignedFrom === undefined ? {} : { assignedFrom }),
     ...(assignedTo === undefined ? {} : { assignedTo }),
     ...(assignmentScope === undefined ? {} : { assignmentScope }),
@@ -348,10 +361,17 @@ async function readInspectionList(db, actor, {
     `WITH scoped AS (
      SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status,
        CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects,
-       timing.resolution_hours
+       timing.resolution_hours,
+       CASE WHEN $26::int IS NOT NULL THEN CASE
+         WHEN t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at THEN
+           CASE WHEN t.resolved_at <= deadline.expires_at THEN 'RESOLVED_ON_TIME' ELSE 'RESOLVED_LATE' END
+         WHEN t.status IN ('OPEN', 'ASSIGNED') THEN
+           CASE WHEN statement_timestamp() <= deadline.expires_at THEN 'PENDING_ON_TIME' ELSE 'PENDING_OVERDUE' END
+       END END AS resolution_target_status
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      CROSS JOIN LATERAL (SELECT CASE WHEN $25::int IS NOT NULL AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
        THEN floor(extract(epoch FROM t.resolved_at - i.inspected_at) / 3600)::bigint END AS resolution_hours) timing
+     CROSS JOIN LATERAL (SELECT i.inspected_at + $26::int * interval '1 hour' AS expires_at) deadline
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
        AND ($6::text IS NULL OR i.sku = $6) AND ($7::text IS NULL OR t.status = $7)
@@ -374,14 +394,16 @@ async function readInspectionList(db, actor, {
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
        AND ($24::bigint IS NULL OR i.defective_quantity - coalesce(i.max_defective_quantity, 0) >= $24)
        AND ($25::int IS NULL OR timing.resolution_hours >= $25)
+    ), target_filtered AS (
+      SELECT * FROM scoped WHERE $27::text IS NULL OR resolution_target_status = $27
     ), assignment_counts AS (
       SELECT e.inspection_id, count(*) AS assignments
-      FROM erp_quality_treatment_event e JOIN scoped ON scoped.id = e.inspection_id
+      FROM erp_quality_treatment_event e JOIN target_filtered ON target_filtered.id = e.inspection_id
       WHERE $23::text IS NOT NULL AND e.action = 'ASSIGN' GROUP BY e.inspection_id
     ), classified AS (
-      SELECT scoped.*, CASE WHEN $23::text IS NOT NULL AND treatment_status IS NOT NULL
+      SELECT target_filtered.*, CASE WHEN $23::text IS NOT NULL AND treatment_status IS NOT NULL
         THEN coalesce(assignments, 0) END AS assignment_count
-      FROM scoped LEFT JOIN assignment_counts ON assignment_counts.inspection_id = scoped.id
+      FROM target_filtered LEFT JOIN assignment_counts ON assignment_counts.inspection_id = target_filtered.id
     ), selected AS (
       SELECT * FROM classified
       WHERE $23::text IS NULL OR $23 = 'ALL'
@@ -389,7 +411,7 @@ async function readInspectionList(db, actor, {
         OR ($23 = 'ASSIGNED_ONCE' AND assignment_count = 1)
         OR ($23 = 'REASSIGNED' AND assignment_count > 1)
     ), page AS (
-      SELECT id, assignment_count::text, excess_defects::text, resolution_hours::text FROM selected
+      SELECT id, assignment_count::text, excess_defects::text, resolution_hours::text, resolution_target_status FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
       ORDER BY inspected_at DESC, id DESC LIMIT $5
     ), totals AS (
@@ -401,6 +423,13 @@ async function readInspectionList(db, actor, {
       FROM selected GROUP BY result, treatment_status
     )
     SELECT ${inspectionColumns}, report.summary, page.assignment_count, page.excess_defects, page.resolution_hours,
+       page.resolution_target_status,
+       CASE WHEN $26::int IS NOT NULL THEN (SELECT jsonb_build_object(
+         'pendingOnTimeCount', count(*) FILTER (WHERE resolution_target_status = 'PENDING_ON_TIME')::text,
+         'pendingOverdueCount', count(*) FILTER (WHERE resolution_target_status = 'PENDING_OVERDUE')::text,
+         'resolvedOnTimeCount', count(*) FILTER (WHERE resolution_target_status = 'RESOLVED_ON_TIME')::text,
+         'resolvedLateCount', count(*) FILTER (WHERE resolution_target_status = 'RESOLVED_LATE')::text
+       ) FROM selected) END AS "resolutionTargetSummary",
        CASE WHEN $23::text IS NOT NULL THEN (SELECT jsonb_build_object(
          'unassignedCount', count(*) FILTER (WHERE assignment_count = 0)::text,
          'assignedOnceCount', count(*) FILTER (WHERE assignment_count = 1)::text,
@@ -417,12 +446,14 @@ async function readInspectionList(db, actor, {
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
-      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution],
+      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution,
+      resolutionHoursTarget, resolutionTargetStatus ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
   return { filters, inspections: rows[0].id ? rows.slice(0, pageSize).map(inspection) : [], truncated, summary: rows[0].summary,
     ...(assignmentScope === undefined ? {} : { assignmentSummary: rows[0].assignmentSummary }),
+    ...(resolutionHoursTarget === null ? {} : { resolutionTargetSummary: rows[0].resolutionTargetSummary }),
     ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) };
 }
 
@@ -432,8 +463,9 @@ export async function listInspections(db, actor, selection) {
 }
 
 export async function listInspectionPage(db, actor, selection) {
-  const { inspections, truncated, nextCursor, summary, assignmentSummary } = await readInspectionList(db, actor, selection);
+  const { inspections, truncated, nextCursor, summary, assignmentSummary, resolutionTargetSummary } = await readInspectionList(db, actor, selection);
   return { inspections, summary, ...(assignmentSummary === undefined ? {} : { assignmentSummary }),
+    ...(resolutionTargetSummary === undefined ? {} : { resolutionTargetSummary }),
     ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
 }
 

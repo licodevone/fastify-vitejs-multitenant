@@ -91,10 +91,23 @@ export async function listEligibleShipments(db, actor) {
   return rows.map(row => ({ saleId: row.sale_id, shipmentId: row.shipment_id, itemCount: row.item_count, shippedAt: row.shipped_at }));
 }
 
-async function readTransportRecordRegistry(db, actor, { status, carrierId, saleId, limit, cursor } = {}) {
+async function readTransportRecordRegistry(db, actor, {
+  status, carrierId, saleId, limit, cursor, promisedFrom, promisedTo, promiseStatus,
+} = {}) {
   authorize(actor);
   if (status !== undefined && !recordStatuses.has(status)) {
     fail(400, 'Informe uma situação de transporte válida.', 'INVALID_TRANSPORT_RECORD_STATUS');
+  }
+  if (promiseStatus !== undefined && !['WITH_PROMISE', 'NO_PROMISE'].includes(promiseStatus)) {
+    fail(400, 'Informe uma opção válida para o prazo de entrega.', 'INVALID_TRANSPORT_PROMISE_STATUS');
+  }
+  if ((promisedFrom !== undefined && !isBusinessDate(promisedFrom)) ||
+      (promisedTo !== undefined && !isBusinessDate(promisedTo)) ||
+      (promisedFrom !== undefined && promisedTo !== undefined && promisedFrom > promisedTo)) {
+    fail(400, 'Informe um intervalo válido para a entrega prometida.', 'INVALID_TRANSPORT_PROMISE_RANGE');
+  }
+  if (promiseStatus === 'NO_PROMISE' && (promisedFrom !== undefined || promisedTo !== undefined)) {
+    fail(400, 'O intervalo de datas exige prazo de entrega informado.', 'INVALID_TRANSPORT_PROMISE_RANGE');
   }
   const carrier = carrierId === undefined ? undefined : identifier(carrierId, 'um transportador').toLowerCase();
   const sale = saleId === undefined ? undefined : identifier(saleId, 'um pedido de venda').toLowerCase();
@@ -108,6 +121,8 @@ async function readTransportRecordRegistry(db, actor, { status, carrierId, saleI
       SELECT * FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
         AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
         AND ($5::uuid IS NULL OR sale_id = $5)
+        AND ($9::date IS NULL OR promised_delivery_on >= $9) AND ($10::date IS NULL OR promised_delivery_on <= $10)
+        AND ($11::boolean IS NULL OR (promised_delivery_on IS NOT NULL) = $11)
     ), anchor AS (
       SELECT updated_at, id FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
     ), page AS (
@@ -117,13 +132,15 @@ async function readTransportRecordRegistry(db, actor, { status, carrierId, saleI
     ) SELECT page.*, meta.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
     LEFT JOIN page ON true ORDER BY updated_at DESC, id DESC`,
-  [...scoped(actor), status ?? null, carrier ?? null, sale ?? null, size + 1, after ?? null, paged]);
+  [...scoped(actor), status ?? null, carrier ?? null, sale ?? null, size + 1, after ?? null, paged,
+    promisedFrom ?? null, promisedTo ?? null, promiseStatus === undefined ? null : promiseStatus === 'WITH_PROMISE']);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de transporte desta filial.', 'INVALID_TRANSPORT_RECORD_CURSOR');
   const records = rows[0].id ? rows.slice(0, size).map(record) : [];
   const truncated = rows.length > size;
   const filters = { status: status ?? null, ...(carrier === undefined ? {} : { carrierId: carrier }),
     ...(sale === undefined ? {} : { saleId: sale }), ...(limit === undefined ? {} : { limit: size }),
-    ...(after === undefined ? {} : { cursor: after }) };
+    ...(after === undefined ? {} : { cursor: after }), ...(promisedFrom === undefined ? {} : { promisedFrom }),
+    ...(promisedTo === undefined ? {} : { promisedTo }), ...(promiseStatus === undefined ? {} : { promiseStatus }) };
   return { filters, report: { records, truncated, ...(paged ? { total: rows[0].total,
     nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }

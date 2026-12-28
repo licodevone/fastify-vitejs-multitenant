@@ -111,6 +111,20 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   });
   assert.deepEqual(await listInspections(db, inspector, { pendingDays: '2' }), []);
   assert.deepEqual(await listInspections(db, other, pendingSelection), []);
+  const latePending = { targetResolutionHours: '24', resolutionTargetStatus: 'PENDING_OVERDUE', limit: '1' };
+  const latePendingPage = await listInspectionPage(db, inspector, latePending);
+  assert.deepEqual(latePendingPage.inspections.map(row => [row.id, row.treatment.resolutionTargetStatus]),
+    [[tested.id, 'PENDING_OVERDUE']]);
+  assert.deepEqual(latePendingPage.resolutionTargetSummary, {
+    pendingOnTimeCount: '0', pendingOverdueCount: '1', resolvedOnTimeCount: '0', resolvedLateCount: '0',
+  });
+  const onTimePending = await listInspectionPage(db, inspector, { targetResolutionHours: '48' });
+  assert.equal(onTimePending.inspections[0].treatment.resolutionTargetStatus, 'PENDING_ON_TIME');
+  assert.deepEqual(await exportQualityInspections(db, inspector, latePending), {
+    schemaVersion: 1, filters: { ...latePending, productionOrderId: null, result: null, limit: 1, targetResolutionHours: 24 },
+    ...latePendingPage,
+  });
+  assert.deepEqual((await listInspectionPage(db, other, latePending)).inspections, []);
   await assert.rejects(simulate(inspector, first.id), { code: 'QUALITY_DUPLICATE_INSPECTION' });
   assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: ' AA ' })).map(row => row.id), [tested.id]);
   assert.deepEqual(await listInspections(db, inspector, { treatmentStatus: 'OPEN', sku: 'A' }), []);
@@ -213,6 +227,17 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.deepEqual((await listInspectionPage(db, other, timedResolution)).inspections, []);
   assert.deepEqual((await listInspectionPage(db, inspector, { ...timedResolution, minResolutionHours: '37' })).inspections, []);
   await assert.rejects(listInspectionPage(null, inspector, { minResolutionHours: '1.5' }), { code: 'INVALID_QUALITY_RESOLUTION_HOURS' });
+  const lateResolution = await listInspectionPage(db, inspector, { ...timedResolution, targetResolutionHours: '36' });
+  assert.equal(lateResolution.inspections[0].treatment.resolutionTargetStatus, 'RESOLVED_LATE');
+  assert.deepEqual(lateResolution.resolutionTargetSummary, {
+    pendingOnTimeCount: '0', pendingOverdueCount: '0', resolvedOnTimeCount: '0', resolvedLateCount: '1',
+  });
+  const onTimeResolution = await listInspectionPage(db, inspector, { ...timedResolution, targetResolutionHours: '48' });
+  assert.equal(onTimeResolution.inspections[0].treatment.resolutionTargetStatus, 'RESOLVED_ON_TIME');
+  await assert.rejects(listInspectionPage(null, inspector, { resolutionTargetStatus: 'RESOLVED_LATE' }),
+    { code: 'INVALID_QUALITY_RESOLUTION_TARGET_STATUS' });
+  await assert.rejects(listInspectionPage(null, inspector, { targetResolutionHours: '1.5' }),
+    { code: 'INVALID_QUALITY_RESOLUTION_TARGET' });
   assert.deepEqual(await listInspections(db, inspector, { resolvedFrom: nextDay }), []);
   assert.deepEqual(await listInspections(db, other, { resolvedTo: resolvedDay }), []);
   await assert.rejects(listInspections(null, inspector, { resolvedFrom: nextDay, resolvedTo: resolvedDay }),

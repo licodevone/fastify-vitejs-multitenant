@@ -643,9 +643,10 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
 
   await t.test('filtra a situação antes do limite e preserva o escopo', async () => {
     await db.query(`INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id,
-      shipped_at, carrier_id, carrier_name, carrier_version, status, created_by, updated_at)
+      shipped_at, carrier_id, carrier_name, carrier_version, status, created_by, updated_at, promised_delivery_on)
       SELECT gen_random_uuid(), 'co', 'main', $1, 'PÁGINA-' || number, clock_timestamp(),
-        $2, 'Cargas 100% Piloto', 1, 'READY', 'desk', clock_timestamp() + interval '1 hour'
+        $2, 'Cargas 100% Piloto', 1, 'READY', 'desk', clock_timestamp() + interval '1 hour',
+        CASE WHEN number <= 3 THEN date '2026-12-20' + number END
       FROM generate_series(1, 100) AS number`, [first.id, carrier]);
 
     const all = await listTransportRecords(db, receiver);
@@ -672,6 +673,30 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(await exportTransportRecordRegistry(db, receiver, secondScope), {
       schemaVersion: 1, filters: { ...secondScope, carrierId: carrier, limit: 1 }, ...secondPage,
     });
+    const promises = { ...registryScope, promisedFrom: '2026-12-21', promisedTo: '2026-12-22', promiseStatus: 'WITH_PROMISE' };
+    const promiseFirstPage = await listTransportRecordPage(db, receiver, promises);
+    const promiseSecondScope = { ...promises, cursor: promiseFirstPage.nextCursor };
+    const promiseSecondPage = await listTransportRecordPage(db, receiver, promiseSecondScope);
+    assert.equal(promiseFirstPage.total, '2');
+    assert.equal(promiseSecondPage.total, '2');
+    assert.equal(promiseSecondPage.nextCursor, null);
+    assert.deepEqual([...promiseFirstPage.records, ...promiseSecondPage.records].map(row => row.promisedDeliveryOn).sort(),
+      ['2026-12-21', '2026-12-22']);
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver, promiseSecondScope), {
+      schemaVersion: 1, filters: { ...promiseSecondScope, carrierId: carrier, limit: 1 }, ...promiseSecondPage,
+    });
+    const withoutPromise = await listTransportRecordPage(db, receiver, { ...registryScope, promiseStatus: 'NO_PROMISE' });
+    assert.equal(BigInt(withoutPromise.total), BigInt(firstPage.total) - 3n);
+    assert.equal(withoutPromise.records[0].promisedDeliveryOn, null);
+    assert.equal((await listTransportRecordPage(db, other, promises)).total, '0');
+    for (const invalid of [
+      { promisedFrom: '2026-02-30' }, { promisedFrom: '2026-12-22', promisedTo: '2026-12-21' },
+      { promisedTo: '2026-12-22', promiseStatus: 'NO_PROMISE' },
+    ]) {
+      await assert.rejects(listTransportRecordPage(null, receiver, invalid), { code: 'INVALID_TRANSPORT_PROMISE_RANGE' });
+    }
+    await assert.rejects(listTransportRecordPage(null, receiver, { promiseStatus: 'PENDING' }),
+      { code: 'INVALID_TRANSPORT_PROMISE_STATUS' });
     await assert.rejects(listTransportRecordPage(db, other, secondScope), { code: 'INVALID_TRANSPORT_RECORD_CURSOR' });
     await assert.rejects(listTransportRecordPage(null, receiver, { limit: '101' }), { code: 'INVALID_TRANSPORT_RECORD_LIMIT' });
     for (const outside of [other, external]) {

@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder, exportMaintenanceWorkOrderWorklist,
-  getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
+  getWorkOrder, listAssets, listMaintenanceDowntime, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
@@ -62,6 +62,11 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
+  await assert.rejects(listMaintenanceDowntime(null, { ...tech, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(listMaintenanceDowntime(null, tech, { from: '2025-02-29', to: '2025-03-01' }),
+    { code: 'INVALID_MAINTENANCE_DOWNTIME_RANGE' });
+  await assert.rejects(listMaintenanceDowntime(null, tech, { from: '2025-02-28', to: '2025-02-27' }),
+    { code: 'INVALID_MAINTENANCE_DOWNTIME_RANGE' });
   await assert.rejects(listMaintenancePartCostBasisQueue(null, planner, { status: 'ALL' }), { code: 'MAINTENANCE_PART_BASIS_DENIED' });
   await assert.rejects(listMaintenancePartCostBasisQueue(null, { ...planner, role: 'controller' }, { status: 'OPEN' }),
     { code: 'MAINTENANCE_PART_BASIS_INVALID_STATUS' });
@@ -96,6 +101,46 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await assert.rejects(createAsset(db, planner, asset), { code: 'DUPLICATE_ASSET_CODE' });
   assert.equal((await listAssets(db, tech)).assets.length, 1);
   assert.equal((await listAssets(db, { ...tech, companyId: 'b' })).assets.length, 0);
+  await t.test('recorta a indisponibilidade nas datas UTC e mantém os totais ao paginar', async () => {
+    await db.query("INSERT INTO erp_branch VALUES ('a', 'am', 'Amazonas', 'BR-AM')");
+    const local = { ...planner, branchId: 'am' };
+    await createAsset(db, local, asset);
+    await createAsset(db, local, { ...asset, code: 'M-02' });
+    await db.query(`INSERT INTO erp_maintenance_order
+      (id, company_id, branch_id, asset_code, type, summary, status, downtime,
+       requested_at, started_at, finished_at, requested_by, started_by, finished_by)
+      SELECT ('2e2806c8-f446-4593-bcb6-980715882f0' || n)::uuid, 'a', 'am', asset, 'corrective', 'Teste', status, downtime,
+        start_at, start_at, finish_at, 'planner', 'tech', CASE WHEN finish_at IS NOT NULL THEN 'tech' END
+      FROM (VALUES
+        (1, 'M-01', 'CANCELLED', true, '2025-04-19 22:00Z'::timestamptz, '2025-04-20 01:00Z'::timestamptz),
+        (2, 'M-01', 'COMPLETED', true, '2025-04-20 10:00Z', '2025-04-21 01:00Z'),
+        (3, 'M-01', 'COMPLETED', false, '2025-04-20 00:00Z', '2025-04-20 01:00Z'),
+        (4, 'M-01', 'COMPLETED', true, '2025-04-19 21:00Z', '2025-04-19 22:00Z'),
+        (5, 'M-02', 'IN_PROGRESS', true, '2025-04-20 11:00Z', NULL)
+      ) fixture(n, asset, status, downtime, start_at, finish_at)`);
+    const selection = { from: '2025-04-20', to: '2025-04-20', observedAt: '2025-04-20T12:00:00.000Z', assetCode: 'M-01', limit: '1' };
+    const firstPage = await listMaintenanceDowntime(db, local, selection);
+    assert.equal(firstPage.total, '2');
+    assert.equal(firstPage.totalSeconds, '10800');
+    const [cancelled] = firstPage.intervals;
+    assert.equal(cancelled.status, 'CANCELLED');
+    assert.equal(cancelled.durationSeconds, '3600');
+    assert.equal(cancelled.coveredFrom.toISOString(), '2025-04-20T00:00:00.000Z');
+    const secondPage = await listMaintenanceDowntime(db, local, { ...selection, cursor: firstPage.nextCursor });
+    const [openAtCutoff] = secondPage.intervals;
+    assert.equal(secondPage.totalSeconds, firstPage.totalSeconds);
+    assert.equal(secondPage.nextCursor, null);
+    assert.equal(openAtCutoff.status, 'IN_PROGRESS');
+    assert.equal(openAtCutoff.finishedAt, null);
+    assert.equal(openAtCutoff.durationSeconds, '7200');
+    assert.equal(openAtCutoff.coveredTo.toISOString(), selection.observedAt);
+    const endOfDay = await listMaintenanceDowntime(db, local, { ...selection, observedAt: '2025-04-22T00:00:00.000Z', limit: '2' });
+    assert.equal(endOfDay.totalSeconds, '54000');
+    assert.equal(endOfDay.intervals[1].coveredTo.toISOString(), '2025-04-21T00:00:00.000Z');
+    assert.equal((await listMaintenanceDowntime(db, local, { ...selection, assetCode: undefined })).total, '3');
+    assert.equal((await listMaintenanceDowntime(db, { ...local, branchId: 'sp' }, selection)).totalSeconds, '0');
+    assert.equal((await listMaintenanceDowntime(db, { ...local, companyId: 'b' }, selection)).total, '0');
+  });
   await t.test('exporta a página do cadastro de ativos com o cursor e o escopo da listagem', async () => {
     await db.query("INSERT INTO erp_branch VALUES ('a', 'rj', 'Rio de Janeiro', 'BR-RJ')");
     const exportPlanner = { ...planner, branchId: 'rj' };

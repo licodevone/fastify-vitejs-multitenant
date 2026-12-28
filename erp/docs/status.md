@@ -175,6 +175,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal de serviços. A preparação interna agrega os resultados por situação, modelo e vigência do perfil municipal, inclusive no recorte com data de corte em UTC.
 - Orçamento. O razão da dotação filtra pendências por faixa inclusiva de valor da nota antes da paginação e preserva os totais da dotação.
 
+- Planejamento. O cenário de capacidade aceita uma data inicial por ordem, preservando a disponibilidade nos dias anteriores para outras ordens.
+- Qualidade. A fila de ações corretivas compara pendências e resoluções com a meta interna em horas e agrega as situações antes da paginação.
+- Transporte. O cadastro de transportes individuais filtra por faixa inclusiva de entrega prometida e por presença de prazo, com exportação do recorte.
+- Manutenção. O painel e o JSON exibem intervalos e duração de indisponibilidade por filial, ativo e janela UTC, incluindo ordens ativas e canceladas após o início.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

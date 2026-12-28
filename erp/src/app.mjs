@@ -29,7 +29,7 @@ import { isValidPortugueseNif, normalizePortugueseNif } from './localization/por
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillOfMaterialsPage } from './manufacturing/index.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
   exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
-  listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
+  listMaintenanceDowntime, listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { comparePartnerVersions, compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
   listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
@@ -1740,6 +1740,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
     resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo, minResolutionHours: query.minResolutionHours,
+    targetResolutionHours: query.targetResolutionHours, resolutionTargetStatus: query.resolutionTargetStatus,
     assignedDays: query.assignedDays, assignedFrom: query.assignedFrom, assignedTo: query.assignedTo, assignmentScope: query.assignmentScope,
     limit: query.limit, cursor: query.cursor });
   app.get('/api/quality/inspections', async request => listInspectionPage(pool, requireActor(request), inspectionFilters(request)));
@@ -1814,6 +1815,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.code(201).send({ asset });
   });
   app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request), request.query));
+  app.get('/api/maintenance/downtime', async (request, reply) => {
+    const report = await listMaintenanceDowntime(pool, requireActor(request), request.query);
+    reply.header('Cache-Control', 'private, no-store');
+    if (request.query.download === '1') {
+      return reply.header('Content-Disposition', 'attachment; filename="indisponibilidade-manutencao.json"')
+        .send({ schemaVersion: 1, ...report });
+    }
+    return report;
+  });
   app.get('/api/maintenance/orders/export', async (request, reply) => {
     const report = await exportMaintenanceOrders(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ordens-manutencao.json"')

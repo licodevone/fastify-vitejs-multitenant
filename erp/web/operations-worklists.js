@@ -1923,6 +1923,21 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
   const choice = field("orderIds", "Ordens em sequência de prioridade", { checklist: eligible.map(order => [
     order.id, `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${order.routing ? `roteiro ${order.routing.revision}` : "sem roteiro"}`,
   ]) });
+  const availabilityFields = new Map();
+  for (const checkbox of choice.querySelectorAll('input[name="orderIds"]')) {
+    const order = eligible.find(row => row.id === checkbox.value);
+    const dateField = field("earliestDate", `Data inicial para ${order.sku} · ${order.id.slice(0, 8).toUpperCase()}`,
+      { type: "date", optional: true });
+    const dateInput = dateField.querySelector("input");
+    const syncAvailability = () => {
+      dateField.hidden = !checkbox.checked;
+      dateInput.disabled = !checkbox.checked;
+    };
+    checkbox.closest("label").after(dateField);
+    checkbox.addEventListener("change", syncAvailability);
+    syncAvailability();
+    availabilityFields.set(order.id, dateInput);
+  }
   const calculate = element("button", "Simular capacidade", "secondary");
   calculate.type = "submit";
   addShift(day);
@@ -1937,7 +1952,9 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     calculate.disabled = true;
     output.textContent = "Calculando capacidade…";
     try {
-      const scenario = { orderIds, shifts: data.getAll("shiftDate").map((date, index) => ({
+      const availability = orderIds.map(orderId => ({ orderId, earliestDate: availabilityFields.get(orderId).value }))
+        .filter(row => row.earliestDate);
+      const scenario = { orderIds, ...(availability.length > 0 && { availability }), shifts: data.getAll("shiftDate").map((date, index) => ({
         date, minutes: Number(minutes[index]), ...(reserved[index] === "" ? {} : { reservedMinutes: Number(reserved[index]) }),
       })) };
       const { simulation } = await api("/api/planning/capacity", scenario);
@@ -1945,8 +1962,8 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
       output.replaceChildren(element("p", `${total.allocatedMinutes} min alocados de ${total.demandMinutes} min de demanda calculada. ${total.unscheduledMinutes} min ficaram sem capacidade.`),
         makeTable(["Dia", "Capacidade em minutos", "Já comprometido", "Alocado na simulação", "Disponível"], simulation.shifts.map(shift => [
           shift.date, shift.capacityMinutes, shift.reservedMinutes ?? 0, shift.plannedMinutes, shift.availableMinutes,
-        ])), makeTable(["Ordem", "Produto", "Previsto", "Realizado", "Restante", "Alocado", "Sem capacidade", "Distribuição por dia"],
-          simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.plannedMinutes ?? "—",
+        ])), makeTable(["Ordem", "Produto", "Data inicial", "Previsto", "Realizado", "Restante", "Alocado", "Sem capacidade", "Distribuição por dia"],
+          simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.earliestDate ?? "—", order.plannedMinutes ?? "—",
             order.actualMinutes ?? "—", order.remainingMinutes ?? "—", order.scheduledMinutes ?? "—", order.unscheduledMinutes ?? "—",
             order.allocations.map(allocation => `${allocation.date} · ${allocation.minutes} min`).join(" / ") || "—"])));
       if (total.ordersWithoutRouting) output.append(element("p", `${total.ordersWithoutRouting} ordem(ns) sem roteiro ficaram fora do cálculo de demanda.`));

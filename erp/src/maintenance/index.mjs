@@ -150,6 +150,49 @@ export async function exportMaintenanceOrders(db, actor, selection) {
   return { schemaVersion: 1, filters, ...page };
 }
 
+export async function listMaintenanceDowntime(db, actor, { from, to, assetCode, observedAt, cursor, limit = pageSize } = {}) {
+  requireRole(actor, planner, technician);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to) {
+    fail(400, 'Informe as datas UTC de início e fim do recorte de indisponibilidade.', 'INVALID_MAINTENANCE_DOWNTIME_RANGE');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 intervalos.', 'INVALID_MAINTENANCE_DOWNTIME_LIMIT');
+  }
+  const filters = { from, to, assetCode: assetCode === undefined ? null : code(assetCode),
+    cursor: cursor === undefined ? null : orderId(cursor, 400).toLowerCase(), limit: size };
+  const { rows } = await db.query(`WITH bounds AS (
+      SELECT $3::date::timestamp AT TIME ZONE 'UTC' AS starts_at,
+        ($4::date + 1)::timestamp AT TIME ZONE 'UTC' AS ends_at,
+        least(date_trunc('milliseconds', statement_timestamp()), $5::timestamptz) AS observed_at
+    ), clipped_intervals AS (
+      SELECT id, asset_code AS "assetCode", type, started_at AS "startedAt",
+        CASE WHEN finished_at <= observed_at THEN finished_at END AS "finishedAt",
+        CASE WHEN finished_at <= observed_at THEN status ELSE 'IN_PROGRESS' END AS status,
+        greatest(started_at, starts_at) AS "coveredFrom",
+        least(finished_at, ends_at, observed_at) AS "coveredTo"
+      FROM erp_maintenance_order CROSS JOIN bounds
+      WHERE company_id = $1 AND branch_id = $2 AND downtime
+        AND ($6::text IS NULL OR asset_code = $6)
+        AND started_at < least(ends_at, observed_at) AND (finished_at IS NULL OR finished_at > starts_at)
+    ), filtered AS (
+      SELECT *, extract(epoch FROM "coveredTo" - "coveredFrom") AS seconds
+      FROM clipped_intervals WHERE "coveredTo" > "coveredFrom"
+    ), page AS (
+      SELECT * FROM filtered WHERE $7::uuid IS NULL OR id > $7 ORDER BY id LIMIT $8
+    ), summary AS (
+      SELECT count(*)::text AS total, trim_scale(coalesce(sum(seconds), 0))::text AS "totalSeconds" FROM filtered
+    ) SELECT page.*, trim_scale(page.seconds)::text AS "durationSeconds", summary.*, bounds.observed_at AS "observedAt"
+      FROM summary CROSS JOIN bounds LEFT JOIN page ON true ORDER BY page.id`,
+  [actor.companyId, actor.branchId, from, to, scheduledDate(observedAt), filters.assetCode, filters.cursor, size + 1]);
+  const first = rows[0];
+  const { total, totalSeconds } = first;
+  const intervals = rows.filter(row => row.id).slice(0, size)
+    .map(({ seconds, total, totalSeconds, observedAt, ...interval }) => interval);
+  return { filters: { ...filters, observedAt: first.observedAt.toISOString() }, intervals, total, totalSeconds,
+    nextCursor: rows.length > size ? intervals.at(-1).id : null };
+}
+
 function worklistCursor(cursor) {
   if (cursor === undefined) return [null, null, null];
   const [priority, requestedAt, id, extra] = typeof cursor === 'string' && cursor.length <= 72 ? cursor.split('~') : [];

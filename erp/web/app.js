@@ -7,7 +7,7 @@ import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollou
 import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePlanCoverage } from './maintenance-plan-coverage.js';
-import { renderMaintenanceOrderWorklist } from './maintenance-order-worklist.js';
+import { renderMaintenanceDowntime, renderMaintenanceOrderWorklist } from './maintenance-order-worklist.js';
 import { renderSupplierDeliveryWorklist } from './supplier-delivery-worklist.js';
 import { renderPurchaseReceiptReview } from './purchase-receipt-review.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
@@ -1546,6 +1546,8 @@ function renderQuality(container) {
     ["quality_manager", "quality_operator"].includes(person.role));
   const ownerNames = new Map(eligible.map(person => [person.id, person.name]));
   const labels = { OPEN: "Aguardando responsável", ASSIGNED: "Em tratamento", RESOLVED: "Resolvido" };
+  const targetLabels = { PENDING_ON_TIME: "Pendente no prazo", PENDING_OVERDUE: "Pendente em atraso",
+    RESOLVED_ON_TIME: "Resolvido no prazo", RESOLVED_LATE: "Resolvido com atraso" };
   const treatmentEventLabels = { OPEN: "Abertura", ASSIGN: "Atribuição", RESOLVE: "Resolução" };
   const showPerson = id => ownerNames.get(id) ?? id ?? "—";
   function treatmentHistory(inspectionPath) {
@@ -1621,7 +1623,7 @@ function renderQuality(container) {
     panel.append(element("summary", "Comparar critérios da inspeção"), output);
     return panel;
   }
-  const inspectionRow = (inspection, showExcess, showResolution) => {
+  const inspectionRow = (inspection, showExcess, showResolution, showResolutionTarget) => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
     const identifiers = element("details");
@@ -1654,6 +1656,7 @@ function renderQuality(container) {
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—",
       ...(showResolution ? [treatment?.resolutionHours ?? "—"] : []),
+      ...(showResolutionTarget ? [targetLabels[treatment?.resolutionTargetStatus] ?? "—"] : []),
       treatment?.assignmentCount ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
@@ -1661,12 +1664,20 @@ function renderQuality(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  function renderInspections(records, summary, assignmentSummary, { showExcess = false, showResolution = false } = {}) {
+  function renderInspections(records, summary, assignmentSummary, {
+    showExcess = false, showResolution = false, resolutionTargetSummary,
+  } = {}) {
     results.replaceChildren();
     if (assignmentSummary) results.append(makeTable(["Histórico de atribuições no recorte", "Tratamentos"], [
       ["Sem atribuição", assignmentSummary.unassignedCount],
       ["Uma atribuição", assignmentSummary.assignedOnceCount],
       ["Reatribuídos", assignmentSummary.reassignedCount],
+    ]));
+    if (resolutionTargetSummary) results.append(makeTable(["Situação na meta de resolução", "Tratamentos no recorte"], [
+      [targetLabels.PENDING_ON_TIME, resolutionTargetSummary.pendingOnTimeCount],
+      [targetLabels.PENDING_OVERDUE, resolutionTargetSummary.pendingOverdueCount],
+      [targetLabels.RESOLVED_ON_TIME, resolutionTargetSummary.resolvedOnTimeCount],
+      [targetLabels.RESOLVED_LATE, resolutionTargetSummary.resolvedLateCount],
     ]));
     if (summary.length) results.append(makeTable(["Resultado", "Tratamento", "Inspeções no recorte", "Unidades inspecionadas",
       "Unidades com defeito", ...(showExcess ? ["Acima da tolerância"] : []),
@@ -1678,8 +1689,9 @@ function renderQuality(container) {
     results.append(records.length
       ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito",
         ...(showExcess ? ["Acima da tolerância"] : []), "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual",
-        ...(showResolution ? ["Tempo até resolução (h)"] : []), "Atribuições", "Responsável", "Registros", "Ações"],
-        records.map(row => inspectionRow(row, showExcess, showResolution)))
+        ...(showResolution ? ["Tempo até resolução (h)"] : []),
+        ...(resolutionTargetSummary ? ["Situação na meta de resolução"] : []), "Atribuições", "Responsável", "Registros", "Ações"],
+        records.map(row => inspectionRow(row, showExcess, showResolution, Boolean(resolutionTargetSummary))))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
   const form = element("form", undefined, "filter");
@@ -1720,6 +1732,10 @@ function renderQuality(container) {
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
   field("resolvedTo", "Tratamentos resolvidos até (UTC)", { type: "date", optional: true }),
   field("minResolutionHours", "Mínimo de horas até resolução", { optional: true, type: "number", min: 0, max: 87600 }),
+  field("targetResolutionHours", "Meta interna de resolução (horas)", { optional: true, type: "number", min: 1, max: 87600 }),
+  field("resolutionTargetStatus", "Situação na meta de resolução", { optional: true, choices: [
+    ["", "Todas"], ...Object.entries(targetLabels),
+  ] }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
@@ -1736,11 +1752,11 @@ function renderQuality(container) {
     submit.disabled = true;
     updateNavigation();
     try {
-      const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary } = await api(`${base}?${params}`);
+      const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary, resolutionTargetSummary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
       renderInspections(records, summary, assignmentSummary, {
-        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"),
+        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"), resolutionTargetSummary,
       });
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
@@ -1976,7 +1992,8 @@ function renderMaintenance(container) {
   work.append(form, notice, results, more);
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
-  }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
+  }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }),
+  renderMaintenanceDowntime({ api, element, field, makeTable }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
   renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }), work, history);

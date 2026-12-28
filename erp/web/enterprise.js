@@ -182,7 +182,12 @@ export function renderTransport(container, { data, actor, api, element, field, b
   submit.type = "submit";
   form.append(field("status", "Situação do transporte", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
     field("carrierId", "UUID da transportadora", { optional: true, maxLength: 36 }),
-    field("saleId", "UUID do pedido de venda", { optional: true, maxLength: 36 }), submit);
+    field("saleId", "UUID do pedido de venda", { optional: true, maxLength: 36 }),
+    field("promiseStatus", "Prazo de entrega", { optional: true, choices: [
+      ["", "Todos"], ["WITH_PROMISE", "Prazo informado"], ["NO_PROMISE", "Sem prazo informado"],
+    ] }),
+    field("promisedFrom", "Entrega prometida a partir de", { type: "date", optional: true }),
+    field("promisedTo", "Entrega prometida até", { type: "date", optional: true }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");

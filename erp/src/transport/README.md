@@ -12,6 +12,8 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 A consulta e o JSON aceitam `carrierId` e `saleId` como UUIDs exatos da transportadora e da venda. Com `limit` de 1 a 100, mostram `total` antes da paginação e `nextCursor` para prosseguir com os mesmos filtros. A ordem usa a atualização mais recente e o UUID. O painel exibe até 50 transportes por página e baixa o recorte exibido.
 
+Use `promisedFrom` e `promisedTo` para filtrar a data civil registrada como promessa de entrega. Cada limite é inclusivo, opcional e usa o formato AAAA-MM-DD. O filtro `promiseStatus` seleciona registros com prazo (`WITH_PROMISE`) ou sem prazo (`NO_PROMISE`). As datas excluem registros sem prazo e só podem ser combinadas com `WITH_PROMISE` ou com a situação do prazo em branco. A listagem, os totais e a exportação aplicam o mesmo recorte.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte
