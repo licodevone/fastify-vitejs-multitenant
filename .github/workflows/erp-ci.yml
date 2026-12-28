@@ -51,7 +51,8 @@ jobs:
       - name: Instalar dependências
         run: npm ci
       - name: Executar testes unitários e de integração
-        run: npm test
+        # Cada arquivo de integração pode criar e remover um esquema completo.
+        run: npm test -- --test-concurrency=4
         env:
           ERP_TEST_DATABASE_URL: postgresql://erp_ci:erp_ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/erp_ci
       - name: Verificar sintaxe da interface
