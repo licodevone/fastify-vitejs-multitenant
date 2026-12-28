@@ -317,6 +317,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     blockers: [{ sku: 'CAIXA', remainingQuantity: '20', invoicedQuantity: '100', shortageQuantity: '80' }] });
   assert.deepEqual(await get(`${receiptReviewExportPath}?${receiptDependencyQuery}`, controller),
     { schemaVersion: 1, purchaseId: id, ...receiptDependencyReport });
+  const dependentReceiptsQuery = 'receiptId=R-80&dependencyStatus=DEPENDENT_INVOICES';
+  const dependentReceipts = await get(`${receiptReviewPath}?${dependentReceiptsQuery}`, controller);
+  assert.deepEqual(dependentReceipts.receipts, receiptDependencyReport.receipts);
+  assert.deepEqual(dependentReceipts.dependencyCounts,
+    { DEPENDENT_INVOICES: 1, NO_INVOICE_DEPENDENCY: 0, ALREADY_REVERSED: 0 });
+  assert.deepEqual(await get(`${receiptReviewExportPath}?${dependentReceiptsQuery}`, controller),
+    { schemaVersion: 1, purchaseId: id, ...dependentReceipts });
+  const withoutInvoiceDependency = await get(`${receiptReviewPath}?receiptId=R-80&dependencyStatus=NO_INVOICE_DEPENDENCY`, controller);
+  assert.deepEqual(withoutInvoiceDependency.receipts, []);
+  assert.deepEqual(withoutInvoiceDependency.items, dependentReceipts.items);
   const dependentReceiptReversal = await command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Conferir dependência da nota' });
   assert.equal(dependentReceiptReversal.statusCode, 409, dependentReceiptReversal.payload);
   const paymentSimulationQuery = new URLSearchParams({ invoiceId: invoice.invoiceId, period: '2027-01', amountMinor: '120000' });
@@ -8910,6 +8920,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(financialPosition.currency, 'BRL');
   assert.ok(financialPosition.currencies[0].accounts.some(row => row.account === 'INVENTORY' && row.type === 'ASSET'));
   assert.deepEqual(await get(`${financialPositionPath}/export?${incomeStatementQuery}`, controller), financialPosition);
+  const positionCutoffQuery = `${incomeStatementQuery}&asOf=2000-01-01`;
+  const positionBeforeCutoff = await get(`${financialPositionPath}?${positionCutoffQuery}`, controller);
+  assert.deepEqual(positionBeforeCutoff, { ...financialPosition, asOf: '2000-01-01', currencies: [] });
+  assert.deepEqual(await get(`${financialPositionPath}/export?${positionCutoffQuery}`, controller), positionBeforeCutoff);
+  const positionComparisonAtCutoffPath = `${financialPositionPath}/comparison?from=2026-12&to=2027-01&currency=BRL&asOf=2000-01-01`;
+  const positionComparisonAtCutoff = await get(positionComparisonAtCutoffPath, controller);
+  assert.equal(positionComparisonAtCutoff.asOf, '2000-01-01');
+  assert.deepEqual(positionComparisonAtCutoff.currencies, []);
+  assert.deepEqual(await get(`${positionComparisonAtCutoffPath}&download=1`, controller), positionComparisonAtCutoff);
   const positionSeriesPath = `${financialPositionPath}/series?from=2026-12&to=2027-02&currency=BRL`;
   await get(positionSeriesPath, warehouse, 403);
   const positionSeries = await get(positionSeriesPath, controller);
@@ -8919,6 +8938,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(positionSeriesDownload.headers['content-disposition'], 'attachment; filename="serie-posicao-patrimonial.json"');
   assert.equal(positionSeriesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(positionSeriesDownload.json(), positionSeries);
+  const historicalPositionSeries = await get(`${positionSeriesPath}&asOf=2000-01-01`, controller);
+  assert.deepEqual(historicalPositionSeries, { ...positionSeries, asOf: '2000-01-01',
+    months: positionSeries.months.map(({ period }) => ({ period, currencies: [] })) });
+  assert.deepEqual(await get(`${positionSeriesPath}&asOf=2000-01-01&download=1`, controller), historicalPositionSeries);
   const inventoryAccountSeriesPath = `${positionSeriesPath}&account=inventory`;
   const inventoryAccountSeries = await get(inventoryAccountSeriesPath, controller);
   assert.equal(inventoryAccountSeries.account, 'INVENTORY');
@@ -10213,6 +10236,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const verifiedDossier = await get(reviewedAccessPath, accessVerifier);
   assert.deepEqual(verifiedDossier.removalEvidence, removalEvidence);
   assert.deepEqual(verifiedDossier.removalVerification, removalVerification);
+  assert.deepEqual(await get(`${reviewedAccessPath}?asOf=${verifiedDay}`, accessVerifier), { ...verifiedDossier, asOf: verifiedDay });
+  await get(`${reviewedAccessPath}?asOf=2000-01-01`, accessVerifier, 404);
+  assert.equal((await get(`${reviewedAccessPath}?asOf=2026-02-30`, accessVerifier, 400)).code,
+    'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF');
   const verifiedWithdrawal = await get(`${removalFollowUpPath}VERIFIED&download=1`, accessVerifier);
   assert.deepEqual(verifiedWithdrawal.summary.removalSummary, { pending: 0, recorded: 1, overdue: 0, awaitingVerification: 0, verified: 1 });
   const removalRolesPath = `${removalFollowUpPath}VERIFIED&removalByRole=1`;
@@ -10491,6 +10518,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${transportListPath}/export?${transportHistoricalQuery}`, deliveryReceiver), {
     schemaVersion: 1, filters: { ...promisedFilters, limit: 1, asOf: transportAsOf }, ...transportHistorical,
   });
+  const registryOccurrenceDay = transportCurrent.history.find(event => event.action === 'occurrence').occurredAt.slice(0, 10);
+  const registryOccurrenceFilters = { occurrenceType: 'DELAY', occurrenceFrom: registryOccurrenceDay, occurrenceTo: registryOccurrenceDay,
+    saleId: transportCurrent.saleId };
+  const registryOccurrenceQuery = new URLSearchParams(registryOccurrenceFilters);
+  const registryOccurrencePage = await get(`${transportListPath}?${registryOccurrenceQuery}`, deliveryReceiver);
+  assert.equal(registryOccurrencePage.total, '1');
+  assert.deepEqual(registryOccurrencePage.records.map(row => row.id), [transportCurrent.id]);
+  assert.deepEqual(await get(`${transportListPath}/export?${registryOccurrenceQuery}`, deliveryReceiver),
+    { schemaVersion: 1, filters: { status: null, ...registryOccurrenceFilters }, ...registryOccurrencePage });
   assert.deepEqual(await get(`${transportListPath}/${transportCurrent.id}?asOf=${transportAsOf}`, deliveryReceiver),
     { record: { ...transportCurrent, asOf: transportAsOf } });
   const loadDeadlinesPath = '/api/transport/load-deadlines';

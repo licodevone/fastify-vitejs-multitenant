@@ -1048,7 +1048,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/access-review/reviews/:id/export', async (request, reply) => {
     const actor = requireActor(request, { accessReview: true });
-    const report = await exportAccessReview(pool, actor, request.params.id);
+    const report = await exportAccessReview(pool, actor, request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-revisao-acesso.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

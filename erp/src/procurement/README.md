@@ -50,6 +50,8 @@ Com `amounts=1`, a consulta e o JSON incluem `amountReview` por SKU, com valores
 
 Com `invoiceDependency=1`, cada recebimento do recorte mostra a dependência de notas para estorno. O painel e o JSON identificam recebimentos já estornados, sem dependência de nota ou com quantidade insuficiente para manter o faturado vigente. Cada item que impede o estorno informa o saldo restante, a quantidade faturada e a falta. A análise considera todos os SKUs do recebimento, mesmo quando a consulta exibe apenas um deles. O comando de estorno reconfirma essa dependência e aplica as demais verificações de estoque, retenção de qualidade e contabilidade.
 
+O filtro `dependencyStatus` aceita `DEPENDENT_INVOICES`, `NO_INVOICE_DEPENDENCY`, `ALREADY_REVERSED` ou `ALL`. O painel e o JSON exibem `dependencyCounts` após os demais filtros de recebimentos e antes do filtro de dependência. Os totais por SKU e o histórico de notas seguem os critérios próprios da conferência.
+
 `GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.
 
 As novas aprovações e rejeições registram em `reviewedPurchase` a revisão, o fornecedor, a moeda e o total em unidades monetárias mínimas que o aprovador avaliou. O histórico do painel e o JSON preservam esses valores mesmo após uma alteração do pedido. A informação fica disponível a partir da decisão que registrou esses dados.

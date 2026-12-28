@@ -190,6 +190,9 @@ export function renderTransport(container, { data, actor, api, element, field, b
     ] }),
     field("promisedFrom", "Entrega prometida a partir de", { type: "date", optional: true }),
     field("promisedTo", "Entrega prometida até", { type: "date", optional: true }),
+    field("occurrenceType", "Tipo de ocorrência", { optional: true, choices: [["", "Todos"], ...Object.entries(occurrences)] }),
+    field("occurrenceFrom", "Ocorrência a partir de (UTC)", { type: "date", optional: true }),
+    field("occurrenceTo", "Ocorrência até (UTC)", { type: "date", optional: true }),
     field("asOf", "Situação até (UTC)", { type: "date", optional: true }), submit);
   const status = element("p");
   status.setAttribute("role", "status");

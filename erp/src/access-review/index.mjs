@@ -322,13 +322,17 @@ export async function readAccessReviewFollowUp(db, actor, {
     ...(paged ? { nextCursor } : {}) };
 }
 
+function validateAccessReviewRegistryCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF');
+  }
+}
+
 async function readAccessReviewRegistry(db, actor, {
   status, decision, id, openedFrom, openedTo, decidedFrom, decidedTo, verifiedFrom, verifiedTo, removalEvidence, asOf, limit, cursor,
 } = {}, projection, serialize) {
   authorize(actor);
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF');
-  }
+  validateAccessReviewRegistryCutoff(asOf);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
   }
@@ -447,21 +451,34 @@ export async function exportAccessReviewRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function exportAccessReview(db, actor, id) {
+export async function exportAccessReview(db, actor, id, { asOf } = {}) {
   authorize(actor);
+  validateAccessReviewRegistryCutoff(asOf);
   const { rows: [row] } = await db.query(
-    `SELECT ${columns}, evidence.evidence_reference AS "removalReference", evidence.recorded_by AS "removalRecordedBy",
+    `WITH boundary AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff), visible AS (
+      SELECT review.id, review.reference, review.reason, review.persona_id, review.grant_role, review.approval_limit_minor,
+        review.created_by, review.created_at, cutoff,
+        CASE WHEN review.decided_at < cutoff OR cutoff IS NULL THEN review.decision END AS decision,
+        CASE WHEN review.decided_at < cutoff OR cutoff IS NULL THEN review.decided_at END AS decided_at,
+        CASE WHEN review.decided_at < cutoff OR cutoff IS NULL THEN review.decided_by END AS decided_by,
+        CASE WHEN review.decided_at < cutoff OR cutoff IS NULL THEN review.decision_reason END AS decision_reason
+      FROM erp_access_review review CROSS JOIN boundary
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND (cutoff IS NULL OR review.created_at < cutoff)
+    )
+    SELECT ${columns}, evidence.evidence_reference AS "removalReference", evidence.recorded_by AS "removalRecordedBy",
       evidence.recorded_at AS "removalRecordedAt", verification.note AS "verificationNote",
       verification.verified_by AS "verifiedBy", verification.verified_at AS "verifiedAt"
-      FROM erp_access_review review LEFT JOIN (
+      FROM visible LEFT JOIN (
         SELECT review_id, reference AS evidence_reference, recorded_by, recorded_at FROM erp_access_removal_evidence
-      ) evidence ON evidence.review_id = review.id
-      LEFT JOIN erp_access_removal_verification verification ON verification.review_id = review.id
-      WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
-    [...scope(actor), reviewId(id)]);
+      ) evidence ON evidence.review_id = visible.id AND visible.decision = 'remove'
+        AND (cutoff IS NULL OR evidence.recorded_at < cutoff)
+      LEFT JOIN erp_access_removal_verification verification ON verification.review_id = evidence.review_id
+        AND (cutoff IS NULL OR verification.verified_at < cutoff)`,
+    [...scope(actor), reviewId(id), asOf ?? null]);
   if (!row) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
   const { removalReference, removalRecordedBy, removalRecordedAt, verificationNote, verifiedBy, verifiedAt, ...review } = row;
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(review),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(removalRecordedAt ? { removalEvidence: { reference: removalReference, recordedBy: removalRecordedBy, recordedAt: removalRecordedAt } } : {}),
     ...(verifiedAt ? { removalVerification: { note: verificationNote, verifiedBy, verifiedAt } } : {}) };
 }

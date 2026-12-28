@@ -127,6 +127,7 @@ export async function listEligibleShipments(db, actor) {
 
 async function readTransportRecordRegistry(db, actor, {
   status, carrierId, saleId, limit, cursor, promisedFrom, promisedTo, promiseStatus, asOf,
+  occurrenceType, occurrenceFrom, occurrenceTo,
 } = {}) {
   authorize(actor);
   validateCutoff(asOf);
@@ -144,6 +145,15 @@ async function readTransportRecordRegistry(db, actor, {
   if (promiseStatus === 'NO_PROMISE' && (promisedFrom !== undefined || promisedTo !== undefined)) {
     fail(400, 'O intervalo de datas exige prazo de entrega informado.', 'INVALID_TRANSPORT_PROMISE_RANGE');
   }
+  if (occurrenceType !== undefined && !isTransportOccurrenceType(occurrenceType)) {
+    fail(400, 'Informe um tipo válido de ocorrência.', 'INVALID_TRANSPORT_RECORD_OCCURRENCE_TYPE');
+  }
+  if ((occurrenceFrom !== undefined && !isBusinessDate(occurrenceFrom)) ||
+      (occurrenceTo !== undefined && !isBusinessDate(occurrenceTo)) ||
+      (occurrenceFrom !== undefined && occurrenceTo !== undefined && occurrenceFrom > occurrenceTo)) {
+    fail(400, 'Informe um intervalo válido de ocorrências em UTC.', 'INVALID_TRANSPORT_RECORD_OCCURRENCE_RANGE');
+  }
+  const byOccurrence = occurrenceType !== undefined || occurrenceFrom !== undefined || occurrenceTo !== undefined;
   const carrier = carrierId === undefined ? undefined : identifier(carrierId, 'um transportador').toLowerCase();
   const sale = saleId === undefined ? undefined : identifier(saleId, 'um pedido de venda').toLowerCase();
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit === undefined ? recordLimit : limit;
@@ -151,14 +161,23 @@ async function readTransportRecordRegistry(db, actor, {
     fail(400, 'Informe um limite de 1 a 100 transportes.', 'INVALID_TRANSPORT_RECORD_LIMIT');
   }
   const after = cursor === undefined ? undefined : identifier(cursor, 'um cursor de transporte').toLowerCase();
-  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined || byOccurrence;
   const { rows } = await db.query(`WITH ${transportSnapshot('$12')}, filtered AS NOT MATERIALIZED (
-      SELECT * FROM snapshot WHERE ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
+      SELECT snapshot.* FROM snapshot CROSS JOIN bounds
+      WHERE ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR carrier_id = $4)
         AND ($5::uuid IS NULL OR sale_id = $5)
         AND ($9::date IS NULL OR promised_delivery_on >= $9) AND ($10::date IS NULL OR promised_delivery_on <= $10)
         AND ($11::boolean IS NULL OR (promised_delivery_on IS NOT NULL) = $11)
+        AND (NOT $16::boolean OR EXISTS (
+          SELECT 1 FROM erp_transport_event event
+          WHERE event.transport_record_id = snapshot.id AND event.action = 'occurrence'
+            AND (ends_at IS NULL OR event.occurred_at < ends_at)
+            AND ($13::text IS NULL OR event.occurrence_type = $13)
+            AND ($14::date IS NULL OR event.occurred_at >= ($14::date::timestamp AT TIME ZONE 'UTC'))
+            AND ($15::date IS NULL OR event.occurred_at < (($15::date + 1)::timestamp AT TIME ZONE 'UTC'))
+        ))
     ), anchor AS (
-      SELECT updated_at, id FROM snapshot WHERE id = $7::uuid
+      SELECT updated_at, id FROM ${byOccurrence ? 'filtered' : 'snapshot'} WHERE id = $7::uuid
     ), page AS (
       SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day FROM filtered
       WHERE $7::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM anchor)
@@ -167,7 +186,8 @@ async function readTransportRecordRegistry(db, actor, {
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
     LEFT JOIN page ON true ORDER BY updated_at DESC, id DESC`,
   [...scoped(actor), status ?? null, carrier ?? null, sale ?? null, size + 1, after ?? null, paged,
-    promisedFrom ?? null, promisedTo ?? null, promiseStatus === undefined ? null : promiseStatus === 'WITH_PROMISE', asOf ?? null]);
+    promisedFrom ?? null, promisedTo ?? null, promiseStatus === undefined ? null : promiseStatus === 'WITH_PROMISE', asOf ?? null,
+    occurrenceType ?? null, occurrenceFrom ?? null, occurrenceTo ?? null, byOccurrence]);
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de transporte desta filial.', 'INVALID_TRANSPORT_RECORD_CURSOR');
   const records = rows[0].id ? rows.slice(0, size).map(record) : [];
   const truncated = rows.length > size;
@@ -175,7 +195,8 @@ async function readTransportRecordRegistry(db, actor, {
     ...(sale === undefined ? {} : { saleId: sale }), ...(limit === undefined ? {} : { limit: size }),
     ...(after === undefined ? {} : { cursor: after }), ...(promisedFrom === undefined ? {} : { promisedFrom }),
     ...(promisedTo === undefined ? {} : { promisedTo }), ...(promiseStatus === undefined ? {} : { promiseStatus }),
-    ...(asOf === undefined ? {} : { asOf }) };
+    ...(asOf === undefined ? {} : { asOf }), ...(occurrenceType === undefined ? {} : { occurrenceType }),
+    ...(occurrenceFrom === undefined ? {} : { occurrenceFrom }), ...(occurrenceTo === undefined ? {} : { occurrenceTo }) };
   return { filters, report: { records, truncated, ...(asOf === undefined ? {} : { asOf }), ...(paged ? { total: rows[0].total,
     nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }

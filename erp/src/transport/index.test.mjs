@@ -871,6 +871,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       VALUES ($1, 'create', 'desk', NULL, 'READY', NULL, NULL, '2000-01-01T06:00:00Z'),
         ($1, 'dispatch', 'desk', 'READY', 'DISPATCHED', 'Saída conferida', NULL, '2000-01-01T12:00:00Z'),
         ($1, 'occurrence', 'receiver', 'DISPATCHED', 'DISPATCHED', 'Tentativa no endereço', 'DELIVERY_ATTEMPT', '2000-01-01T23:59:59.999999Z'),
+        ($1, 'occurrence', 'receiver', 'DISPATCHED', 'DISPATCHED', 'Avaria ao descarregar', 'DAMAGE', '2000-01-02T00:00:00Z'),
         ($1, 'deliver', 'receiver', 'DISPATCHED', 'DELIVERED', 'Entrega conferida', NULL, '2000-01-02T00:00:00Z')`, [historical]);
     const cutoff = { asOf: '2000-01-01', limit: '1', saleId: first.id };
     const page = await listTransportRecordPage(db, receiver, cutoff);
@@ -888,6 +889,22 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(await exportTransportRecordRegistry(db, receiver, next),
       { schemaVersion: 1, filters: { ...next, status: null, limit: 1 }, ...second });
     assert.equal((await listTransportRecordPage(db, receiver, { ...cutoff, status: 'DELIVERED' })).total, '0');
+    const occurrenceSelection = { ...cutoff, occurrenceType: 'DELIVERY_ATTEMPT', occurrenceFrom: '2000-01-01', occurrenceTo: '2000-01-01' };
+    const selectedOccurrences = await listTransportRecordPage(db, receiver, occurrenceSelection);
+    assert.equal(selectedOccurrences.total, '1');
+    assert.deepEqual(selectedOccurrences.records.map(row => row.id), [historical]);
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver, occurrenceSelection), {
+      schemaVersion: 1, filters: { ...occurrenceSelection, status: null, limit: 1 }, ...selectedOccurrences,
+    });
+    assert.equal((await listTransportRecordPage(db, receiver, { ...occurrenceSelection, occurrenceType: 'DAMAGE' })).total, '0');
+    assert.equal((await listTransportRecordPage(db, receiver, { saleId: first.id, occurrenceType: 'DAMAGE', occurrenceFrom: '2000-01-01' })).total, '1');
+    assert.equal((await listTransportRecordPage(db, other, occurrenceSelection)).total, '0');
+    await assert.rejects(listTransportRecordPage(db, receiver, { ...occurrenceSelection, cursor: ready }),
+      { code: 'INVALID_TRANSPORT_RECORD_CURSOR' });
+    await assert.rejects(listTransportRecordPage(null, receiver, { occurrenceFrom: '2000-01-03', occurrenceTo: '2000-01-01' }),
+      { code: 'INVALID_TRANSPORT_RECORD_OCCURRENCE_RANGE' });
+    await assert.rejects(listTransportRecordPage(null, receiver, { occurrenceType: 'UNKNOWN' }),
+      { code: 'INVALID_TRANSPORT_RECORD_OCCURRENCE_TYPE' });
     const details = await getTransportRecord(db, receiver, historical, cutoff);
     assert.deepEqual(details.history.map(event => event.action), ['create', 'dispatch', 'occurrence']);
     assert.equal(details.asOf, cutoff.asOf);

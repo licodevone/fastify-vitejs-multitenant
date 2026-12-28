@@ -16,6 +16,8 @@ Use `promisedFrom` e `promisedTo` para filtrar a data civil registrada como prom
 
 Use `asOf=AAAA-MM-DD` no cadastro, na exportação ou no histórico de um transporte para consultar a posição ao fim da data em UTC. O corte usa a data de registro do transporte, e o estado considera despacho e entrega ocorridos antes da meia-noite seguinte. A consulta omite autores, datas e eventos posteriores ao corte. A ordenação considera a última atualização visível, incluindo ocorrências. Na consulta histórica, filtros, totais e cursor usam essa mesma posição, e o painel exibe o histórico com o corte selecionado.
 
+No cadastro de transportes, use `occurrenceType=DELAY|DAMAGE|DELIVERY_ATTEMPT|OTHER`, `occurrenceFrom` ou `occurrenceTo` para selecionar transportes com uma ocorrência que atenda a todos os filtros informados. As datas UTC são inclusivas e combinam com o corte histórico. O painel e a exportação aplicam o filtro antes da paginação e informam o total do recorte.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte

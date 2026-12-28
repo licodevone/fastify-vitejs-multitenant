@@ -4051,15 +4051,20 @@ function renderAccumulatedIncomeStatement(month) {
 function renderFinancialPosition(month) {
   const path = "/api/accounting/financial-position";
   const section = element("details", undefined, "accounting-section");
-  const params = new URLSearchParams({ period: month });
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar posição", "secondary");
+  submit.type = "submit";
+  form.append(field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const types = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
   const statuses = { BALANCED: "Equação conferida", UNBALANCED: "Equação divergente", INCOMPLETE: "Classificação incompleta" };
-  let loading = false;
-  section.addEventListener("toggle", async () => {
-    if (!section.open || loading) return;
-    loading = true;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const params = new URLSearchParams({ period: month });
+    const asOf = new FormData(form).get("asOf");
+    if (asOf) params.set("asOf", asOf);
     output.textContent = "Consultando a posição patrimonial…";
     try {
       const { currencies } = await api(`${path}?${params}`);
@@ -4080,10 +4085,15 @@ function renderFinancialPosition(month) {
       download.href = `${path}/export?${params}`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
   section.append(element("summary", "Posição patrimonial interna"),
-    element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output,
+    element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), form, output,
     renderEquityMovements(month), renderFinancialPositionComparison(path, month, statuses),
     renderFinancialPositionSeries(path, month, statuses));
   return section;
@@ -4100,7 +4110,8 @@ function renderFinancialPositionSeries(path, month, statuses) {
   form.append(field("from", "Competência inicial", { type: "month", value: `${month.slice(0, 4)}-01` }),
     field("to", "Competência final", { type: "month", value: month }),
     field("currency", "Moeda", { maxLength: 3, optional: true }),
-    field("account", "Conta para detalhar", { maxLength: 40, optional: true }), submit);
+    field("account", "Conta para detalhar", { maxLength: 40, optional: true }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -4109,6 +4120,7 @@ function renderFinancialPositionSeries(path, month, statuses) {
     const currency = data.get("currency").trim().toUpperCase();
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    if (data.get("asOf")) params.set("asOf", data.get("asOf"));
     if (account) {
       params.set("account", account);
       params.set("originBreakdown", "1");
@@ -4212,6 +4224,7 @@ function renderFinancialPositionComparison(path, month, statuses) {
     field("currency", "Moeda", { maxLength: 3, optional: true }),
     field("account", "Código da conta no detalhamento", { maxLength: 40, optional: true }),
     field("changesOnly", "Variação no detalhamento", { optional: true, choices: [["", "Todas as contas"], ["1", "Apenas contas com variação"]] }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }),
     submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -4233,6 +4246,7 @@ function renderFinancialPositionComparison(path, month, statuses) {
     if (account) params.set("account", account);
     else params.delete("account");
     if (!params.get("changesOnly")) params.delete("changesOnly");
+    if (!params.get("asOf")) params.delete("asOf");
     try {
       const report = await api(`${endpoint}?${params}`);
       output.replaceChildren();

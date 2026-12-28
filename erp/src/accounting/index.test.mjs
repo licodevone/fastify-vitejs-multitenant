@@ -636,6 +636,25 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const accountSeriesFilters = { from: '2026-06', to: '2026-07', account: ' test_revenue ' };
     const accountSeries = await readFinancialPositionSeries(pool, actor, accountSeriesFilters);
     assert.equal(accountSeries.account, 'TEST_REVENUE');
+    const positionCutoff = { currency: 'BRL', asOf: '2026-06-01' };
+    const truncatedPosition = await readPeriodFinancialPosition(pool, actor, { period, ...positionCutoff });
+    assert.equal(truncatedPosition.asOf, positionCutoff.asOf);
+    assert.equal(truncatedPosition.currencies[0].unclosedResultMinor, '9007199254740991');
+    const truncatedSeries = await readFinancialPositionSeries(pool, actor, {
+      ...accountSeriesFilters, ...positionCutoff, originBreakdown: '1', openingBreakdown: '1',
+    });
+    assert.equal(truncatedSeries.asOf, positionCutoff.asOf);
+    assert.deepEqual(truncatedSeries.months[0].currencies, truncatedPosition.currencies.map(({ accounts, ...group }) => group));
+    assert.deepEqual(truncatedSeries.months.map(row => row.accountBalances[0].origins), [[], []]);
+    assert.deepEqual(truncatedSeries.months.map(row => row.accountBalances[0].closingMinor), ['-9007199254740991', '-9007199254740991']);
+    const truncatedComparison = await compareFinancialPositions(pool, actor, {
+      from: '2026-05', to: period, ...positionCutoff, detail: '1', changesOnly: '1',
+    });
+    assert.equal(truncatedComparison.asOf, positionCutoff.asOf);
+    assert.equal(truncatedComparison.currencies[0].variation.unclosedResultMinor, '0');
+    assert.deepEqual(truncatedComparison.currencies[0].accounts, []);
+    await assert.rejects(readPeriodFinancialPosition(null, actor, { period, asOf: '2026-02-30' }),
+      { code: 'INVALID_FINANCIAL_POSITION_CUTOFF' });
     assert.equal(accountSeries.accountType, 'REVENUE');
     assert.equal(accountSeries.accountActive, true);
     assert.deepEqual(accountSeries.months.map(({ currencies }) => currencies), series.months.slice(-2).map(({ currencies }) => currencies));

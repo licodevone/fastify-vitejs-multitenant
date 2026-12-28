@@ -16,7 +16,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const decisionLabels = { retain: "Manter acesso", remove: "Remover acesso", investigate: "Investigar acesso" };
   const comparisonLabels = { MATCHED: "A concessão corresponde ao catálogo atual", CHANGED: "A concessão difere do catálogo atual",
     UNAVAILABLE: "Concessão ausente no catálogo atual da filial" };
-  const reviewRow = (review, historical) => {
+  const reviewRow = (review, asOf) => {
+    const historical = Boolean(asOf);
     const controls = element("div", undefined, "filter");
     if (!historical && canReview && review.status === "PENDING" &&
         review.createdBy !== actor.id && review.grant.personaId !== actor.id) {
@@ -46,10 +47,10 @@ export function renderAccessReviews(container, { actor, grants, registry, person
           ], "Informe a referência que documenta a retirada no sistema responsável.")));
       }
     }
-    const download = element("a", historical ? "Baixar dossiê atual em JSON" : "Baixar dossiê em JSON", "secondary");
-    download.href = `${base}/${encodeURIComponent(review.id)}/export`;
+    const download = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê em JSON", "secondary");
+    download.href = `${base}/${encodeURIComponent(review.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     download.download = "dossie-revisao-acesso.json";
-    download.setAttribute("aria-label", `Baixar dossiê ${historical ? "atual " : ""}da revisão ${review.reference} em JSON`);
+    download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON${asOf ? ` até ${asOf}` : ""}`);
     controls.append(download);
     const comparison = element("details");
     const comparisonOutput = element("div");
@@ -141,7 +142,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(reviews.length
-      ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(review => reviewRow(review, Boolean(asOf))))
+      ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(review => reviewRow(review, asOf)))
       : element("p", "Nenhuma revisão neste recorte da filial."), download);
     notice.textContent = `${total} revisões no recorte.`;
     if (asOf) notice.textContent += ` Situação ao fim de ${asOf} (UTC).`;
@@ -264,9 +265,9 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  const docket = (id, label, personaId) => {
+  const docket = (id, label, personaId, asOf) => {
     const link = element("a", label);
-    link.href = `${base}/${encodeURIComponent(id)}/export`;
+    link.href = `${base}/${encodeURIComponent(id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     link.setAttribute("aria-label", `${label} para ${personLabel(personaId)}, baixar dossiê em JSON`);
     return link;
   };
@@ -279,7 +280,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
       const { summary, entries, nextCursor, filters } = await api(`${path}?${params}`);
       notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
       if (filters.asOf) {
-        notice.textContent += ` Eventos até ${filters.asOf} (UTC), para as concessões do cadastro atual. Os links abrem os dossiês atuais.`;
+        notice.textContent += ` Eventos e dossiês até ${filters.asOf} (UTC), para as concessões do cadastro atual.`;
       }
       const evidenceColumns = summary.removalSummary ? ["Evidência de retirada", "Dias decorridos", "Conferência"] : [];
       const showRemovalTimeliness = summary.removalSummary?.recordedOnTime !== undefined;
@@ -295,8 +296,8 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
         entries.map(({ grant, reasons, changedFields, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays, removalFollowUp }) => [
           personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "),
           changedFields.map(field => changedFieldLabels[field]).join(", ") || "—", decisionAgeDays ?? "—",
-          latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
-          pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
+          latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId, filters.asOf) : "—",
+          pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId, filters.asOf) : "—",
           ...(removalFollowUp ? [removalFollowUp.status === "RECORDED" ? "Registrada" : removalFollowUp.overdue ? "Em atraso" : "Pendente",
             removalFollowUp.elapsedDays,
             ...(showRemovalTimeliness ? [

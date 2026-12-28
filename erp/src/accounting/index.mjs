@@ -314,6 +314,10 @@ export async function exportLedger(db, actor, selection) {
 
 export async function listPeriodBalances(pool, actor, { period } = {}) {
   requireRead(actor);
+  return readPeriodBalances(pool, actor, period);
+}
+
+async function readPeriodBalances(pool, actor, period, asOf) {
   const date = periodDate(period);
   const { rows: balances } = await pool.query(
     `WITH totals AS (
@@ -325,13 +329,14 @@ export async function listPeriodBalances(pool, actor, { period } = {}) {
          coalesce(sum(line.credit_minor) FILTER (WHERE entry.period = $3 AND entry.module <> 'opening_balance'), 0) AS credit
        FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
        WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+         AND ($4::date IS NULL OR entry.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
        GROUP BY entry.currency, line.account
      )
      SELECT currency, account, previous::text AS "previousMinor", adjustment::text AS "openingAdjustmentMinor",
             (previous + adjustment)::text AS "openingMinor", debit::text AS "debitMinor", credit::text AS "creditMinor",
             (debit - credit)::text AS "movementMinor", (previous + adjustment + debit - credit)::text AS "closingMinor"
      FROM totals ORDER BY currency, account`,
-    [actor.companyId, actor.branchId, date],
+    [actor.companyId, actor.branchId, date, asOf ?? null],
   );
   return { period, balances };
 }
@@ -586,9 +591,12 @@ export async function compareMonthlyIncomeStatements(db, actor, { from, to, curr
     ...(originBreakdown ? { originBreakdown } : {}), currencies };
 }
 
-function validateFinancialPositionCurrency(currency) {
+function validateFinancialPositionFilters(currency, asOf) {
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_FINANCIAL_POSITION_CURRENCY');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FINANCIAL_POSITION_CUTOFF');
   }
 }
 
@@ -621,18 +629,19 @@ function summarizeFinancialPosition(balances, chart) {
   });
 }
 
-export async function readPeriodFinancialPosition(db, actor, { period, currency } = {}) {
+export async function readPeriodFinancialPosition(db, actor, { period, currency, asOf } = {}) {
   requireRead(actor);
-  validateFinancialPositionCurrency(currency);
-  const { balances } = await listPeriodBalances(db, actor, { period });
+  validateFinancialPositionFilters(currency, asOf);
+  const { balances } = await readPeriodBalances(db, actor, period, asOf);
   const selected = currency === undefined ? balances : balances.filter(row => row.currency === currency);
   const chart = await chartForBalances(db, actor, selected);
-  return { schemaVersion: 1, period, currency: currency ?? null, currencies: summarizeFinancialPosition(selected, chart) };
+  return { schemaVersion: 1, period, currency: currency ?? null, ...(asOf === undefined ? {} : { asOf }),
+    currencies: summarizeFinancialPosition(selected, chart) };
 }
 
-export async function readFinancialPositionSeries(db, actor, { from, to, currency, account, originBreakdown, openingBreakdown } = {}) {
+export async function readFinancialPositionSeries(db, actor, { from, to, currency, account, originBreakdown, openingBreakdown, asOf } = {}) {
   requireRead(actor);
-  validateFinancialPositionCurrency(currency);
+  validateFinancialPositionFilters(currency, asOf);
   const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
   if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta contábil.', 'INVALID_FINANCIAL_POSITION_ACCOUNT');
@@ -662,9 +671,10 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $4::date
       AND ($5::text IS NULL OR entry.currency = $5)
+      AND ($8::date IS NULL OR entry.occurred_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
     GROUP BY 1, entry.currency, line.account
     ORDER BY period, entry.currency, line.account`,
-  [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null, openingBreakdown === '1']);
+  [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount || null, openingBreakdown === '1', asOf ?? null]);
   const chart = await chartForBalances(db, actor, rows, selectedAccount);
   const accountCurrencies = [...new Set(rows.filter(row => row.account === selectedAccount).map(row => row.currency))].sort();
   const accountOrigins = new Map();
@@ -675,8 +685,9 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
       FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period BETWEEN $3::date AND $4::date
         AND ($5::text IS NULL OR entry.currency = $5) AND line.account = $6 AND entry.module <> 'opening_balance'
+        AND ($7::date IS NULL OR entry.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
       GROUP BY entry.period, entry.currency, entry.module ORDER BY entry.period, entry.currency, entry.module`,
-    [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount]);
+    [actor.companyId, actor.branchId, start, end, currency ?? null, selectedAccount, asOf ?? null]);
     for (const { period, currency: code, ...origin } of origins) {
       const key = JSON.stringify([period, code]);
       if (!accountOrigins.has(key)) accountOrigins.set(key, []);
@@ -719,6 +730,7 @@ export async function readFinancialPositionSeries(db, actor, { from, to, currenc
     months.push(summary);
   }
   return { schemaVersion: 1, from, to, currency: currency ?? null, months, ...(originBreakdown ? { originBreakdown } : {}),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(openingBreakdown ? { openingBreakdown } : {}),
     ...(selectedAccount ? { account: selectedAccount, accountType: classification?.type ?? null, accountActive: classification?.active ?? null } : {}) };
 }
@@ -743,7 +755,7 @@ function compareUnclassifiedPositionAccounts(before, after) {
   });
 }
 
-export async function compareFinancialPositions(db, actor, { from, to, currency, detail, account, changesOnly } = {}) {
+export async function compareFinancialPositions(db, actor, { from, to, currency, detail, account, changesOnly, asOf } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
@@ -758,8 +770,8 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
   }
   const matchesDetail = row => (!selectedAccount || row.account === selectedAccount)
     && (changesOnly === undefined || row.changeMinor !== '0');
-  const baseline = await readPeriodFinancialPosition(db, actor, { period: from, currency });
-  const current = from === to ? baseline : await readPeriodFinancialPosition(db, actor, { period: to, currency });
+  const baseline = await readPeriodFinancialPosition(db, actor, { period: from, currency, asOf });
+  const current = from === to ? baseline : await readPeriodFinancialPosition(db, actor, { period: to, currency, asOf });
   const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
   const amounts = ['assetsMinor', 'liabilitiesMinor', 'equityMinor', 'unclosedResultMinor', 'equityWithResultMinor', 'differenceMinor'];
   const position = group => ({
@@ -777,6 +789,7 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
       } : {}) };
   });
   return { schemaVersion: 1, from, to, currency: currency ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(account === undefined ? {} : { account: selectedAccount }),
     ...(changesOnly === undefined ? {} : { changesOnly }), currencies };
 }

@@ -1,4 +1,6 @@
 const receiptStatus = { RECORDED: 'Registrado', REVERSED: 'Estornado' };
+const dependencyStatus = { DEPENDENT_INVOICES: 'Com dependência de notas', NO_INVOICE_DEPENDENCY: 'Sem dependência de notas',
+  ALREADY_REVERSED: 'Já estornado' };
 const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', PAID: 'Paga', BLOCKED: 'Bloqueada', REVERSED: 'Estornada' };
 const coverageLabels = { CONSISTENT: 'Pagamentos conferidos com a nota', NOT_PAYABLE: 'Nota sem saldo a pagar',
   REQUIRES_REVIEW: 'Pagamentos requerem conferência' };
@@ -89,6 +91,9 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     field('receiptId', 'ID completo do recebimento', { optional: true, maxLength: 120 }),
     field('receiptStatus', 'Situação dos recebimentos no histórico', { optional: true,
       choices: [['', 'Todas'], ...Object.entries(receiptStatus)] }),
+    field('dependencyStatus', 'Dependência de notas para estorno', {
+      choices: [['ALL', 'Todas'], ...Object.entries(dependencyStatus)],
+    }),
     field('invoiceId', 'ID completo da nota', { optional: true, maxLength: 120 }),
     field('invoiceStatus', 'Situação das notas no histórico', { optional: true,
       choices: [['', 'Todas'], ['ACTIVE', 'Vigentes'], ['BLOCKED', 'Bloqueadas'], ['REVERSED', 'Estornadas']] }),
@@ -105,19 +110,22 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     submit.disabled = true;
     const data = new FormData(form);
     const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'invoiceIssue', 'from', 'to', 'reversedFrom', 'reversedTo']
-      .some(key => params.has(key));
+    const documentFiltered = (params.has('dependencyStatus') && params.get('dependencyStatus') !== 'ALL')
+      || ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus', 'invoiceIssue', 'from', 'to', 'reversedFrom', 'reversedTo']
+        .some(key => params.has(key));
     params.set('amounts', '1');
     params.set('invoiceDependency', '1');
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
-      const { items, receipts, invoiceReview, currency, amountReview } = await api(path + query);
+      const { items, receipts, invoiceReview, currency, amountReview, dependencyCounts } = await api(path + query);
       const amount = value => value == null ? '—' : currency ? accountingMoney(value, currency) : value;
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
       ])));
       if (documentFiltered) output.append(element('p', 'Os totais por SKU consideram todo o histórico do item.'));
+      if (dependencyCounts) output.append(makeTable(['Dependência de notas para estorno', 'Recebimentos antes do filtro de dependência'],
+        Object.entries(dependencyStatus).map(([code, label]) => [label, dependencyCounts[code]])));
       if (receipts.length) {
         const evidence = receipts.flatMap(receipt => {
           const { status, blockers } = receipt.invoiceDependency;

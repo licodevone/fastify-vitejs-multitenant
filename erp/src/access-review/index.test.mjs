@@ -481,6 +481,15 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const awaitingRegistry = await listAccessReviews(db, reviewer, awaitingCut);
   assert.equal(awaitingRegistry.reviews[0].removalVerifiedAt, undefined);
   assert.equal(awaitingRegistry.reviews[0].removalRecordedAt.toISOString(), '2004-01-03T00:00:00.000Z');
+  const dossierBeforeDecision = await exportAccessReview(db, reviewer, historicReviewId, { asOf: '2004-01-01' });
+  assert.deepEqual(dossierBeforeDecision.review, openingRegistry.reviews[0]);
+  assert.equal(dossierBeforeDecision.removalEvidence, undefined);
+  const dossierBeforeVerification = await exportAccessReview(db, reviewer, historicReviewId, { asOf: '2004-01-03' });
+  assert.equal(dossierBeforeVerification.removalEvidence.reference, 'IAM-CORTE');
+  assert.equal(dossierBeforeVerification.removalVerification, undefined);
+  assert.equal((await exportAccessReview(db, reviewer, historicReviewId, { asOf: '2004-01-04' })).removalVerification.note, 'Conferência histórica');
+  await assert.rejects(exportAccessReview(db, reviewer, historicReviewId, { asOf: '2003-12-31' }), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(exportAccessReview(db, remote, historicReviewId, { asOf: '2004-01-04' }), { code: 'ACCESS_REVIEW_NOT_FOUND' });
   const awaitingFile = await exportAccessReviewRegistry(db, reviewer, awaitingCut);
   assert.deepEqual(awaitingFile.filters, { status: null, ...awaitingCut });
   assert.doesNotMatch(JSON.stringify(awaitingFile), /IAM-CORTE|verifiedBy|decisionReason/);

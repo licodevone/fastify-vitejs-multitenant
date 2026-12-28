@@ -91,6 +91,18 @@ test('pré-conferência de estorno usa o recebimento inteiro e considera somente
   const all = summarizePurchaseReceipts(purchase, { invoiceDependency: '1' });
   assert.deepEqual(all.receipts.map(row => row.invoiceDependency.status),
     ['DEPENDENT_INVOICES', 'NO_INVOICE_DEPENDENCY', 'ALREADY_REVERSED']);
+  const blockedSelection = { sku: 'A', dependencyStatus: 'DEPENDENT_INVOICES' };
+  const blocked = summarizePurchaseReceipts(purchase, blockedSelection);
+  assert.deepEqual(blocked.receipts, report.receipts);
+  assert.deepEqual(blocked.dependencyCounts, { DEPENDENT_INVOICES: 1, NO_INVOICE_DEPENDENCY: 1, ALREADY_REVERSED: 0 });
+  const noDependency = summarizePurchaseReceipts(purchase, { ...blockedSelection, dependencyStatus: 'NO_INVOICE_DEPENDENCY' });
+  assert.deepEqual(noDependency.receipts.map(row => row.id), ['R-2']);
+  assert.deepEqual(noDependency.items, blocked.items);
+  assert.deepEqual(noDependency.invoiceReview, blocked.invoiceReview);
+  assert.deepEqual(noDependency.dependencyCounts, blocked.dependencyCounts);
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, blockedSelection), { schemaVersion: 1, purchaseId: purchase.id, ...blocked });
+  assert.throws(() => summarizePurchaseReceipts(purchase, { dependencyStatus: 'APPROVED' }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_DEPENDENCY_STATUS' });
   assert.throws(() => summarizePurchaseReceipts(purchase, { invoiceDependency: '0' }),
     { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_DEPENDENCY' });
 });

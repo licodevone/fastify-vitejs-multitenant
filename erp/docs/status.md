@@ -345,6 +345,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. A fila de conferências das ondas filtra pelo mínimo de dias completos sem parecer.
 - Estoque. O dossiê da conciliação de valoração preserva o corte local da fila para o parecer, a base documental e as substituições.
 
+- Compras. O histórico de recebimentos filtra pela existência de bloqueio por nota para o estorno e identifica recebimentos já estornados.
+- Transporte. A fila combina tipo e intervalo UTC sobre a mesma ocorrência e respeita a data de corte.
+- Contabilidade. A posição patrimonial, a série mensal e a comparação consultam lançamentos ocorridos até a data UTC escolhida.
+- Acessos. O dossiê individual usa a data de corte da fila para mostrar o parecer, a evidência de retirada e a conferência disponíveis.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
