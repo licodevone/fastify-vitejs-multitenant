@@ -713,6 +713,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partnerAuditWindowExport.filters.auditFrom, partnerAuditDay);
   assert.equal(partnerAuditWindowExport.partners[0].auditRecordedAt, partnerAuditWindow.partners[0].auditRecordedAt);
   assert.ok(!JSON.stringify(partnerAuditWindowExport).includes(partner.taxId));
+  const partnerAgeQuery = `${partnerAuditWindowQuery}&minAuditAgeDays=0`;
+  const partnerAgePage = await get(`/api/catalog/partners?${partnerAgeQuery}`, otherBranch);
+  const partnerAgeExport = await get(`/api/catalog/partners/export?${partnerAgeQuery}`, otherBranch);
+  assert.equal(partnerAgePage.total, '1');
+  assert.equal(partnerAgePage.partners[0].auditAgeDays, 0);
+  assert.equal(partnerAgeExport.filters.minAuditAgeDays, 0);
+  assert.equal(partnerAgeExport.partners[0].auditAgeDays, 0);
+  assert.ok(!JSON.stringify(partnerAgeExport).includes(partner.taxId));
+  assert.equal((await get(`/api/catalog/partners?${partnerAuditQuery}&minAuditAgeDays=1`, otherBranch)).total, '0');
   await get(partnerDossierPath, requester, 403);
   await get(partnerDossierPath, externalController, 404);
   const partnerComparisonPath = `/api/catalog/partners/${partner.id}/comparison?fromVersion=1&toVersion=2`;
@@ -761,6 +770,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true, unit: 'un', limit: 1,
       auditCoverage: '1', auditStatus: 'MATCHED' }, ...productAudit,
   });
+  const productAgeQuery = `${productAuditQuery}&minAuditAgeDays=0`;
+  const productAgePage = await get(`/api/catalog/products?${productAgeQuery}`, otherBranch);
+  const productAgeExport = await get(`${productCatalogExport}?${productAgeQuery}`, otherBranch);
+  assert.equal(productAgePage.products[0].auditAgeDays, 0);
+  assert.equal(productAgeExport.filters.minAuditAgeDays, 0);
+  assert.deepEqual(productAgeExport.products, productAgePage.products);
+  assert.equal((await get('/api/catalog/products?minAuditAgeDays=-1', otherBranch, 400)).code, 'INVALID_CATALOG_AUDIT_AGE');
   const productUpdate = await post(masterData, '/api/catalog/products/CX-01/revisions', { version: 1, name: 'Caixa revisada' });
   assert.equal(productUpdate.statusCode, 200, productUpdate.payload);
   const productComparisonPath = '/api/catalog/products/CX-01/comparison?fromVersion=1&toVersion=2';
@@ -3663,6 +3679,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(valuationByReview.filters.reviewedFrom, valuationReviewDay);
   assert.equal(valuationByReview.timeZone, 'America/Sao_Paulo');
   assert.deepEqual(await get(`${valuationQueuePath}/export${valuationReviewQuery}`, controller), { schemaVersion: 1, ...valuationByReview });
+  const historicalValuationQuery = `${valuationReviewQuery}&asOf=${valuationReviewDay}`;
+  const historicalValuations = await get(`${valuationQueuePath}${historicalValuationQuery}`, controller);
+  assert.equal(historicalValuations.filters.asOf, valuationReviewDay);
+  assert.equal(historicalValuations.pendingAging.asOf, valuationReviewDay);
+  assert.deepEqual(historicalValuations.reconciliations, valuationByReview.reconciliations);
+  assert.deepEqual(await get(`${valuationQueuePath}/export${historicalValuationQuery}`, controller),
+    { schemaVersion: 1, ...historicalValuations });
+  assert.equal((await get(`${valuationQueuePath}?asOf=2000-01-01`, controller)).summary.total, '0');
+  assert.equal((await get(`${valuationQueuePath}?asOf=2025-02-29`, controller, 400)).code,
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
   const queueByBandQuery = `${valuationQueueQuery}&reviewAsOf=${createdDay}&reviewAgeBand=DAYS_0_TO_2`;
   const queueByBand = await get(`${valuationQueuePath}${queueByBandQuery}`, controller);
   assert.equal(queueByBand.filters.reviewAgeBand, 'DAYS_0_TO_2');
@@ -8879,6 +8905,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const equityMovementsFile = await app.inject({ url: `${equityMovementsPath}&download=1`, headers: { cookie: controller } });
   assert.equal(equityMovementsFile.headers['content-disposition'], 'attachment; filename="mutacoes-patrimonio-liquido.json"');
   assert.deepEqual(equityMovementsFile.json(), equityMovements);
+  const earlyEquityMovementsPath = `${equityMovementsPath}&asOf=2000-01-01`;
+  const earlyEquityMovements = await get(earlyEquityMovementsPath, controller);
+  assert.deepEqual(earlyEquityMovements, { ...equityMovements, asOf: '2000-01-01', currencies: [] });
+  assert.deepEqual(await get(`${earlyEquityMovementsPath}&download=1`, controller), earlyEquityMovements);
+  assert.equal((await get(`${equityMovementsPath}&asOf=2026-02-30`, controller, 400)).code, 'INVALID_EQUITY_MOVEMENT_CUTOFF');
   const equityAccountPath = `${equityMovementsPath}&account=NAO-EXISTE`;
   const equityAccountReport = await get(equityAccountPath, controller);
   assert.equal(equityAccountReport.account, 'NAO-EXISTE');
@@ -12049,6 +12080,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(alertDossierFile.headers['content-disposition'], 'attachment; filename="dossie-alerta-operacional.json"');
   assert.equal(alertDossierFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(alertDossierFile.json(), { schemaVersion: 1, alert: closedOperationalAlerts.alerts.find(row => row.id === observedAlert.json().alert.id) });
+  const alertCutoffQuery = new URLSearchParams({ asOf: alertClosureDay, reference: observedAlert.json().alert.reference });
+  const historicalAlertPage = await get(`${operationalAlertsPath}?${alertCutoffQuery}`, technicalActor);
+  assert.deepEqual(historicalAlertPage.statusCounts, { OPEN: '0', ACKNOWLEDGED: '0', CLOSED: '1' });
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${alertCutoffQuery}`, technicalActor), {
+    schemaVersion: 1, ...historicalAlertPage, filters: { status: null, limit: 100, ...Object.fromEntries(alertCutoffQuery) },
+  });
+  assert.deepEqual(await get(`${alertDossierPath}?asOf=${alertClosureDay}`, technicalActor),
+    { schemaVersion: 1, asOf: alertClosureDay, alert: historicalAlertPage.alerts[0] });
+  await get(`${alertDossierPath}?asOf=2000-01-01`, technicalActor, 404);
+  await get(`${operationalAlertsPath}?asOf=2000-02-30`, technicalActor, 400);
   const alertExportPath = `${operationalAlertsPath}/export?status=CLOSED`;
   await get(alertExportPath, requester, 403);
   const alertDownload = await app.inject({ url: alertExportPath, headers: { cookie: technicalActor } });

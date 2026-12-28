@@ -667,6 +667,23 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       const decidedOnly = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewedFrom: '2025-12-01' });
       assert.deepEqual(decidedOnly.reconciliations.map(row => row.id), [divergent.id]);
       assert.equal(decidedOnly.summary.total, '1');
+      const historicalFilters = { asOf: '2025-12-01', status: 'PENDING', limit: 1 };
+      const historical = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, historicalFilters);
+      assert.equal(historical.timeZone, 'America/Sao_Paulo');
+      assert.equal(historical.pendingAging.asOf, historicalFilters.asOf);
+      assert.equal(historical.pendingAging.days0To2, '1');
+      assert.equal(historical.summary.total, '1');
+      assert.deepEqual(historical.reconciliations.map(row => [row.id, row.status, row.reviewedAt, row.reviewAgeDays]),
+        [[divergent.id, 'PENDING', null, 0]]);
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer, historicalFilters),
+        { schemaVersion: 1, ...historical });
+      const secondDay = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { asOf: '2025-12-02', status: 'PENDING' });
+      assert.deepEqual(secondDay.reconciliations.map(row => row.id), [matching.id, divergent.id]);
+      const historicalReviewed = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer,
+        { ...historicalFilters, status: 'REJECTED', reviewedFrom: '2025-12-01' });
+      assert.equal(historicalReviewed.summary.total, '0');
+      await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(null, reviewer, { asOf: '2025-02-29' }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF' });
       const readAging = asOf => listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewAsOf: asOf, limit: 1 });
       const ages = [
         ['2025-12-01', null, 'createdAfter', 'CREATED_AFTER'],

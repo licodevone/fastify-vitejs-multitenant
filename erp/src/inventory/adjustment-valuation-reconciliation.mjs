@@ -143,7 +143,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
   status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, reviewAsOf, cursor, limit = 50,
-  reviewAgeBand, reviewedFrom, reviewedTo, minVarianceMinor, maxVarianceMinor,
+  reviewAgeBand, reviewedFrom, reviewedTo, minVarianceMinor, maxVarianceMinor, asOf,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
@@ -156,6 +156,9 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   }
   if (reviewAsOf !== undefined && !isBusinessDate(reviewAsOf)) {
     fail(400, 'Informe uma data válida para contar os dias em revisão.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REVIEW_DATE');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida para as conferências.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CUTOFF');
   }
   if (reviewAgeBand !== undefined && !['DAYS_0_TO_2', 'DAYS_3_TO_7', 'DAYS_8_OR_MORE', 'CREATED_AFTER'].includes(reviewAgeBand)) {
     fail(400, 'Informe uma faixa válida de tempo em revisão.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REVIEW_AGE_BAND');
@@ -208,19 +211,20 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ...(minVarianceMinor === undefined ? {} : { minVarianceMinor }), ...(maxVarianceMinor === undefined ? {} : { maxVarianceMinor }),
     ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}),
     ...(reviewedFrom ? { reviewedFrom } : {}), ...(reviewedTo ? { reviewedTo } : {}),
-    ...(reviewAsOf ? { reviewAsOf } : {}), ...(reviewAgeBand ? { reviewAgeBand } : {}) };
+    ...(asOf === undefined ? {} : { asOf }), ...(reviewAsOf ? { reviewAsOf } : {}), ...(reviewAgeBand ? { reviewAgeBand } : {}) };
   const { rows: result } = await db.query(`WITH branch_clock AS (
     SELECT ${inventoryBranchZone} AS zone
     FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
     WHERE branch.company_id = $1 AND branch.id = $2
   ), review_clock AS (
-    SELECT zone, coalesce($15::date, (statement_timestamp() AT TIME ZONE zone)::date) AS as_of
+    SELECT zone, coalesce($15::date, $21::date, (statement_timestamp() AT TIME ZONE zone)::date) AS as_of,
+      (($21::date + 1)::timestamp AT TIME ZONE zone) AS cutoff
     FROM branch_clock
   ), compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       basis.id AS basis_id, basis.currency, basis.value_delta_minor,
       CASE WHEN record.currency = basis.currency THEN record.value_delta_minor - basis.value_delta_minor END AS amount_variance,
-      record.status, review_clock.as_of - (record.created_at AT TIME ZONE review_clock.zone)::date AS age_days,
+      visible.status, visible.reviewed_at, review_clock.as_of - (record.created_at AT TIME ZONE review_clock.zone)::date AS age_days,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
       array_remove(ARRAY[${mismatchCases}], NULL) AS mismatches
     FROM erp_inventory_adjustment_valuation_reconciliation record
@@ -228,15 +232,20 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
       AND count_row.branch_id = record.branch_id AND count_row.id = record.count_id
     JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
     CROSS JOIN review_clock
+    CROSS JOIN LATERAL (
+      SELECT CASE WHEN record.reviewed_at >= review_clock.cutoff THEN 'PENDING' ELSE record.status END AS status,
+        CASE WHEN review_clock.cutoff IS NULL OR record.reviewed_at < review_clock.cutoff THEN record.reviewed_at END AS reviewed_at
+    ) visible
     WHERE record.company_id = $1 AND record.branch_id = $2
-      AND ($3::text IS NULL OR record.status = $3)
+      AND (review_clock.cutoff IS NULL OR record.created_at < review_clock.cutoff)
+      AND ($3::text IS NULL OR visible.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
       AND ($11::text IS NULL OR basis.currency = $11)
       AND ($12::text IS NULL OR strpos(lower(record.valuation_reference), lower($12)) > 0)
       AND ($13::date IS NULL OR record.created_at >= ($13::date::timestamp AT TIME ZONE review_clock.zone))
       AND ($14::date IS NULL OR record.created_at < (($14::date + 1)::timestamp AT TIME ZONE review_clock.zone))
-      AND ($17::date IS NULL OR record.reviewed_at >= ($17::date::timestamp AT TIME ZONE review_clock.zone))
-      AND ($18::date IS NULL OR record.reviewed_at < (($18::date + 1)::timestamp AT TIME ZONE review_clock.zone))
+      AND ($17::date IS NULL OR visible.reviewed_at >= ($17::date::timestamp AT TIME ZONE review_clock.zone))
+      AND ($18::date IS NULL OR visible.reviewed_at < (($18::date + 1)::timestamp AT TIME ZONE review_clock.zone))
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -251,7 +260,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   ), verified AS (
     SELECT documented.id, documented.sequence, documented.sku, documented.mismatches, traced.status AS trace_status,
       documented.basis_id, documented.currency, documented.value_delta_minor, documented.amount_variance,
-      documented.status, documented.age_days,
+      documented.status, documented.reviewed_at, documented.age_days,
       (traced.status = 'TRACE_CONFIRMED' AND traced.movement_id = documented.movement_id) AS movement_confirmed
     FROM documented JOIN traced USING ("countId")
   ), review_bands AS (
@@ -304,8 +313,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ORDER BY sequence DESC LIMIT $7
   )
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
-    record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
-    record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
+    record.valuation_reference AS "valuationReference", page.status, record.created_by AS "createdBy",
+    record.created_at AS "createdAt", page.reviewed_at AS "reviewedAt", page.mismatches,
     page.amount_variance::text AS "amountVarianceMinor",
     CASE WHEN page.status = 'PENDING' AND page.age_days >= 0 THEN page.age_days END AS "reviewAgeDays",
     json_build_object('movementId', record.movement_id::text, 'currency', record.currency,
@@ -323,14 +332,14 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
     createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null, reviewAgeBand ?? null, reviewedFrom ?? null, reviewedTo ?? null,
-    minVarianceMinor ?? null, maxVarianceMinor ?? null]);
+    minVarianceMinor ?? null, maxVarianceMinor ?? null, asOf ?? null]);
   const { summary, totalsByCurrency, varianceByCurrency, pendingAging, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
     reconciliations: page.map(({ sequence, summary, totalsByCurrency, varianceByCurrency, pendingAging, timeZone, ...entry }) => entry),
     filters, summary, totalsByCurrency, varianceByCurrency, pendingAging,
-    ...(createdFrom || createdTo || reviewedFrom || reviewedTo ? { timeZone } : {}),
+    ...(asOf || createdFrom || createdTo || reviewedFrom || reviewedTo ? { timeZone } : {}),
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,
   };

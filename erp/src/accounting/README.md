@@ -170,6 +170,8 @@ O filtro opcional `account` seleciona o código exato da conta antes dos totais,
 
 Os valores em natureza credora são textos em unidades monetárias mínimas. Por moeda e conta, o relatório recompõe o saldo final a partir do saldo anterior e dos movimentos da competência separados em ajuste de abertura, transferência de resultado, estorno de encerramento e outros movimentos. A posição patrimonial mostra separadamente o resultado acumulado a encerrar.
 
+Use `asOf` para incluir somente lançamentos ocorridos até o fim da data informada em UTC. A competência mantém a classificação dos saldos e dos movimentos, e o corte se aplica também aos ajustes de abertura, às transferências de resultado e aos estornos.
+
 ## Movimentos de contas do ativo
 
 `GET /api/accounting/asset-account-movements` consulta a filial autenticada com `period` no formato AAAA-MM e `accounts` com até 20 códigos distintos de contas lançáveis do ativo, separados por vírgula. O filtro opcional `currency` restringe a moeda. Contas inativas continuam disponíveis para conferência histórica quando permanecem lançáveis no cadastro.

@@ -258,6 +258,29 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(closedEmpty.alerts, []);
   assert.deepEqual(closedEmpty.resolution, { count: '0', minimumMinutes: null, maximumMinutes: null, averageMinutes: null });
   assert.equal((await listOperationalAlerts(db, otherController, { closedTo: closure.closedTo })).resolution.count, '1');
+  const cutoff = { asOf: '2022-04-02', reference: 'DATA-', limit: 1, resolutionTargetMinutes: 119 };
+  const historical = await listOperationalAlerts(db, controller, cutoff);
+  assert.deepEqual(historical.statusCounts, { OPEN: '0', ACKNOWLEDGED: '1', CLOSED: '2' });
+  assert.equal(historical.alerts[0].reference, 'DATA-FIM');
+  assert.equal(historical.alerts[0].status, 'ACKNOWLEDGED');
+  assert.equal(historical.alerts[0].stageAgeHours, 0);
+  assert.equal(historical.alerts[0].resolutionTargetStatus, null);
+  assert.deepEqual(historical.alerts[0].history.map(event => event.action), ['acknowledge']);
+  const { resolutionTargetStatus, ...historicalAlert } = historical.alerts[0];
+  assert.deepEqual(await exportOperationalAlert(db, controller, historicalAlert.id, cutoff), {
+    schemaVersion: 1, asOf: cutoff.asOf, alert: historicalAlert,
+  });
+  const nextHistorical = await exportOperationalAlerts(db, operations, { ...cutoff, cursor: historical.nextCursor });
+  assert.equal(nextHistorical.filters.asOf, cutoff.asOf);
+  assert.deepEqual(nextHistorical.statusCounts, historical.statusCounts);
+  assert.equal(nextHistorical.alerts[0].resolutionTargetStatus, 'EXCEEDED');
+  assert.equal((await listOperationalAlerts(db, controller, { ...cutoff, asOf: '2022-04-01' })).alerts[0].status, 'ACKNOWLEDGED');
+  await assert.rejects(exportOperationalAlert(db, controller, historicalAlert.id, { asOf: '2022-04-01' }),
+    { statusCode: 404, code: 'OPERATIONAL_ALERT_NOT_FOUND' });
+  await assert.rejects(listOperationalAlerts(db, controller, { ...cutoff, asOf: '2022-04-01', cursor: historicalAlert.id }),
+    { code: 'INVALID_OPERATIONAL_ALERT_CURSOR' });
+  await assert.rejects(listOperationalAlerts(null, controller, { asOf: '2022-02-29' }),
+    { code: 'INVALID_OPERATIONAL_ALERT_CUTOFF' });
   for (const invalid of [{ closedFrom: '2022-02-29' }, { closedFrom: '2022-04-03', closedTo: '2022-04-02' }]) {
     await assert.rejects(listOperationalAlerts(null, controller, invalid), { code: 'INVALID_OPERATIONAL_ALERT_CLOSURE_RANGE' });
   }

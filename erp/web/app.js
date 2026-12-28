@@ -3138,17 +3138,18 @@ function renderOperationalAlerts(container) {
   ])));
   const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
   function display({ alerts, nextCursor, summary, statusCounts, resolution, resolutionTarget, filteredCount }, params = new URLSearchParams()) {
+    const asOf = params.get("asOf");
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
       const dossier = element("a", "Baixar dossiê do alerta em JSON", "secondary");
-      dossier.href = `${alertPath}/export`;
+      dossier.href = `${alertPath}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
         ["Registro", activityDate(alert.createdAt), alert.createdBy === "system:http-5xx" ? "Detecção de falhas HTTP" : alert.createdBy, "—", alert.evidenceReference],
         ...alert.history.map(event => [actions[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason, event.evidenceReference ?? "—"]),
       ]), dossier);
       const action = ({ OPEN: "acknowledge", ACKNOWLEDGED: "close" })[alert.status];
-      const control = actor.role === "controller" && actor.id !== alert.createdBy && action ? button(actions[action], () => {
+      const control = !asOf && actor.role === "controller" && actor.id !== alert.createdBy && action ? button(actions[action], () => {
         const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
         if (action === "close") fields.push({ name: "evidenceReference", label: "Referência da evidência de encerramento", options: { maxLength: 160 } });
         openOperationalForm(`${actions[action]} alerta`, `${alertPath}/actions/${action}`, fields);
@@ -3164,6 +3165,7 @@ function renderOperationalAlerts(container) {
     if (summary.groups.length) pending.append(makeTable(["Categoria", "Gravidade", "Tempo desde o registro", "Alertas"],
       summary.groups.map(row => [categories[row.category], severities[row.severity], ages[row.ageBand], row.count])));
     result.prepend(pending);
+    if (asOf) result.prepend(element("p", `Situação ao fim de ${asOf} (UTC).`));
     if (statusCounts) result.prepend(makeTable(["Situação no recorte", "Alertas"],
       Object.entries(statuses).map(([status, label]) => [label, statusCounts[status]])));
     if (resolution) result.prepend(makeTable(["Alertas encerrados no recorte", "Resolução mínima (min)", "Resolução média (min)",
@@ -3198,6 +3200,7 @@ function renderOperationalAlerts(container) {
     field("category", "Categoria", { optional: true, choices: [["", "Todas"], ...Object.entries(categories)] }),
     field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("asOf", "Situação ao fim de (UTC)", { type: "date", optional: true }),
     field("createdFrom", "Registro inicial (UTC)", { type: "date", optional: true }),
     field("createdTo", "Registro final (UTC)", { type: "date", optional: true }),
     field("closedFrom", "Encerramento inicial (UTC)", { type: "date", optional: true }),
@@ -4149,7 +4152,8 @@ function renderEquityMovements(month) {
   const submit = element("button", "Consultar mutações", "secondary");
   submit.type = "submit";
   form.append(field("currency", "Moeda", { maxLength: 3, optional: true }),
-    field("account", "Código da conta", { maxLength: 40, optional: true }), submit);
+    field("account", "Código da conta", { maxLength: 40, optional: true }),
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   section.append(element("summary", "Mutações internas do patrimônio líquido"), form, output);
@@ -4169,6 +4173,7 @@ function renderEquityMovements(month) {
       output.replaceChildren(report.currencies.length ? makeTable(["Moeda", ...headings],
         report.currencies.map(group => [group.currency, ...amounts(group.totals, group.currency)]))
         : element("p", "Nenhuma partida de patrimônio líquido neste recorte."));
+      if (report.asOf) output.prepend(element("p", `Ocorrências até o fim de ${report.asOf} (UTC).`));
       const accounts = report.currencies.flatMap(group => group.accounts.map(row => [row.account, group.currency,
         row.active ? "Ativa" : "Inativa", ...amounts(row, group.currency)]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Situação no plano", ...headings], accounts));
@@ -5911,7 +5916,9 @@ function renderCatalogSection(type) {
     field("auditStatus", partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente", { optional: true,
       choices: [["", "Todas"], ...Object.entries(catalogAuditStatuses)], value: filters.auditStatus ?? "" }),
     field("auditFrom", "Registro da trilha a partir de (UTC)", { optional: true, type: "date", value: filters.auditFrom ?? "" }),
-    field("auditTo", "Registro da trilha até (UTC)", { optional: true, type: "date", value: filters.auditTo ?? "" }), search);
+    field("auditTo", "Registro da trilha até (UTC)", { optional: true, type: "date", value: filters.auditTo ?? "" }),
+    field("minAuditAgeDays", "Idade mínima da trilha (dias completos)", { optional: true, type: "number", min: 0, max: 36500,
+      value: filters.minAuditAgeDays ?? "" }), search);
   let loading = false;
   async function loadPage(selection, cursor, trigger) {
     if (loading) return;
@@ -5941,7 +5948,8 @@ function renderCatalogSection(type) {
     void loadPage(selection, null, search);
   });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
-  const dated = Boolean(filters.auditFrom || filters.auditTo);
+  const aged = filters.minAuditAgeDays !== undefined;
+  const dated = Boolean(filters.auditFrom || filters.auditTo || aged);
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
     dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
@@ -5952,14 +5960,15 @@ function renderCatalogSection(type) {
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
       record.active ? "Ativo" : "Inativo", record.version,
       ...(data.auditSummary ? [catalogAuditStatuses[record.auditStatus]] : []),
-      ...(dated ? [record.auditRecordedAt?.slice(0, 10) ?? "—"] : []), evidence];
+      ...(dated ? [record.auditRecordedAt?.slice(0, 10) ?? "—"] : []),
+      ...(aged ? [record.auditAgeDays] : []), evidence];
   });
   section.append(heading, form);
   if (data.auditSummary) section.append(makeTable(["Trilhas conferidas", "Sem registro", "Divergentes"],
     [[data.auditSummary.matched, data.auditSummary.missing, data.auditSummary.divergent]]));
   const auditLabel = partner ? "Trilha dos metadados vigentes" : "Trilha da versão vigente";
   section.append(rows.length ? makeTable([...cols, "Situação", "Versão", ...(data.auditSummary ? [auditLabel] : []),
-    ...(dated ? ["Registro da trilha (UTC)"] : []), "Dossiê"], rows)
+    ...(dated ? ["Registro da trilha (UTC)"] : []), ...(aged ? ["Dias completos desde o registro"] : []), "Dossiê"], rows)
     : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
   if (data.total !== undefined) section.append(element("p", `${data.total} ${label.toLowerCase()} no recorte.`));
   const downloads = element("div", undefined, "filter");

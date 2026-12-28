@@ -281,7 +281,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
     reference: query.reference, ageBand: query.ageBand, minStageHours: query.minStageHours,
     createdFrom: query.createdFrom, createdTo: query.createdTo, closedFrom: query.closedFrom, closedTo: query.closedTo,
-    resolutionTargetMinutes: query.resolutionTargetMinutes, resolutionTargetStatus: query.resolutionTargetStatus,
+    resolutionTargetMinutes: query.resolutionTargetMinutes, resolutionTargetStatus: query.resolutionTargetStatus, asOf: query.asOf,
     cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async (request, reply) =>
@@ -305,7 +305,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${alertPath}/:id/export`, async (request, reply) => {
-    const report = await exportOperationalAlert(pool, alertActor(request), request.params.id);
+    const report = await exportOperationalAlert(pool, alertActor(request), request.params.id, { asOf: request.query.asOf });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-alerta-operacional.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1125,7 +1125,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
     currency: query.currency, direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
-    reference: query.reference, createdFrom: query.createdFrom, createdTo: query.createdTo, reviewAsOf: query.reviewAsOf,
+    reference: query.reference, createdFrom: query.createdFrom, createdTo: query.createdTo, asOf: query.asOf, reviewAsOf: query.reviewAsOf,
     reviewAgeBand: query.reviewAgeBand, reviewedFrom: query.reviewedFrom, reviewedTo: query.reviewedTo,
     minVarianceMinor: query.minVarianceMinor, maxVarianceMinor: query.maxVarianceMinor,
     cursor: query.cursor, limit: query.limit });

@@ -774,9 +774,12 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
     ...(changesOnly === undefined ? {} : { changesOnly }), currencies };
 }
 
-export async function readEquityMovements(db, actor, { period, currency, account } = {}) {
+export async function readEquityMovements(db, actor, { period, currency, account, asOf } = {}) {
   requireRead(actor);
   const date = periodDate(period);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_EQUITY_MOVEMENT_CUTOFF');
+  }
   if (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || currency.length !== 3)) {
     fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_EQUITY_MOVEMENT_CURRENCY');
   }
@@ -792,6 +795,7 @@ export async function readEquityMovements(db, actor, { period, currency, account
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
       AND chart.type = 'EQUITY' AND ($4::text IS NULL OR entry.currency = $4)
       AND ($5::text IS NULL OR line.account = $5)
+      AND ($6::date IS NULL OR entry.occurred_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
   )
   SELECT currency, account, active, grouping(account) = 1 AS "isTotal",
     coalesce(sum(amount) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
@@ -801,13 +805,15 @@ export async function readEquityMovements(db, actor, { period, currency, account
     coalesce(sum(amount) FILTER (WHERE period = $3 AND module NOT IN ('opening_balance', 'result_closing')), 0)::text AS "otherMovementsMinor",
     sum(amount)::text AS "closingMinor"
   FROM equity GROUP BY GROUPING SETS ((currency), (currency, account, active))
-  ORDER BY currency, "isTotal" DESC, account`, [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null]);
+  ORDER BY currency, "isTotal" DESC, account`,
+  [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null, asOf ?? null]);
   const groups = new Map();
   for (const { currency: code, account, active, isTotal, ...amounts } of rows) {
     if (isTotal) groups.set(code, { currency: code, totals: amounts, accounts: [] });
     else groups.get(code).accounts.push({ account, active, ...amounts });
   }
   return { schemaVersion: 1, period, currency: currency ?? null,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(account === undefined ? {} : { account: selectedAccount }), currencies: [...groups.values()] };
 }
 

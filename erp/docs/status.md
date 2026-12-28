@@ -325,6 +325,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Transporte. O histórico por transportadora filtra pelo tipo de ocorrência e mostra a última ocorrência disponível até o corte.
 - Implantação. A visão de suporte da filial reconstitui pendências e cumprimento de metas ao fim de uma data UTC.
 
+- Contabilidade. As mutações do patrimônio líquido aceitam corte UTC pela ocorrência dos lançamentos.
+- Estoque. A fila de conciliações da valoração reconstitui declarações e pareceres no fim da data local da filial.
+- Operação técnica. A fila e o dossiê de alertas reconstituem a situação e a trilha de eventos até a data UTC consultada.
+- Dados mestres. Os cadastros de produtos e parceiros filtram pela idade em dias completos da trilha da versão vigente.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

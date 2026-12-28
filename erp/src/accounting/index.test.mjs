@@ -707,6 +707,15 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(brl.accounts.map(row => [row.account, row.active, row.closingMinor]),
       [['TEST_EQUITY', true, '9007199254740998'], ['TEST_INACTIVE', false, '10']]);
     assert.equal(usd.totals.closingMinor, '18');
+    const equityAsOf = await readEquityMovements(pool, actor, { period, asOf: '2026-06-01' });
+    assert.equal(equityAsOf.asOf, '2026-06-01');
+    assert.deepEqual(equityAsOf.currencies.map(group => [group.currency, group.totals]), [[
+      'BRL', { previousMinor: '9007199254740991', openingAdjustmentMinor: '7', resultTransferMinor: '0',
+        resultReversalMinor: '0', otherMovementsMinor: '0', closingMinor: '9007199254740998' },
+    ]]);
+    const equityAfterClosing = await readEquityMovements(pool, actor, { period, asOf: '2026-06-30' });
+    assert.deepEqual(equityAfterClosing.currencies, movements.currencies);
+    await assert.rejects(readEquityMovements(null, actor, { period, asOf: '2026-02-30' }), { code: 'INVALID_EQUITY_MOVEMENT_CUTOFF' });
     assert.deepEqual((await readEquityMovements(pool, actor, { period, currency: 'USD' })).currencies, [usd]);
     const selectedEquity = await readEquityMovements(pool, actor, { period, currency: 'BRL', account: ' test_inactive ' });
     const [selectedCurrency] = selectedEquity.currencies;

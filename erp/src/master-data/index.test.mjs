@@ -67,6 +67,15 @@ test('confere a versão vigente dos produtos antes da paginação e dentro da em
   });
   assert.deepEqual((await listProducts(db, actor, null, { auditFrom: '2000-01-02', auditTo: '2000-01-02' })).products.map(row => row.sku), ['P-03']);
   await assert.rejects(listProducts(null, actor, null, { auditFrom: '2000-02-30' }), { code: 'INVALID_CATALOG_AUDIT_WINDOW' });
+  await db.query(`UPDATE erp_master_change SET occurred_at = CASE entity_id WHEN 'P-01' THEN statement_timestamp() - interval '60 hours'
+    ELSE statement_timestamp() - interval '36 hours' END WHERE company_id = 'co' AND entity = 'product'`);
+  const aging = { minAuditAgeDays: '2' };
+  const aged = await listProducts(db, actor, null, aging);
+  assert.equal(aged.total, '1');
+  assert.deepEqual(aged.products.map(row => [row.sku, row.auditAgeDays]), [['P-01', 2]]);
+  assert.deepEqual(aged.auditSummary, { matched: '1', missing: '0', divergent: '0' });
+  assert.deepEqual(await exportProductRegistry(db, actor, aging), { schemaVersion: 1, filters: { cursor: null, minAuditAgeDays: 2 }, ...aged });
+  assert.equal((await listProducts(db, other, null, aging)).total, '0');
 });
 
 test('confere metadados de parceiros por versão e empresa sem expor dados fiscais na exportação', { skip: !url }, async t => {
@@ -109,6 +118,13 @@ test('confere metadados de parceiros por versão e empresa sem expor dados fisca
   assert.deepEqual(historical.filters, { ...divergent.filters, ...auditWindow });
   assert.equal(historical.total, '1');
   assert.deepEqual(historical.auditSummary, divergent.auditSummary);
+  const aged = await exportPartnerRegistry(db, actor, { ...selection, minAuditAgeDays: '2' });
+  assert.equal(aged.total, '1');
+  assert.equal(aged.filters.minAuditAgeDays, 2);
+  assert.deepEqual(aged.partners.map(row => [row.id, row.auditRecordedAt, row.auditAgeDays > 2]),
+    [[divergentId, new Date('2000-01-02T00:00:00Z'), true]]);
+  assert.doesNotMatch(JSON.stringify(aged), /Fornecedor reservado|501442600/);
+  await assert.rejects(listPartners(null, actor, null, { minAuditAgeDays: '36501' }), { code: 'INVALID_CATALOG_AUDIT_AGE' });
   await assert.rejects(listPartners(null, actor, null, { auditFrom: '2000-01-03', auditTo: '2000-01-02' }),
     { code: 'INVALID_CATALOG_AUDIT_WINDOW' });
 });

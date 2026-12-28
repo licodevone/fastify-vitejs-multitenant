@@ -719,6 +719,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('createdTo', 'Criada até', { type: 'date', optional: true }),
     field('reviewedFrom', 'Parecer a partir de', { type: 'date', optional: true }),
     field('reviewedTo', 'Parecer até', { type: 'date', optional: true }),
+    field('asOf', 'Situação ao fim de', { type: 'date', optional: true }),
     field('reviewAsOf', 'Data de referência para dias em revisão', { type: 'date', optional: true }),
     field('reviewAgeBand', 'Faixa de tempo em revisão', { choices: [['', 'Todas'], ...reviewBands.map(([band, label]) => [band, label])], optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
@@ -756,13 +757,15 @@ export function renderInventoryValuationReconciliationQueue(context) {
     try {
       const report = await api(`${path}?${params}`);
       const pending = report.pendingAging;
+      const { asOf } = report.filters;
       if (pending?.asOf) params.set('reviewAsOf', pending.asOf);
       const rows = report.reconciliations.map(row => {
         const countPath = `${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`;
-        const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
+        const dossier = element('a', asOf ? 'Baixar dossiê atual em JSON' : 'Baixar dossiê em JSON', 'secondary');
         dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export`;
         const controls = element('div');
-        controls.append(dossier, renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
+        controls.append(dossier);
+        if (!asOf) controls.append(renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
         const comparison = element('details');
         const { declared, documented } = row;
         comparison.append(element('summary', row.mismatches.map(code => fields[code] ?? code).join(' · ') || 'Sem divergências'),
@@ -792,10 +795,11 @@ export function renderInventoryValuationReconciliationQueue(context) {
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
       if (report.timeZone) output.prepend(element('p', `Filtros de data no fuso da filial (${report.timeZone}).`));
+      if (asOf) output.prepend(element('p', `Declarações e pareceres até o fim de ${asOf}. O rastreio físico mostra a situação atual.`));
       const hasReviewDates = report.filters.reviewedFrom || report.filters.reviewedTo;
       if (pending?.asOf && !hasReviewDates && (!report.filters.status || report.filters.status === 'PENDING')) {
         output.append(element('h4', 'Tempo em revisão das pendências no recorte'),
-          element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. A situação da revisão é a atual. Os totais do quadro incluem todas as faixas.`),
+          element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. Os totais do quadro incluem todas as faixas.`),
           makeTable(['Faixa', 'Pendências', 'Consulta'], reviewBands.map(([band, label, key]) => [
             label, pending[key], report.filters.reviewAgeBand === band ? 'Faixa selecionada'
               : button(`Ver pendências — ${label}`, () => selectReviewBand(band)),
