@@ -16,6 +16,8 @@ node --check web/app.js
 
 A suíte cria esquemas descartáveis com nomes gerados por UUID e remove esses esquemas ao encerrar. Use um banco dedicado a desenvolvimento ou testes. A execução do Node.js informa quantos testes passaram ou foram pulados. Confirme que os casos de PostgreSQL foram executados.
 
+O comando `npm test` usa até quatro arquivos de teste em paralelo, tanto localmente quanto no CI. O PostgreSQL do Compose local usa `max_locks_per_transaction=512` para comportar a criação e a remoção simultâneas dos esquemas. Ao usar uma instância externa com orçamento de bloqueios menor, execute `npm test -- --test-concurrency=1`.
+
 ## Cobertura e limites
 
 - Compras a pagamento com recebimentos parciais, divergência, conciliação, estorno, idempotência e referências duplicadas.

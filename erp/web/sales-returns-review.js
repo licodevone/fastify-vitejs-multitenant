@@ -2,6 +2,8 @@ const exceptionChoices = [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso']
   ['RECONCILIATION_PENDING', 'Reembolso a conciliar'], ['CEILING_UNKNOWN', 'Crédito residual com teto sem evidência']];
 const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
 const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
+const lotStockLabels = { MATCHED: 'Lotes conferidos', MISSING: 'Evento de retorno ausente',
+  DIVERGENT: 'Quantidade divergente', NO_LOT: 'Sem lote ou evento associado' };
 
 function refundStatusFields(field) {
   return [field('refundProgress', 'Situação do reembolso', { choices: [['', 'Todas'], ...Object.entries(progress)], optional: true }),
@@ -33,8 +35,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     field('lotCode', 'Código do lote devolvido (exato)', { maxLength: 80, optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }),
-    field('lotStockStatus', 'Conferência física dos lotes', { optional: true, choices: [['', 'Todas'], ['MATCHED', 'Lotes conferidos'],
-      ['MISSING', 'Evento de retorno ausente'], ['DIVERGENT', 'Quantidade divergente'], ['NO_LOT', 'Sem lote ou evento associado']] }),
+    field('lotStockStatus', 'Conferência física dos lotes', { optional: true, choices: [['', 'Todas'], ...Object.entries(lotStockLabels)] }),
     ...refundStatusFields(field), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -50,7 +51,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   next.hidden = true;
 
   function loadFirstPage() {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ lotStockBreakdown: '1' });
     for (const [key, value] of new FormData(form)) {
       const input = value.trim();
       if (input) params.set(key, key === 'currency' ? input.toUpperCase() : input);
@@ -63,7 +64,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     submit.disabled = next.disabled = true;
     output.textContent = 'Consultando devoluções…';
     try {
-      const { from, to, refundFrom, refundTo, timeZone, summary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
+      const { from, to, refundFrom, refundTo, timeZone, summary, lotStockSummary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
       const refundWindow = [refundFrom && `a partir de ${refundFrom}`, refundTo && `até ${refundTo}`].filter(Boolean).join(' ');
       output.replaceChildren(element('p', `Devoluções de ${from} a ${to} · ${timeZone}`));
       if (refundWindow) output.append(element('p', `Com reembolsos ${refundWindow}`));
@@ -74,6 +75,15 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
             .map(amount => accountingMoney(amount, row.currency))]);
         output.append(makeTable(['Moeda', 'Devoluções', 'Créditos registrados', 'Crédito residual',
           'Reembolsos sem conciliação confirmada', 'Reembolsos conciliados'], totals));
+      }
+      if (lotStockSummary.length) {
+        const lotTotals = element('details');
+        lotTotals.append(element('summary', 'Conferência física dos lotes no período'),
+          element('p', 'O resumo considera os demais filtros antes da seleção por situação física. O mesmo crédito pode aparecer nas linhas de evento de retorno ausente e quantidade divergente.'),
+          makeTable(['Moeda', 'Situação', 'Devoluções', 'Crédito registrado'], lotStockSummary.map(row => [
+            row.currency, lotStockLabels[row.status], row.returnCount, accountingMoney(row.creditMinor, row.currency),
+          ])));
+        output.append(lotTotals);
       }
       if (!returns.length) output.append(element('p', 'Nenhuma devolução nesta página.'));
       else {

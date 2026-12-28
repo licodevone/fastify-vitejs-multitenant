@@ -53,7 +53,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     '../inventory/221-inventory-posting-evidence-records.sql', '../inventory/227-inventory-posting-evidence-review.sql',
     './228-inventory-posting-evidence-alert-index.sql', '../migration/215-master-import-manifest-evidence.sql',
     './230-master-import-manifest-alert-index.sql', '../rollout/029-rollout-waves.sql', '../rollout/063-rollout-parallel-run.sql',
-    './231-rollout-parallel-alert-index.sql']) {
+    '../rollout/067-rollout-rehearsals.sql', './231-rollout-parallel-alert-index.sql', './236-rollout-rehearsal-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -125,6 +125,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -208,6 +209,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
       evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
       evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
+      evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -302,6 +304,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -315,6 +318,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('INVENTORY_POSTING_EVIDENCE', '0', '0', '0'),
     evidenceCounts('MASTER_IMPORT_MANIFEST', '0', '0', '0'),
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -647,4 +651,42 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherParallel));
+
+  const cutovers = new Map([[mainWave, randomUUID()], [otherWave, randomUUID()]]);
+  for (const [waveId, cutoverId] of cutovers) {
+    await db.query(`INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by)
+      VALUES ($1,$2,$3,'Corte autorizado','approver')`, [cutoverId, waveId, [randomUUID(), randomUUID()]]);
+  }
+  const addRehearsalReview = async (waveId, status, reviewedAt) => {
+    const rehearsalId = randomUUID();
+    await db.query(`INSERT INTO erp_rollout_cutover_rehearsal
+      (id, cutover_id, reference, backup_reference, restoration_reference, baseline_count, restored_count,
+        target_minutes, elapsed_minutes, reason, created_by)
+      VALUES ($1,$2,$3,'BACKUP-RESERVADO','RESTAURO-RESERVADO',10,10,15,10,'ENSAIO-RESERVADO','planner')`,
+    [rehearsalId, cutovers.get(waveId), rehearsalId]);
+    await db.query(`INSERT INTO erp_rollout_cutover_rehearsal_review (rehearsal_id, status, reason, reviewed_by, reviewed_at)
+      VALUES ($1,$2,'PARECER-ENSAIO-RESERVADO','approver',$3)`, [rehearsalId, status, reviewedAt]);
+    return `ROLLOUT-CUTOVER-REHEARSAL:${rehearsalId}`;
+  };
+  const returnedRehearsal = await addRehearsalReview(mainWave, 'RETURNED', recent);
+  await addRehearsalReview(mainWave, 'CONFIRMED', recent);
+  const oldRehearsal = await addRehearsalReview(mainWave, 'RETURNED', '2020-03-29T03:00:00Z');
+  const otherRehearsal = await addRehearsalReview(otherWave, 'RETURNED', recent);
+  const rehearsalSource = 'ROLLOUT_CUTOVER_REHEARSAL';
+  const rehearsalSelection = { detailSource: rehearsalSource, detailReference: returnedRehearsal.toLowerCase() };
+  const pendingRehearsal = await getIntegrationAlertCoverage(db, actor, rehearsalSelection);
+  assert.deepEqual(pendingRehearsal.sources.find(row => row.source === rehearsalSource), evidenceCounts(rehearsalSource, '1', '0', '1'));
+  assert.deepEqual(pendingRehearsal.detail.entries.map(row => row.evidenceReference), [returnedRehearsal]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: rehearsalSource })).detail.entries
+    .map(row => row.evidenceReference), [oldRehearsal]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, rehearsalSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredRehearsal = await getIntegrationAlertCoverage(db, actor, rehearsalSelection);
+  const rehearsalAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === returnedRehearsal);
+  assert.equal(coveredRehearsal.detail.entries[0].alertId, rehearsalAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredRehearsal, rehearsalAlert }), /BACKUP-RESERVADO|RESTAURO-RESERVADO|ENSAIO-RESERVADO/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherRehearsal));
 });

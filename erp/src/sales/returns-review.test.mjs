@@ -16,6 +16,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(exportSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
   await assert.rejects(exportSalesReturnsReview(null, actor, { limit: 101 }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { exception: 'PARTIAL' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { lotStockBreakdown: '0' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { orderId: 'PED-1' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { returnId: ['DEV-1'] }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { refundId: 'REEMB-1\0' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
@@ -154,10 +156,27 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.notEqual(missingNext.returns[0].orderId, missingFirst.returns[0].orderId);
   assert.equal(missingNext.returns[0].lotStockEvidence[0].status, 'MISSING');
   assert.equal(missingNext.truncated, false);
+  const lotBreakdown = await listSalesReturnsReview(db, actor, { ...filters, currency: undefined, lotStockBreakdown: '1' });
+  assert.deepEqual(lotBreakdown.lotStockSummary, [
+    { currency: 'BRL', status: 'DIVERGENT', returnCount: '1', creditMinor: '20' },
+    { currency: 'BRL', status: 'MATCHED', returnCount: '1', creditMinor: String(Number.MAX_SAFE_INTEGER) },
+    { currency: 'BRL', status: 'MISSING', returnCount: '1', creditMinor: '10' },
+    { currency: 'USD', status: 'MISSING', returnCount: '1', creditMinor: '250' },
+  ]);
+  const missingBreakdown = await exportSalesReturnsReview(db, actor, {
+    ...missingLots, lotStockBreakdown: '1', cursor: missingFirst.nextCursor,
+  });
+  assert.deepEqual(missingBreakdown.lotStockSummary, lotBreakdown.lotStockSummary);
+  assert.deepEqual(missingBreakdown.returns, missingNext.returns);
   const withoutLot = { ...document, occurredAt: '2001-02-01T10:00:00Z', items: document.items.slice(1) };
   const noLotOrder = await addSale(actor, 'BRL', [withoutLot]);
-  const noLot = await listSalesReturnsReview(db, actor, { from: '2001-02-01', to: '2001-02-01', lotStockStatus: 'NO_LOT' });
+  const noLot = await listSalesReturnsReview(db, actor, {
+    from: '2001-02-01', to: '2001-02-01', lotStockStatus: 'NO_LOT', lotStockBreakdown: '1',
+  });
   assert.deepEqual(noLot.returns.map(row => [row.orderId, row.lotStockEvidence]), [[noLotOrder, []]]);
+  assert.deepEqual(noLot.lotStockSummary, [{
+    currency: 'BRL', status: 'NO_LOT', returnCount: '1', creditMinor: String(Number.MAX_SAFE_INTEGER),
+  }]);
   assert.deepEqual((await listSalesReturnsReview(db, { ...actor, branchId: 'mg' }, { ...missingLots, orderId: noLotOrder })).returns, []);
   await assert.rejects(listSalesReturnsReview(null, actor, { ...filters, lotStockStatus: 'UNKNOWN' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });

@@ -6541,6 +6541,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(returnsWithoutLots.lotStockStatus, 'NO_LOT');
   assert.deepEqual(returnsWithoutLots.returns, [reviewedReturn]);
   assert.deepEqual(await get(`${returnsExportPath}${returnsWithoutLotsQuery}`, treasury), { schemaVersion: 1, ...returnsWithoutLots });
+  const returnLotBreakdownQuery = `${returnStateQuery}&lotStockStatus=MISSING&lotStockBreakdown=1`;
+  const returnLotBreakdown = await get(`${returnsReviewPath}${returnLotBreakdownQuery}`, treasury);
+  assert.deepEqual(returnLotBreakdown.returns, []);
+  assert.deepEqual(returnLotBreakdown.lotStockSummary, [{
+    currency: reviewedReturn.currency, status: 'NO_LOT', returnCount: '1', creditMinor: reviewedReturn.creditMinor,
+  }]);
+  assert.deepEqual(await get(`${returnsExportPath}${returnLotBreakdownQuery}`, treasury), { schemaVersion: 1, ...returnLotBreakdown });
   const skuReturnsQuery = `${returnStateQuery}&sku=${encodeURIComponent(reviewedReturn.items[0].sku.toLowerCase())}`;
   const skuReturns = await get(`${returnsReviewPath}${skuReturnsQuery}`, treasury);
   assert.equal(skuReturns.sku, reviewedReturn.items[0].sku);
@@ -7702,6 +7709,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalDiagnosis,
   });
   assert.deepEqual((await get(`${rehearsalPath}?failureCause=BOTH&limit=1`, rolloutPlanner)).rehearsals, []);
+  const failedRehearsal = await post(rolloutPlanner, rehearsalPath, {
+    reference: 'ENSAIO-CORTE-RESERVADO', backupReference: 'BACKUP-CORTE-RESERVADO', restorationReference: 'RESTAURO-CORTE-RESERVADO',
+    baselineCount: '10', restoredCount: '9', targetMinutes: 30, elapsedMinutes: 35,
+    reason: 'A restauração apresentou divergência de contagem e prazo',
+  });
+  assert.equal(failedRehearsal.statusCode, 201, failedRehearsal.payload);
+  const failedRehearsalId = failedRehearsal.json().rehearsal.id;
+  const returnedRehearsal = await post(rolloutApprover, `${rehearsalPath}/${failedRehearsalId}/review`, {
+    decision: 'return', reason: 'PARECER-ENSAIO-CORTE-RESERVADO',
+  });
+  assert.equal(returnedRehearsal.statusCode, 200, returnedRehearsal.payload);
+  assert.equal(returnedRehearsal.json().rehearsal.status, 'RETURNED');
   const windowPath = `${wavePath}/cutover-windows`;
   const publishedWindow = await post(rolloutPlanner, windowPath, {
     startsAt: '2026-12-20T20:00:00-03:00', endsAt: '2026-12-20T23:00:00-03:00', communicatedAt: '2025-12-19T09:00:00-03:00',
@@ -8791,6 +8810,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(positionDetail.unclassifiedAccountChanges.map(row => row.account), expectedUnclassified);
   assert.ok(positionDetail.unclassifiedAccountChanges.every(row => row.changeMinor === String(BigInt(row.toMinor) - BigInt(row.fromMinor))));
   assert.deepEqual(await get(`${detailedPositionPath}&download=1`, controller), detailedPosition);
+  const inventoryDetailPath = `${detailedPositionPath}&account=inventory&changesOnly=1`;
+  const inventoryDetail = await get(inventoryDetailPath, controller);
+  assert.deepEqual(inventoryDetail, { ...detailedPosition, account: 'INVENTORY', changesOnly: '1',
+    currencies: [{ ...positionDetail, accounts: positionDetail.accounts.filter(row => row.account === 'INVENTORY' && row.changeMinor !== '0'),
+      unclassifiedAccountChanges: [] }] });
+  assert.deepEqual(await get(`${inventoryDetailPath}&download=1`, controller), inventoryDetail);
   const assetMovementsPath = '/api/accounting/asset-account-movements?period=2027-01&accounts=INVENTORY&currency=BRL';
   await get(assetMovementsPath, warehouse, 403);
   const assetMovements = await get(assetMovementsPath, controller);
@@ -11413,7 +11438,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
       'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST',
-      'ROLLOUT_PARALLEL_REVIEW']);
+      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -11614,6 +11639,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const parallelAlertDossier = await get(`${operationalAlertsPath}/${parallelAlertCoverage.detail.entries[0].alertId}/export`, controller);
   assert.doesNotMatch(JSON.stringify({ parallelAlertCoverage, parallelAlertDossier }),
     /COMPARAÇÃO-LEGADO-RESERVADA|COMPARAÇÃO-ERP-RESERVADA|CONTAGEM-RESERVADA|PARECER-PARALELO-RESERVADO/);
+  const rehearsalAlertSource = 'ROLLOUT_CUTOVER_REHEARSAL';
+  const rehearsalAlertReference = `ROLLOUT-CUTOVER-REHEARSAL:${failedRehearsalId}`;
+  const rehearsalAlertQuery = new URLSearchParams({ detailSource: rehearsalAlertSource, detailReference: rehearsalAlertReference });
+  const rehearsalAlertCoverage = await get(`${integrationCoveragePath}/export?${rehearsalAlertQuery}`, controller);
+  assert.deepEqual(rehearsalAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
+    [[rehearsalAlertReference, 'MATERIALIZED']]);
+  assert.deepEqual(rehearsalAlertCoverage.sources.find(row => row.source === rehearsalAlertSource),
+    { source: rehearsalAlertSource, eligible: '1', materialized: '1', pending: '0' });
+  const rehearsalAlertDossier = await get(`${operationalAlertsPath}/${rehearsalAlertCoverage.detail.entries[0].alertId}/export`, controller);
+  assert.doesNotMatch(JSON.stringify({ rehearsalAlertCoverage, rehearsalAlertDossier }),
+    /ENSAIO-CORTE-RESERVADO|BACKUP-CORTE-RESERVADO|RESTAURO-CORTE-RESERVADO/);
   const bankAlertReference = `BANK-BALANCE-EVIDENCE:${rejectedBankEvidenceId}`;
   const bankAlertQuery = new URLSearchParams({ detailSource: 'BANK_BALANCE_EVIDENCE', detailReference: bankAlertReference.toLowerCase() });
   const bankAlertResult = await get(`${integrationCoveragePath}/export?${bankAlertQuery}`, controller);

@@ -295,6 +295,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. A fila de aceite da filial filtra pelo intervalo UTC de conclusão das ondas.
 - Fretes. A cobertura de contratação reconstitui cargas liberadas, estimativas e contratos ativos ao fim de uma data UTC.
 
+- Contabilidade. A comparação patrimonial filtra o detalhamento por conta ou por variação de saldo, preservando o consolidado por moeda.
+- Vendas. A fila de devoluções resume a conferência física de lotes por situação e moeda antes da paginação.
+- Operação técnica. A devolução de um ensaio de corte e retorno entra na cobertura de integrações e na varredura de alertas da filial.
+- Verificação. A suíte usa o mesmo limite de execução paralela localmente e no CI, e o PostgreSQL do Compose local comporta a remoção simultânea dos esquemas de teste.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

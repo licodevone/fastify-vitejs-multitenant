@@ -213,17 +213,29 @@ const query = `${reviewedQuery('$12::text', {
     )) AS selected
   FROM scoped
 ), selected_lot_evidence AS (
-  SELECT candidate.*, CASE WHEN $24::text IS NOT NULL THEN (${returnLotEvidence("candidate.document->'items'", "candidate.document->>'id'")}) END AS lot_evidence
+  SELECT candidate.*, CASE WHEN $24::text IS NOT NULL OR $27::boolean
+    THEN (${returnLotEvidence("candidate.document->'items'", "candidate.document->>'id'")}) END AS lot_evidence
   FROM issue_scope candidate
-  LEFT JOIN erp_sales_order sale ON $24::text IS NOT NULL AND sale.id = candidate.order_id AND sale.company_id = $1 AND sale.branch_id = $2
+  LEFT JOIN erp_sales_order sale ON ($24::text IS NOT NULL OR $27::boolean)
+    AND sale.id = candidate.order_id AND sale.company_id = $1 AND sale.branch_id = $2
   WHERE candidate.selected
+), lot_status AS (
+  SELECT *, CASE
+    WHEN lot_evidence IS NULL THEN NULL
+    WHEN lot_evidence = '[]'::jsonb THEN ARRAY['NO_LOT']
+    WHEN NOT missing AND NOT divergent THEN ARRAY['MATCHED']
+    ELSE array_remove(ARRAY[CASE WHEN missing THEN 'MISSING' END, CASE WHEN divergent THEN 'DIVERGENT' END], NULL)
+  END AS lot_statuses
+  FROM selected_lot_evidence
+  CROSS JOIN LATERAL (SELECT lot_evidence @> '[{"status":"MISSING"}]'::jsonb AS missing,
+    lot_evidence @> '[{"status":"DIVERGENT"}]'::jsonb AS divergent) flags
 ), filtered AS (
-  SELECT * FROM selected_lot_evidence
-  WHERE $24::text IS NULL
-    OR ($24 = 'NO_LOT' AND lot_evidence = '[]'::jsonb)
-    OR ($24 = 'MATCHED' AND lot_evidence <> '[]'::jsonb AND NOT EXISTS (
-      SELECT 1 FROM jsonb_array_elements(lot_evidence) evidence WHERE evidence->>'status' <> 'MATCHED'))
-    OR ($24 IN ('MISSING', 'DIVERGENT') AND lot_evidence @> jsonb_build_array(jsonb_build_object('status', $24::text)))
+  SELECT * FROM lot_status WHERE $24::text IS NULL OR $24 = ANY(lot_statuses)
+), lot_stock_summary AS (
+  SELECT currency, status, count(*)::text AS "returnCount",
+    sum((document->>'amountMinor')::numeric)::text AS "creditMinor"
+  FROM lot_status CROSS JOIN LATERAL unnest(lot_statuses) AS classification(status)
+  WHERE $27::boolean GROUP BY currency, status
 ), bank_issue_summary AS (
   SELECT issue.code, count(*)::text AS "refundCount", sum((refund->>'amountMinor')::numeric)::text AS "amountMinor"
   FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.rows) refund
@@ -288,6 +300,8 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   (SELECT all_rows FROM invoice_refund_summary) AS "invoiceRefundSummaryByStatus",
   (SELECT filtered_rows FROM invoice_refund_summary) AS "refundSummaryByStatus",
   CASE WHEN $22::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(bank_issue_summary) ORDER BY code) FROM bank_issue_summary), '[]') END AS "bankIssueSummary",
+  CASE WHEN $27::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(lot_stock_summary) ORDER BY currency, status)
+    FROM lot_stock_summary), '[]') END AS "lotStockSummary",
   CASE WHEN $13::date IS NOT NULL OR $14::date IS NOT NULL THEN (
     SELECT coalesce(sum(allocation.allocated), 0)::text FROM filtered
     JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
@@ -468,7 +482,7 @@ function returnItemCode(value, label) {
 
 export async function listSalesReturnsReview(db, actor, {
   from, to, currency, exception, orderId, returnId, refundId, refundFrom, refundTo,
-  refundProgress, refundReconciliationStatus, lotStockStatus, sku, lotCode, cursor, limit = 50,
+  refundProgress, refundReconciliationStatus, lotStockStatus, lotStockBreakdown, sku, lotCode, cursor, limit = 50,
 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
@@ -482,6 +496,7 @@ export async function listSalesReturnsReview(db, actor, {
     || (refundProgress !== undefined && !refundProgressStates.has(refundProgress))
     || (refundReconciliationStatus !== undefined && !refundReconciliationStates.has(refundReconciliationStatus))
     || (lotStockStatus !== undefined && !lotStockStatuses.has(lotStockStatus))
+    || (lotStockBreakdown !== undefined && lotStockBreakdown !== '1')
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros de devolução válidos. Use o UUID do pedido e IDs de devolução ou reembolso de até 120 caracteres.',
       'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -493,7 +508,7 @@ export async function listSalesReturnsReview(db, actor, {
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
     exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null,
     refundProgress ?? null, refundReconciliationStatus ?? null, refundFrom ?? null, refundTo ?? null, false, null, lotStockStatus ?? null,
-    itemSku ?? null, itemLot ?? null]);
+    itemSku ?? null, itemLot ?? null, lotStockBreakdown === '1']);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -504,6 +519,7 @@ export async function listSalesReturnsReview(db, actor, {
     ...(refundProgress === undefined ? {} : { refundProgress }),
     ...(refundReconciliationStatus === undefined ? {} : { refundReconciliationStatus }),
     ...(lotStockStatus === undefined ? {} : { lotStockStatus }),
+    ...(lotStockBreakdown === '1' ? { lotStockSummary: report.lotStockSummary } : {}),
     ...(itemSku === undefined ? {} : { sku: itemSku }), ...(itemLot === undefined ? {} : { lotCode: itemLot }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
@@ -642,7 +658,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null]);
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null, false]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);

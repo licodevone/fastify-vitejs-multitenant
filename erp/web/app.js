@@ -3231,7 +3231,8 @@ function renderIntegrationAlertCoverage() {
     TRANSPORT_FISCAL_PREVIEW: "Prévia fiscal de transporte", BANK_BALANCE_EVIDENCE: "Evidência de saldo bancário",
     NFE_INTERNAL_TEST: "Ensaio interno de NF-e reprovado", INVENTORY_POSTING_EVIDENCE: "Minuta de ajuste de inventário rejeitada",
     MASTER_IMPORT_MANIFEST: "Evidência de manifesto cadastral rejeitada",
-    ROLLOUT_PARALLEL_REVIEW: "Conferência da operação paralela rejeitada" };
+    ROLLOUT_PARALLEL_REVIEW: "Conferência da operação paralela rejeitada",
+    ROLLOUT_CUTOVER_REHEARSAL: "Ensaio de corte e retorno devolvido" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -4175,7 +4176,10 @@ function renderFinancialPositionComparison(path, month, statuses) {
   submit.type = "submit";
   form.append(field("from", "Competência inicial", { type: "month", value: month }),
     field("to", "Competência final", { type: "month", value: month }),
-    field("currency", "Moeda", { maxLength: 3, optional: true }), submit);
+    field("currency", "Moeda", { maxLength: 3, optional: true }),
+    field("account", "Código da conta no detalhamento", { maxLength: 40, optional: true }),
+    field("changesOnly", "Variação no detalhamento", { optional: true, choices: [["", "Todas as contas"], ["1", "Apenas contas com variação"]] }),
+    submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const fields = { assetsMinor: "Ativo", liabilitiesMinor: "Passivo", equityMinor: "Patrimônio líquido",
@@ -4192,6 +4196,10 @@ function renderFinancialPositionComparison(path, month, statuses) {
     const currency = params.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     else params.delete("currency");
+    const account = params.get("account").trim().toUpperCase();
+    if (account) params.set("account", account);
+    else params.delete("account");
+    if (!params.get("changesOnly")) params.delete("changesOnly");
     try {
       const report = await api(`${endpoint}?${params}`);
       output.replaceChildren();
@@ -4215,6 +4223,9 @@ function renderFinancialPositionComparison(path, month, statuses) {
               ...[row.fromMinor, row.toMinor, row.changeMinor].map(value => accountingMoney(value, code)),
             ])));
           output.append(breakdown);
+        }
+        if ((report.account || report.changesOnly) && !accounts.length && !unclassifiedAccountChanges.length) {
+          output.append(element("p", "Nenhuma conta encontrada com os filtros de detalhamento."));
         }
       }
       if (!report.currencies.length) output.append(element("p", "Nenhum saldo no recorte selecionado."));

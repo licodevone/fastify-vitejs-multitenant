@@ -736,12 +736,21 @@ function compareUnclassifiedPositionAccounts(before, after) {
   });
 }
 
-export async function compareFinancialPositions(db, actor, { from, to, currency, detail } = {}) {
+export async function compareFinancialPositions(db, actor, { from, to, currency, detail, account, changesOnly } = {}) {
   requireRead(actor);
   if (periodDate(from) > periodDate(to)) {
     fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
   }
   if (detail !== undefined && detail !== '1') fail(400, 'Use detail=1 para incluir as contas da posição patrimonial.', 'INVALID_FINANCIAL_POSITION_DETAIL');
+  const selectedAccount = typeof account === 'string' ? account.trim().toUpperCase() : '';
+  if (account !== undefined && (detail !== '1' || !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount))) {
+    fail(400, 'Informe o código completo da conta com detail=1.', 'INVALID_FINANCIAL_POSITION_COMPARISON_ACCOUNT');
+  }
+  if (changesOnly !== undefined && (detail !== '1' || changesOnly !== '1')) {
+    fail(400, 'Use changesOnly=1 com detail=1 para consultar contas com variação.', 'INVALID_FINANCIAL_POSITION_COMPARISON_CHANGES');
+  }
+  const matchesDetail = row => (!selectedAccount || row.account === selectedAccount)
+    && (changesOnly === undefined || row.changeMinor !== '0');
   const baseline = await readPeriodFinancialPosition(db, actor, { period: from, currency });
   const current = from === to ? baseline : await readPeriodFinancialPosition(db, actor, { period: to, currency });
   const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
@@ -756,10 +765,13 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
     const variation = Object.fromEntries(amounts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))]));
     return { currency: code, from: before, to: after, variation,
       ...(detail === '1' ? {
-        accounts: comparePositionAccounts(...bases), unclassifiedAccountChanges: compareUnclassifiedPositionAccounts(...bases),
+        accounts: comparePositionAccounts(...bases).filter(matchesDetail),
+        unclassifiedAccountChanges: compareUnclassifiedPositionAccounts(...bases).filter(matchesDetail),
       } : {}) };
   });
-  return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
+  return { schemaVersion: 1, from, to, currency: currency ?? null,
+    ...(account === undefined ? {} : { account: selectedAccount }),
+    ...(changesOnly === undefined ? {} : { changesOnly }), currencies };
 }
 
 export async function readEquityMovements(db, actor, { period, currency, account } = {}) {

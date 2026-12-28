@@ -577,6 +577,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(samePosition.currencies.map(group => group.unclassifiedAccountChanges), [
       [{ account: 'LEGACY_OFFSET', fromMinor: '-6', toMinor: '-6', changeMinor: '0' }], [],
     ]);
+    const legacyOnly = await compareFinancialPositions(pool, actor, {
+      from: '2026-03', to: period, currency: 'BRL', detail: '1', account: ' legacy_offset ', changesOnly: '1',
+    });
+    assert.deepEqual(legacyOnly, { ...detailedPosition, account: 'LEGACY_OFFSET', changesOnly: '1',
+      currencies: [{ ...detailedReal, accounts: [] }] });
+    const sameChanges = await compareFinancialPositions(pool, actor, { from: period, to: period, detail: '1', changesOnly: '1' });
+    assert.deepEqual(sameChanges, { ...samePosition, changesOnly: '1',
+      currencies: samePosition.currencies.map(group => ({ ...group, accounts: [], unclassifiedAccountChanges: [] })) });
+    await assert.rejects(compareFinancialPositions(null, actor, { from: period, to: period, account: 'LEGACY_OFFSET' }),
+      { code: 'INVALID_FINANCIAL_POSITION_COMPARISON_ACCOUNT' });
+    await assert.rejects(compareFinancialPositions(null, actor, { from: period, to: period, detail: '1', changesOnly: '0' }),
+      { code: 'INVALID_FINANCIAL_POSITION_COMPARISON_CHANGES' });
     await assert.rejects(compareFinancialPositions(null, actor, { from: period, to: period, detail: 'other' }),
       { code: 'INVALID_FINANCIAL_POSITION_DETAIL' });
     assert.ok(Object.values((await compareFinancialPositions(pool, actor, { from: period, to: period, currency: 'BRL' }))

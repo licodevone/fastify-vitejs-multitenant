@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "node --watch src/server.mjs",
     "start": "node src/server.mjs",
-    "test": "node --test",
+    "test": "node --test --test-concurrency=4",
     "test:integration": "node --test test/api.integration.test.mjs",
     "db:up": "docker compose up -d --wait postgres"
   },
