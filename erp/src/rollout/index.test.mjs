@@ -128,6 +128,29 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await readBranchRolloutSupport(client, other)).waves.map(row => row.waveId), [remoteBranch.wave.id]);
       await assert.rejects(readBranchRolloutSupport(client, planner, { cursor: remoteCompany.wave.id }), { code: 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR' });
       await assert.rejects(readBranchRolloutSupport(null, { ...planner, role: 'requester' }), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
+      const historicalWave = randomUUID();
+      const historicalCutover = randomUUID();
+      await client.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by, created_at)
+        VALUES ($1, $2, $3, 'Onda histórica', 'CONCLUDED', 'planner', '2001-01-01T00:00Z')`,
+      [historicalWave, planner.companyId, planner.branchId]);
+      await client.query(`INSERT INTO erp_rollout_event (wave_id, action, actor_id, next_status, reason, occurred_at) VALUES
+        ($1, 'start', 'planner', 'IN_PROGRESS', 'Início de teste', '2001-01-01T00:00Z'),
+        ($1, 'conclude', 'planner', 'CONCLUDED', 'Conclusão de teste', '2001-01-02T00:00Z')`, [historicalWave]);
+      await client.query(`INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by, authorized_at)
+        VALUES ($1, $2, $3, 'Corte de teste', 'approver', '2001-01-01T00:00Z')`,
+      [historicalCutover, historicalWave, [randomUUID(), randomUUID()]]);
+      const historicalIssue = await addIssue(historicalCutover, 'HISTORICA', 'HIGH', '2001-01-01T00:00:00Z');
+      await client.query(`INSERT INTO erp_rollout_support_issue_event
+        (issue_id, sequence, action, status, reason, evidence_reference, actor_id, occurred_at) VALUES
+        ($1, 1, 'resolve', 'RESOLVED', 'Validar', 'TESTE', 'planner', '2001-01-01T23:59:59.999999Z'),
+        ($1, 2, 'close', 'CLOSED', 'Encerrar', NULL, 'approver', '2001-01-02T00:00:00Z')`, [historicalIssue]);
+      const historical = await readBranchRolloutSupport(client, planner, { asOf: '2001-01-01', targetHours: '24' });
+      assert.deepEqual(historical.waves.map(row => [row.waveId, row.waveStatus, row.oldestStatus]),
+        [[historicalWave, 'IN_PROGRESS', 'RESOLVED']]);
+      assert.deepEqual(historical.targetSummary, { overdue: '0', withinTarget: '1' });
+      assert.equal((await readBranchRolloutSupport(client, planner, { asOf: '2001-01-02' })).summary.pending, '0');
+      await assert.rejects(readBranchRolloutSupport(null, planner, { asOf: '2001-02-30' }),
+        { code: 'INVALID_BRANCH_ROLLOUT_SUPPORT_CUTOFF' });
       await client.query('ROLLBACK TO SAVEPOINT branch_support_fixture');
     });
   });

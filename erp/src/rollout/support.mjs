@@ -79,9 +79,12 @@ const targetCounts = `jsonb_build_object('overdue', count(*) FILTER (WHERE targe
   'withinTarget', count(*) FILTER (WHERE target_status = 'WITHIN_TARGET')::text)`;
 
 export async function readBranchRolloutSupport(db, actor, {
-  status, category, severity, cursor, limit: pageLimit = '25', targetHours, targetStatus,
+  status, category, severity, asOf, cursor, limit: pageLimit = '25', targetHours, targetStatus,
 } = {}) {
   const keys = branchScope(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_CUTOFF');
+  }
   if ((status !== undefined && !['OPEN', 'IN_PROGRESS', 'RESOLVED'].includes(status))
       || (category !== undefined && !categories.includes(category)) || (severity !== undefined && !severities.includes(severity))) {
     fail(400, 'Informe categoria, gravidade e etapa pendente válidas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_FILTER');
@@ -96,21 +99,30 @@ export async function readBranchRolloutSupport(db, actor, {
     fail(400, 'Informe uma meta inteira de 1 a 87600 horas para consultar o cumprimento nas ondas.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_TARGET');
   }
   const cursorId = cursor === undefined ? null : identifier(cursor).toLowerCase();
-  const { rows: [report] } = await db.query(`WITH scoped AS (
-    SELECT wave.id AS wave_id, wave.name, wave.status AS wave_status, issue.id, issue.reference, issue.severity, issue.created_at,
+  const { rows: [report] } = await db.query(`WITH clock AS (
+    SELECT (($10::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff
+  ), scoped AS (
+    SELECT wave.id AS wave_id, wave.name, CASE WHEN cutoff IS NULL THEN wave.status ELSE wave_event.next_status END AS wave_status,
+      issue.id, issue.reference, issue.severity, issue.created_at, cutoff,
       coalesce(latest.status, 'OPEN') AS status
-    FROM erp_rollout_wave wave
+    FROM erp_rollout_wave wave CROSS JOIN clock
     JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
     JOIN erp_rollout_support_issue issue ON issue.cutover_id = cutover.id
     LEFT JOIN LATERAL (
+      SELECT event.next_status FROM erp_rollout_event event
+      WHERE event.wave_id = wave.id AND event.occurred_at < cutoff ORDER BY event.id DESC LIMIT 1
+    ) wave_event ON true
+    LEFT JOIN LATERAL (
       SELECT event.status FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+        AND (cutoff IS NULL OR event.occurred_at < cutoff)
       ORDER BY event.sequence DESC LIMIT 1
     ) latest ON true
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND ($4::text IS NULL OR issue.category = $4)
       AND ($5::text IS NULL OR issue.severity = $5)
+      AND (cutoff IS NULL OR (wave.created_at < cutoff AND cutover.authorized_at < cutoff AND issue.created_at < cutoff))
   ), classified AS (
     SELECT scoped.*, CASE WHEN $8::integer IS NOT NULL THEN
-      CASE WHEN statement_timestamp() > created_at + make_interval(hours => $8)
+      CASE WHEN coalesce(cutoff - interval '1 microsecond', statement_timestamp()) > created_at + make_interval(hours => $8)
         THEN 'OVERDUE' ELSE 'WITHIN_TARGET' END END AS target_status
     FROM scoped WHERE status <> 'CLOSED' AND ($3::text IS NULL OR status = $3)
   ), pending AS (
@@ -141,10 +153,11 @@ export async function readBranchRolloutSupport(db, actor, {
     ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "oldestOpenedAt", "waveId") AS waves,
     ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
     CASE WHEN $8::integer IS NOT NULL THEN (SELECT ${targetCounts} FROM classified) END AS "targetSummary"
-  FROM totals`, [...keys, status ?? null, category ?? null, severity ?? null, cursorId, size + 1, target ?? null, targetStatus ?? null]);
+  FROM totals`, [...keys, status ?? null, category ?? null, severity ?? null, cursorId, size + 1, target ?? null, targetStatus ?? null, asOf ?? null]);
   if (!report.cursorFound) fail(400, 'Use um cursor de onda deste recorte da filial.', 'INVALID_BRANCH_ROLLOUT_SUPPORT_CURSOR');
   const waves = report.waves.slice(0, size);
   return { schemaVersion: 1, filters: { status: status ?? null, category: category ?? null, severity: severity ?? null, cursor: cursorId, limit: size,
+    ...(asOf === undefined ? {} : { asOf }),
     ...(target === undefined ? {} : { targetHours: target }), ...(targetStatus === undefined ? {} : { targetStatus }) },
     summary: report.summary, ...(target === undefined ? {} : { targetSummary: report.targetSummary }),
     waves, nextCursor: report.waves.length > size ? waves.at(-1).waveId : null };

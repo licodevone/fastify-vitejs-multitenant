@@ -1,5 +1,6 @@
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { isTransportOccurrenceType } from './index.mjs';
 
 const readers = new Set(['transport_dispatcher', 'transport_receiver']);
 const pageSize = 100;
@@ -109,7 +110,7 @@ function daysFromPromiseBound(value) {
 }
 
 export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
-  from, to, status, cursor, minDaysFromPromise, maxDaysFromPromise,
+  from, to, status, cursor, minDaysFromPromise, maxDaysFromPromise, occurrenceDetail, occurrenceType,
 } = {}) {
   const scope = performanceScope(actor, from, to);
   if (typeof carrierId !== 'string' || !uuid.test(carrierId) || (status !== undefined && !statuses.has(status))
@@ -121,32 +122,57 @@ export async function getCarrierPerformanceDispatches(db, actor, carrierId, {
   if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
     fail(400, 'Informe o intervalo em dias em ordem crescente.', 'INVALID_CARRIER_PERFORMANCE_DAYS_RANGE');
   }
+  if ((occurrenceDetail !== undefined && occurrenceDetail !== '1')
+    || (occurrenceType !== undefined && occurrenceType !== 'NONE' && !isTransportOccurrenceType(occurrenceType))) {
+    fail(400, 'Selecione um tipo de ocorrência válido ou use occurrenceDetail=1.', 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_FILTER');
+  }
+  const includeOccurrences = occurrenceDetail === '1' || occurrenceType !== undefined;
+  const visibleOccurrences = (alias) => `FROM erp_transport_event event
+    WHERE event.transport_record_id = ${alias}."transportId"
+      AND event.action = 'occurrence' AND event.occurred_at < ${alias}.occurrence_cutoff`;
   const { rows: [report] } = await db.query(`${performanceCohort}, carrier_dispatches AS (
       SELECT id AS "transportId", sale_id AS "saleId", shipment_id AS "shipmentId",
         dispatched_at AS "dispatchedAt", promised_delivery_on AS "promisedDeliveryOn", delivered_at AS "deliveredAt",
         (CASE WHEN delivered_at IS NULL THEN last_day ELSE delivered_on END) - promised_delivery_on AS "daysFromPromise", status
       FROM classified WHERE carrier_id = $5
-    ), status_totals AS (
+    )${includeOccurrences ? `, occurrence_dispatches AS (
+      SELECT carrier_dispatches.*, (bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone AS occurrence_cutoff
+      FROM carrier_dispatches CROSS JOIN bounds
+    )` : ''}, status_totals AS (
       SELECT status, count(*) AS total FROM carrier_dispatches GROUP BY status
     ), filtered AS (
-      SELECT * FROM carrier_dispatches WHERE ($6::text IS NULL OR status = $6)
+      SELECT * FROM ${includeOccurrences ? 'occurrence_dispatches' : 'carrier_dispatches'} dispatch
+      WHERE ($6::text IS NULL OR status = $6)
         AND ($9::integer IS NULL OR "daysFromPromise" >= $9)
         AND ($10::integer IS NULL OR "daysFromPromise" <= $10)
+        ${includeOccurrences ? `AND ($11::text IS NULL
+          OR ($11 = 'NONE' AND NOT EXISTS (SELECT 1 ${visibleOccurrences('dispatch')}))
+          OR EXISTS (SELECT 1 ${visibleOccurrences('dispatch')} AND event.occurrence_type = $11))` : ''}
     ), selected AS (
       SELECT * FROM filtered WHERE ($7::uuid IS NULL OR "transportId" > $7)
       ORDER BY "transportId" LIMIT $8
-    )
+    )${includeOccurrences ? `, enriched AS (
+      SELECT to_jsonb(selected) - 'occurrence_cutoff' || jsonb_build_object(
+        'occurrenceCount', (SELECT count(*)::text ${visibleOccurrences('selected')}),
+        'latestOccurrence', (SELECT jsonb_build_object('type', event.occurrence_type, 'occurredAt', event.occurred_at)
+          ${visibleOccurrences('selected')} ORDER BY event.occurred_at DESC, event.id DESC LIMIT 1)
+      ) AS dispatch, "transportId" FROM selected
+    )` : ''}
     ${reportBounds},
-      coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "transportId") FROM selected), '[]') AS dispatches,
+      coalesce((SELECT jsonb_agg(${includeOccurrences ? 'dispatch' : 'to_jsonb(selected)'} ORDER BY "transportId")
+        FROM ${includeOccurrences ? 'enriched' : 'selected'}), '[]') AS dispatches,
       coalesce((SELECT jsonb_object_agg(status, total::text) FROM status_totals), '{}') AS "statusTotals",
       (SELECT count(*)::text FROM filtered) AS "filteredCount"
-    FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1, minimum ?? null, maximum ?? null]);
+    FROM bounds`, [...scope, carrierId, status ?? null, cursor ?? null, pageSize + 1, minimum ?? null, maximum ?? null,
+    ...(includeOccurrences ? [occurrenceType ?? null] : [])]);
   validatePerformanceReport(report);
   const dispatches = report.dispatches.slice(0, pageSize);
   return { from: report.from, to: report.to, timeZone: report.timeZone, carrierId: carrierId.toLowerCase(),
     status: status ?? null, cursor: cursor ?? null,
     ...(minimum === undefined ? {} : { minDaysFromPromise: minimum }),
     ...(maximum === undefined ? {} : { maxDaysFromPromise: maximum }),
+    ...(includeOccurrences ? { occurrenceDetail: '1' } : {}),
+    ...(occurrenceType === undefined ? {} : { occurrenceType }),
     statusCounts: Object.fromEntries([...statuses].map(status => [status, report.statusTotals[status] ?? '0'])),
     filteredCount: report.filteredCount, dispatches,
     nextCursor: report.dispatches.length > pageSize ? dispatches.at(-1).transportId : null };

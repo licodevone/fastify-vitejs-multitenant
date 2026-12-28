@@ -23,7 +23,7 @@ export function requirePurchaseInvoiceBankReader(actor) {
 }
 
 export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
-  status, issue, paymentId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
+  status, issue, issueBreakdown, paymentId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
 } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
@@ -35,6 +35,9 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   }
   if (issue !== undefined && !coverageIssues.has(issue)) {
     fail(400, 'Informe uma divergência válida para a conferência bancária da nota.', 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
+  }
+  if (issueBreakdown !== undefined && issueBreakdown !== '1') {
+    fail(400, 'Use issueBreakdown=1 para agrupar as divergências por causa.', 'INVALID_PURCHASE_INVOICE_BANK_ISSUE_BREAKDOWN');
   }
   const selectedPaymentId = typeof paymentId === 'string' ? paymentId.trim() : undefined;
   if (paymentId !== undefined && (!selectedPaymentId || selectedPaymentId.length > 120)) {
@@ -111,14 +114,13 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
-  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo, paymentFrom, paymentTo,
+  const filters = Object.fromEntries(Object.entries({ status, issue, issueBreakdown, paymentId: selectedPaymentId, postedFrom, postedTo, paymentFrom, paymentTo,
     minAmountMinor, maxAmountMinor, limit: paged ? size : undefined, cursor })
     .filter(([, value]) => value !== undefined));
   if (!Object.keys(filters).length) return report;
   const hasPostedRange = postedFrom !== undefined || postedTo !== undefined;
   const hasPaymentRange = paymentFrom !== undefined || paymentTo !== undefined;
-  const filtered = records.filter(record => (status === undefined || record.status === status)
-    && (issue === undefined || record.issues.includes(issue))
+  const eligible = records.filter(record => (status === undefined || record.status === status)
     && (selectedPaymentId === undefined || record.paymentId === selectedPaymentId)
     && (minimum === null || BigInt(record.amountMinor) >= minimum)
     && (maximum === null || BigInt(record.amountMinor) <= maximum)
@@ -128,11 +130,29 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     && (!hasPostedRange || (record.statement?.postedOn
       && (postedFrom === undefined || record.statement.postedOn >= postedFrom)
       && (postedTo === undefined || record.statement.postedOn <= postedTo))));
+  const filtered = issue === undefined ? eligible : eligible.filter(record => record.issues.includes(issue));
   const positions = new Map(payments.map((payment, index) => [payment.id, index]));
   const eligiblePage = offset < 0 ? filtered : filtered.filter(record => positions.get(record.paymentId) > offset);
   const page = paged ? eligiblePage.slice(0, size) : filtered;
   return { ...report, filters,
+    ...(issueBreakdown === '1' ? { issueSummary: summarizeIssues(eligible) } : {}),
     selection: { count: filtered.length, amountMinor: String(filtered.reduce((total, record) => total + BigInt(record.amountMinor), 0n)) },
     ...(paged ? { nextCursor: eligiblePage.length > size ? cursorFor(page.at(-1).paymentId) : null } : {}),
     records: page };
+}
+
+function summarizeIssues(records) {
+  const groups = new Map();
+  for (const record of records) {
+    for (const issue of record.issues) {
+      const totals = groups.get(issue) ?? { issue, count: 0, amountMinor: 0n };
+      totals.count++;
+      totals.amountMinor += BigInt(record.amountMinor);
+      groups.set(issue, totals);
+    }
+  }
+  return [...coverageIssues].filter(issue => groups.has(issue)).map(issue => {
+    const totals = groups.get(issue);
+    return { ...totals, amountMinor: String(totals.amountMinor) };
+  });
 }

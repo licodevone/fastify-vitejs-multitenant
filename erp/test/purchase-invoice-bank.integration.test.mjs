@@ -166,6 +166,16 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
     await setReference(wrongId);
     assert.deepEqual((await report()).records[0].issues, ['STATEMENT_MISSING', 'LINK_MISMATCH']);
   }
+  const issueBreakdownPath = `${path}&issueBreakdown=1&issue=STATEMENT_MISSING&limit=1`;
+  const issueBreakdown = await get(controller, issueBreakdownPath);
+  assert.equal(issueBreakdown.statusCode, 200, issueBreakdown.payload);
+  assert.deepEqual(issueBreakdown.json().records.map(row => row.paymentId), ['P-INTERNO']);
+  assert.deepEqual(issueBreakdown.json().issueSummary, [
+    { issue: 'STATEMENT_MISSING', count: 1, amountMinor: '1000' },
+    { issue: 'LINK_MISMATCH', count: 1, amountMinor: '1000' },
+  ]);
+  assert.deepEqual((await get(controller, `${issueBreakdownPath}&download=1`)).json(), issueBreakdown.json());
+  assert.deepEqual((await get(controller, `${issueBreakdownPath}&maxAmountMinor=999`)).json().issueSummary, []);
   await setReference(statementEntryId);
 
   await action(controller, 'unreconcile', { paymentId: 'P-INTERNO', statementEntryId, version: 1, reason: 'Revisão documental' });

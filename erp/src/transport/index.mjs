@@ -6,6 +6,9 @@ const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const recordStatuses = new Set(['READY', 'DISPATCHED', 'DELIVERED']);
 const recordLimit = 100;
 const occurrences = new Set(['DELAY', 'DAMAGE', 'DELIVERY_ATTEMPT', 'OTHER']);
+export function isTransportOccurrenceType(value) {
+  return occurrences.has(value);
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
   ['dispatch', { role: 'transport_dispatcher', from: 'READY', to: 'DISPATCHED' }],
@@ -242,7 +245,7 @@ export async function actOnTransportRecord(client, actor, id, action, { reason, 
   if (!transition) fail(400, 'Ação de transporte inválida.', 'INVALID_TRANSPORT_ACTION');
   authorize(actor, transition.role);
   const actionReason = text(reason, 'o motivo da ação', 400);
-  if ((action === 'occurrence' && !occurrences.has(occurrenceType)) || (action !== 'occurrence' && occurrenceType !== undefined)) {
+  if ((action === 'occurrence' && !isTransportOccurrenceType(occurrenceType)) || (action !== 'occurrence' && occurrenceType !== undefined)) {
     fail(400, 'Informe um tipo de ocorrência válido somente para uma ocorrência.', 'INVALID_TRANSPORT_OCCURRENCE');
   }
   const { rows: [row] } = await client.query(

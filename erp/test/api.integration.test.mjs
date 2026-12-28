@@ -4794,6 +4794,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(carrierDispatchDownload.headers['content-disposition'], 'attachment; filename="despachos-transportadora.json"');
   assert.equal(carrierDispatchDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(carrierDispatchDownload.json(), { schemaVersion: 1, ...carrierDispatchPage });
+  const carrierOccurrenceQuery = `${carrierDispatchParams}&occurrenceType=DELAY`;
+  const carrierOccurrences = await get(`${carrierDispatchPath}?${carrierOccurrenceQuery}`, deliveryReceiver);
+  assert.equal(carrierOccurrences.filteredCount, '1');
+  assert.equal(carrierOccurrences.dispatches[0].occurrenceCount, '1');
+  assert.equal(carrierOccurrences.dispatches[0].latestOccurrence.type, 'DELAY');
+  assert.doesNotMatch(JSON.stringify(carrierOccurrences), /Atraso de teste/);
+  assert.deepEqual(await get(`${carrierDispatchPath}/export?${carrierOccurrenceQuery}`, deliveryReceiver),
+    { schemaVersion: 1, ...carrierOccurrences });
   const carrierPromiseDelta = carrierDispatchPage.dispatches[0].daysFromPromise;
   const carrierDeltaQuery = `&minDaysFromPromise=${carrierPromiseDelta}&maxDaysFromPromise=${carrierPromiseDelta}`;
   const scopedDispatchDays = await get(`${carrierDispatchPath}?${carrierDispatchParams}${carrierDeltaQuery}`, deliveryReceiver);
@@ -7872,6 +7880,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(branchSupportFile.statusCode, 200, branchSupportFile.payload);
   assert.equal(branchSupportFile.headers['content-disposition'], 'attachment; filename="pendencias-pos-corte-filial.json"');
   assert.deepEqual(branchSupportFile.json(), branchSupportOverview);
+  const branchSupportCutoff = reportedIssue.json().issue.createdAt.slice(0, 10);
+  const branchHistoricalSupportPath = `${branchSupportPath}&asOf=${branchSupportCutoff}`;
+  const branchHistoricalSupport = await get(branchHistoricalSupportPath, rolloutPlanner);
+  assert.deepEqual(branchHistoricalSupport, { ...branchSupportOverview, filters: { ...branchSupportOverview.filters, asOf: branchSupportCutoff } });
+  assert.deepEqual(await get(`${branchHistoricalSupportPath}&download=1`, rolloutPlanner), branchHistoricalSupport);
+  assert.equal((await get(`${branchSupportPath}&asOf=2026-02-30`, rolloutPlanner, 400)).code, 'INVALID_BRANCH_ROLLOUT_SUPPORT_CUTOFF');
   const idleSupportQuery = 'idleHours=1&minimumIdleHours=0';
   const supportTargetQuery = 'targetHours=24&targetStatus=WITHIN_TARGET';
   const branchSupportTargetPath = `${branchSupportPath}&${supportTargetQuery}`;
@@ -8911,6 +8925,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const payable = january.balances.find(row => row.currency === 'BRL' && row.account === 'ACCOUNTS_PAYABLE');
   assert.equal(liabilityMovements.currencies[0].totals.closingMinor, String(-BigInt(payable.closingMinor)));
   assert.deepEqual(await get(`${liabilityMovementsPath}&download=1`, controller), liabilityMovements);
+  for (const path of [assetMovementsPath, liabilityMovementsPath]) {
+    const historicalPath = `${path}&asOf=2000-01-01`;
+    const historical = await get(historicalPath, controller);
+    assert.equal(historical.asOf, '2000-01-01');
+    assert.deepEqual(historical.currencies, []);
+    assert.deepEqual(await get(`${historicalPath}&download=1`, controller), historical);
+    assert.equal((await get(`${path}&asOf=2026-02-30`, controller, 400)).code, 'INVALID_BALANCE_ACCOUNT_MOVEMENT_CUTOFF');
+  }
   const cashMovementsPath = '/api/accounting/cash-movements?period=2027-01&accounts=BANK&currency=BRL';
   await get(cashMovementsPath, warehouse, 403);
   const cashMovements = await get(cashMovementsPath, controller);

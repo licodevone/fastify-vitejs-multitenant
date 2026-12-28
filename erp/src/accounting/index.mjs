@@ -831,9 +831,12 @@ async function selectMovementAccounts(db, actor, accounts, currency, type) {
   return { codes, chart };
 }
 
-async function readBalanceAccountMovements(db, actor, { period, accounts, currency }, type) {
+async function readBalanceAccountMovements(db, actor, { period, accounts, currency, asOf }, type) {
   requireRead(actor);
   const date = periodDate(period);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_BALANCE_ACCOUNT_MOVEMENT_CUTOFF');
+  }
   const { codes, chart } = await selectMovementAccounts(db, actor, accounts, currency, type);
   const liability = type === 'LIABILITY';
   const sign = liability ? -1 : 1;
@@ -842,6 +845,7 @@ async function readBalanceAccountMovements(db, actor, { period, accounts, curren
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3 AND line.account = ANY($4::text[])
       AND ($5::text IS NULL OR entry.currency = $5)
+      AND ($7::date IS NULL OR entry.occurred_at < (($7::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), balances AS (
     SELECT currency, account,
       ($6::int * coalesce(sum(debit - credit) FILTER (WHERE period < $3), 0))::text AS "previousMinor",
@@ -856,7 +860,7 @@ async function readBalanceAccountMovements(db, actor, { period, accounts, curren
   )
   SELECT ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY currency, account) AS balances,
     ARRAY(SELECT to_jsonb(origins) FROM origins ORDER BY currency, module) AS origins`,
-  [actor.companyId, actor.branchId, date, codes, currency ?? null, sign]);
+  [actor.companyId, actor.branchId, date, codes, currency ?? null, sign, asOf ?? null]);
   const groups = new Map();
   const columns = ['previousMinor', 'openingAdjustmentMinor', 'debitMinor', 'creditMinor'];
   const withEndingBalance = row => {
@@ -869,7 +873,7 @@ async function readBalanceAccountMovements(db, actor, { period, accounts, curren
     groups.get(code).accounts.push(withEndingBalance({ ...row, active: chart.get(row.account).active }));
   }
   for (const { currency: code, ...row } of origins) groups.get(code).origins.push(row);
-  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null,
+  return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, ...(asOf === undefined ? {} : { asOf }),
     currencies: [...groups.values()].map(group => ({ ...group, totals: withEndingBalance(Object.fromEntries(columns.map(key =>
       [key, String(group.accounts.reduce((sum, row) => sum + BigInt(row[key]), 0n))]))) })) };
 }

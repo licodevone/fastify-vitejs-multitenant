@@ -299,7 +299,7 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
   });
 
   await t.test('resume tipos do plano por moeda e preserva contas históricas sem cadastro', async () => {
-    const legacy = post('LEGACY', 'BRL', 6, '2026-05-07T12:00:00.000Z');
+    const legacy = post('LEGACY', 'BRL', 6, '2026-05-07T00:00:00.000Z');
     legacy.lines[1].account = 'LEGACY_OFFSET';
     const bank = post('BANK', 'BRL', 8, '2026-05-07T12:00:00.000Z');
     bank.lines[0].account = 'BANK';
@@ -368,6 +368,20 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.equal(liability.totals.closingMinor, '9007199254741013');
     assert.equal(liability.totals.netMinor, '13');
     assert.deepEqual(liability.origins, [{ module: 'purchase', debitMinor: '0', creditMinor: '13', netMinor: '13' }]);
+    const asOf = '2026-05-06';
+    const assetAtCutoff = await readAssetAccountMovements(pool, manager, { ...movementFilters, asOf });
+    assert.equal(assetAtCutoff.asOf, asOf);
+    assert.deepEqual(assetAtCutoff.currencies[0].totals, {
+      previousMinor: '9007199254740993', openingAdjustmentMinor: '7', openingMinor: '9007199254741000',
+      debitMinor: '5', creditMinor: '0', netMinor: '5', closingMinor: '9007199254741005',
+    });
+    assert.deepEqual(assetAtCutoff.currencies[0].origins, [{ module: 'purchase', debitMinor: '5', creditMinor: '0', netMinor: '5' }]);
+    const liabilityAtCutoff = await readLiabilityAccountMovements(pool, manager, { ...movementFilters, accounts: 'RECEIPT_CLEARING', asOf });
+    assert.equal(liabilityAtCutoff.currencies[0].totals.netMinor, '5');
+    assert.deepEqual(await readAssetAccountMovements(pool, manager, { ...movementFilters, asOf: '2026-05-07' }),
+      { ...movements, asOf: '2026-05-07' });
+    await assert.rejects(readLiabilityAccountMovements(null, manager, { ...movementFilters, asOf: '2026-02-30' }),
+      { code: 'INVALID_BALANCE_ACCOUNT_MOVEMENT_CUTOFF' });
     assert.deepEqual((await readLiabilityAccountMovements(pool, { ...actor, branchId: 'mg' }, { ...movementFilters, accounts: 'RECEIPT_CLEARING' })).currencies, []);
     await assert.rejects(readLiabilityAccountMovements(pool, actor, { ...movementFilters, accounts: 'BANK' }),
       { code: 'INVALID_LIABILITY_MOVEMENT_ACCOUNTS' });

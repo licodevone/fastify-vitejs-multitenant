@@ -78,6 +78,8 @@ A conferência inclui `statusCounts` para todo o período da transportadora e `f
 
 Use `minDaysFromPromise` e `maxDaysFromPromise` para selecionar uma faixa inclusiva dessa diferença. Os limites são inteiros, podem ser usados separadamente e se combinam com `status`. Despachos sem prazo ficam fora quando há pelo menos um limite. As contagens de todo o período continuam disponíveis no painel e no JSON.
 
+Use `occurrenceDetail=1` para incluir o total de ocorrências e o tipo e horário da última registrada até o corte local. Use `occurrenceType=DELAY|DAMAGE|DELIVERY_ATTEMPT|OTHER` para selecionar despachos com pelo menos uma ocorrência do tipo ou `NONE` para selecionar despachos sem ocorrências. O filtro inclui o detalhamento e se combina com os filtros de prazo antes da paginação. A última ocorrência e a contagem abrangem todos os tipos até o corte, e `statusCounts` abrange todos os despachos do período. O painel e o JSON preservam a seleção. O motivo e a autoria ficam no histórico individual do transporte.
+
 ## Prazos das cargas
 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.

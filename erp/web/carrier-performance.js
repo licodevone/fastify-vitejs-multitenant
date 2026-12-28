@@ -15,6 +15,7 @@ const dispatchStatuses = {
   PENDING_WITHIN_PROMISE: 'Em trânsito no prazo',
   PENDING_LATE: 'Em trânsito em atraso',
 };
+const occurrenceTypes = { DELAY: 'Atraso', DAMAGE: 'Avaria', DELIVERY_ATTEMPT: 'Tentativa de entrega', OTHER: 'Outra ocorrência' };
 
 function renderCarrierDispatches(carrier, dates, { api, element, field, makeTable, activityDate }) {
   const details = element('details');
@@ -22,6 +23,8 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
   const submit = element('button', 'Consultar despachos', 'secondary');
   submit.type = 'submit';
   form.append(field('status', 'Situação no corte', { choices: [['', 'Todas'], ...Object.entries(dispatchStatuses)], optional: true }),
+    field('occurrenceType', 'Ocorrência até o corte', { choices: [['', 'Todas'], ['NONE', 'Sem ocorrências'],
+      ...Object.entries(occurrenceTypes)], optional: true }),
     field('minDaysFromPromise', 'Dias em relação ao prazo, mínimo', { type: 'number', step: 1, optional: true }),
     field('maxDaysFromPromise', 'Dias em relação ao prazo, máximo', { type: 'number', step: 1, optional: true }), submit);
   const result = element('div');
@@ -38,11 +41,13 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
       result.replaceChildren(makeTable(['Situação no período', 'Despachos'],
         Object.entries(dispatchStatuses).map(([status, label]) => [label, statusCounts[status]])),
       element('p', `${filteredCount} despachos no recorte selecionado.`), dispatches.length
-        ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte', 'Dias em relação ao prazo', 'Situação'],
+        ? makeTable(['Registro de transporte', 'Venda', 'Expedição', 'Despacho', 'Prazo', 'Entrega até o corte',
+          'Dias em relação ao prazo', 'Situação', 'Ocorrências', 'Última ocorrência'],
           dispatches.map(row => [row.transportId, row.saleId, row.shipmentId, activityDate(row.dispatchedAt),
             row.promisedDeliveryOn ?? '—', row.deliveredAt ? activityDate(row.deliveredAt) : '—',
             row.daysFromPromise === null ? '—' : row.daysFromPromise > 0 ? `+${row.daysFromPromise}` : String(row.daysFromPromise),
-            dispatchStatuses[row.status]]))
+            dispatchStatuses[row.status], row.occurrenceCount, row.latestOccurrence
+              ? `${occurrenceTypes[row.latestOccurrence.type]} · ${activityDate(row.latestOccurrence.occurredAt)}` : '—']))
         : element('p', 'Nenhum despacho para esta situação no período.'));
       const download = element('a', 'Baixar despachos em JSON', 'secondary');
       download.href = `${dispatchPath}/export?${params}`;
@@ -64,6 +69,7 @@ function renderCarrierDispatches(carrier, dates, { api, element, field, makeTabl
 
   function loadSelection() {
     const params = new URLSearchParams(dates);
+    params.set('occurrenceDetail', '1');
     for (const [name, value] of new FormData(form)) if (value) params.set(name, value);
     void load(params);
   }

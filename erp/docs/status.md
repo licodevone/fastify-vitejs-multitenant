@@ -320,6 +320,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. As referências de custo de ajustes filtram por moeda e permitem consultar recebimentos estornados para auditoria.
 - Operação técnica. A fila de alertas encerrados filtra pelo cumprimento da meta de resolução e mostra os totais por gravidade.
 
+- Compras. A conferência bancária da nota agrupa contagens e valores por causa de divergência antes da paginação.
+- Contabilidade. Os movimentos de ativo e passivo aceitam corte UTC pela ocorrência dos lançamentos.
+- Transporte. O histórico por transportadora filtra pelo tipo de ocorrência e mostra a última ocorrência disponível até o corte.
+- Implantação. A visão de suporte da filial reconstitui pendências e cumprimento de metas ao fim de uma data UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

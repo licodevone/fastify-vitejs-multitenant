@@ -658,6 +658,29 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(Object.fromEntries(detail.dispatches.map(row => [row.status, row.daysFromPromise])), {
       NO_PROMISE: null, ON_TIME_DELIVERED: 0, LATE_DELIVERED: 1, PENDING_WITHIN_PROMISE: -2, PENDING_LATE: 1,
     });
+    const pendingDispatch = detail.dispatches.find(row => row.status === 'PENDING_LATE');
+    await db.query(`INSERT INTO erp_transport_event
+      (transport_record_id, action, previous_status, next_status, occurrence_type, actor_id, reason, occurred_at)
+      VALUES ($1, 'occurrence', 'DISPATCHED', 'DISPATCHED', 'DELAY', 'receiver', 'Relato interno', '2026-01-06T08:00:00Z'),
+        ($1, 'occurrence', 'DISPATCHED', 'DISPATCHED', 'DAMAGE', 'receiver', 'Relato interno', '2026-01-07T02:59:59.999999Z'),
+        ($1, 'occurrence', 'DISPATCHED', 'DISPATCHED', 'OTHER', 'receiver', 'Relato interno', '2026-01-07T03:00:00Z')`,
+    [pendingDispatch.transportId]);
+    const withEvents = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceType: 'DELAY' });
+    assert.equal(withEvents.occurrenceDetail, '1');
+    assert.equal(withEvents.filteredCount, '1');
+    assert.deepEqual(withEvents.statusCounts, detail.statusCounts);
+    assert.equal(withEvents.dispatches[0].transportId, pendingDispatch.transportId);
+    assert.equal(withEvents.dispatches[0].occurrenceCount, '2');
+    assert.equal(withEvents.dispatches[0].latestOccurrence.type, 'DAMAGE');
+    assert.equal(new Date(withEvents.dispatches[0].latestOccurrence.occurredAt).toISOString(), '2026-01-07T02:59:59.999Z');
+    assert.doesNotMatch(JSON.stringify(withEvents), /Relato interno|actorId|reason/);
+    const withoutEvents = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceType: 'NONE' });
+    assert.equal(withoutEvents.filteredCount, '4');
+    assert.ok(withoutEvents.dispatches.every(row => row.occurrenceCount === '0' && row.latestOccurrence === null));
+    assert.equal((await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceType: 'OTHER' })).filteredCount, '0');
+    assert.equal((await getCarrierPerformanceDispatches(db, external, carrier, { ...range, occurrenceDetail: '1' })).filteredCount, '0');
+    await assert.rejects(getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, occurrenceDetail: '0' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_OCCURRENCE_FILTER' });
     const late = await getCarrierPerformanceDispatches(db, receiver, carrier, { ...range, status: 'LATE_DELIVERED' });
     assert.deepEqual(late.dispatches, detail.dispatches.filter(row => row.status === 'LATE_DELIVERED'));
     assert.equal(late.filteredCount, '1');

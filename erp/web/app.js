@@ -4327,7 +4327,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         choices: [["comparison", "Comparar competências inicial e final"], ["series", "Mostrar todas as competências"]],
       }), field("seriesBreakdown", "Saldos por conta na série mensal", {
         choices: [["", "Somente saldo do conjunto"], ["1", "Detalhar por conta"]], optional: true,
-      })] : []),
+      })] : [field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true })]),
     field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
       { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
@@ -4347,6 +4347,8 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const params = new URLSearchParams({ period: data.get("period"), accounts: data.get("accounts").trim() });
     const currency = data.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    const cutoff = data.get("asOf");
+    if (cutoff) params.set("asOf", cutoff);
     const baseline = data.get("from");
     const series = cash && data.get("rangeView") === "series";
     const endpoint = series ? `${path}/series` : baseline ? `${path}/comparison` : path;
@@ -4359,7 +4361,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     submit.disabled = true;
     output.textContent = "Consultando saldos e movimentos…";
     try {
-      const { currencies, from, to } = await api(`${endpoint}?${params}`);
+      const { currencies, from, to, asOf } = await api(`${endpoint}?${params}`);
       const values = (row, code) => fields.map(key => accountingMoney(row[key], code));
       const download = element("a", "Baixar movimentos em JSON", "secondary");
       download.href = `${endpoint}?${params}&download=1`;
@@ -4399,6 +4401,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
       output.replaceChildren(currencies.length ? makeTable(["Moeda", ...headers],
         currencies.map(group => [group.currency, ...values(group.totals, group.currency)]))
         : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
+      if (asOf) output.prepend(element("p", `Ocorrências até o fim de ${asOf} (UTC).`));
       const accounts = currencies.flatMap(group => (group.accounts ?? []).map(row => [
         row.account, group.currency, row.active ? "Ativa" : "Inativa", ...values(row, group.currency),
       ]));
@@ -7778,6 +7781,7 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     params.set("invoiceId", invoiceId);
     params.set("limit", "50");
+    params.set("issueBreakdown", "1");
     return params;
   }
   async function load(params = selectionQuery()) {
@@ -7786,12 +7790,17 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     submit.disabled = true;
     output.textContent = "Conferindo pagamentos no extrato…";
     try {
-      const { currency, summary, records, selection, nextCursor } = await api(`${path}?${params}`);
+      const { currency, summary, issueSummary, records, selection, nextCursor } = await api(`${path}?${params}`);
       const download = element("a", "Baixar conferência bancária em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren();
       if (summary.length) output.append(makeTable(["Situação na nota", "Pagamentos", "Valor"], summary.map(row =>
         [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
+      if (issueSummary?.length) {
+        output.append(makeTable(["Causa da divergência", "Pagamentos", "Valor dos pagamentos"], issueSummary.map(row =>
+          [issues[row.issue], row.count, accountingMoney(row.amountMinor, currency)])),
+        element("p", "Um pagamento pode aparecer em mais de uma causa."));
+      }
       if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
         output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Lançamento no extrato", "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [

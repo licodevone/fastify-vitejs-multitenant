@@ -43,6 +43,16 @@ test('a conferência de pagamentos recorta a data UTC independentemente da data 
   await assert.rejects(inspect({ paymentTo: '2026-02-30' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE' });
   await assert.rejects(inspect({ paymentFrom: '2026-12-22', paymentTo: '2026-12-21' }),
     { code: 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE' });
+  const divergentDb = { query: async () => ({ rows: [{ id: statementId, currency: 'USD', direction: 'DEBIT',
+    amountMinor: '9007199254740993', purchaseId: purchase.id, paymentId: 'VINCULADO', postedOn: '2026-12-22' }] }) };
+  const issueSummary = await inspectPurchaseInvoiceBankCoverage(divergentDb, actor('controller'), purchase, 'N1',
+    { ...filters, issue: 'AMOUNT_MISMATCH', issueBreakdown: '1' });
+  assert.deepEqual(issueSummary.issueSummary, [
+    { issue: 'AMOUNT_MISMATCH', count: 1, amountMinor: '9007199254740992' },
+    { issue: 'CURRENCY_MISMATCH', count: 1, amountMinor: '9007199254740992' },
+  ]);
+  assert.equal(issueSummary.selection.count, 1);
+  await assert.rejects(inspect({ issueBreakdown: '0' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_ISSUE_BREAKDOWN' });
 });
 
 function submitted() {
