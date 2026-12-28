@@ -36,6 +36,10 @@ test('conciliação de custódia confere o cursor e o perfil antes da consulta',
   await assert.rejects(listTransferredLotCustody(db, destination, { expiryDays: '366' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_DAYS' });
   await assert.rejects(listTransferredLotCustody(db, destination, { expiryStatus: 'UNKNOWN' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_STATUS' });
   await assert.rejects(listTransferredLotCustody(db, destination, { qualityStatus: 'UNKNOWN' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_QUALITY_STATUS' });
+  await assert.rejects(listTransferredLotCustody(db, destination, { limit: '101' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_LIMIT' });
+  for (const cursor of ['[', '{}', '["AAA","LOT-01","horizonte-sp",null]', '["AAA","LOT-01","horizonte-sp","invalido"]']) {
+    await assert.rejects(listTransferredLotCustody(db, destination, { cursor }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_CURSOR' });
+  }
 });
 
 test('conciliação de custódia pagina por situação e SKU com total e exportação de todo o recorte', { skip: !url }, async t => {
@@ -275,5 +279,45 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
     assert.deepEqual((await listTransferredLotCustody(db, destination, { ...filters, qualityStatus: 'CLEAR' })).lots, []);
     assert.deepEqual((await listTransferredLotCustody(db, origin, filters)).summary, []);
     assert.equal((await listTransferredLotCustody(db, destination, { sku: 'AAA' })).lots[0].expiryStatus, undefined);
+  });
+
+  await t.test('pagina os lotes do destino antes do JSON e preserva os totais do recorte', async () => {
+    const reportId = randomUUID();
+    const transferId = randomUUID();
+    await db.query(`INSERT INTO erp_production_report (id, company_id, order_id, quantity, reported_by, reason, lot_code, lot_branch_id, lot_sku)
+      VALUES ($1, 'horizonte', '20000000-0000-4000-8000-000000000001', 1, 'operador', 'Produção do teste', 'LOT-02', 'horizonte-sp', 'AAA')`,
+    [reportId]);
+    await db.query(`INSERT INTO erp_production_lot_stock (report_id, company_id, branch_id, sku, quantity)
+      VALUES ($1, 'horizonte', 'horizonte-sp', 'AAA', 0)`, [reportId]);
+    const items = JSON.stringify([{ sku: 'AAA', lotCode: 'LOT-02', quantity: 1 }]);
+    await db.query(`INSERT INTO erp_stock_transfer (id, company_id, origin_branch_id, destination_branch_id, reference, reason, items, created_by)
+      VALUES ($1, 'horizonte', 'horizonte-sp', 'horizonte-mg', 'TRANS-PAGINA-CUSTODIA', 'Transferência do teste', $2, 'expedidor')`,
+    [transferId, items]);
+    await db.query(`INSERT INTO erp_transferred_lot_dispatch (transfer_id, report_id, sku, lot_code, quantity)
+      VALUES ($1, $2, 'AAA', 'LOT-02', 1)`, [transferId, reportId]);
+    await db.query(`WITH delivered AS (
+      INSERT INTO erp_stock_transfer_receipt (transfer_id, items, reason, actor_id)
+      VALUES ($1, $2, 'Recebimento', 'estoque') RETURNING id, transfer_id
+    ) INSERT INTO erp_transferred_lot_custody (receipt_id, transfer_id, company_id, branch_id, sku, lot_code, quantity)
+    SELECT id, transfer_id, 'horizonte', 'horizonte-mg', 'AAA', 'LOT-02', 1 FROM delivered`, [transferId, items]);
+
+    const selection = { sku: 'AAA', limit: '1' };
+    const first = await listTransferredLotCustody(db, destination, selection);
+    assert.equal(first.filteredCount, '2');
+    assert.equal(first.truncated, true);
+    assert.deepEqual(first.lots.map(lot => lot.lotCode), ['LOT-01']);
+    const next = { ...selection, cursor: first.nextCursor };
+    const second = await listTransferredLotCustody(db, destination, next);
+    assert.equal(second.filteredCount, first.filteredCount);
+    assert.deepEqual(second.summary, first.summary);
+    assert.deepEqual(second.lots.map(lot => lot.lotCode), ['LOT-02']);
+    assert.equal(second.nextCursor, null);
+    assert.equal(second.truncated, false);
+    assert.deepEqual(await exportTransferredLotCustody(db, destination, next), {
+      schemaVersion: 1, filters: { sku: 'AAA', limit: 1, expiryDays: 30, cursor: first.nextCursor }, ...second,
+    });
+    await assert.rejects(listTransferredLotCustody(db, destination, { ...next, qualityStatus: 'CLEAR' }),
+      { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_CURSOR' });
+    await assert.rejects(listTransferredLotCustody(db, origin, next), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_CURSOR' });
   });
 });

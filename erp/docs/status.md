@@ -275,10 +275,15 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. A conciliação de custódia filtra a diferença entre a quantidade protegida e o estoque físico livre após reservas, com totais antes da paginação.
 - Manutenção. A fila de estornos de peças reconstitui as solicitações e os pareceres disponíveis até a data de corte UTC.
 
+- Banco. A conferência do documento projetado permite conciliar um pagamento, recebimento ou reembolso efetivamente registrado e compatível com a evidência.
+- Inventário. O dossiê contábil do ajuste confronta lançamento e estorno com a minuta congelada, identifica divergências e consolida o efeito líquido por conta.
+- Estoque. A fila de lotes em custódia na filial de destino permite navegar pelo recorte com totais integrais e exportação paginada.
+- Planejamento. A simulação de capacidade respeita a primeira e a última data de cada ordem e identifica demanda sem alocação até o prazo.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
 2. Contabilidade. Implementar regras de contabilização configuráveis por entidade e ampliar as demonstrações.
-3. Vendas e estoque. Aprofundar devolução e custeio e integrar a conferência de documentos projetados à conciliação bancária definitiva.
+3. Vendas e estoque. Aprofundar devolução e custeio e validar em operação-piloto a sequência de baixa e conciliação dos documentos conferidos.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
 5. Operação técnica. Validar recuperação a ponto no tempo com volumes do piloto e armazenamento independente. Ampliar alertas para falhas das integrações, planejar SSO corporativo e calibrar a capacidade com o volume previsto.

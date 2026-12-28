@@ -1251,7 +1251,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const expiryLabels = { EXPIRED: "Vencido", DUE_SOON: "Vence no horizonte", VALID: "Vence após o horizonte", WITHOUT_EXPIRY: "Sem validade" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let transferQuery = new URLSearchParams({ limit: "50" });
-  let custodyQuery = new URLSearchParams({ summary: "1" });
+  let custodyQuery = new URLSearchParams({ summary: "1", limit: "50" });
   let selectedReleaseStatus = "";
   filters.addEventListener("submit", event => {
     event.preventDefault();
@@ -1325,7 +1325,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       output.append(element("h4", "Lotes em custódia nesta filial"),
         element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
         custodyForm, custodyOutput);
-      function showCustody({ lots, truncated, asOf, filteredCount, summary }) {
+      function showCustody({ lots, nextCursor, asOf, filteredCount, summary }) {
         custodyOutput.replaceChildren(lots.length ? makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], lots.map(lot => [
           lot.sku, lot.lotCode, lot.originBranchId, lot.quantity,
           lot.expiresOn ? `${expiryLabels[lot.expiryStatus]} · ${lot.expiresOn}` : expiryLabels.WITHOUT_EXPIRY, lot.qualityHeld ? "Bloqueado" : "Sem bloqueio",
@@ -1338,16 +1338,22 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
         custodyOutput.prepend(element("p", `${filteredCount} lotes no recorte em ${asOf}, na data local da filial.`));
         if (summary.length) custodyOutput.prepend(makeTable(["Validade", "Qualidade", "Lotes"],
           summary.map(row => [expiryLabels[row.expiryStatus], row.qualityHeld ? "Bloqueado" : "Sem bloqueio", row.lotCount])));
-        if (truncated) custodyOutput.append(element("p", "Exibindo os primeiros 100 lotes em custódia."));
-        const download = element("a", "Baixar lotes em custódia em JSON", "secondary");
+        if (custodyQuery.has("cursor")) custodyOutput.append(button("Primeira página de lotes", () => {
+          const selection = new URLSearchParams(custodyQuery);
+          selection.delete("cursor");
+          void loadCustody(selection);
+        }));
+        if (nextCursor) custodyOutput.append(button("Próximos lotes em custódia", () => {
+          const selection = new URLSearchParams(custodyQuery);
+          selection.set("cursor", nextCursor);
+          void loadCustody(selection);
+        }));
+        const download = element("a", "Baixar esta página de lotes em JSON", "secondary");
         download.href = `${custodyPath}/export?${custodyQuery}`;
         custodyOutput.append(download);
       }
-      custodyForm.addEventListener("submit", async event => {
-        event.preventDefault();
+      async function loadCustody(selection) {
         if (custodySubmit.disabled) return;
-        const selection = new URLSearchParams([...new FormData(custodyForm)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-        selection.set("summary", "1");
         custodySubmit.disabled = true;
         try {
           const report = await api(`${custodyPath}?${selection}`);
@@ -1355,8 +1361,15 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
           custodyQuery = selection;
           showCustody(report);
         } catch (error) {
-          custodyOutput.replaceChildren(element("p", error.message));
+          if (custodyForm.isConnected) custodyOutput.prepend(element("p", error.message));
         } finally { custodySubmit.disabled = false; }
+      }
+      custodyForm.addEventListener("submit", event => {
+        event.preventDefault();
+        const selection = new URLSearchParams([...new FormData(custodyForm)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+        selection.set("summary", "1");
+        selection.set("limit", "50");
+        void loadCustody(selection);
       });
       showCustody(custody);
       const states = { PENDING: "Em revisão", APPROVED: "Liberada", REJECTED: "Rejeitada" };
@@ -1942,17 +1955,22 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
   const availabilityFields = new Map();
   for (const checkbox of choice.querySelectorAll('input[name="orderIds"]')) {
     const order = eligible.find(row => row.id === checkbox.value);
-    const dateField = field("earliestDate", `Data inicial para ${order.sku} · ${order.id.slice(0, 8).toUpperCase()}`,
-      { type: "date", optional: true });
-    const dateInput = dateField.querySelector("input");
+    const orderLabel = `${order.sku} · ${order.id.slice(0, 8).toUpperCase()}`;
+    const dates = element("div", undefined, "filter");
+    const dateFields = [
+      field("earliestDate", `Data inicial para ${orderLabel}`, { type: "date", optional: true }),
+      field("latestDate", `Prazo final para ${orderLabel}`, { type: "date", optional: true }),
+    ];
+    dates.append(...dateFields);
+    const dateInputs = dateFields.map(dateField => dateField.querySelector("input"));
     const syncAvailability = () => {
-      dateField.hidden = !checkbox.checked;
-      dateInput.disabled = !checkbox.checked;
+      dates.hidden = !checkbox.checked;
+      for (const input of dateInputs) input.disabled = !checkbox.checked;
     };
-    checkbox.closest("label").after(dateField);
+    checkbox.closest("label").after(dates);
     checkbox.addEventListener("change", syncAvailability);
     syncAvailability();
-    availabilityFields.set(order.id, dateInput);
+    availabilityFields.set(order.id, dateInputs);
   }
   const calculate = element("button", "Simular capacidade", "secondary");
   calculate.type = "submit";
@@ -1968,21 +1986,25 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     calculate.disabled = true;
     output.textContent = "Calculando capacidade…";
     try {
-      const availability = orderIds.map(orderId => ({ orderId, earliestDate: availabilityFields.get(orderId).value }))
-        .filter(row => row.earliestDate);
+      const availability = orderIds.flatMap(orderId => {
+        const [{ value: earliestDate }, { value: latestDate }] = availabilityFields.get(orderId);
+        return earliestDate || latestDate
+          ? [{ orderId, ...(earliestDate && { earliestDate }), ...(latestDate && { latestDate }) }] : [];
+      });
       const scenario = { orderIds, ...(availability.length > 0 && { availability }), shifts: data.getAll("shiftDate").map((date, index) => ({
         date, minutes: Number(minutes[index]), ...(reserved[index] === "" ? {} : { reservedMinutes: Number(reserved[index]) }),
       })) };
       const { simulation } = await api("/api/planning/capacity", scenario);
       const total = simulation.total;
-      output.replaceChildren(element("p", `${total.allocatedMinutes} min alocados de ${total.demandMinutes} min de demanda calculada. ${total.unscheduledMinutes} min ficaram sem capacidade.`),
+      output.replaceChildren(element("p", `${total.allocatedMinutes} min alocados de ${total.demandMinutes} min de demanda calculada. ${total.unscheduledMinutes} min ficaram sem alocação.`),
         makeTable(["Dia", "Capacidade em minutos", "Já comprometido", "Alocado na simulação", "Disponível"], simulation.shifts.map(shift => [
           shift.date, shift.capacityMinutes, shift.reservedMinutes ?? 0, shift.plannedMinutes, shift.availableMinutes,
-        ])), makeTable(["Ordem", "Produto", "Data inicial", "Previsto", "Realizado", "Restante", "Alocado", "Sem capacidade", "Distribuição por dia"],
-          simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.earliestDate ?? "—", order.plannedMinutes ?? "—",
+        ])), makeTable(["Ordem", "Produto", "Data inicial", "Prazo final", "Previsto", "Realizado", "Restante", "Alocado", "Sem alocação", "Distribuição por dia"],
+          simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.earliestDate ?? "—", order.latestDate ?? "—", order.plannedMinutes ?? "—",
             order.actualMinutes ?? "—", order.remainingMinutes ?? "—", order.scheduledMinutes ?? "—", order.unscheduledMinutes ?? "—",
             order.allocations.map(allocation => `${allocation.date} · ${allocation.minutes} min`).join(" / ") || "—"])));
       if (total.ordersWithoutRouting) output.append(element("p", `${total.ordersWithoutRouting} ordem(ns) sem roteiro ficaram fora do cálculo de demanda.`));
+      if (total.ordersMissingDeadline) output.append(element("p", `${total.ordersMissingDeadline} ordem(ns) com demanda sem alocação até o prazo final.`));
       output.append(button("Baixar simulação em JSON", () => downloadJson(element, { schemaVersion: 1, scenario, simulation }, "simulacao-capacidade.json")));
     } catch (error) { output.textContent = error.message; }
     finally { calculate.disabled = false; }

@@ -12,7 +12,7 @@ import {
   getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, listBankBalanceEvidence,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
-  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
+  prepareBankProjectedDocumentMatch, previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
   reviewBankBalanceEvidence, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
@@ -99,7 +99,8 @@ test('compara saldos projetados com linhas bancárias por direção, valor, moed
   assert.equal(recorded.review.reviewedBy, controller.id);
   assert.equal(recorded.review.reason, 'Nota vinculada para acompanhamento');
   const reviewed = await compareBankStatementProjectedDocuments(db, treasury, debit.id);
-  assert.deepEqual(reviewed, { ...outgoing, review: recorded.review });
+  assert.deepEqual(reviewed, { ...outgoing, review: recorded.review,
+    reconciliationCandidates: { kind: 'SUPPLIER_PAYMENT', documents: [], truncated: false } });
   await assert.rejects(db.query('DELETE FROM erp_bank_projected_document_review WHERE statement_entry_id = $1', [debit.id]),
     { code: '55000' });
   await transaction(db, client => matchBankStatementEntry(client, controller, {
@@ -111,6 +112,75 @@ test('compara saldos projetados com linhas bancárias por direção, valor, moed
   assert.deepEqual(matched.documents, []);
   assert.deepEqual(matched.review, recorded.review);
   await assert.rejects(review(controller), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
+});
+
+test('concilia conferências somente com registros exatos da mesma fatura, sem novos saldos ou partidas', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  const cases = [
+    { kind: 'SUPPLIER_PAYMENT', field: 'payableMinor', records: 'payments', direction: 'DEBIT', extras: { status: 'RECORDED' } },
+    { kind: 'CUSTOMER_RECEIPT', field: 'collectibleMinor', records: 'receipts', direction: 'CREDIT', extras: {} },
+    { kind: 'CUSTOMER_REFUND', field: 'refundableMinor', records: 'refunds', direction: 'DEBIT', extras: {} },
+  ];
+  for (const { kind, field, records, direction, extras } of cases) {
+    const isPurchase = records === 'payments';
+    const table = isPurchase ? 'erp_purchase' : 'erp_sales_order';
+    const store = isPurchase ? createPurchaseStore(db) : createSalesStore(db);
+    const id = randomUUID();
+    const invoiceId = `NOTA-${kind}`;
+    const postedOn = '2026-12-20';
+    const occurredAt = `${postedOn}T13:00:00.000Z`;
+    const snapshot = { id, companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
+      status: isPurchase ? 'APPROVED' : 'CONFIRMED', journal: [], timeline: [], stockEffects: [],
+      invoices: [{ id: invoiceId, totalMinor: 2000, paidMinor: 0, status: 'OPEN', dueDate: postedOn,
+        outstandingMinor: field === 'collectibleMinor' ? 2000 : 0, refundableMinor: field === 'refundableMinor' ? 2000 : 0 }],
+      payments: [], receipts: [], refunds: [] };
+    await db.query(`INSERT INTO ${table} (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)`,
+      [id, snapshot.companyId, snapshot.branchId, snapshot]);
+    const { entries: [entry] } = await transaction(db, client => importBankStatement(client, treasury, {
+      accountCode: 'B01', accountLabel: 'Conta de teste',
+      entries: [{ postedOn, currency: 'BRL', amountMinor: 2000, direction, reference: kind }],
+    }));
+    const payload = { reference: 'EXATO', reason: 'Conciliação confirmada' };
+    const match = (actor, values = payload, key = randomUUID()) =>
+      idempotentMutation(db, actor, key, { module: 'bank-projected-document-match', entryId: entry.id, payload: values }, async client => {
+        const intent = await prepareBankProjectedDocumentMatch(client, actor, entry.id, values);
+        assert.equal(intent.kind, kind);
+        return store.mutateWithClient(client, { actor, id: intent.documentId, action: 'reconcile', payload: intent.input, key });
+      }, { consistentSnapshot: true });
+    await assert.rejects(match(controller), { code: 'BANK_PROJECTED_REVIEW_REQUIRED' });
+    const { review } = await transaction(db, client => recordBankProjectedDocumentReview(client, controller, entry.id,
+      { documentId: id, invoiceId, field, reason: 'Vínculo preliminar' }));
+    await assert.rejects(match(controller), { code: 'BANK_PROJECTED_MATCH_UNAVAILABLE' });
+    snapshot[records] = [
+      { id: 'EXATO', invoiceId, amountMinor: 2000, occurredAt, ...extras },
+      { id: 'OUTRA-NOTA', invoiceId: 'OUTRA', amountMinor: 2000, occurredAt, ...extras },
+      { id: 'OUTRO-VALOR', invoiceId, amountMinor: 1950, occurredAt, ...extras },
+    ];
+    await db.query(`UPDATE ${table} SET snapshot = $2 WHERE id = $1`, [id, snapshot]);
+    const comparison = await compareBankStatementProjectedDocuments(db, treasury, entry.id);
+    assert.deepEqual(comparison.reconciliationCandidates, { kind, documents: [{ reference: 'EXATO', occurredAt }], truncated: false });
+    await assert.rejects(match(controller, { ...payload, reference: 'OUTRA-NOTA' }), { code: 'BANK_PROJECTED_MATCH_UNAVAILABLE' });
+    await assert.rejects(match(controller, { ...payload, reference: 'OUTRO-VALOR' }), { code: 'BANK_PROJECTED_MATCH_UNAVAILABLE' });
+    await assert.rejects(match(treasury), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+    await assert.rejects(match(remote), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+    const keys = [randomUUID(), randomUUID()];
+    const attempts = await Promise.allSettled(keys.map(key => match(controller, payload, key)));
+    const winner = attempts.findIndex(row => row.status === 'fulfilled');
+    assert.notEqual(winner, -1);
+    assert.equal(attempts[1 - winner].reason.code, 'BANK_STATEMENT_ALREADY_MATCHED');
+    const matched = attempts[winner].value;
+    assert.deepEqual(await match(controller, payload, keys[winner]), matched);
+    assert.deepEqual(matched.journal, snapshot.journal);
+    assert.deepEqual(matched.invoices, snapshot.invoices);
+    assert.deepEqual(matched[records].slice(1), snapshot[records].slice(1));
+    assert.equal(matched[records][0].reconciliation.statementEntryId ?? matched[records][0].reconciliation.bankStatement.id, entry.id);
+    const confirmed = await compareBankStatementProjectedDocuments(db, treasury, entry.id);
+    assert.deepEqual(confirmed.review, review);
+    assert.equal(confirmed.entry.matched, true);
+    assert.deepEqual(confirmed.reconciliationCandidates.documents, []);
+  }
+  assert.equal((await db.query('SELECT count(*)::int AS total FROM erp_ledger_entry')).rows[0].total, 0);
 });
 
 test('recibos de importação preservam autoria, precisão, escopo e idempotência', { skip: !url }, async t => {

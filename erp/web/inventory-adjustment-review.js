@@ -357,6 +357,39 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       finally { inspectValuation.disabled = false; }
     });
     const history = element('details');
+    const cycleUrl = `${path}/${encodeURIComponent(countId)}/accounting-cycle`;
+    const cycleOutput = element('div');
+    cycleOutput.setAttribute('aria-live', 'polite');
+    const inspectCycle = button('Conferir ciclo contábil', async () => {
+      inspectCycle.disabled = true;
+      cycleOutput.textContent = 'Conferindo partidas do ajuste…';
+      try {
+        const report = await api(cycleUrl);
+        const statuses = { NOT_REQUIRED: 'Sem ajuste', AWAIT_VALUATION: 'Aguardando valoração', AWAIT_POSTING: 'Aguardando lançamento',
+          POSTED: 'Lançado no razão', REVERSED: 'Estornado no razão', DIVERGENT: 'Divergência no razão' };
+        const fields = { MISSING_ENTRY: 'Partida ausente', EXTRA_ENTRY: 'Partida sem evidência', sourceType: 'Tipo da origem',
+          sourceReference: 'Referência da origem', reversalOf: 'Vínculo com o lançamento', occurredAt: 'Data contábil',
+          period: 'Competência', currency: 'Moeda', lines: 'Partidas' };
+        cycleOutput.replaceChildren(element('p', statuses[report.status]));
+        for (const { expected, posted, differences } of report.trail) {
+          const title = !expected ? 'Partida adicional' : expected.reversalOf ? 'Estorno' : 'Lançamento';
+          cycleOutput.append(element('h5', title), element('p', differences.length
+            ? differences.map(field => fields[field]).join(' · ') : 'Partida conferida.'));
+          if (expected) cycleOutput.append(element('p', `${expected.actor} · ${activityDate(expected.recordedAt)} · ${expected.reason}`));
+          if (posted) cycleOutput.append(element('p', `Razão ${posted.ledgerEntryId} · ${posted.period} · ${posted.currency}`),
+            postingLinesTable(posted.lines));
+          if (expected && differences.length) {
+            cycleOutput.append(element('p', `Partida esperada · ${expected.period} · ${expected.currency}`), postingLinesTable(expected.lines));
+          }
+        }
+        if (report.balancesByAccount.length) cycleOutput.append(makeTable(['Moeda', 'Conta', 'Saldo líquido em unidades mínimas'],
+          report.balancesByAccount.map(row => [row.currency, row.account, row.netMinor])));
+        const download = element('a', 'Baixar ciclo contábil em JSON', 'secondary');
+        download.href = `${cycleUrl}?download=1`;
+        cycleOutput.append(download);
+      } catch (error) { cycleOutput.textContent = error.message; }
+      finally { inspectCycle.disabled = false; }
+    });
     const entries = element('div');
     entries.setAttribute('aria-live', 'polite');
     const comparisonNotice = element('p');
@@ -500,7 +533,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     }
     history.append(element('summary', 'Histórico de prontidão documental'), comparisonNotice, entries, historicalComparison);
     history.addEventListener('toggle', () => { if (history.open) void loadHistory(); });
-    section.append(inspect, result, inspectValuation, readinessOutput, history);
+    section.append(inspect, result, inspectValuation, readinessOutput, inspectCycle, cycleOutput, history);
     return section;
   }
 

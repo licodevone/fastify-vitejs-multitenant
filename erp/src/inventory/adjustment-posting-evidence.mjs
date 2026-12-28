@@ -12,6 +12,69 @@ export async function inspectInventoryAdjustmentPostingEvidence(client, actor, c
   return inspectAdjustmentEvidence(client, actor, adjustment);
 }
 
+export async function inspectInventoryAdjustmentAccountingCycle(client, actor, countId) {
+  const adjustment = await readInventoryAdjustment(client, actor, countId);
+  const id = adjustment.countId;
+  const valuation = await readRecordedValuation(client, id);
+  const { rows: expected } = await client.query(`WITH stages AS (
+      SELECT captured.source_entry_id, 'inventory_count'::text AS source_type, NULL::text AS reversal_of,
+        count_row.decided_at AS occurred_at, captured.posted_by AS actor, captured.posted_at AS recorded_at, captured.reason
+      FROM erp_inventory_adjustment_posting captured JOIN erp_inventory_count count_row ON count_row.id = captured.count_id
+      WHERE captured.count_id = $3 AND captured.company_id = $1 AND captured.branch_id = $2
+      UNION ALL
+      SELECT captured.source_entry_id, 'inventory_count_reversal', captured.count_id::text,
+        captured.effective_at, captured.reversed_by, captured.reversed_at, captured.reason
+      FROM erp_inventory_adjustment_posting_reversal captured
+      WHERE captured.count_id = $3 AND captured.company_id = $1 AND captured.branch_id = $2
+    )
+    SELECT source_entry_id AS "sourceEntryId", source_type AS "sourceType", reversal_of AS "reversalOf",
+      to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
+      to_char(occurred_at AT TIME ZONE (SELECT time_zone FROM erp_accounting_policy WHERE company_id = $1), 'YYYY-MM') AS period,
+      actor, recorded_at AS "recordedAt", reason
+    FROM stages ORDER BY reversal_of NULLS FIRST`, [actor.companyId, actor.branchId, id]);
+  const { rows: posted } = await client.query(`SELECT ledger.id::text AS "ledgerEntryId", ledger.source_entry_id AS "sourceEntryId",
+      ledger.source_type AS "sourceType", ledger.source_reference AS "sourceReference",
+      ledger.reversal_of AS "reversalOf", ledger.currency, to_char(ledger.period, 'YYYY-MM') AS period,
+      to_char(ledger.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt",
+      ARRAY(SELECT jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text,
+        'creditMinor', line.credit_minor::text) FROM erp_ledger_line line
+        WHERE line.entry_id = ledger.id ORDER BY line.line_number) AS lines
+    FROM erp_ledger_entry ledger
+    WHERE ledger.company_id = $1 AND ledger.branch_id = $2 AND ledger.module = 'inventory_adjustment' AND ledger.document_id = $3
+    ORDER BY ledger.occurred_at, ledger.id`, [actor.companyId, actor.branchId, id]);
+  const bySource = new Map(posted.map(entry => [entry.sourceEntryId, entry]));
+  const draft = valuation?.postingDraft;
+  const trail = expected.map(stage => {
+    const lines = stage.reversalOf ? draft?.lines.map(({ account, debitMinor, creditMinor }) =>
+      ({ account, debitMinor: creditMinor, creditMinor: debitMinor })) : draft?.lines;
+    const snapshot = { ...stage, period: stage.reversalOf ? stage.period : draft?.period ?? stage.period,
+      sourceReference: id, currency: draft?.currency ?? null, lines: lines ?? [] };
+    const actual = bySource.get(stage.sourceEntryId) ?? null;
+    bySource.delete(stage.sourceEntryId);
+    const fields = ['sourceType', 'sourceReference', 'reversalOf', 'occurredAt', 'period', 'currency', 'lines']
+      .filter(field => actual && !isDeepStrictEqual(snapshot[field], actual[field]));
+    return { expected: snapshot, posted: actual, differences: !actual ? ['MISSING_ENTRY'] : fields };
+  });
+  for (const entry of bySource.values()) trail.push({ expected: null, posted: entry, differences: ['EXTRA_ENTRY'] });
+
+  const balances = new Map();
+  for (const entry of posted) {
+    for (const line of entry.lines) {
+      const key = JSON.stringify([entry.currency, line.account]);
+      const balance = balances.get(key) ?? { currency: entry.currency, account: line.account, net: 0n };
+      balance.net += BigInt(line.debitMinor) - BigInt(line.creditMinor);
+      balances.set(key, balance);
+    }
+  }
+  const balancesByAccount = [...balances.values()].sort((left, right) =>
+    left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account))
+    .map(({ currency, account, net }) => ({ currency, account, netMinor: net.toString() }));
+  let status = adjustment.status === 'ZERO_DIFFERENCE' ? 'NOT_REQUIRED' : valuation ? 'AWAIT_POSTING' : 'AWAIT_VALUATION';
+  if (expected.length) status = expected.some(stage => stage.reversalOf) ? 'REVERSED' : 'POSTED';
+  if (trail.some(stage => stage.differences.length)) status = 'DIVERGENT';
+  return { schemaVersion: 1, countId: id, sku: adjustment.sku, status, valuation, trail, balancesByAccount };
+}
+
 export async function inspectInventoryAdjustmentValuationReadiness(client, actor, countId) {
   const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   const report = {

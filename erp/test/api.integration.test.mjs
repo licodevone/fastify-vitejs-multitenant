@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildApp } from '../src/app.mjs';
+import { inspectInventoryAdjustmentAccountingCycle } from '../src/inventory/adjustment-posting-evidence.mjs';
 import { migrate } from '../src/platform/store.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -2451,6 +2452,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(delayedCapacity.statusCode, 200, delayedCapacity.payload);
   assert.deepEqual(delayedCapacity.json().simulation.orders[0].allocations, [{ date: '2026-12-21', minutes: 3 }]);
+  const deadlineCapacity = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }, { date: '2026-12-21', minutes: 4 }],
+    availability: [{ orderId: production.id, latestDate: '2026-12-20' }],
+  });
+  assert.equal(deadlineCapacity.statusCode, 200, deadlineCapacity.payload);
+  assert.deepEqual(deadlineCapacity.json().simulation.orders[0].allocations, [{ date: '2026-12-20', minutes: 2 }]);
+  assert.equal(deadlineCapacity.json().simulation.total.ordersMissingDeadline, 1);
   const forecastPath = '/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&months=2';
   assert.equal((await app.inject({ url: forecastPath, headers: { cookie: warehouse } })).statusCode, 403);
   const { forecast } = await get(forecastPath, planner);
@@ -10908,6 +10916,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(custodyClassFile, { schemaVersion: 1, filters: {
     sku: 'KIT', expiryStatus: 'WITHOUT_EXPIRY', qualityStatus: 'CLEAR', expiryDays: 30, summary: '1',
   }, ...classifiedCustody });
+  const firstTransferredCustodyPage = await get(`/api/stock/transferred-lots${custodyClassQuery}&limit=1`, receivingWarehouse);
+  assert.deepEqual(firstTransferredCustodyPage.lots, classifiedCustody.lots.slice(0, 1));
+  assert.equal(firstTransferredCustodyPage.filteredCount, classifiedCustody.filteredCount);
+  assert.deepEqual(firstTransferredCustodyPage.summary, classifiedCustody.summary);
+  assert.deepEqual(await get(`/api/stock/transferred-lots/export${custodyClassQuery}&limit=1`, receivingWarehouse), {
+    schemaVersion: 1, filters: { ...custodyClassFile.filters, limit: 1 }, ...firstTransferredCustodyPage,
+  });
   assert.deepEqual((await get('/api/stock/transferred-lots?sku=SEM-CUSTODIA', receivingWarehouse)).lots, []);
   assert.equal((await get('/api/stock/transferred-lots?sku=%00', receivingWarehouse, 400)).code, 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU');
   await get('/api/stock/transferred-lots?sku=KIT', requester, 403);
@@ -12031,6 +12046,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'INVENTORY_ADJUSTMENT_ALREADY_POSTED');
   const { posting: inventoryPosting } = postedInventory;
   assert.equal(inventoryPosting.period, documentedPostingEvidence.period);
+  const inventoryCyclePath = `/api/stock/inventory-adjustments/${count.id}/accounting-cycle`;
+  const cycleBeforeReversal = await get(inventoryCyclePath, controller);
+  assert.equal(cycleBeforeReversal.status, 'POSTED');
+  assert.deepEqual(cycleBeforeReversal.trail.map(stage => stage.differences), [[]]);
   const postedAdjustmentReport = await get(`${inventoryValuationReadinessPath}?download=1`, controller);
   assert.deepEqual(postedAdjustmentReport.posting, inventoryPosting);
   const inventoryLedgerFilters = new URLSearchParams({ period: inventoryPosting.period, module: 'inventory_adjustment', documentId: count.id });
@@ -12074,10 +12093,40 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`/api/stock/inventory-adjustments?countId=${count.id}&reviewStep=REVERSED`, controller)).adjustments.length, 1);
   await assert.rejects(pool.query('DELETE FROM erp_inventory_adjustment_posting_reversal WHERE count_id = $1', [count.id]), { code: 'P0001' });
 
+  await get(inventoryCyclePath, warehouse, 403);
+  await get(inventoryCyclePath, remoteController, 404);
+  const inventoryCycle = await get(inventoryCyclePath, controller);
+  assert.equal(inventoryCycle.status, 'REVERSED');
+  assert.deepEqual(inventoryCycle.trail.map(stage => [stage.posted.ledgerEntryId, stage.differences]),
+    [[inventoryPosting.ledgerEntryId, []], [inventoryReversal.ledgerEntryId, []]]);
+  assert.equal(inventoryCycle.valuation.evidenceId, officialValuation.valuation.evidenceId);
+  assert.ok(inventoryCycle.balancesByAccount.length > 0);
+  assert.ok(inventoryCycle.balancesByAccount.every(row => row.netMinor === '0'));
+  const inventoryCycleFile = await app.inject({ url: `${inventoryCyclePath}?download=1`, headers: { cookie: controller } });
+  assert.equal(inventoryCycleFile.headers['content-disposition'], 'attachment; filename="ciclo-contabil-ajuste.json"');
+  assert.deepEqual(inventoryCycleFile.json(), inventoryCycle);
+  const inventoryCycleProbe = await pool.connect();
+  try {
+    await inventoryCycleProbe.query('BEGIN');
+    await inventoryCycleProbe.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+      VALUES ($1, 999, $2, 1, 0)`, [inventoryReversal.ledgerEntryId, documentedPostingEvidence.postingDraft.lines[0].account]);
+    const { rows: [cycleActor] } = await inventoryCycleProbe.query(`SELECT company_id AS "companyId", branch_id AS "branchId"
+      FROM erp_inventory_count WHERE id = $1`, [count.id]);
+    const cycleWithDrift = await inspectInventoryAdjustmentAccountingCycle(inventoryCycleProbe,
+      { ...cycleActor, id: 'controlador', role: 'controller' }, count.id);
+    assert.equal(cycleWithDrift.status, 'DIVERGENT');
+    assert.deepEqual(cycleWithDrift.trail.map(stage => stage.differences), [[], ['lines']]);
+    assert.equal(cycleWithDrift.balancesByAccount.find(row => row.account === documentedPostingEvidence.postingDraft.lines[0].account).netMinor, '1');
+  } finally {
+    await inventoryCycleProbe.query('ROLLBACK');
+    inventoryCycleProbe.release();
+  }
+
   const projectedReviewPurchaseId = randomUUID();
   await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
     SELECT $1, company_id, branch_id, $2 FROM erp_bank_statement_entry WHERE id = $3`,
-  [projectedReviewPurchaseId, { currency: 'BRL', invoices: [
+  [projectedReviewPurchaseId, { id: projectedReviewPurchaseId, companyId: 'horizonte', branchId: 'horizonte-sp',
+    status: 'APPROVED', currency: 'BRL', payments: [], journal: [], timeline: [], invoices: [
     { id: 'NOTA-PROJ-TESTE', status: 'OPEN', totalMinor: 24681, dueDate: '2026-12-22' },
   ] }, correctEntry.id]);
   const reviewedStatement = await post(treasury, bankUrl, {
@@ -12098,4 +12147,33 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectedReviewReport.entry.matched, false);
   assert.equal(projectedReviewReport.documents.find(row => row.documentId === projectedReviewPurchaseId).amountMinor, '24681');
   assert.deepEqual(projectedReviewReport.review, recordedProjectedReview.json().review);
+  const projectedReconcilePath = `${projectedReviewPath}/reconcile`;
+  const projectedReconcileInput = { reference: 'P-PROJETADO' };
+  assert.equal((await post(controller, projectedReconcilePath, projectedReconcileInput)).json().code, 'BANK_PROJECTED_MATCH_UNAVAILABLE');
+  const projectedPayments = [
+    { id: 'P-PROJETADO', invoiceId: 'NOTA-PROJ-TESTE', amountMinor: 24681, status: 'RECORDED', occurredAt: '2026-12-20T13:00:00.000Z' },
+    { id: 'P-OUTRA-NOTA', invoiceId: 'OUTRA-NOTA', amountMinor: 24681, status: 'RECORDED', occurredAt: '2026-12-20T13:00:00.000Z' },
+  ];
+  await pool.query("UPDATE erp_purchase SET snapshot = jsonb_set(snapshot, '{payments}', $2::jsonb) WHERE id = $1",
+    [projectedReviewPurchaseId, JSON.stringify(projectedPayments)]);
+  assert.deepEqual((await get(projectedReviewPath, treasury)).reconciliationCandidates, {
+    kind: 'SUPPLIER_PAYMENT', documents: [{ reference: 'P-PROJETADO', occurredAt: projectedPayments[0].occurredAt }], truncated: false,
+  });
+  assert.equal((await post(controller, projectedReconcilePath, { reference: 'P-OUTRA-NOTA' })).json().code,
+    'BANK_PROJECTED_MATCH_UNAVAILABLE');
+  assert.equal((await post(treasury, projectedReconcilePath, projectedReconcileInput)).statusCode, 403);
+  const projectedReconcileKey = randomUUID();
+  const projectedMatch = await post(controller, projectedReconcilePath, projectedReconcileInput, projectedReconcileKey);
+  assert.equal(projectedMatch.statusCode, 200, projectedMatch.payload);
+  assert.deepEqual(projectedMatch.json(), { schemaVersion: 1, statementEntryId: statementForReview.id,
+    kind: 'SUPPLIER_PAYMENT', documentId: projectedReviewPurchaseId, reference: 'P-PROJETADO' });
+  assert.deepEqual((await post(controller, projectedReconcilePath, projectedReconcileInput, projectedReconcileKey)).json(), projectedMatch.json());
+  assert.equal((await post(controller, projectedReconcilePath, projectedReconcileInput)).json().code, 'BANK_STATEMENT_ALREADY_MATCHED');
+  const linkedProjectedPurchase = (await get(`/api/purchases/${projectedReviewPurchaseId}`, controller)).purchase;
+  assert.equal(linkedProjectedPurchase.payments[0].reconciliation.bankStatement.id, statementForReview.id);
+  assert.deepEqual(linkedProjectedPurchase.payments[1], projectedPayments[1]);
+  assert.deepEqual(linkedProjectedPurchase.journal, []);
+  const finalizedProjectedReview = await get(`${projectedReviewPath}?download=1`, controller);
+  assert.equal(finalizedProjectedReview.entry.matched, true);
+  assert.deepEqual(finalizedProjectedReview.review, projectedReviewReport.review);
 });

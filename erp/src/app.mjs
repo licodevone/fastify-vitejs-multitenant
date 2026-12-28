@@ -56,7 +56,8 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
-import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentPostingEvidence,
+import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentAccountingCycle,
+  inspectInventoryAdjustmentPostingEvidence,
   inspectInventoryAdjustmentValuationReadiness,
   postRecordedInventoryAdjustment, recordInventoryAdjustmentOfficialValuation, reverseInventoryAdjustmentPosting,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
@@ -971,6 +972,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => inspectInventoryAdjustmentValuationReadiness(client, actor, request.params.id), { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="prontidao-integracao-valoracao.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/stock/inventory-adjustments/:id/accounting-cycle', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool,
+      client => inspectInventoryAdjustmentAccountingCycle(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="ciclo-contabil-ajuste.json"');
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

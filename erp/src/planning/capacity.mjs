@@ -5,16 +5,19 @@ const orderIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 function parseAvailability(availability, identifiers) {
   if (!Array.isArray(availability) || availability.length > identifiers.size) {
-    fail(400, 'Informe até uma data inicial por ordem selecionada.', 'INVALID_CAPACITY_AVAILABILITY');
+    fail(400, 'Informe até uma janela de datas por ordem selecionada.', 'INVALID_CAPACITY_AVAILABILITY');
   }
   const byOrder = new Map();
   for (const item of availability) {
-    const { orderId, earliestDate } = item ?? {};
+    const { orderId, earliestDate, latestDate } = item ?? {};
     const id = typeof orderId === 'string' ? orderId.toLowerCase() : null;
-    if (!identifiers.has(id) || byOrder.has(id) || !isBusinessDate(earliestDate)) {
-      fail(400, 'Indique uma data inicial válida para cada ordem selecionada que tiver restrição.', 'INVALID_CAPACITY_AVAILABILITY');
+    if (!identifiers.has(id) || byOrder.has(id) || (earliestDate === undefined && latestDate === undefined)
+        || (earliestDate !== undefined && !isBusinessDate(earliestDate))
+        || (latestDate !== undefined && !isBusinessDate(latestDate))
+        || (earliestDate && latestDate && earliestDate > latestDate)) {
+      fail(400, 'Indique datas de início ou limite válidas e em ordem para cada ordem selecionada.', 'INVALID_CAPACITY_AVAILABILITY');
     }
-    byOrder.set(id, earliestDate);
+    byOrder.set(id, { ...(earliestDate && { earliestDate }), ...(latestDate && { latestDate }) });
   }
   return byOrder;
 }
@@ -46,7 +49,7 @@ function parseScenario({ orderIds, shifts, availability = [] }) {
     return { date, capacityMinutes: minutes, plannedMinutes: 0, availableMinutes: minutes - reservedMinutes,
       ...(includeReservations ? { reservedMinutes } : {}) };
   }).sort((first, second) => first.date.localeCompare(second.date));
-  return { identifiers, days, includeReservations, earliestDates: parseAvailability(availability, selected) };
+  return { identifiers, days, includeReservations, windows: parseAvailability(availability, selected) };
 }
 
 const ordersWithExecution = `
@@ -94,7 +97,7 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso à simulação de capacidade.', 'CAPACITY_ACCESS_DENIED');
   }
-  const { identifiers, days, includeReservations, earliestDates } = parseScenario(input ?? {});
+  const { identifiers, days, includeReservations, windows } = parseScenario(input ?? {});
   const { rows } = await db.query(ordersWithExecution, [actor.companyId, actor.branchId, identifiers]);
   if (rows.length !== identifiers.length) {
     fail(404, 'Uma ou mais ordens não foram encontradas nesta filial.', 'CAPACITY_ORDER_NOT_FOUND');
@@ -104,14 +107,15 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
   }
 
   const orders = rows.map(row => {
-    const earliestDate = earliestDates.get(row.id);
-    const demand = { ...calculateDemand(row), ...(earliestDate && { earliestDate }) };
+    const window = windows.get(row.id) ?? {};
+    const { earliestDate, latestDate } = window;
+    const demand = { ...calculateDemand(row), ...window };
     if (demand.remainingMinutes === null) return { ...demand, scheduledMinutes: 0, unscheduledMinutes: null, allocations: [] };
     let unscheduledMinutes = demand.remainingMinutes;
     let scheduledMinutes = 0;
     const allocations = [];
     for (const day of days) {
-      if (unscheduledMinutes === 0) break;
+      if (unscheduledMinutes === 0 || (latestDate && day.date > latestDate)) break;
       if (day.availableMinutes === 0 || (earliestDate && day.date < earliestDate)) continue;
       const minutes = Math.min(unscheduledMinutes, day.availableMinutes);
       allocations.push({ date: day.date, minutes });
@@ -129,6 +133,9 @@ export async function simulateManufacturingCapacity(db, actor, input = {}) {
     unscheduledMinutes: orders.reduce((sum, order) => sum + (order.unscheduledMinutes ?? 0), 0),
     ordersWithoutRouting: orders.filter(order => order.issue === 'NO_FROZEN_ROUTING').length,
     ...(includeReservations ? { reservedMinutes: days.reduce((sum, day) => sum + day.reservedMinutes, 0) } : {}),
+    ...(orders.some(order => order.latestDate) ? {
+      ordersMissingDeadline: orders.filter(order => order.latestDate && order.unscheduledMinutes > 0).length,
+    } : {}),
   };
   return { orders, shifts: days, total };
 }

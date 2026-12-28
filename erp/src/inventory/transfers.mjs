@@ -232,7 +232,20 @@ async function dispatchLots(client, actor, id, items, reason) {
   }
 }
 
-async function readTransferredLotCustody(db, actor, { sku, expiryStatus, expiryDays, qualityStatus, summary } = {}) {
+function custodyCursor(value) {
+  if (value === undefined) return [null, null, null, null];
+  const invalid = () => fail(400, 'Informe um cursor válido de lote em custódia.', 'INVALID_TRANSFERRED_LOT_CUSTODY_CURSOR');
+  if (typeof value !== 'string' || value.length > 1024) invalid();
+  let position;
+  try { position = JSON.parse(value); } catch { invalid(); }
+  if (!Array.isArray(position) || position.length !== 4 || position.some(part => typeof part !== 'string')) invalid();
+  const [sku, lotCode, originBranchId, reportId] = position;
+  if (!skuPattern.test(sku) || !skuPattern.test(lotCode) || !originBranchId || originBranchId.includes('\0')
+      || reportId.length !== 36 || !uuid.test(reportId)) invalid();
+  return [sku, lotCode, originBranchId, reportId.toLowerCase()];
+}
+
+async function readTransferredLotCustody(db, actor, { sku, expiryStatus, expiryDays, qualityStatus, summary, limit, cursor } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   const product = typeof sku === 'string' ? sku.trim().toUpperCase() : '';
   if (sku !== undefined && !skuPattern.test(product)) {
@@ -251,7 +264,13 @@ async function readTransferredLotCustody(db, actor, { sku, expiryStatus, expiryD
   if (!Number.isInteger(days) || days < 0 || days > 365) {
     fail(400, 'Informe um horizonte de 0 a 365 dias.', 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_DAYS');
   }
-  const detailed = expiryStatus !== undefined || expiryDays !== undefined || qualityStatus !== undefined || summary === '1';
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 lotes em custódia.', 'INVALID_TRANSFERRED_LOT_CUSTODY_LIMIT');
+  }
+  const position = custodyCursor(cursor);
+  const paged = limit !== undefined || cursor !== undefined;
+  const detailed = expiryStatus !== undefined || expiryDays !== undefined || qualityStatus !== undefined || summary === '1' || paged;
   const { rows: [row] } = await db.query(`WITH clock AS (SELECT erp_lot_business_date($1, $2) AS today),
     grouped AS (SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
       dispatch.report_id AS "reportId", sum(custody.available)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn",
@@ -271,22 +290,36 @@ async function readTransferredLotCustody(db, actor, { sku, expiryStatus, expiryD
     ), filtered AS (
       SELECT * FROM grouped WHERE ($6::text IS NULL OR "expiryStatus" = $6)
         AND ($7::boolean IS NULL OR "qualityHeld" = $7)
-    ), page AS (SELECT * FROM filtered ORDER BY sku, "lotCode", "originBranchId", "reportId" LIMIT $4),
+    ), anchor AS (
+      SELECT sku, "lotCode", "originBranchId", "reportId" FROM filtered
+      WHERE (sku, "lotCode", "originBranchId", "reportId") = ($9::text, $10::text, $11::text, $12::uuid)
+    ), page AS (
+      SELECT * FROM filtered WHERE $12::uuid IS NULL
+        OR (sku, "lotCode", "originBranchId", "reportId") > (SELECT * FROM anchor)
+      ORDER BY sku, "lotCode", "originBranchId", "reportId" LIMIT $4
+    ),
     totals AS (
       SELECT "expiryStatus", "qualityHeld", count(*)::text AS "lotCount"
       FROM filtered WHERE $8::boolean GROUP BY "expiryStatus", "qualityHeld"
     )
     SELECT to_char(today, 'YYYY-MM-DD') AS "asOf",
+      ($12::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       ARRAY(SELECT CASE WHEN $8::boolean THEN to_jsonb(page) ELSE to_jsonb(page) - 'expiryStatus' END
         FROM page ORDER BY sku, "lotCode", "originBranchId", "reportId") AS lots,
       CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
       ARRAY(SELECT to_jsonb(totals) FROM totals ORDER BY "expiryStatus", "qualityHeld") AS summary
-    FROM clock`, [...params, product || null, pageSize + 1, days, expiryStatus ?? null,
-    qualityStatus === undefined ? null : qualityStatus === 'HELD', detailed]);
+    FROM clock`, [...params, product || null, size + 1, days, expiryStatus ?? null,
+    qualityStatus === undefined ? null : qualityStatus === 'HELD', detailed, ...position]);
+  if (!row.cursorFound) fail(400, 'Use um cursor de lote do recorte da filial.', 'INVALID_TRANSFERRED_LOT_CUSTODY_CURSOR');
+  const lots = row.lots.slice(0, size);
+  const truncated = row.lots.length > size;
+  const last = lots.at(-1);
   const filters = { ...(product ? { sku: product } : {}), ...(expiryStatus === undefined ? {} : { expiryStatus }),
     ...(qualityStatus === undefined ? {} : { qualityStatus }), ...(detailed ? { expiryDays: days } : {}),
-    ...(summary === undefined ? {} : { summary }) };
-  return { filters, report: { lots: row.lots.slice(0, pageSize), truncated: row.lots.length > pageSize,
+    ...(summary === undefined ? {} : { summary }), ...(limit === undefined ? {} : { limit: size }),
+    ...(cursor === undefined ? {} : { cursor: JSON.stringify(position) }) };
+  return { filters, report: { lots, truncated,
+    ...(paged ? { nextCursor: truncated ? JSON.stringify([last.sku, last.lotCode, last.originBranchId, last.reportId]) : null } : {}),
     ...(detailed ? { asOf: row.asOf, filteredCount: row.filteredCount, summary: row.summary } : {}) } };
 }
 

@@ -25,7 +25,8 @@ test('simulação de capacidade valida autorização, ordens e datas antes de co
   }
   const restriction = { orderId: scenario.orderIds[0], earliestDate: '2026-12-22' };
   for (const availability of [null, [restriction, restriction], [{ ...restriction, earliestDate: '2026-02-30' }],
-    [{ ...restriction, orderId: randomUUID() }], [null]]) {
+    [{ ...restriction, orderId: randomUUID() }], [null], [{ orderId: scenario.orderIds[0], latestDate: '2026-02-30' }],
+    [{ ...restriction, latestDate: '2026-12-21' }], [{ ...restriction, latestDate: null }]]) {
     await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, availability }),
       { code: 'INVALID_CAPACITY_AVAILABILITY' });
   }
@@ -109,6 +110,18 @@ test('capacidade da filial distribui saldo de tempo por prioridade sem mover est
   assert.equal(beyond.orders[0].unscheduledMinutes, 10);
   assert.deepEqual(beyond.orders[0].allocations, []);
   assert.equal(beyond.orders[2].scheduledMinutes, 35);
+  const bounded = await simulateManufacturingCapacity(db, planner, { ...request, orderIds: [draft, released, legacy],
+    availability: [{ orderId: draft, earliestDate: '2026-12-21', latestDate: '2026-12-21' },
+      { orderId: legacy, latestDate: '2026-12-21' }] });
+  assert.equal(bounded.orders[0].latestDate, '2026-12-21');
+  assert.deepEqual(bounded.orders[0].allocations, [{ date: '2026-12-21', minutes: 20 }]);
+  assert.equal(bounded.orders[0].unscheduledMinutes, 30);
+  assert.deepEqual(bounded.orders[1].allocations, [{ date: '2026-12-22', minutes: 10 }]);
+  assert.equal(bounded.total.ordersMissingDeadline, 1);
+  const deadlineBeforeHorizon = await simulateManufacturingCapacity(db, planner, { ...request,
+    availability: [{ orderId: released, latestDate: '2026-12-20' }] });
+  assert.deepEqual(deadlineBeforeHorizon.orders[0].allocations, []);
+  assert.equal(deadlineBeforeHorizon.orders[2].scheduledMinutes, 35);
   await db.query(`INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason)
     VALUES ($1, 1, 'start', 'operator', 'Início'), ($1, 1, 'finish', 'operator', 'Conclusão'),
            ($1, 2, 'start', 'operator', 'Início'), ($1, 2, 'finish', 'operator', 'Conclusão antecipada')`, [released]);

@@ -577,6 +577,21 @@ function renderBankProjectedDocuments(entry, { actor, api, button, element, fiel
             [[labels[document.field], document.documentId, document.invoiceId, accountingMoney(document.amountMinor, document.currency),
               reviewedBy, activityDate(reviewedAt), reason]]));
       }
+      if (report.reconciliationCandidates?.documents.length) {
+        const { kind, documents, truncated } = report.reconciliationCandidates;
+        const canMatch = actor?.role === "controller";
+        const reasonFields = kind === "SUPPLIER_PAYMENT" ? [] : [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
+        output.append(element("h4", "Documentos registrados da fatura conferida"),
+          makeTable(["Referência", "Data no ERP", ...(canMatch ? ["Ação"] : [])], documents.map(row => [
+            row.reference, row.occurredAt ? activityDate(row.occurredAt) : "—",
+            ...(canMatch ? [button("Conciliar documento registrado", () => openOperationalForm(
+              `Conciliar ${row.reference}`, `${path}/reconcile`, reasonFields,
+              "Confirme o vínculo da linha do extrato com este documento registrado.", { reference: row.reference }))] : []),
+          ])));
+        if (truncated) output.append(element("p", "Exibindo os 100 documentos registrados mais recentes."));
+      } else if (report.review && !report.entry.matched) {
+        output.append(element("p", "Aguardando um pagamento, recebimento ou reembolso registrado compatível."));
+      }
       if (report.documents.length) output.append(makeTable(["Tipo", "Contraparte", "Pedido", "Nota ou fatura", "Vencimento", "Saldo",
         ...(register ? ["Ações"] : [])], report.documents.map(row => [
         labels[row.field], row.counterparty ?? "—", row.documentId, row.invoiceId, row.dueDate ?? "—",

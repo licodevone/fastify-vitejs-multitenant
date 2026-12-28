@@ -1,6 +1,6 @@
 import { compareBankBalanceEvidence, compareBankStatementClosingBalances, compareBankStatementProjectedDocuments, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
-  listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
+  listBankBalanceEvidence, prepareBankProjectedDocumentMatch, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
   reviewBankBalanceEvidence } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
@@ -29,7 +29,8 @@ import { compareTaxRuleVersion, createTaxRule, exportTaxRules, listTaxRules, rev
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications, listTaxCatalogPublications,
   reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
-import { idempotentMutation, transaction } from './store.mjs';
+import { createSalesStore } from './sales-store.mjs';
+import { createPurchaseStore, idempotentMutation, transaction } from './store.mjs';
 
 function privacyPayload(input, fields) {
   if (Object.keys(input).some(key => !fields.includes(key))) {
@@ -116,6 +117,19 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'bank-projected-document-review', id, payload },
       client => recordBankProjectedDocumentReview(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/bank/statements/:id/projected-documents/reconcile', { bodyLimit: 4096 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const { id } = request.params;
+    const key = idempotencyKey(request);
+    const report = await idempotentMutation(pool, actor, key, { module: 'bank-projected-document-match', id, payload }, async client => {
+      const { kind, documentId, reference, input } = await prepareBankProjectedDocumentMatch(client, actor, id, payload);
+      const store = kind === 'SUPPLIER_PAYMENT' ? createPurchaseStore(pool) : createSalesStore(pool);
+      await store.mutateWithClient(client, { actor, id: documentId, action: 'reconcile', payload: input, key });
+      return { schemaVersion: 1, statementEntryId: input.statementEntryId, kind, documentId, reference };
+    }, { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id, request.query);
   app.get('/api/bank/statements/:id', async (request, reply) => {

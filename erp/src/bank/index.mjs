@@ -1332,6 +1332,12 @@ const projectedReviewColumns = `document, reason, reviewed_by AS "reviewedBy",
 const projectedKinds = {
   payableMinor: 'payable', blockedPayableMinor: 'blockedPayable', collectibleMinor: 'collectible', refundableMinor: 'refundable',
 };
+const projectedSettlements = {
+  payableMinor: { kind: 'SUPPLIER_PAYMENT', records: 'payments', idField: 'paymentId', direction: 'DEBIT' },
+  blockedPayableMinor: { kind: 'SUPPLIER_PAYMENT', records: 'payments', idField: 'paymentId', direction: 'DEBIT' },
+  collectibleMinor: { kind: 'CUSTOMER_RECEIPT', records: 'receipts', idField: 'receiptId', direction: 'CREDIT' },
+  refundableMinor: { kind: 'CUSTOMER_REFUND', records: 'refunds', idField: 'refundId', direction: 'DEBIT' },
+};
 
 async function readProjectedDocumentEntry(db, actor, id, lock = false) {
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
@@ -1358,6 +1364,26 @@ async function exactProjectedDocuments(db, actor, entry, selection) {
     && (entry.direction === 'CREDIT' ? document.field === 'collectibleMinor' : document.field !== 'collectibleMinor'));
 }
 
+async function reviewedSettlementCandidates(db, actor, entry, reference = null) {
+  const document = entry.review.document;
+  const settlement = projectedSettlements[document.field];
+  if (entry.matched || !settlement || settlement.direction !== entry.direction
+      || document.currency !== entry.currency || document.amountMinor !== entry.amountMinor) {
+    return { documents: [], truncated: false };
+  }
+  const purchase = settlement.kind === 'SUPPLIER_PAYMENT';
+  const { rows } = await db.query(`SELECT record->>'id' AS reference, record->>'occurredAt' AS "occurredAt"
+    FROM ${purchase ? 'erp_purchase' : 'erp_sales_order'} source
+    CROSS JOIN LATERAL jsonb_array_elements(source.snapshot->$4::text) record
+    WHERE source.company_id = $1 AND source.branch_id = $2 AND source.id = $3 AND source.snapshot->>'currency' = $5
+      AND record->>'invoiceId' = $6 AND record->>'amountMinor' = $7
+      AND ($8::text IS NULL OR record->>'id' = $8)
+      AND ${purchase ? "record->>'status' = 'RECORDED'" : "coalesce(jsonb_typeof(record->'reconciliation'), 'null') = 'null'"}
+    ORDER BY "occurredAt" DESC NULLS LAST, reference LIMIT 101`,
+  [actor.companyId, actor.branchId, document.documentId, settlement.records, entry.currency, document.invoiceId, entry.amountMinor, reference]);
+  return { kind: settlement.kind, documents: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
 export async function compareBankStatementProjectedDocuments(db, actor, id, { dueFrom, dueTo } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
@@ -1368,7 +1394,8 @@ export async function compareBankStatementProjectedDocuments(db, actor, id, { du
   const basis = 'OPEN_DOCUMENTS_CURRENT_BALANCES';
   const filters = { dueFrom: dueFrom ?? null, dueTo: dueTo ?? null };
   const summary = { payable: 0, blockedPayable: 0, collectible: 0, refundable: 0 };
-  const view = { schemaVersion: 1, basis, entry, filters, summary, ...(review ? { review } : {}) };
+  const view = { schemaVersion: 1, basis, entry, filters, summary,
+    ...(review ? { review, reconciliationCandidates: await reviewedSettlementCandidates(db, actor, { ...entry, review }) } : {}) };
   if (entry.matched) return { ...view, documents: [], truncated: false };
   const exact = await exactProjectedDocuments(db, actor, entry, { dueFrom, dueTo });
   for (const document of exact) summary[projectedKinds[document.field]]++;
@@ -1404,6 +1431,27 @@ export async function recordBankProjectedDocumentReview(client, actor, id, paylo
   [entry.id, candidates[0], justification, actor.id]);
   if (!review) fail(409, 'O lançamento já tem uma conferência de documento projetado.', 'BANK_PROJECTED_REVIEW_EXISTS');
   return { schemaVersion: 1, statementEntryId: entry.id, review };
+}
+
+export async function prepareBankProjectedDocumentMatch(client, actor, id, payload) {
+  authorize(actor, ['controller']);
+  const { reference, reason } = payload;
+  if (typeof reference !== 'string' || !reference.trim() || reference.length > 120 || /[\u0000-\u001f\u007f]/.test(reference)
+      || Object.keys(payload).some(key => !['reference', 'reason'].includes(key))) {
+    fail(400, 'Selecione a referência do pagamento, recebimento ou reembolso registrado.', 'INVALID_BANK_PROJECTED_MATCH');
+  }
+  const entry = await readProjectedDocumentEntry(client, actor, id);
+  if (entry.matched) fail(409, 'Lançamento bancário já conciliado.', 'BANK_STATEMENT_ALREADY_MATCHED');
+  if (!entry.review) fail(409, 'Registre a conferência do documento projetado antes de usar este fluxo.', 'BANK_PROJECTED_REVIEW_REQUIRED');
+  const { kind, documents } = await reviewedSettlementCandidates(client, actor, entry, reference);
+  if (documents.length !== 1) {
+    fail(409, 'O documento registrado precisa estar pendente de conciliação e corresponder à conferência.', 'BANK_PROJECTED_MATCH_UNAVAILABLE');
+  }
+  const { documentId, field } = entry.review.document;
+  const { idField } = projectedSettlements[field];
+  return { kind, documentId, reference: documents[0].reference,
+    input: { statementEntryId: entry.id, [idField]: documents[0].reference,
+      ...(kind === 'SUPPLIER_PAYMENT' ? {} : { reason: label(reason, 'a justificativa da conciliação', 400) }) } };
 }
 
 async function recordReconciliationEvent(client, actor, statementEntryId, action, documentType, orderId, documentId) {
