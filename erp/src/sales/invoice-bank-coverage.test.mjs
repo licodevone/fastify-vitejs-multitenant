@@ -100,6 +100,24 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
     { kind: 'RECEIPT', status: 'MATCHED', count: 1, amountMinor: '20' },
     { kind: 'RECEIPT', status: 'DIVERGENT', count: 1, amountMinor: '40' },
   ]);
+  const amountSelection = { ...postedFilters, minAmountMinor: '40', maxAmountMinor: '40', filteredSummary: '1' };
+  const exactAmount = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', amountSelection);
+  assert.deepEqual(exactAmount.records.map(row => row.id), ['REC-2']);
+  assert.equal(exactAmount.records[0].statement.amountMinor, '99');
+  assert.equal(exactAmount.filters.maxAmountMinor, '40');
+  assert.deepEqual(exactAmount.filteredSummary, [{ kind: 'RECEIPT', status: 'DIVERGENT', count: 1, amountMinor: '40' }]);
+  assert.deepEqual(exactAmount.summary, report.summary);
+  assert.deepEqual(exactAmount.issueSummary, first.issueSummary);
+  const largeSelection = { ...filteredSelection, minAmountMinor: '9007199254740991', maxAmountMinor: '9007199254740991' };
+  const largeFirst = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', largeSelection);
+  const largeNext = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...largeSelection, cursor: largeFirst.nextCursor });
+  assert.deepEqual(largeFirst.filteredSummary, largeNext.filteredSummary);
+  assert.deepEqual(largeNext.records.map(row => row.id), ['REC-5']);
+  assert.equal((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { minAmountMinor: '9007199254740992' })).filteredCount, 0);
+  for (const invalid of [{ minAmountMinor: '1\n' }, { maxAmountMinor: 20 }, { minAmountMinor: '20', maxAmountMinor: '10' }]) {
+    await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', invalid),
+      { code: 'INVALID_SALES_INVOICE_BANK_AMOUNT_RANGE' });
+  }
   assert.deepEqual((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { kind: 'REFUND', issue: 'CURRENCY_MISMATCH',
     filteredSummary: '1' })).filteredSummary, []);
   const after = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { postedFrom: '2026-12-21' });

@@ -118,7 +118,7 @@ const draftChangeFields = ['basis', 'blockers', 'ledgerAmount', 'officialValuati
 
 export async function listInventoryPostingDrafts(db, actor, {
   decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, amountSummary, limit,
-  currency, minAmountMinor, maxAmountMinor,
+  currency, minAmountMinor, maxAmountMinor, reviewedFrom, reviewedTo,
 } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
@@ -142,6 +142,12 @@ export async function listInventoryPostingDrafts(db, actor, {
   if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 3650
     || (decision !== undefined && decision !== 'PENDING'))) {
     fail(400, 'Informe de zero a 3650 dias completos para consultar minutas pendentes.', 'INVALID_INVENTORY_POSTING_DRAFT_PENDING_AGE');
+  }
+  const hasReviewWindow = reviewedFrom !== undefined || reviewedTo !== undefined;
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom !== undefined && reviewedTo !== undefined && reviewedFrom > reviewedTo)
+    || (hasReviewWindow && (decision === 'PENDING' || pendingDays !== undefined))) {
+    fail(400, 'Informe datas de parecer válidas em ordem crescente para minutas já revisadas.', 'INVALID_INVENTORY_POSTING_DRAFT_REVIEW_WINDOW');
   }
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
@@ -177,7 +183,7 @@ export async function listInventoryPostingDrafts(db, actor, {
       SELECT least(now(), (($10::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond') AS observed_at
     ), candidates AS (
       SELECT ${latest ? 'DISTINCT ON (evidence.count_id)' : ''} evidence.id, evidence.count_id, evidence.recorded_at,
-        count.sku, coalesce(review.decision, 'PENDING') AS decision, bounds.observed_at,
+        count.sku, coalesce(review.decision, 'PENDING') AS decision, review.reviewed_at, bounds.observed_at,
         evidence.report->'postingDraft' AS draft
       FROM erp_inventory_count count CROSS JOIN bounds
       JOIN erp_inventory_posting_evidence_record evidence ON evidence.count_id = count.id
@@ -193,6 +199,8 @@ export async function listInventoryPostingDrafts(db, actor, {
       SELECT * FROM candidates WHERE ($12::text IS NULL OR draft->>'currency' = $12)
         AND ($13::numeric IS NULL OR (draft->>'amountMinor')::numeric >= $13)
         AND ($14::numeric IS NULL OR (draft->>'amountMinor')::numeric <= $14)
+        AND ($15::date IS NULL OR reviewed_at >= ($15::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($16::date IS NULL OR reviewed_at < (($16::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), eligible AS (
       SELECT * FROM scoped WHERE ($4::text IS NULL OR decision = $4)
         AND ($9::integer IS NULL OR (decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours'))
@@ -226,7 +234,8 @@ export async function listInventoryPostingDrafts(db, actor, {
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
   [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null,
-    pendingDays ?? null, asOf ?? null, amountSummary === '1', currency ?? null, minAmountMinor ?? null, maxAmountMinor ?? null]);
+    pendingDays ?? null, asOf ?? null, amountSummary === '1', currency ?? null, minAmountMinor ?? null, maxAmountMinor ?? null,
+    reviewedFrom ?? null, reviewedTo ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const page = rows.slice(0, size).filter(row => row.id);
   const records = [];
@@ -270,6 +279,7 @@ export async function listInventoryPostingDrafts(db, actor, {
     filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
       ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
       ...(asOf === undefined ? {} : { asOf }),
+      ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
       ...(amountSummary === undefined ? {} : { amountSummary }),
       ...(currency === undefined ? {} : { currency }),
       ...(minAmountMinor === undefined ? {} : { minAmountMinor }),

@@ -1189,7 +1189,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines, competition,
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines, competition, datePosition,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -1220,13 +1220,19 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (competition !== undefined && !['EXCLUSIVE', 'SHARED'].includes(competition)) {
     fail(400, 'Selecione candidatos exclusivos ou compartilhados.', 'INVALID_BANK_MATCH_CANDIDATE_COMPETITION');
   }
+  if (datePosition !== undefined && !['BEFORE', 'SAME_DAY', 'AFTER'].includes(datePosition)) {
+    fail(400, 'Selecione uma posição válida da data do documento em relação ao extrato.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_POSITION');
+  }
   const includeCompetition = competingLines === '1' || competition !== undefined;
-  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || includeCompetition;
+  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || datePosition !== undefined || includeCompetition;
+  const matchesDatePosition = days => `CASE $10::text WHEN 'BEFORE' THEN (${days}) < 0
+    WHEN 'SAME_DAY' THEN (${days}) = 0 WHEN 'AFTER' THEN (${days}) > 0 ELSE true END`;
   const competingPredicate = `other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
     AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
     AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
     AND ($8::integer IS NULL OR abs(candidate."documentOn"::date - other.posted_on) <= $8)
-    AND ($9::date IS NULL OR other.posted_on <= $9)`;
+    AND ($9::date IS NULL OR other.posted_on <= $9)
+    AND (${matchesDatePosition('candidate."documentOn"::date - other.posted_on')})`;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -1273,13 +1279,14 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     ), eligible AS (
       SELECT * FROM dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
         AND ($9::date IS NULL OR "documentOn"::date <= $9)
+        AND (${matchesDatePosition('"daysFromStatement"')})
     )` : ''}, numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY
         ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position
       FROM ${includeDates ? 'eligible' : 'selected'} candidate
       ${competition === undefined ? '' : `WHERE EXISTS (
         SELECT 1 FROM erp_bank_statement_entry other CROSS JOIN target WHERE ${competingPredicate}
-      ) = $10::boolean`}
+      ) = $11::boolean`}
     ), page AS (
       SELECT candidate.*${includeCompetition ? `, coalesce(competing.lines, '[]') AS "competingLines",
         coalesce(competing.total, '0') AS "competingLineCount"` : ''}
@@ -1306,9 +1313,11 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
     ${includeDates ? `, jsonb_build_object('statementOn', to_char(posted_on, 'YYYY-MM-DD'), 'timeZone', zone,
       'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)
+      ${datePosition === undefined ? '' : ", 'datePosition', $10::text"}
       ${through === undefined ? '' : ", 'through', to_char($9::date, 'YYYY-MM-DD')"}) AS "dateEvidence"` : ''}
     FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT',
-    ...(includeDates ? [maxDays ?? null, through ?? null] : []), ...(competition === undefined ? [] : [competition === 'SHARED'])]);
+    ...(includeDates ? [maxDays ?? null, through ?? null, datePosition ?? null] : []),
+    ...(competition === undefined ? [] : [competition === 'SHARED'])]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return competition === undefined ? report : { ...report, competition };
 }

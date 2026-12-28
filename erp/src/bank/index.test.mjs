@@ -936,10 +936,19 @@ test('candidatos de conciliação filtram o pedido e a referência literal antes
     [['DIA-EXATO', '2026-12-20', 0], ['DIA-SEGUINTE', '2026-12-21', 1], ['DIA-ANTERIOR', '2026-12-19', -1]]);
   assert.deepEqual((await match({ documentId: dateOrder, maxDays: '0' })).candidates.map(row => row.reference), ['DIA-EXATO']);
   assert.equal((await match({ documentId: dateOrder, dateEvidence: '1' })).candidates.at(-1).documentOn, null);
+  for (const [datePosition, expected] of [['BEFORE', 'DIA-ANTERIOR'], ['SAME_DAY', 'DIA-EXATO'], ['AFTER', 'DIA-SEGUINTE']]) {
+    const report = await match({ documentId: dateOrder, datePosition });
+    assert.deepEqual(report.candidates.map(row => row.reference), [expected]);
+    assert.equal(report.dateEvidence.datePosition, datePosition);
+    assert.equal(report.dateEvidence.candidateCount, '1');
+  }
+  assert.deepEqual((await match({ documentId: dateOrder, datePosition: 'AFTER', through: '2026-12-20' })).candidates, []);
+  assert.deepEqual((await match({ documentId: dateOrder, datePosition: 'BEFORE', maxDays: '0' })).candidates, []);
   const limited = await match({ maxDays: '0' });
   assert.equal(limited.dateEvidence.candidateCount, '101');
   assert.equal(limited.truncated, true);
   await assert.rejects(match({ maxDays: '367' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DATE_WINDOW' });
+  await assert.rejects(match({ datePosition: 'ALL' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DATE_POSITION' });
 });
 
 test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {
@@ -1097,6 +1106,12 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     assert.deepEqual(competing.candidates.map(row => [row.reference, row.competingLineCount]), [['P-MULTI', '1']]);
     const [line] = competing.candidates[0].competingLines;
     assert.deepEqual(line, { id: nextOverlap.lines[0].statementEntryId, accountCode: 'B01', postedOn, reference: 'D-02' });
+    const wideCompetition = { through: '2026-12-22', competition: 'SHARED', reference: 'P-MULTI' };
+    const wideDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id, wideCompetition);
+    assert.deepEqual(wideDetails.candidates[0].competingLines.map(row => row.reference), ['D-02', 'D-FUTURO']);
+    const laterDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
+      { ...wideCompetition, datePosition: 'AFTER' });
+    assert.deepEqual(laterDetails.candidates[0].competingLines, [line]);
     const sharedDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id,
       { through: asOf, maxDays: '1', competition: 'SHARED' });
     assert.deepEqual(sharedDetails, { ...competing, competition: 'SHARED' });

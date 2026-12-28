@@ -395,6 +395,7 @@ test('a fila histórica considera registros e evidências disponíveis no corte 
       ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-10 23:59:59.999999+00'::timestamptz;
       ALTER TABLE erp_master_import_review ALTER COLUMN reviewed_at SET DEFAULT '2026-04-11 00:00:00+00'::timestamptz`);
     const { batchId } = await applyMasterImport(client, actor, { products: [product('CORTE-FILA')] });
+    await client.query(`ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-10 22:59:59.999999+00'::timestamptz`);
     const { batchId: otherBatch } = await applyMasterImport(client, actor, { products: [product('CORTE-OUTRO')] });
     await client.query(`ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-11 00:00:00+00'::timestamptz`);
     const { batchId: futureBatch } = await applyMasterImport(client, actor, { products: [product('CORTE-FUTURO')] });
@@ -420,6 +421,17 @@ test('a fila histórica considera registros e evidências disponíveis no corte 
     assert.equal(exported.filters.asOf, selection.asOf);
     assert.deepEqual(exported.batches.map(row => [row.id, row.status, row.evidenceStatus]), [[batchId, 'PENDING', 'MISSING']]);
     assert.ok(!('evidenceReference' in exported.batches[0]));
+    const ageSelection = { ...selection, minPendingHours: '1' };
+    const aged = await listMasterImportBatches(client, reviewer, ageSelection);
+    assert.deepEqual(aged.batches.map(row => row.id), [otherBatch]);
+    assert.equal(aged.filteredCount, '1');
+    assert.equal(aged.nextCursor, null);
+    assert.equal((await exportMasterImportRegistry(client, reviewer, ageSelection)).filters.minPendingHours, 1);
+    assert.equal((await listMasterImportBatches(client, reviewer, { ...ageSelection, minPendingHours: '2' })).filteredCount, '0');
+    assert.equal((await listMasterImportBatches(client, reviewer, { ...ageSelection, minPendingHours: '0' })).filteredCount, '2');
+    assert.equal((await listMasterImportBatches(client, reviewer, { q: batchId, minPendingHours: '0' })).filteredCount, '0');
+    await assert.rejects(listMasterImportBatches(null, reviewer, { minPendingHours: '0.5' }),
+      { code: 'INVALID_MASTER_IMPORT_BATCH_PENDING_HOURS' });
     const approved = await listMasterImportBatches(client, reviewer, { asOf: '2026-04-11', status: 'APPROVED', evidenceCoverage: '1' });
     assert.deepEqual(approved.batches.map(row => [row.id, row.status, row.evidenceStatus]), [[batchId, 'APPROVED', 'COMPLETE']]);
     assert.deepEqual((await listMasterImportBatches(client, reviewer, { asOf: selection.asOf, q: 'PARECER-CORTE-FILA' })).batches, []);

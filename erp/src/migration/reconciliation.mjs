@@ -96,7 +96,7 @@ export async function recordMasterImportBatch(client, actor, created) {
 
 async function readMasterImportRegistry(db, actor, {
   status, q = '', composition, importedFrom, importedTo, reviewedFrom, reviewedTo, limit, cursor, evidenceCoverage, evidenceStatus,
-  originIssue, originIssueSummary, asOf,
+  originIssue, originIssueSummary, asOf, minPendingHours,
 } = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
@@ -119,6 +119,11 @@ async function readMasterImportRegistry(db, actor, {
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MASTER_IMPORT_BATCH_AS_OF');
   }
+  const pendingHours = minPendingHours === undefined ? undefined : Number(minPendingHours);
+  if (pendingHours !== undefined && (String(pendingHours) !== minPendingHours || !Number.isInteger(pendingHours)
+    || pendingHours < 0 || pendingHours > 87600)) {
+    fail(400, 'Informe de 0 a 87600 horas completas sem parecer.', 'INVALID_MASTER_IMPORT_BATCH_PENDING_HOURS');
+  }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite de 1 a 100 lotes.', 'INVALID_MASTER_IMPORT_BATCH_LIMIT');
@@ -134,7 +139,7 @@ async function readMasterImportRegistry(db, actor, {
     || (originIssue !== undefined && !originIssues.includes(originIssue))) {
     fail(400, 'Selecione uma causa válida ou use originIssueSummary=1.', 'INVALID_MASTER_IMPORT_ORIGIN_ISSUE_FILTER');
   }
-  const paged = limit !== undefined || cursor !== undefined;
+  const paged = limit !== undefined || cursor !== undefined || pendingHours !== undefined;
   const includeIssues = originIssueSummary === '1' || originIssue !== undefined;
   const includeCoverage = evidenceCoverage === '1' || evidenceStatus !== undefined || includeIssues;
   const term = q.trim();
@@ -156,10 +161,12 @@ async function readMasterImportRegistry(db, actor, {
       AND ($8::date IS NULL OR batch.created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
       AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND ($14::int IS NULL OR (review.batch_id IS NULL AND batch.created_at <=
+        coalesce(boundary.ends_at - interval '1 microsecond', statement_timestamp()) - $14::int * interval '1 hour'))
   ), by_evidence AS NOT MATERIALIZED (
-    SELECT * FROM scoped ${includeCoverage ? 'WHERE ($14::text IS NULL OR "evidenceStatus" = $14)' : ''}
+    SELECT * FROM scoped ${includeCoverage ? 'WHERE ($15::text IS NULL OR "evidenceStatus" = $15)' : ''}
   ), filtered AS NOT MATERIALIZED (
-    SELECT * FROM by_evidence ${includeIssues ? 'WHERE $15::text IS NULL OR ("originIssueCounts"->>$15)::integer > 0' : ''}
+    SELECT * FROM by_evidence ${includeIssues ? 'WHERE $16::text IS NULL OR ("originIssueCounts"->>$16)::integer > 0' : ''}
   ), page AS (
     SELECT * FROM filtered WHERE ($9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
     ORDER BY "createdAt" DESC, id DESC LIMIT $5
@@ -179,7 +186,7 @@ async function readMasterImportRegistry(db, actor, {
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
     LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...keys, status ?? null, term, size + 1, composition ?? null, importedFrom ?? null, importedTo ?? null, cursor ?? null, paged,
-    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null,
+    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null, pendingHours ?? null,
     ...(includeCoverage ? [evidenceStatus ?? null] : []), ...(includeIssues ? [originIssue ?? null] : [])]);
   const { cursorFound, filteredCount, evidenceSummary, originIssueSummary: issues } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de lote da filial consultada.', 'INVALID_MASTER_IMPORT_BATCH_CURSOR');
@@ -187,7 +194,8 @@ async function readMasterImportRegistry(db, actor, {
   const truncated = rows.length > size;
   const filters = { status: status ?? null, searchApplied: Boolean(term),
     ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, reviewedFrom, reviewedTo, evidenceCoverage, evidenceStatus, cursor: cursor?.toLowerCase(),
-      originIssue, originIssueSummary, asOf, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+      originIssue, originIssueSummary, asOf, minPendingHours: pendingHours,
+      limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, batches, truncated, ...(includeCoverage ? { evidenceSummary } : {}),
     ...(includeIssues ? { originIssueSummary: issues } : {}),
     ...(paged ? { filteredCount, nextCursor: truncated ? batches.at(-1).id : null } : {}) };

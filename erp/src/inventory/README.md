@@ -210,6 +210,8 @@ Use `minPendingDays` de 0 a 3650 para localizar minutas sem parecer que atingira
 
 Use `asOf=AAAA-MM-DD` para consultar minutas e pareceres registrados até o fim do dia em UTC. O corte de uma data futura é limitado ao instante da consulta. O tempo pendente e a seleção da última minuta por contagem também respeitam esse corte. Quando pedida, a vigência é comparada com a documentação atual, assim como o dossiê individual aberto a partir da fila.
 
+Use `reviewedFrom` ou `reviewedTo` para filtrar as minutas pela data do parecer em UTC, com limites inclusivos e opcionais. As datas filtram o resumo e os valores antes da paginação e podem ser combinadas com aprovação ou rejeição. Com `latest=1`, o filtro é aplicado depois da seleção da última minuta. Com `asOf`, somente pareceres já visíveis no corte entram no recorte. O painel mantém as datas na exportação.
+
 Ao combinar `latest=1` e `validity=1`, `approvedDraftTotals` soma o valor exato das minutas aprovadas da página por moeda e vigência. A mesma contagem contribui uma vez, pela última minuta do recorte. Uma minuta mais recente rejeitada impede que o total inclua uma aprovação anterior da mesma contagem. Os valores são documentais e expressos em unidades monetárias mínimas.
 
 Use `amountSummary=1` para obter em `draftAmountTotals` o número de minutas e a soma exata dos valores documentais por moeda e situação do parecer. Os totais consideram a seleção de SKU, competência, corte e última minuta. São calculados antes dos filtros de decisão, idade, vigência e paginação. Em consultas históricas, a situação do parecer corresponde à data de corte. Para contar cada ajuste uma vez, combine com `latest=1`.

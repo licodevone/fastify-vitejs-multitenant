@@ -31,6 +31,11 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     { currency: 'BRL', maxAmountMinor: '0\n' }, { currency: 'BRL', minAmountMinor: '2', maxAmountMinor: '1' }]) {
     await assert.rejects(listInventoryPostingDrafts(db, actor, filters), { code: 'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_RANGE' });
   }
+  for (const filters of [{ reviewedFrom: '2025-02-29' }, { reviewedTo: ['2025-12-02'] },
+    { reviewedFrom: '2025-12-02', reviewedTo: '2025-12-01' }, { reviewedTo: '2025-12-02', decision: 'PENDING' },
+    { reviewedFrom: '2025-12-02', minPendingDays: '0' }]) {
+    await assert.rejects(listInventoryPostingDrafts(db, actor, filters), { code: 'INVALID_INVENTORY_POSTING_DRAFT_REVIEW_WINDOW' });
+  }
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
     await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
@@ -91,7 +96,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
     './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
     './182-inventory-adjustment-valuation-reconciliations.sql', './184-inventory-adjustment-valuation-reconciliation-queue.sql',
-    './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql', './216-inventory-valuation-basis-withdrawal.sql']) {
+    './211-inventory-valuation-resubmission.sql', './212-inventory-basis-receipt-source.sql', './216-inventory-valuation-basis-withdrawal.sql',
+    './221-inventory-posting-evidence-records.sql', './227-inventory-posting-evidence-review.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -115,6 +121,34 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   }
   const surplusTrace = await count('2026-12-20T02:59:59Z', 13, [['9007199254740995', 3]]);
   const trace = await count('2026-12-20T03:00:00Z', 8, [['9007199254740996', -2], ['9007199254740997', 7, 0, 'ABC-01', { ...actor, branchId: 'other' }]]);
+  await t.test('fila de minutas usa os limites UTC e respeita o corte e a seleção da última versão', async () => {
+    async function draft(countId, recordedAt, reviewedAt, decision) {
+      const id = randomUUID();
+      const report = { countId, status: 'DOCUMENTARY_READY', officialValuation: 'PENDING',
+        postingDraft: { period: '2004-01', currency: 'BRL', amountMinor: '100' } };
+      await db.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by, recorded_at)
+        VALUES ($1, $2, $3, 'Minuta de teste', 'author', $4)`, [id, countId, report, recordedAt]);
+      await db.query(`INSERT INTO erp_inventory_posting_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+        VALUES ($1, $2, 'Parecer de teste', 'reviewer', $3)`, [id, decision, reviewedAt]);
+      return id;
+    }
+    const approved = await draft(trace, '2004-01-02T00:00:00Z', '2004-01-03T00:00:00Z', 'APPROVED');
+    const rejected = await draft(surplusTrace, '2004-01-02T01:00:00Z', '2004-01-03T23:59:59.999999Z', 'REJECTED');
+    await draft(trace, '2004-01-03T12:00:00Z', '2004-01-04T00:00:00Z', 'APPROVED');
+    const window = { reviewedFrom: '2004-01-03', reviewedTo: '2004-01-03', amountSummary: '1', limit: 1 };
+    const first = await listInventoryPostingDrafts(db, actor, window);
+    assert.deepEqual(first.records.map(row => row.id), [rejected]);
+    assert.deepEqual(first.summary, { pending: '0', approved: '1', rejected: '1' });
+    assert.equal(first.draftAmountTotals.length, 2);
+    const next = await listInventoryPostingDrafts(db, actor, { ...window, cursor: first.nextCursor });
+    assert.deepEqual(next.records.map(row => row.id), [approved]);
+    assert.deepEqual(next.summary, first.summary);
+    assert.deepEqual(next.draftAmountTotals, first.draftAmountTotals);
+    const latest = await listInventoryPostingDrafts(db, actor, { ...window, latest: '1', asOf: '2004-01-03' });
+    assert.deepEqual(latest.records.map(row => row.id), [rejected]);
+    assert.deepEqual(latest.summary, { pending: '0', approved: '0', rejected: '1' });
+    assert.deepEqual((await listInventoryPostingDrafts(db, actor, { ...window, asOf: '2004-01-02' })).records, []);
+  });
   await t.test('referências de custo conferem recebimento e razão no corte da contagem', async () => {
     const purchaseId = randomUUID();
     const remotePurchaseId = randomUUID();

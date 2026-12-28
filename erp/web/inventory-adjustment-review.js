@@ -115,6 +115,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       field('minAmountMinor', 'Valor mínimo em unidades monetárias mínimas', { maxLength: 30, inputMode: 'numeric', optional: true }),
       field('maxAmountMinor', 'Valor máximo em unidades monetárias mínimas', { maxLength: 30, inputMode: 'numeric', optional: true }),
       field('asOf', 'Data de corte dos pareceres (UTC)', { type: 'date', optional: true }),
+      field('reviewedFrom', 'Data inicial do parecer (UTC)', { type: 'date', optional: true }),
+      field('reviewedTo', 'Data final do parecer (UTC)', { type: 'date', optional: true }),
       field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
       field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],

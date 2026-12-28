@@ -549,6 +549,9 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }),
     field("maxDays", "Distância máxima em dias da data do extrato",
       { optional: true, type: "number", min: 0, max: 366, value: candidateMaxDays ?? "" }),
+    field("datePosition", "Data do documento em relação ao extrato", { optional: true, choices: [
+      ["", "Qualquer data"], ["BEFORE", "Antes da data do extrato"], ["SAME_DAY", "Na data do extrato"], ["AFTER", "Depois da data do extrato"],
+    ] }),
     field("competition", "Disputa por linhas do extrato", { optional: true, choices: [
       ["", "Todos os candidatos"], ["EXCLUSIVE", "Exclusivos deste lançamento"], ["SHARED", "Com linhas concorrentes"],
     ] }), search);

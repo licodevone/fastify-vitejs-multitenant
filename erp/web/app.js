@@ -6316,6 +6316,7 @@ function renderMasterImportBatches() {
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
     field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }),
+    field("minPendingHours", "Mínimo de horas sem parecer", { type: "number", min: 0, max: 87600, optional: true }),
     field("asOf", "Situação até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel, groupCount.panel,
     renderMasterImportSourceManifest(`${path}/source-manifest`));
@@ -6618,7 +6619,9 @@ function renderInvoiceBankCoverage(path) {
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
     field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("postedFrom", "Lançamento inicial no extrato", { optional: true, type: "date" }),
-    field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }), submit);
+    field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }),
+    field("minAmountMinor", "Valor mínimo do documento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }),
+    field("maxAmountMinor", "Valor máximo do documento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
   panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), form, output);
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));

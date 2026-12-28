@@ -7,6 +7,7 @@ const statuses = new Set(['MATCHED', 'UNMATCHED', 'DIVERGENT']);
 const kinds = new Set(['RECEIPT', 'REFUND']);
 const issueCodes = ['STATEMENT_MISSING', 'LINK_MISMATCH', 'AMOUNT_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH'];
 const pageSize = 100;
+const minorAmount = /^(0|[1-9][0-9]{0,29})$/;
 
 export function requireInvoiceBankCoverageReader(actor) {
   if (!readers.includes(actor?.role)) {
@@ -33,7 +34,7 @@ function serializeSummary(groups) {
 }
 
 export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, {
-  recordStatus, kind, issue, postedFrom, postedTo, filteredSummary, limit, cursor,
+  recordStatus, kind, issue, postedFrom, postedTo, minAmountMinor, maxAmountMinor, filteredSummary, limit, cursor,
 } = {}) {
   requireInvoiceBankCoverageReader(actor);
   if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
@@ -49,6 +50,16 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe um intervalo válido de lançamento no extrato.', 'INVALID_SALES_INVOICE_BANK_DATE_RANGE');
   }
+  for (const bound of [minAmountMinor, maxAmountMinor]) {
+    if (bound !== undefined && (typeof bound !== 'string' || bound !== bound.trim() || !minorAmount.test(bound))) {
+      fail(400, 'Informe valores inteiros de até 30 dígitos em unidades monetárias mínimas.', 'INVALID_SALES_INVOICE_BANK_AMOUNT_RANGE');
+    }
+  }
+  const minimum = minAmountMinor === undefined ? null : BigInt(minAmountMinor);
+  const maximum = maxAmountMinor === undefined ? null : BigInt(maxAmountMinor);
+  if (minimum !== null && maximum !== null && minimum > maximum) {
+    fail(400, 'O valor mínimo do documento deve ser menor ou igual ao máximo.', 'INVALID_SALES_INVOICE_BANK_AMOUNT_RANGE');
+  }
   if (filteredSummary !== undefined && filteredSummary !== '1') {
     fail(400, 'Use filteredSummary=1 para totalizar os registros do recorte.', 'INVALID_SALES_INVOICE_BANK_FILTERED_SUMMARY');
   }
@@ -57,7 +68,8 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     fail(400, 'Informe um limite entre 1 e 100 registros.', 'INVALID_SALES_INVOICE_BANK_LIMIT');
   }
   const hasDateFilter = postedFrom !== undefined || postedTo !== undefined;
-  const paged = hasDateFilter || [recordStatus, kind, issue, filteredSummary, limit, cursor].some(value => value !== undefined);
+  const hasAmountFilter = minimum !== null || maximum !== null;
+  const paged = hasDateFilter || hasAmountFilter || [recordStatus, kind, issue, filteredSummary, limit, cursor].some(value => value !== undefined);
   const documents = [
     ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
     ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
@@ -119,6 +131,10 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     if ((recordStatus !== undefined && record.status !== recordStatus) || (kind !== undefined && record.kind !== kind)
       || (issue !== undefined && !record.issues.includes(issue))
       || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))) continue;
+    if (hasAmountFilter) {
+      const amount = BigInt(record.amountMinor);
+      if ((minimum !== null && amount < minimum) || (maximum !== null && amount > maximum)) continue;
+    }
     filteredCount += 1;
     if (filteredSummary === '1') accumulate(filteredGroups, record);
     if (position <= offset) continue;
@@ -130,5 +146,6 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     issueSummary: issueCodes.map(code => ({ issue: code, count: issueCounts.get(code) ?? 0 })),
     filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size,
       ...(filteredSummary === undefined ? {} : { filteredSummary }),
+      ...(minimum === null ? {} : { minAmountMinor }), ...(maximum === null ? {} : { maxAmountMinor }),
       ...(postedFrom === undefined ? {} : { postedFrom }), ...(postedTo === undefined ? {} : { postedTo }) } };
 }

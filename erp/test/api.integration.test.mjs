@@ -738,12 +738,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importedBatch.status, 'PENDING');
   assert.equal(importedBatch.total, imported.json().imported.total);
   assert.equal(importedBatch.rows[0].recordVersion, 1);
+  const importRegistryPath = `${importUrl}/batches`;
+  const pendingImportQuery = new URLSearchParams({ q: importedBatch.id, minPendingHours: '0' });
+  const pendingImport = await get(`${importRegistryPath}?${pendingImportQuery}`, controller);
+  assert.deepEqual(pendingImport.batches.map(row => row.id), [importedBatch.id]);
+  assert.equal(pendingImport.filteredCount, '1');
+  const pendingImportExport = await get(`${importRegistryPath}/export?${pendingImportQuery}`, controller);
+  assert.deepEqual(pendingImportExport.filters, { status: null, searchApplied: true, minPendingHours: 0 });
+  assert.equal(pendingImportExport.filteredCount, pendingImport.filteredCount);
   const reviewedImport = await post(controller, `${importBatchPath}/review`, {
     decision: 'approve', reason: 'Linhas da importação conferidas', evidenceReference: 'CONFERENCIA-CAD-01',
   });
   assert.equal(reviewedImport.statusCode, 200, reviewedImport.payload);
   assert.equal(reviewedImport.json().batch.status, 'APPROVED');
-  const importRegistryPath = `${importUrl}/batches`;
+  assert.equal((await get(`${importRegistryPath}?${pendingImportQuery}`, controller)).filteredCount, '0');
   const importEvidenceQuery = new URLSearchParams({ q: importedBatch.id, evidenceStatus: 'COMPLETE', limit: '1' });
   const importEvidence = await get(`${importRegistryPath}?${importEvidenceQuery}`, controller);
   assert.deepEqual(importEvidence.evidenceSummary, { complete: '1', partial: '0', missing: '0' });
@@ -3303,6 +3311,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const afterPastReview = await get(pastDraftPath.replace('2004-01-02', '2004-01-03'), controller);
   assert.equal(afterPastReview.records[0].review.decision, 'APPROVED');
   assert.deepEqual(afterPastReview.summary, { pending: '0', approved: '1', rejected: '0' });
+  const reviewDateQuery = '&reviewedFrom=2004-01-03&reviewedTo=2004-01-03';
+  const reviewedDraftPath = `${pastDraftPath.replace('2004-01-02', '2004-01-03')}${reviewDateQuery}`;
+  const reviewedInventoryDraft = await get(reviewedDraftPath, controller);
+  assert.equal(reviewedInventoryDraft.filters.reviewedFrom, '2004-01-03');
+  assert.equal(reviewedInventoryDraft.filters.reviewedTo, '2004-01-03');
+  assert.deepEqual(reviewedInventoryDraft.records, afterPastReview.records);
+  assert.deepEqual((await get(`${pastDraftPath}${reviewDateQuery}`, controller)).records, []);
+  assert.deepEqual(await get(`${reviewedDraftPath}&download=1`, controller), reviewedInventoryDraft);
   const historicalAmountDrafts = await get(`${pastDraftPath}&amountSummary=1`, controller);
   assert.deepEqual(historicalAmountDrafts.draftAmountTotals, [{ currency: originalDraft.currency,
     decision: 'PENDING', draftCount: '1', amountMinor: originalDraft.amountMinor }]);
@@ -5585,6 +5601,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const coveredDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31`, controller);
   assert.equal(coveredDocuments.dateEvidence.through, '2027-01-31');
   assert.ok(coveredDocuments.candidates.some(row => row.reference === 'P-EXTRATO'));
+  const linkedCandidate = coveredDocuments.candidates.find(row => row.reference === 'P-EXTRATO');
+  assert.ok(Number.isInteger(linkedCandidate.daysFromStatement));
+  const datePosition = ['BEFORE', 'SAME_DAY', 'AFTER'][Math.sign(linkedCandidate.daysFromStatement) + 1];
+  const dateCandidateQuery = new URLSearchParams({ through: '2027-01-31', reference: 'P-EXTRATO', referenceMode: 'EXACT',
+    documentId: linkedPurchase.id, datePosition });
+  const dateCandidatePath = `${matchCandidatesPath(correctEntry)}?${dateCandidateQuery}`;
+  const dateCandidate = await get(dateCandidatePath, controller);
+  assert.equal(dateCandidate.dateEvidence.datePosition, datePosition);
+  assert.deepEqual(dateCandidate.candidates, [linkedCandidate]);
+  assert.deepEqual(await get(`${dateCandidatePath}&download=1`, controller), dateCandidate);
   assert.equal(statementCoverageReport.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
     coveredDocuments.dateEvidence.candidateCount);
   const overlapPath = `/api/bank/reconciliation-worklist?${statementCoverageQuery}&candidateOverlap=ALL`;
@@ -5994,6 +6020,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     amountMinor: datedInvoiceCoverage.records[0].amountMinor }]);
   assert.deepEqual(datedInvoiceSummary.summary, invoiceBankCoverage.summary);
   assert.deepEqual(await get(`${datedInvoiceSummaryPath}&download=1`, treasury), datedInvoiceSummary);
+  const receiptAmount = invoiceBankCoverage.records[0].amountMinor;
+  const amountInvoicePath = `${invoiceBankCoveragePath}?kind=RECEIPT&minAmountMinor=${receiptAmount}&maxAmountMinor=${receiptAmount}&filteredSummary=1`;
+  const amountInvoiceCoverage = await get(amountInvoicePath, treasury);
+  assert.deepEqual(amountInvoiceCoverage.records.map(row => row.id), ['RC-1']);
+  assert.deepEqual(amountInvoiceCoverage.filteredSummary, datedInvoiceSummary.filteredSummary);
+  assert.deepEqual(amountInvoiceCoverage.summary, invoiceBankCoverage.summary);
+  assert.deepEqual(await get(`${amountInvoicePath}&download=1`, treasury), amountInvoiceCoverage);
   const receiptBankCoverage = await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1`, treasury);
   assert.deepEqual(receiptBankCoverage.records.map(row => row.id), ['RC-1']);
   assert.deepEqual(await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1&download=1`, treasury), receiptBankCoverage);

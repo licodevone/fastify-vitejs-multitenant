@@ -33,6 +33,8 @@ O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `P
 
 Use `asOf=AAAA-MM-DD` para consultar a fila e o JSON com os lotes, pareceres e eventos de origem registrados até o fim do dia em UTC. Lotes que receberam parecer depois do corte aparecem pendentes, e a busca por referência considera somente pareceres disponíveis no corte. O mesmo limite vale para a cobertura, os diagnósticos e a paginação. No painel histórico, o link de cada lote identifica o download do dossiê atual.
 
+`minPendingHours` seleciona lotes que aguardam parecer há pelo menos o número indicado de horas completas, de 0 a 87600. Em consultas históricas, a espera é medida até o último instante de `asOf` em UTC. O painel e o JSON aplicam esse filtro antes da contagem, dos diagnósticos de origem e da paginação.
+
 `GET /api/catalog/imports/batches/export` baixa os metadados da fila em JSON versionado. O arquivo inclui identificadores, contagens, situação e datas, com indicação de truncamento. Os filtros da consulta são reaplicados. O campo `filters.searchApplied` indica se a busca foi usada sem divulgar o termo digitado, que pode conter uma referência de evidência.
 
 A fila no painel, na API e no JSON aceita `limit` de 1 a 100 e `cursor` com o UUID retornado em `nextCursor`. A consulta avança pela data de importação e pelo UUID, e `filteredCount` informa o total do recorte antes de aplicar a página. A situação do lote é lida no momento da consulta e pode mudar após uma revisão.

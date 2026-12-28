@@ -110,3 +110,5 @@ Use `recordStatus` (`MATCHED`, `UNMATCHED`, `DIVERGENT`), `kind` (`RECEIPT`, `RE
 Os filtros opcionais `postedFrom` e `postedTo` selecionam recebimentos e reembolsos pela data de lançamento registrada no extrato consultado. As datas são inclusivas e usam `AAAA-MM-DD`. Com qualquer limite informado, o recorte contém documentos com lançamento localizado, inclusive os que têm divergência de vínculo, valor, moeda ou direção. O resumo geral continua abrangendo toda a fatura.
 
 Use `filteredSummary=1` para incluir as contagens e os valores dos documentos no recorte por tipo e situação. Os totais usam a moeda da fatura, aplicam os filtros antes da paginação e permanecem iguais nas páginas do mesmo recorte. O painel exibe esses totais ao filtrar a fatura, e o download preserva o mesmo resumo.
+
+Os filtros opcionais `minAmountMinor` e `maxAmountMinor` aplicam limites inclusivos ao valor do recebimento ou reembolso na moeda da fatura. Informe cada limite como texto decimal em unidades monetárias mínimas. A faixa restringe o recorte e seu resumo antes da paginação. As contagens de divergências e os totais gerais abrangem a fatura inteira.

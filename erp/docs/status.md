@@ -200,6 +200,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal de transporte. O painel e o JSON filtram versões de prévias pelo tempo sem parecer, inclusive no recorte histórico em UTC.
 - Contratos. O histórico de contratos de projeto consulta saldos, medições e aditamento de tomador disponíveis até a data de corte em UTC.
 
+- Banco. A busca de candidatos distingue documentos anteriores, da mesma data ou posteriores ao lançamento do extrato, considerando a data local.
+- Inventário. A fila de minutas de ajuste filtra pela data de parecer em UTC antes dos totais e da paginação.
+- Migração. A fila de importações cadastrais filtra lotes pelas horas completas sem parecer, inclusive no recorte histórico em UTC.
+- Vendas. A conferência bancária da fatura filtra pelo valor do recebimento ou reembolso, preservando os totais e as divergências da fatura inteira.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
