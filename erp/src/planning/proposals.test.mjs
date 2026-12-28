@@ -381,4 +381,39 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await assert.rejects(listReplenishmentProposals(null, planner, { suggestionAction: 'INVALID' }), { code: 'INVALID_REPLENISHMENT_SUGGESTION_ACTION' });
     await assert.rejects(listReplenishmentProposals(null, planner, { suggestionSchedule: 'INVALID' }), { code: 'INVALID_REPLENISHMENT_SUGGESTION_SCHEDULE' });
   });
+
+  await t.test('pagina sugestões de compra por aprovação e filtra as datas sem renumerar linhas', async () => {
+    const ids = [randomUUID(), randomUUID()].sort();
+    const suggestions = ['2040-04-02', '2040-04-03', '2040-04-04', '2040-04-05'].map(dueDate => (
+      { sku: 'CAIXA', action: 'PURCHASE', dueDate, releaseDate: dueDate, quantity: 1 }
+    ));
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by, status, reviewed_by, reviewed_at, review_reason)
+      SELECT page.id, source.company_id, source.branch_id, 'COMPRA-HORIZONTE-' || page.position, source.reason, source.scenario,
+        jsonb_build_object('suggestions', $3::jsonb), source.created_by, 'APPROVED', $4, '2040-04-01T12:00:00Z', 'Aprovação'
+      FROM erp_replenishment_proposal source CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS page(id, position)
+      WHERE source.id = $1`, [original.id, ids, JSON.stringify(suggestions), manager.id]);
+    const window = { sku: 'CAIXA', conversionStatus: 'PENDING', dueFrom: '2040-04-03', dueTo: '2040-04-04' };
+    const firstPage = await listReplenishmentPurchaseProposals(pool, requester, { ...window, limit: '1' });
+    assert.equal(firstPage.nextCursor, ids[1]);
+    assert.equal(firstPage.total, '2');
+    assert.equal(firstPage.truncated, true);
+    assert.deepEqual(firstPage.proposals[0].lines.map(row => [row.lineNumber, row.dueDate]), [[2, window.dueFrom], [3, window.dueTo]]);
+    const next = { ...window, limit: 1, cursor: firstPage.nextCursor };
+    const nextPage = await listReplenishmentPurchaseProposals(pool, requester, next);
+    assert.equal(nextPage.proposals[0].id, ids[0]);
+    assert.equal(nextPage.nextCursor, null);
+    assert.equal(nextPage.total, firstPage.total);
+    assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, requester, next), { schemaVersion: 1, ...nextPage });
+    const empty = await listReplenishmentPurchaseProposals(pool, requester, { ...next, conversionStatus: 'CONVERTED' });
+    assert.equal(empty.total, '0');
+    assert.deepEqual(empty.proposals, []);
+    await assert.rejects(listReplenishmentPurchaseProposals(pool, { ...requester, branchId: 'horizonte-mg' }, next),
+      { code: 'INVALID_REPLENISHMENT_CURSOR' });
+    await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { dueFrom: window.dueTo, dueTo: window.dueFrom }),
+      { code: 'INVALID_REPLENISHMENT_PURCHASE_DUE_RANGE' });
+    await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { dueFrom: '2040-02-30' }),
+      { code: 'INVALID_REPLENISHMENT_PURCHASE_DUE_RANGE' });
+    await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { limit: '101' }), { code: 'INVALID_REPLENISHMENT_LIMIT' });
+  });
 });

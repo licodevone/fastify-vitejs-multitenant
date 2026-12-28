@@ -120,6 +120,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Governança. A fila de testes de eficácia reconstitui as revisões, os pareceres e a situação do risco até o fim da data de corte em UTC.
 - Vendas. A conferência dos lançamentos da fatura aceita filtros por competência e conta contábil e preserva o diagnóstico integral.
 
+- Indicadores. O histórico mensal calcula a taxa de defeitos por mês e no intervalo, ponderada pelas unidades inspecionadas, com variação entre competências no painel e no JSON.
+- Folha. A fila interna resume as pendências por categoria em todo o recorte filtrado antes da paginação.
+- Planejamento. O cadastro das sugestões de compra aprovadas tem paginação e filtra pelo período de necessidade das linhas.
+- Migração. A fila e a exportação dos lotes cadastrais reconstituem a situação dos pareceres e as evidências de origem até a data de corte em UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

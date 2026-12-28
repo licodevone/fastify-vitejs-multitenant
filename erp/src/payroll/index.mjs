@@ -371,7 +371,7 @@ export async function exportPayrollMonthSummary(db, actor, selection) {
 }
 
 export async function listPayrollReadiness(db, actor, {
-  period, blocker, cursor = null, categoryCode, eventFrom, eventTo, revisionAge, minRevisionDays,
+  period, blocker, cursor = null, categoryCode, eventFrom, eventTo, revisionAge, minRevisionDays, categorySummary,
 } = {}) {
   requireRead(actor);
   const periodDate = month(period);
@@ -380,6 +380,9 @@ export async function listPayrollReadiness(db, actor, {
   }
   if (revisionAge !== undefined && revisionAge !== '1') {
     fail(400, 'Use revisionAge=1 para consultar a idade da revisão vigente.', 'INVALID_PAYROLL_REVISION_AGE');
+  }
+  if (categorySummary !== undefined && categorySummary !== '1') {
+    fail(400, 'Use categorySummary=1 para consultar as pendências do recorte por categoria.', 'INVALID_PAYROLL_READINESS_CATEGORY_SUMMARY');
   }
   const minimumDays = typeof minRevisionDays === 'string' && /^(?:0|[1-9]\d{0,3})$/.test(minRevisionDays)
     && String(Number(minRevisionDays)) === minRevisionDays ? Number(minRevisionDays) : minRevisionDays;
@@ -412,20 +415,30 @@ export async function listPayrollReadiness(db, actor, {
        SELECT * FROM selected WHERE $5::uuid IS NULL OR id > $5 ORDER BY id LIMIT $6
      ), blocker_counts AS (
        SELECT code, count(*) AS total FROM pending CROSS JOIN LATERAL unnest(blockers) AS blocker(code) GROUP BY code
+     ), category_totals AS (
+       SELECT "categoryCode", "categoryName", count(*)::text AS total,
+         count(*) FILTER (WHERE status = 'DRAFT')::text AS draft,
+         count(*) FILTER (WHERE status = 'SUBMITTED')::text AS submitted,
+         count(*) FILTER (WHERE status = 'REJECTED')::text AS rejected,
+         count(*) FILTER (WHERE '${invalidAssignmentBlocker}' = ANY(blockers))::text AS "invalidAssignments"
+       FROM selected WHERE $12::boolean GROUP BY "categoryCode", "categoryName"
      )
      SELECT (SELECT count(*)::int FROM pending) AS total,
        (SELECT count(*)::int FROM selected) AS "filteredTotal",
        coalesce((SELECT jsonb_object_agg(code, total) FROM blocker_counts), '{}') AS "blockerCounts",
+       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categorySummary",
        coalesce((SELECT jsonb_agg(to_jsonb(page) - CASE WHEN $10 THEN ARRAY['event_date']
          ELSE ARRAY['event_date', 'revisionAgeDays'] END ORDER BY id) FROM page), '[]') AS rows`,
     [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null,
-      includeAge, minimumDays ?? null],
+      includeAge, minimumDays ?? null, categorySummary === '1'],
   );
   return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
     filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }),
       ...(categoryCode === undefined ? {} : { categoryCode: category }),
       ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }),
+      ...(categorySummary === undefined ? {} : { categorySummary }),
       ...(revisionAge === undefined ? {} : { revisionAge }), ...(minimumDays === undefined ? {} : { minRevisionDays: minimumDays }) },
     total: result.total, filteredTotal: result.filteredTotal, blockers: summarizeBlockers(result.blockerCounts),
+    ...(categorySummary === '1' ? { categorySummary: result.categorySummary } : {}),
     ...paginated(result.rows, 'inputs') };
 }

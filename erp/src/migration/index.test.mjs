@@ -387,6 +387,50 @@ test('dossiê distingue as causas da falta de trilha sem expor valores e identid
     { code: 'INVALID_MASTER_IMPORT_ORIGIN_DIAGNOSTICS' });
 });
 
+test('a fila histórica considera registros e evidências disponíveis no corte UTC antes do cursor', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  await withTransaction(db, async client => {
+    await client.query(`SET LOCAL TIME ZONE 'America/Sao_Paulo';
+      ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-10 23:59:59.999999+00'::timestamptz;
+      ALTER TABLE erp_master_import_review ALTER COLUMN reviewed_at SET DEFAULT '2026-04-11 00:00:00+00'::timestamptz`);
+    const { batchId } = await applyMasterImport(client, actor, { products: [product('CORTE-FILA')] });
+    const { batchId: otherBatch } = await applyMasterImport(client, actor, { products: [product('CORTE-OUTRO')] });
+    await client.query(`ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-11 00:00:00+00'::timestamptz`);
+    const { batchId: futureBatch } = await applyMasterImport(client, actor, { products: [product('CORTE-FUTURO')] });
+    await client.query(`UPDATE erp_master_change SET occurred_at = CASE entity_id WHEN 'CORTE-FILA'
+      THEN '2026-04-11 00:00:00+00'::timestamptz ELSE '2026-04-10 23:59:59.999999+00'::timestamptz END`);
+    await reviewMasterImportBatch(client, reviewer, batchId, {
+      decision: 'approve', reason: 'Conferido depois do corte', evidenceReference: 'PARECER-CORTE-FILA',
+    });
+    const selection = { asOf: '2026-04-10', status: 'PENDING', originIssueSummary: '1', limit: '1' };
+    const first = await listMasterImportBatches(client, reviewer, selection);
+    const second = await listMasterImportBatches(client, reviewer, { ...selection, cursor: first.nextCursor });
+    assert.equal(first.filteredCount, '2');
+    assert.equal(second.filteredCount, '2');
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual(first.evidenceSummary, { complete: '1', partial: '0', missing: '1' });
+    assert.deepEqual(second.evidenceSummary, first.evidenceSummary);
+    assert.deepEqual(first.originIssueSummary.find(row => row.issue === 'INSERTION_NOT_FOUND'),
+      { issue: 'INSERTION_NOT_FOUND', batches: '1', lines: '1' });
+    const historical = [...first.batches, ...second.batches].find(row => row.id === batchId);
+    assert.deepEqual([historical.status, historical.evidenceStatus, historical.reviewedAt, historical.evidenceReference],
+      ['PENDING', 'MISSING', null, null]);
+    const exported = await exportMasterImportRegistry(client, reviewer, { ...selection, originIssue: 'INSERTION_NOT_FOUND' });
+    assert.equal(exported.filters.asOf, selection.asOf);
+    assert.deepEqual(exported.batches.map(row => [row.id, row.status, row.evidenceStatus]), [[batchId, 'PENDING', 'MISSING']]);
+    assert.ok(!('evidenceReference' in exported.batches[0]));
+    const approved = await listMasterImportBatches(client, reviewer, { asOf: '2026-04-11', status: 'APPROVED', evidenceCoverage: '1' });
+    assert.deepEqual(approved.batches.map(row => [row.id, row.status, row.evidenceStatus]), [[batchId, 'APPROVED', 'COMPLETE']]);
+    assert.deepEqual((await listMasterImportBatches(client, reviewer, { asOf: selection.asOf, q: 'PARECER-CORTE-FILA' })).batches, []);
+    assert.ok([...first.batches, ...second.batches].some(row => row.id === otherBatch));
+    assert.deepEqual((await listMasterImportBatches(client, { ...reviewer, branchId: 'mg' }, selection)).batches, []);
+    await assert.rejects(listMasterImportBatches(client, reviewer, { ...selection, cursor: futureBatch }),
+      { code: 'INVALID_MASTER_IMPORT_BATCH_CURSOR' });
+    await assert.rejects(listMasterImportBatches(client, reviewer, { asOf: '2026-04-31' }), { code: 'INVALID_MASTER_IMPORT_BATCH_AS_OF' });
+  });
+});
+
 test('reconstitui as ocorrências e a situação da revisão no fim da data de corte UTC', { skip: !testUrl }, async t => {
   const db = await fixtures(t);
   const reviewer = { ...actor, id: 'controller-1', role: 'controller' };

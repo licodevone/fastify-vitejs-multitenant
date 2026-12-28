@@ -222,4 +222,22 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
     from: '2026-01', to: calendar.current, baselineMonth: '2026-01', targetMonth: calendar.current,
   }), { code: 'INVALID_ANALYTICS_HISTORY_COMPARISON' });
   await assert.rejects(getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.future }), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
+
+  const qualityFilters = { ...compareFilter, qualitySummary: '1', productSku: 'SKU' };
+  const withOneInspection = await getHistoricalAnalytics(db, actor, qualityFilters);
+  assert.deepEqual(withOneInspection.months.map(row => row.quality.defectRateBasisPoints), [null, '2000', null]);
+  assert.equal(withOneInspection.comparison.quality.defectRateChangeBasisPoints, null);
+  await db.query(`INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
+    inspected_quantity, defective_quantity, inspector_id, inspected_at)
+    SELECT $1, company_id, branch_id, id, sku, produced_quantity, 40, 3, 'inspector', $2 FROM erp_production_order
+    WHERE company_id = $3 AND branch_id = $4 AND sku = 'SKU' AND produced_quantity > 80 LIMIT 1`,
+  [randomUUID(), afterLocalMidnight, actor.companyId, actor.branchId]);
+  const withTwoInspections = await getHistoricalAnalytics(db, actor, qualityFilters);
+  assert.deepEqual(withTwoInspections.months.map(row => row.quality.defectRateBasisPoints), [null, '2000', '750']);
+  assert.deepEqual(withTwoInspections.qualitySummary,
+    { inspections: '2', inspectedQuantity: '55', defectiveQuantity: '6', defectRateBasisPoints: '1090' });
+  assert.equal(withTwoInspections.comparison.quality.defectRateChangeBasisPoints, '-1250');
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, qualityFilters), { schemaVersion: 1, history: withTwoInspections });
+  assert.equal((await getHistoricalAnalytics(db, actor, { ...qualityFilters, productSku: 'OUTRO' })).qualitySummary.defectRateBasisPoints, null);
+  await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, qualitySummary: '0' }), { code: 'INVALID_ANALYTICS_QUALITY_SUMMARY' });
 });

@@ -21,6 +21,7 @@ test('protege funções e rejeita valores monetários e competências inválidas
   await assert.rejects(listPayrollReadiness(null, officer, { period, blocker: 'INVALID' }), { code: 'INVALID_PAYROLL_READINESS_BLOCKER' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, cursor: 'INVALID' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, revisionAge: '0' }), { code: 'INVALID_PAYROLL_REVISION_AGE' });
+  await assert.rejects(listPayrollReadiness(null, officer, { period, categorySummary: '0' }), { code: 'INVALID_PAYROLL_READINESS_CATEGORY_SUMMARY' });
   for (const minRevisionDays of ['-1', '1.5', '01', '3651', null]) {
     await assert.rejects(listPayrollReadiness(null, officer, { period, minRevisionDays }), { code: 'INVALID_PAYROLL_MIN_REVISION_DAYS' });
   }
@@ -201,6 +202,12 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.deepEqual(readinessNext.blockers, readiness.blockers);
   assert.equal(readinessNext.nextCursor, null);
   assert.equal(readinessNext.inputs.length, 2);
+  const categorized = await listPayrollReadiness(db, preparer, { period, categorySummary: '1' });
+  assert.deepEqual(categorized.categorySummary, [{ categoryCode: category.code, categoryName: category.name,
+    total: '102', draft: '101', submitted: '0', rejected: '0', invalidAssignments: '2' }]);
+  const categorizedNext = await listPayrollReadiness(db, preparer, { period, categorySummary: '1', cursor: categorized.nextCursor });
+  assert.equal(categorizedNext.inputs.length, 2);
+  assert.deepEqual(categorizedNext.categorySummary, categorized.categorySummary);
   const draftPage = await listPayrollReadiness(db, officer, { period, blocker: 'DRAFT_INPUTS' });
   assert.equal(draftPage.inputs.length, 100);
   assert.equal(draftPage.filteredTotal, 101);
@@ -209,6 +216,8 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(draftLast.filteredTotal, draftPage.filteredTotal);
   assert.deepEqual(draftLast.filters, { blocker: 'DRAFT_INPUTS', cursor: draftPage.nextCursor });
   assert.equal(new Set([...draftPage.inputs, ...draftLast.inputs].map(input => input.id)).size, 101);
+  const draftSummary = await listPayrollReadiness(db, officer, { period, categorySummary: '1', blocker: 'DRAFT_INPUTS', cursor: draftPage.nextCursor });
+  assert.deepEqual(draftSummary.categorySummary, [{ ...categorized.categorySummary[0], total: '101', invalidAssignments: '1' }]);
   const invalidReadiness = await listPayrollReadiness(db, officer, { period, blocker: 'INVALID_ASSIGNMENTS' });
   assert.equal(invalidReadiness.filteredTotal, 2);
   assert.deepEqual(invalidReadiness.blockers, readiness.blockers);
@@ -218,6 +227,7 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
     blockers: ['INVALID_ASSIGNMENTS'] });
   assert.deepEqual(invalidReadiness.inputs.find(input => input.id === waiting.id).blockers, ['DRAFT_INPUTS', 'INVALID_ASSIGNMENTS']);
   assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, { period })).total, 0);
+  assert.deepEqual((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, { period, categorySummary: '1' })).categorySummary, []);
   assert.equal((await listPayrollReadiness(db, { ...officer, companyId: 'b' }, { period })).total, 0);
   assert.equal((await listPayrollReadiness(db, officer, { period: '2026-03' })).total, 0);
   const { inputs, truncated, ...summary } = fullMonth;
@@ -300,6 +310,10 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   const afterDraft = await listPayrollReadiness(db, officer, { period, ...readinessFilters, cursor: dayDraft.id });
   assert.deepEqual(afterDraft.inputs, []);
   assert.equal(afterDraft.filteredTotal, 1);
+  const selectedSummary = await listPayrollReadiness(db, officer, { period, ...readinessFilters, categorySummary: '1', cursor: dayDraft.id });
+  assert.deepEqual(selectedSummary.inputs, []);
+  assert.deepEqual(selectedSummary.categorySummary, [{ categoryCode: dayCategory.code, categoryName: dayCategory.name,
+    total: '1', draft: '1', submitted: '0', rejected: '0', invalidAssignments: '0' }]);
   assert.equal((await listPayrollReadiness(db, officer, { period, ...readinessFilters, eventFrom: undefined, eventTo: '2026-04-13' })).filteredTotal, 0);
   assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, { period, ...readinessFilters })).filteredTotal, 0);
   await assert.rejects(listPayrollReadiness(null, officer, { period, eventFrom: '2026-04-30', eventTo: '2026-04-01' }), {

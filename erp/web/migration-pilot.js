@@ -615,6 +615,7 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
     const query = new URLSearchParams(selection);
     query.set('period', period);
     query.set('revisionAge', '1');
+    query.set('categorySummary', '1');
     if (cursors.length) query.set('cursor', cursors.at(-1));
     submit.disabled = true;
     output.textContent = 'Consultando pendências…';
@@ -633,6 +634,9 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
           input.revisionAgeDays, input.blockers.map(code => labels[code]).join(', '), dossier];
       });
       output.replaceChildren(element('p', `${report.filteredTotal} de ${report.total} movimentos pendentes no recorte.`), summary,
+        ...(report.categorySummary.length ? [makeTable(['Categoria no recorte', 'Movimentos pendentes', 'Rascunhos',
+          'Em revisão', 'Rejeitados', 'Vínculos fora da vigência'], report.categorySummary.map(row =>
+          [row.categoryName, row.total, row.draft, row.submitted, row.rejected, row.invalidAssignments]))] : []),
         rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Dias desde a revisão vigente', 'Pendências', 'Dossiê'], rows)
           : element('p', 'Nenhum movimento pendente nesta página.'), download);
       if (cursors.length) output.append(button('Página anterior', () => load(selection, cursors.slice(0, -1))));

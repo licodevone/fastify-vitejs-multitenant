@@ -29,9 +29,9 @@ function originIdentity(source, company) {
     AND line.data->>'recordVersion' = '1' AND ${source}.version = 1`;
 }
 
-function originAuditJoin(company, author) {
+function originAuditJoin(company, author, cutoff = '') {
   return `LEFT JOIN erp_master_change source ON ${originIdentity('source', company)}
-    AND source.before_snapshot IS NULL AND source.actor_id = ${author}`;
+    AND source.before_snapshot IS NULL AND source.actor_id = ${author} ${cutoff}`;
 }
 
 const originIssueCase = `CASE
@@ -51,8 +51,9 @@ function coverageJoin(includeIssues) {
     FROM (
       SELECT source.id AS audit_id${includeIssues ? `, ${originIssueCase} AS issue` : ''}
       FROM jsonb_array_elements(batch.lines) line(data)
-      ${originAuditJoin('batch.company_id', 'batch.created_by')}
-      ${includeIssues ? `LEFT JOIN erp_master_change candidate ON source.id IS NULL AND ${originIdentity('candidate', 'batch.company_id')}` : ''}
+      ${originAuditJoin('batch.company_id', 'batch.created_by', 'AND (boundary.ends_at IS NULL OR source.occurred_at < boundary.ends_at)')}
+      ${includeIssues ? `LEFT JOIN erp_master_change candidate ON source.id IS NULL AND ${originIdentity('candidate', 'batch.company_id')}
+        AND (boundary.ends_at IS NULL OR candidate.occurred_at < boundary.ends_at)` : ''}
     ) audited
   ) origin`;
 }
@@ -95,7 +96,7 @@ export async function recordMasterImportBatch(client, actor, created) {
 
 async function readMasterImportRegistry(db, actor, {
   status, q = '', composition, importedFrom, importedTo, reviewedFrom, reviewedTo, limit, cursor, evidenceCoverage, evidenceStatus,
-  originIssue, originIssueSummary,
+  originIssue, originIssueSummary, asOf,
 } = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
@@ -114,6 +115,9 @@ async function readMasterImportRegistry(db, actor, {
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
     fail(400, 'Informe um intervalo válido de datas de revisão em UTC.', 'INVALID_MASTER_IMPORT_BATCH_REVIEW_DATE_RANGE');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MASTER_IMPORT_BATCH_AS_OF');
   }
   const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -134,11 +138,18 @@ async function readMasterImportRegistry(db, actor, {
   const includeIssues = originIssueSummary === '1' || originIssue !== undefined;
   const includeCoverage = evidenceCoverage === '1' || evidenceStatus !== undefined || includeIssues;
   const term = q.trim();
-  const { rows } = await db.query(`WITH anchor AS (
-    SELECT created_at, id FROM erp_master_import_batch WHERE company_id = $1 AND branch_id = $2 AND id = $9
+  const { rows } = await db.query(`WITH boundary AS (
+    SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+  ), anchor AS (
+    SELECT created_at, id FROM erp_master_import_batch CROSS JOIN boundary
+    WHERE company_id = $1 AND branch_id = $2 AND id = $9 AND (boundary.ends_at IS NULL OR created_at < boundary.ends_at)
   ), scoped AS ${includeCoverage ? '' : 'NOT MATERIALIZED'} (
-    SELECT ${projection}${includeCoverage ? `, ${coverageColumns}` : ''}${includeIssues ? ', origin."originIssueCounts"' : ''} ${batchSource}
+    SELECT ${projection}${includeCoverage ? `, ${coverageColumns}` : ''}${includeIssues ? ', origin."originIssueCounts"' : ''}
+      FROM erp_master_import_batch batch CROSS JOIN boundary
+      LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id
+        AND (boundary.ends_at IS NULL OR review.reviewed_at < boundary.ends_at)
       ${includeCoverage ? coverageJoin(includeIssues) : ''} ${batchScope} AND ($3::text IS NULL OR ${reviewStatus} = $3)
+      AND (boundary.ends_at IS NULL OR batch.created_at < boundary.ends_at)
       AND ($4 = '' OR strpos(batch.id::text, lower($4)) > 0 OR strpos(lower(review.evidence_reference), lower($4)) > 0)
       AND ($6::text IS NULL OR CASE WHEN batch.product_count = 0 THEN 'PARTNERS' WHEN batch.partner_count = 0 THEN 'PRODUCTS' ELSE 'MIXED' END = $6)
       AND ($7::date IS NULL OR batch.created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
@@ -146,9 +157,9 @@ async function readMasterImportRegistry(db, actor, {
       AND ($11::date IS NULL OR review.reviewed_at >= ($11::date::timestamp AT TIME ZONE 'UTC'))
       AND ($12::date IS NULL OR review.reviewed_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
   ), by_evidence AS NOT MATERIALIZED (
-    SELECT * FROM scoped ${includeCoverage ? 'WHERE ($13::text IS NULL OR "evidenceStatus" = $13)' : ''}
+    SELECT * FROM scoped ${includeCoverage ? 'WHERE ($14::text IS NULL OR "evidenceStatus" = $14)' : ''}
   ), filtered AS NOT MATERIALIZED (
-    SELECT * FROM by_evidence ${includeIssues ? 'WHERE $14::text IS NULL OR ("originIssueCounts"->>$14)::integer > 0' : ''}
+    SELECT * FROM by_evidence ${includeIssues ? 'WHERE $15::text IS NULL OR ("originIssueCounts"->>$15)::integer > 0' : ''}
   ), page AS (
     SELECT * FROM filtered WHERE ($9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
     ORDER BY "createdAt" DESC, id DESC LIMIT $5
@@ -168,14 +179,15 @@ async function readMasterImportRegistry(db, actor, {
     FROM (SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
     LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...keys, status ?? null, term, size + 1, composition ?? null, importedFrom ?? null, importedTo ?? null, cursor ?? null, paged,
-    reviewedFrom ?? null, reviewedTo ?? null, ...(includeCoverage ? [evidenceStatus ?? null] : []), ...(includeIssues ? [originIssue ?? null] : [])]);
+    reviewedFrom ?? null, reviewedTo ?? null, asOf ?? null,
+    ...(includeCoverage ? [evidenceStatus ?? null] : []), ...(includeIssues ? [originIssue ?? null] : [])]);
   const { cursorFound, filteredCount, evidenceSummary, originIssueSummary: issues } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor de lote da filial consultada.', 'INVALID_MASTER_IMPORT_BATCH_CURSOR');
   const batches = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, evidenceSummary, originIssueSummary, ...batch }) => batch) : [];
   const truncated = rows.length > size;
   const filters = { status: status ?? null, searchApplied: Boolean(term),
     ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo, reviewedFrom, reviewedTo, evidenceCoverage, evidenceStatus, cursor: cursor?.toLowerCase(),
-      originIssue, originIssueSummary, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+      originIssue, originIssueSummary, asOf, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
   return { filters, batches, truncated, ...(includeCoverage ? { evidenceSummary } : {}),
     ...(includeIssues ? { originIssueSummary: issues } : {}),
     ...(paged ? { filteredCount, nextCursor: truncated ? batches.at(-1).id : null } : {}) };

@@ -195,6 +195,18 @@ function monthIndex(month) {
 }
 
 const cashMetrics = ['purchasePaidMinor', 'salesCollectedMinor', 'salesRefundedMinor'];
+const qualityMetrics = ['inspections', 'inspectedQuantity', 'defectiveQuantity'];
+
+function defectRateBasisPoints({ defectiveQuantity, inspectedQuantity }) {
+  return BigInt(inspectedQuantity) === 0n ? null : String(BigInt(defectiveQuantity) * 10000n / BigInt(inspectedQuantity));
+}
+
+function summarizeQualityHistory(months) {
+  const totals = Object.fromEntries(qualityMetrics.map(metric => [metric,
+    String(months.reduce((total, { quality }) => total + BigInt(quality[metric]), 0n)),
+  ]));
+  return { ...totals, defectRateBasisPoints: defectRateBasisPoints(totals) };
+}
 
 function netCash(row) {
   return (BigInt(row.salesCollectedMinor) - BigInt(row.purchasePaidMinor) - BigInt(row.salesRefundedMinor)).toString();
@@ -217,7 +229,7 @@ function summarizeCashHistory(months) {
   });
 }
 
-function compareMonthlyHistory(previous, latest, includeCashSummary) {
+function compareMonthlyHistory(previous, latest, { includeCashSummary, includeQualitySummary }) {
   if (!latest) return null;
   const delta = (before, after) => String(BigInt(after ?? '0') - BigInt(before ?? '0'));
   function compareRows(before, after, key, metrics) {
@@ -227,9 +239,13 @@ function compareMonthlyHistory(previous, latest, includeCashSummary) {
       ...Object.fromEntries(metrics.map(metric => [metric, delta(first.get(code)?.[metric], last.get(code)?.[metric])])),
     }));
   }
-  return { previousMonth: previous.month, latestMonth: latest.month,
-    quality: Object.fromEntries(['inspections', 'inspectedQuantity', 'defectiveQuantity']
-      .map(metric => [metric, delta(previous.quality[metric], latest.quality[metric])])),
+  const quality = Object.fromEntries(qualityMetrics.map(metric => [metric, delta(previous.quality[metric], latest.quality[metric])]));
+  if (includeQualitySummary) {
+    const firstRate = previous.quality.defectRateBasisPoints;
+    const lastRate = latest.quality.defectRateBasisPoints;
+    quality.defectRateChangeBasisPoints = firstRate === null || lastRate === null ? null : delta(firstRate, lastRate);
+  }
+  return { previousMonth: previous.month, latestMonth: latest.month, quality,
     maintenance: { requestedOrders: delta(previous.maintenance.requestedOrders, latest.maintenance.requestedOrders) },
     production: compareRows(previous.production, latest.production, 'sku', ['producedQuantity']),
     cash: compareRows(previous.cash, latest.cash, 'currency', includeCashSummary ? [...cashMetrics, 'netMinor'] : cashMetrics),
@@ -237,7 +253,7 @@ function compareMonthlyHistory(previous, latest, includeCashSummary) {
 }
 
 export async function getHistoricalAnalytics(db, actor, {
-  from, to, compare, baselineMonth, targetMonth, productSku, cashCurrency, cashSummary,
+  from, to, compare, baselineMonth, targetMonth, productSku, cashCurrency, cashSummary, qualitySummary,
 } = {}) {
   if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso aos indicadores operacionais.', 'ANALYTICS_ACCESS_DENIED');
   if (typeof from !== 'string' || typeof to !== 'string' || !monthPattern.test(from) || !monthPattern.test(to)
@@ -263,12 +279,19 @@ export async function getHistoricalAnalytics(db, actor, {
   if (cashSummary !== undefined && cashSummary !== '1') {
     fail(400, 'Use cashSummary=1 para totalizar os movimentos de caixa do intervalo.', 'INVALID_ANALYTICS_CASH_SUMMARY');
   }
+  if (qualitySummary !== undefined && qualitySummary !== '1') {
+    fail(400, 'Use qualitySummary=1 para totalizar os indicadores de qualidade do intervalo.', 'INVALID_ANALYTICS_QUALITY_SUMMARY');
+  }
+  const includeCashSummary = cashSummary === '1';
+  const includeQualitySummary = qualitySummary === '1';
   const { rows: [report] } = await db.query(historyQuery,
     [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`, sku || null, cashCurrency ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'ANALYTICS_BRANCH_NOT_FOUND');
   if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
-  const months = cashSummary === '1' ? report.months.map(month => ({
-    ...month, cash: month.cash.map(row => ({ ...row, netMinor: netCash(row) })),
+  const months = includeCashSummary || includeQualitySummary ? report.months.map(month => ({
+    ...month,
+    ...(includeCashSummary ? { cash: month.cash.map(row => ({ ...row, netMinor: netCash(row) })) } : {}),
+    ...(includeQualitySummary ? { quality: { ...month.quality, defectRateBasisPoints: defectRateBasisPoints(month.quality) } } : {}),
   })) : report.months;
   const complete = months.filter(row => row.complete);
   const selected = explicit ? [baselineMonth, targetMonth].map(month => complete.find(row => row.month === month)) : complete.slice(-2);
@@ -279,9 +302,10 @@ export async function getHistoricalAnalytics(db, actor, {
     ...(productSku !== undefined || cashCurrency !== undefined ? { filters: {
       ...(productSku === undefined ? {} : { productSku: sku }), ...(cashCurrency === undefined ? {} : { cashCurrency }),
     } } : {}),
-    ...(cashSummary === '1' ? { cashSummary: summarizeCashHistory(months) } : {}),
+    ...(includeCashSummary ? { cashSummary: summarizeCashHistory(months) } : {}),
+    ...(includeQualitySummary ? { qualitySummary: summarizeQualityHistory(months) } : {}),
     ...(explicit || compare === '1' ? { comparison: selected.length === 2
-      ? compareMonthlyHistory(selected[0], selected[1], cashSummary === '1') : null } : {}) };
+      ? compareMonthlyHistory(selected[0], selected[1], { includeCashSummary, includeQualitySummary }) : null } : {}) };
 }
 
 export async function exportHistoricalAnalytics(db, actor, filter) {

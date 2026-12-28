@@ -113,6 +113,8 @@ A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitan
 
 A fila e o JSON aceitam `sku` exato e `conversionStatus` (`PENDING` ou `CONVERTED`). Os filtros restringem as linhas de compra e seus vínculos antes do limite de propostas. Os números das linhas preservam a posição na proposta aprovada.
 
+`dueFrom` e `dueTo` restringem as linhas pela data da necessidade, com limites inclusivos combináveis com SKU e conversão. Informe `limit` entre 1 e 100 para obter `total`, a contagem integral de propostas com linhas no recorte, e `nextCursor`. Envie o cursor como `cursor` para avançar pela data de aprovação decrescente e UUID, mantendo os filtros. O painel e o JSON mostram a mesma página.
+
 O SKU e a quantidade são lidos da proposta aprovada. A conversão exige SKU ativo e cria uma requisição em rascunho em nome do solicitante autenticado. A compra segue o fluxo normal de envio e aprovação. O vínculo com a proposta é único por linha, registra a autoria e a justificativa e é persistido na mesma transação que a requisição. Cancelar a requisição preserva esse vínculo.
 
 ## Simulação de capacidade

@@ -333,7 +333,7 @@ function renderReplacementComparison(path, { api, element, field, makeTable, act
 }
 
 export function renderReplenishmentPurchaseProposals(container, registry, context) {
-  const { api, element, field, makeTable, purchaseNumber } = context;
+  const { api, element, field, button, makeTable, purchaseNumber } = context;
   const path = "/api/planning/proposals/purchases";
   const details = element("details");
   const form = element("form", undefined, "filter");
@@ -341,10 +341,12 @@ export function renderReplenishmentPurchaseProposals(container, registry, contex
   submit.type = "submit";
   form.append(field("sku", "SKU sugerido", { optional: true, maxLength: 120 }),
     field("conversionStatus", "Situação da sugestão", { optional: true,
-      choices: [["", "Todas"], ["PENDING", "Aguardando conversão"], ["CONVERTED", "Convertida"]] }), submit);
+      choices: [["", "Todas"], ["PENDING", "Aguardando conversão"], ["CONVERTED", "Convertida"]] }),
+    field("dueFrom", "Necessidade a partir de", { type: "date", optional: true }),
+    field("dueTo", "Necessidade até", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  function show({ proposals, truncated, filters }) {
+  function show({ proposals, total, nextCursor, filters }) {
     const rows = proposals.flatMap(proposal => proposal.lines.map(line => {
       const conversion = proposal.purchaseConversions.find(item => item.lineNumber === line.lineNumber);
       const control = conversion ? `Compra ${purchaseNumber({ id: conversion.purchaseId })}` :
@@ -353,21 +355,33 @@ export function renderReplenishmentPurchaseProposals(container, registry, contex
     }));
     output.replaceChildren(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Compra"], rows)
       : element("p", "Nenhuma sugestão de compra neste recorte."));
-    if (truncated) output.append(element("p", "Exibindo as propostas aprovadas mais recentes do recorte."));
+    if (total !== undefined) output.prepend(element("p", `${total} proposta(s) com sugestões de compra neste recorte.`));
     const download = element("a", "Baixar sugestões de compra em JSON", "secondary");
     const params = new URLSearchParams(filters);
     download.href = `${path}/export${params.size ? `?${params}` : ""}`;
     output.append(download);
+    if (params.has("cursor")) output.append(button("Primeira página de sugestões", () => {
+      params.delete("cursor");
+      void load(params);
+    }));
+    if (nextCursor) output.append(button("Próximas propostas", () => {
+      params.set("cursor", nextCursor);
+      void load(params);
+    }));
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     submit.disabled = true;
     output.textContent = "Consultando sugestões…";
     try { show(await api(`${path}?${params}`)); }
     catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    void load(params);
   });
   show(registry);
   details.append(element("summary", "Sugestões de compra aprovadas"), form, output);

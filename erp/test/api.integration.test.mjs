@@ -730,6 +730,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     filters: { status: null, searchApplied: true, originIssue: 'AUTHOR_MISMATCH', limit: 1 }, ...importOriginRegistry });
   const approvedImportBatches = await get(`${importRegistryPath}?status=APPROVED`, controller);
   assert.ok(approvedImportBatches.batches.some(row => row.id === importedBatch.id));
+  const importHistoryQuery = 'asOf=2000-01-01&limit=1&evidenceCoverage=1';
+  const importHistory = await get(`${importRegistryPath}?${importHistoryQuery}`, controller);
+  assert.equal(importHistory.filteredCount, '0');
+  assert.deepEqual(importHistory.batches, []);
+  assert.deepEqual(await get(`${importRegistryPath}/export?${importHistoryQuery}`, controller), {
+    schemaVersion: 1, filters: { status: null, searchApplied: false, asOf: '2000-01-01', evidenceCoverage: '1', limit: 1 }, ...importHistory,
+  });
+  await get(`${importRegistryPath}?asOf=2000-02-30`, controller, 400);
   assert.ok(approvedImportBatches.batches.every(row => row.status === 'APPROVED'));
   assert.ok(!(await get(`${importRegistryPath}?status=PENDING`, masterData)).batches.some(row => row.id === importedBatch.id));
   assert.equal((await get(`${importRegistryPath}?status=INVALID`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_STATUS');
@@ -1864,6 +1872,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSecondQuery}`, planner), {
     schemaVersion: 1, filters: { status: 'PENDING', limit: 1, cursor: proposalFirstPage.nextCursor }, ...proposalSecondPage,
   });
+  const purchaseSuggestionWindow = '/api/planning/proposals/purchases?dueFrom=2000-01-01&dueTo=2000-01-31&limit=1';
+  await get(purchaseSuggestionWindow, planner, 403);
+  const purchaseSuggestionPage = await get(purchaseSuggestionWindow, requester);
+  assert.deepEqual(purchaseSuggestionPage, { proposals: [], truncated: false, total: '0', nextCursor: null,
+    filters: { dueFrom: '2000-01-01', dueTo: '2000-01-31', limit: 1 } });
+  assert.deepEqual(await get(purchaseSuggestionWindow.replace('/purchases?', '/purchases/export?'), requester),
+    { schemaVersion: 1, ...purchaseSuggestionPage });
   const replacementChainPath = `/api/planning/proposals/${replacement.id}/replacement-chain`;
   await get(replacementChainPath, requester, 403);
   const replacementChain = await get(replacementChainPath, planner);
@@ -7567,6 +7582,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedPayrollReadiness.total, payrollReadiness.total);
   assert.deepEqual(scopedPayrollReadiness.filters, { blocker: 'DRAFT_INPUTS', categoryCode: 'H01', eventFrom: '2026-12-20', eventTo: '2026-12-20' });
   assert.deepEqual(await get(`${payrollReadinessPath}${payrollEvidenceFilter}&download=1`, payrollOfficer), scopedPayrollReadiness);
+  const payrollCategorySummaryQuery = `${payrollReadinessPath}${payrollEvidenceFilter}&categorySummary=1`;
+  const payrollCategorySummary = await get(payrollCategorySummaryQuery, payrollOfficer);
+  assert.equal(payrollCategorySummary.filters.categorySummary, '1');
+  assert.equal(payrollCategorySummary.categorySummary.reduce((total, row) => total + BigInt(row.total), 0n),
+    BigInt(payrollCategorySummary.filteredTotal));
+  assert.deepEqual(await get(`${payrollCategorySummaryQuery}&download=1`, payrollOfficer), payrollCategorySummary);
   const payrollInputsPath = `${payrollUrl}/inputs?period=2026-12`;
   const approvedPayrollInputs = await get(`${payrollInputsPath}&status=APPROVED`, payrollOfficer);
   assert.deepEqual(approvedPayrollInputs.inputs.map(row => row.id), [movement.json().input.id]);
@@ -10394,6 +10415,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { history: cashSummaryHistory } = await get(`${historicalPath}&cashSummary=1&compare=1`, controller);
   assert.ok(Array.isArray(cashSummaryHistory.cashSummary));
   assert.deepEqual((await get(`${analyticsExportPath}&cashSummary=1&compare=1`, controller)).history, cashSummaryHistory);
+  const { history: qualitySummaryHistory } = await get(`${historicalPath}&qualitySummary=1&compare=1`, controller);
+  assert.equal(qualitySummaryHistory.qualitySummary.inspections, String(qualitySummaryHistory.months
+    .reduce((total, row) => total + BigInt(row.quality.inspections), 0n)));
+  assert.deepEqual((await get(`${analyticsExportPath}&qualitySummary=1&compare=1`, controller)).history, qualitySummaryHistory);
+  await get(`${historicalPath}&qualitySummary=0`, controller, 400);
   await get(analyticsExportPath, requester, 403);
   const analyticsDownload = await app.inject({ url: analyticsExportPath, headers: { cookie: controller } });
   assert.equal(analyticsDownload.statusCode, 200, analyticsDownload.payload);

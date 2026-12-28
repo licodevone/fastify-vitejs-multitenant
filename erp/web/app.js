@@ -280,7 +280,7 @@ async function loadView() {
       if (proposalPanel.hidden) return;
       proposalPanel.replaceChildren(element("p", "Consultando sugestões de compra…"));
       try {
-        const registry = await api("/api/planning/proposals/purchases");
+        const registry = await api("/api/planning/proposals/purchases?limit=50");
         if (version === state.selectionVersion) renderReplenishmentPurchaseProposals(proposalPanel, registry, {
           api, element, field, button, makeTable, openOperationalForm, purchaseNumber, partnerPicker, asMinor, accountingMoney,
         });
@@ -3356,6 +3356,7 @@ function renderAnalyticsHistory() {
       if (query.has("cashCurrency")) query.set("cashCurrency", query.get("cashCurrency").toUpperCase());
       query.set("compare", "1");
       query.set("cashSummary", "1");
+      query.set("qualitySummary", "1");
       const { history } = await api(`/api/analytics/operations/history?${query}`);
       const download = element("a", "Baixar histórico em JSON", "secondary");
       download.href = `/api/analytics/operations/history/export?${query}`;
@@ -3365,11 +3366,16 @@ function renderAnalyticsHistory() {
         .map(amount => accountingMoney(amount, row.currency))];
       const cash = history.months.flatMap(row => row.cash.map(entry => [row.month, ...cashCells(entry)]));
       const production = history.months.flatMap(row => row.production.map(entry => [row.month, entry.sku, entry.producedQuantity]));
+      const formatQualityRate = (basisPoints, unit = "%") => basisPoints === null ? "—" :
+        `${(Number(basisPoints) / 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} ${unit}`;
+      const qualityValues = row => [row.inspections, row.inspectedQuantity, row.defectiveQuantity, formatQualityRate(row.defectRateBasisPoints)];
+      const qualityColumns = ["Inspeções", "Unidades inspecionadas", "Com defeito", "Taxa de defeitos"];
       result.replaceChildren(element("p", `Competências no fuso ${history.timeZone}. Meses em andamento exibem dados parciais.`),
         download,
-        makeTable(["Mês", "Competência", "Eventos registrados", "Inspeções", "Unidades inspecionadas", "Com defeito", "Manutenções solicitadas"],
+        makeTable(["Mês", "Competência", "Eventos registrados", ...qualityColumns, "Manutenções solicitadas"],
           history.months.map(row => [row.month, row.complete ? "Completa" : "Em andamento", row.hasEvents ? "Sim" : "Sem eventos",
-            row.quality.inspections, row.quality.inspectedQuantity, row.quality.defectiveQuantity, row.maintenance.requestedOrders])));
+            ...qualityValues(row.quality), row.maintenance.requestedOrders])),
+        element("h4", "Qualidade no intervalo"), makeTable(qualityColumns, [qualityValues(history.qualitySummary)]));
       if (production.length) result.append(element("h4", "Produção por SKU"), makeTable(["Mês", "SKU", "Quantidade produzida"], production));
       if (cash.length) result.append(element("h4", "Movimentos de caixa por moeda"),
         element("p", "O líquido considera os recebimentos, pagamentos e reembolsos deste relatório."),
@@ -3381,6 +3387,7 @@ function renderAnalyticsHistory() {
         result.append(element("h4", `Variação de ${comparison.previousMonth} para ${comparison.latestMonth}`),
           makeTable(["Indicador", "Diferença"], [["Inspeções", quality.inspections],
             ["Unidades inspecionadas", quality.inspectedQuantity], ["Unidades com defeito", quality.defectiveQuantity],
+            ["Taxa de defeitos (pontos percentuais)", formatQualityRate(quality.defectRateChangeBasisPoints, "p.p.")],
             ["Manutenções solicitadas", maintenance.requestedOrders]]));
         if (comparison.production.length) result.append(makeTable(["SKU", "Variação da produção"],
           comparison.production.map(row => [row.sku, row.producedQuantity])));
@@ -6200,7 +6207,8 @@ function renderMasterImportBatches() {
     field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }),
     field("reviewedFrom", "Revisado a partir de (UTC)", { type: "date", optional: true }),
-    field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }), submit);
+    field("reviewedTo", "Revisado até (UTC)", { type: "date", optional: true }),
+    field("asOf", "Situação até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output, quality.panel, groupCount.panel,
     renderMasterImportSourceManifest(`${path}/source-manifest`));
   function selection() {
@@ -6223,6 +6231,7 @@ function renderMasterImportBatches() {
     output.textContent = "Consultando lotes de importação…";
     try {
       const { batches, filteredCount, nextCursor, evidenceSummary, originIssueSummary } = await api(path + query);
+      const asOf = params.get("asOf");
       const rows = batches.map(batch => {
         const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
         const audit = element("details");
@@ -6251,12 +6260,18 @@ function renderMasterImportBatches() {
           finally { delete audit.dataset.loading; }
         });
         const evidence = element("div");
-        evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`),
-          renderMasterImportSourceCount(`${batchPath}/source-count`, labels).panel,
-          button("Adicionar à conferência de contagens", () => groupCount.useBatch(batch.id)),
-          button("Usar na comparação de lotes", () => quality.useBatch(batch.id)));
+        if (asOf) {
+          const current = element("a", "Baixar dossiê atual em JSON", "secondary");
+          current.href = `${batchPath}/export?originDiagnostics=1`;
+          evidence.append(current);
+        } else {
+          evidence.append(audit, renderMasterImportComparison(`${batchPath}/comparison`), renderMasterImportCutover(`${batchPath}/cutover`),
+            renderMasterImportSourceCount(`${batchPath}/source-count`, labels).panel,
+            button("Adicionar à conferência de contagens", () => groupCount.useBatch(batch.id)),
+            button("Usar na comparação de lotes", () => quality.useBatch(batch.id)));
+        }
         const controls = element("div", undefined, "filter");
-        if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
+        if (!asOf && state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
           for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,
             () => openOperationalForm(title, `${batchPath}/review`, [
               { name: "reason", label: "Parecer", options: { maxLength: 400 } },
@@ -6267,11 +6282,11 @@ function renderMasterImportBatches() {
           ...(evidenceSummary ? [`${evidenceLabels[batch.evidenceStatus]} · ${batch.matchedRecords} com trilha, ${batch.missingRecords} sem trilha`] : []),
           ...(originIssueSummary ? [Object.entries(batch.originIssueCounts).filter(([, count]) => count > 0)
             .map(([issue, count]) => `${originIssues[issue]} (${count})`).join(" · ") || "—"] : []),
-          batch.evidenceReference ?? "—", batch.reviewReason ?? "—", evidence, controls];
+          batch.evidenceReference ?? "—", batch.reviewReason ?? "—", evidence, ...(asOf ? [] : [controls])];
       });
       const columns = ["Lote", "Importado em", "Parceiros", "Produtos", "Situação",
         ...(evidenceSummary ? ["Trilha de origem"] : []), ...(originIssueSummary ? ["Causas por lote"] : []),
-        "Evidência", "Parecer", "Conferência cadastral", "Ações"];
+        "Evidência", "Parecer", "Conferência cadastral", ...(asOf ? [] : ["Ações"])];
       output.replaceChildren(rows.length ? makeTable(columns, rows)
         : element("p", "Nenhum lote neste recorte da filial."));
       if (evidenceSummary) output.prepend(element("p",
@@ -6279,6 +6294,7 @@ function renderMasterImportBatches() {
       if (originIssueSummary) output.prepend(makeTable(["Causa", "Lotes", "Linhas"],
         originIssueSummary.map(row => [originIssues[row.issue], row.batches, row.lines])));
       output.prepend(element("p", `${filteredCount} lote(s) no recorte.`));
+      if (asOf) output.prepend(element("p", `Situação registrada até o fim de ${asOf} (UTC).`));
       const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
       downloadRegistry.href = `${path}/export${query}`;
       output.append(downloadRegistry);

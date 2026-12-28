@@ -31,6 +31,8 @@ O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `P
 
 `reviewedFrom` e `reviewedTo` filtram a data da decisão de conferência em UTC com os mesmos limites inclusivos. Informe um ou os dois limites e combine com os demais filtros. O recorte por data de revisão inclui lotes aprovados ou rejeitados que possuam decisão no período. Lotes pendentes aparecem na consulta sem esse recorte.
 
+Use `asOf=AAAA-MM-DD` para consultar a fila e o JSON com os lotes, pareceres e eventos de origem registrados até o fim do dia em UTC. Lotes que receberam parecer depois do corte aparecem pendentes, e a busca por referência considera somente pareceres disponíveis no corte. O mesmo limite vale para a cobertura, os diagnósticos e a paginação. No painel histórico, o link de cada lote identifica o download do dossiê atual.
+
 `GET /api/catalog/imports/batches/export` baixa os metadados da fila em JSON versionado. O arquivo inclui identificadores, contagens, situação e datas, com indicação de truncamento. Os filtros da consulta são reaplicados. O campo `filters.searchApplied` indica se a busca foi usada sem divulgar o termo digitado, que pode conter uma referência de evidência.
 
 A fila no painel, na API e no JSON aceita `limit` de 1 a 100 e `cursor` com o UUID retornado em `nextCursor`. A consulta avança pela data de importação e pelo UUID, e `filteredCount` informa o total do recorte antes de aplicar a página. A situação do lote é lida no momento da consulta e pode mudar após uma revisão.

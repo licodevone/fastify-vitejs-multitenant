@@ -636,14 +636,31 @@ async function recordConversionRevision(client, proposal, scope) {
     WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope.slice(0, 3));
 }
 
-export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus } = {}) {
+export async function listReplenishmentPurchaseProposals(db, actor, { sku, conversionStatus, dueFrom, dueTo, cursor, limit } = {}) {
   authorize(actor, ['requester']);
   const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
   if (conversionStatus !== undefined && !['PENDING', 'CONVERTED'].includes(conversionStatus)) {
     fail(400, 'Informe uma situação válida para a conversão da sugestão.', 'INVALID_REPLENISHMENT_PURCHASE_CONVERSION_STATUS');
   }
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+      || (dueFrom && dueTo && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido de datas de necessidade.', 'INVALID_REPLENISHMENT_PURCHASE_DUE_RANGE');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as sugestões de compra.', 'INVALID_REPLENISHMENT_CURSOR');
+  }
+  const size = limit === undefined ? 100 : typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite de 1 a 100 propostas.', 'INVALID_REPLENISHMENT_LIMIT');
+  }
+  const anchor = cursor?.toLowerCase();
+  const paged = cursor !== undefined || limit !== undefined;
   const { rows } = await db.query(
-    `SELECT proposal.id, proposal.reference, selected.lines, selected."purchaseConversions"
+    `WITH anchor AS (
+       SELECT id, reviewed_at FROM erp_replenishment_proposal
+       WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED' AND id = $7::uuid
+     ), matching AS (
+     SELECT proposal.id, proposal.reference, proposal.reviewed_at, selected.lines, selected."purchaseConversions"
      FROM erp_replenishment_proposal proposal
      CROSS JOIN LATERAL (
        SELECT array_agg(jsonb_build_object('lineNumber', line.number, 'sku', line.item->'sku',
@@ -657,16 +674,31 @@ export async function listReplenishmentPurchaseProposals(db, actor, { sku, conve
          AND conversion.branch_id = proposal.branch_id AND conversion.proposal_id = proposal.id AND conversion.line_number = line.number
        WHERE line.item->>'action' = 'PURCHASE' AND ($3::text IS NULL OR line.item->>'sku' = $3)
          AND ($4::boolean IS NULL OR (conversion.purchase_id IS NOT NULL) = $4)
+         AND ($5::text IS NULL OR line.item->>'dueDate' >= $5)
+         AND ($6::text IS NULL OR line.item->>'dueDate' <= $6)
      ) selected
      WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.status = 'APPROVED'
        AND proposal.replacement_proposal_id IS NULL AND (proposal.plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
        AND selected.lines IS NOT NULL
-     ORDER BY proposal.reviewed_at DESC, proposal.id DESC LIMIT 101`,
-    [actor.companyId, actor.branchId, selectedSku ?? null, conversionStatus === undefined ? null : conversionStatus === 'CONVERTED'],
+     ), page AS (
+       SELECT * FROM matching WHERE $7::uuid IS NULL OR (reviewed_at, id) < (SELECT reviewed_at, id FROM anchor)
+       ORDER BY reviewed_at DESC, id DESC LIMIT $8
+     )
+     SELECT page.id, page.reference, page.lines, page."purchaseConversions", totals.total,
+       ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+     FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM matching) END AS total) totals
+     LEFT JOIN page ON true ORDER BY page.reviewed_at DESC, page.id DESC`,
+    [actor.companyId, actor.branchId, selectedSku ?? null, conversionStatus === undefined ? null : conversionStatus === 'CONVERTED',
+      dueFrom ?? null, dueTo ?? null, anchor ?? null, size + 1, paged],
   );
-  const filters = { ...(selectedSku === undefined ? {} : { sku: selectedSku }),
-    ...(conversionStatus === undefined ? {} : { conversionStatus }) };
-  return { proposals: rows.slice(0, 100), truncated: rows.length > 100,
+  const [{ total, cursorFound }] = rows;
+  if (!cursorFound) fail(400, 'Informe um cursor aprovado da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
+  const matches = rows.filter(row => row.id !== null);
+  const proposals = matches.slice(0, size).map(({ id, reference, lines, purchaseConversions }) => ({ id, reference, lines, purchaseConversions }));
+  const truncated = matches.length > size;
+  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, conversionStatus, dueFrom, dueTo,
+    cursor: anchor, limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  return { proposals, truncated, ...(paged ? { total, nextCursor: truncated ? proposals.at(-1).id : null } : {}),
     ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
