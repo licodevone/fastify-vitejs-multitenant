@@ -2453,6 +2453,8 @@ export function renderShipmentBillingCoverage(order, { api, element, field, make
   const section = element("section");
   section.append(element("h3", "Faturamento por expedição"));
   const statuses = { BILLED: "Faturado", PARTIALLY_BILLED: "Faturado em parte", UNBILLED: "A faturar", DIVERGENT: "Divergente" };
+  const returnStatuses = { CONSISTENT: "Coerente", INVOICE_MISSING: "Fatura ausente",
+    SKU_NOT_BILLED: "SKU sem faturamento nesta expedição", EXCESS_RETURN: "Quantidade devolvida excede a faturada" };
   for (const shipment of order.shipments) {
     const path = `/api/sales/${encodeURIComponent(order.id)}/shipments/${encodeURIComponent(shipment.id)}/billing-coverage`;
     const details = element("details", undefined, "accounting-section");
@@ -2469,14 +2471,23 @@ export function renderShipmentBillingCoverage(order, { api, element, field, make
       submit.disabled = true;
       output.textContent = "Consultando faturamento…";
       try {
-        const { items, invoices, returns, filteredCount } = await api(`${path}?${params}`);
+        const query = new URLSearchParams(params);
+        query.set("returnReconciliation", "1");
+        const { items, invoices, returns, filteredCount, returnReconciliation } = await api(`${path}?${query}`);
         const download = element("a", "Baixar cobertura em JSON", "secondary");
-        download.href = `${path}?${new URLSearchParams([...params, ["download", "1"]])}`;
+        download.href = `${path}?${new URLSearchParams([...query, ["download", "1"]])}`;
         const references = records => records.map(record => record.id).join(", ") || "—";
         output.replaceChildren(items.length ? makeTable(["SKU", "Expedido", "Faturado", "Devolvido", "A faturar", "Situação"], items.map(row =>
           [row.sku, row.shippedQuantity, row.billedQuantity, row.returnedQuantity, row.unbilledQuantity, statuses[row.status]]))
           : element("p", "Nenhum SKU neste recorte."),
-        makeTable(["Faturas", "Devoluções"], [[references(invoices), references(returns)]]), download);
+        makeTable(["Faturas", "Devoluções"], [[references(invoices), references(returns)]]));
+        if (returnReconciliation.length) {
+          output.append(element("h4", "Conferência de devoluções por fatura"),
+            makeTable(["Fatura", "SKU", "Faturado", "Devolvido", "Quantidade líquida", "Situação", "Devoluções"],
+              returnReconciliation.map(row => [row.invoiceId ?? "—", row.sku, row.billedQuantity, row.returnedQuantity, row.netQuantity,
+                returnStatuses[row.status], row.returnIds.join(", ") || "—"])));
+        }
+        output.append(download);
         if (filteredCount !== undefined) output.prepend(element("p", `${filteredCount} SKUs no recorte.`));
         details.dataset.loaded = "true";
       } catch (error) { output.textContent = error.message; }

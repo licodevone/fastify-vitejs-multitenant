@@ -86,6 +86,31 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
     { code: 'INVALID_SHIPMENT_BILLING_STATUS' });
   assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-2')).items[0].status, 'BILLED');
   assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-3')).items[0].status, 'UNBILLED');
+  const detailed = await readShipmentBillingCoverage(db, seller, saleId, shipmentId, { returnReconciliation: '1' });
+  assert.deepEqual(detailed.returnReconciliation, [
+    { invoiceId: 'FAT-1', sku: 'CAIXA', billedQuantity: '2', returnedQuantity: '1', netQuantity: '1',
+      status: 'CONSISTENT', returnIds: ['DEV-1'] },
+    { invoiceId: 'FAT-2', sku: 'CAIXA', billedQuantity: '1', returnedQuantity: '0', netQuantity: '1',
+      status: 'CONSISTENT', returnIds: [] },
+  ]);
+  const damagedSaleId = randomUUID();
+  await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [damagedSaleId, 'co', 'main', { ...snapshot, returns: [
+      { id: 'DEV-EXCESS', invoiceId: 'FAT-1', items: [{ shipmentId, sku: 'CAIXA', quantity: 3 }] },
+      { id: 'DEV-UNKNOWN', invoiceId: 'FAT-UNKNOWN', items: [{ shipmentId, sku: 'AUX', quantity: 1 }] },
+      { id: 'DEV-WRONG-SKU', invoiceId: 'FAT-2', items: [{ shipmentId, sku: 'AUX', quantity: 2 }] },
+    ] }]);
+  const damaged = await readShipmentBillingCoverage(db, seller, damagedSaleId, shipmentId, { returnReconciliation: '1' });
+  assert.equal(damaged.items.find(row => row.sku === 'CAIXA').status, 'PARTIALLY_BILLED');
+  assert.deepEqual(damaged.returnReconciliation.map(({ invoiceId, sku, status, netQuantity }) => [invoiceId, sku, status, netQuantity]), [
+    ['FAT-1', 'CAIXA', 'EXCESS_RETURN', '-1'], ['FAT-2', 'AUX', 'SKU_NOT_BILLED', '-2'],
+    ['FAT-2', 'CAIXA', 'CONSISTENT', '1'], ['FAT-UNKNOWN', 'AUX', 'INVOICE_MISSING', '-1'],
+  ]);
+  const selectedDamage = await readShipmentBillingCoverage(db, seller, damagedSaleId, shipmentId,
+    { sku: 'CAIXA', returnReconciliation: '1' });
+  assert.deepEqual(selectedDamage.returnReconciliation, damaged.returnReconciliation.filter(row => row.sku === 'CAIXA'));
+  await assert.rejects(readShipmentBillingCoverage(null, seller, saleId, shipmentId, { returnReconciliation: '0' }),
+    { code: 'INVALID_SHIPMENT_RETURN_RECONCILIATION' });
   await assert.rejects(readShipmentBillingCoverage(db, { ...seller, companyId: 'external' }, saleId, shipmentId),
     { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
   await assert.rejects(readShipmentBillingCoverage(db, { ...seller, branchId: 'other' }, saleId, shipmentId),

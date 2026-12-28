@@ -134,6 +134,16 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, status: 'APPROVED' })).total, '0');
   const after = await listMasterImportManifestEvidence(db, reviewer, { asOf: '2001-01-02', status: 'APPROVED' });
   assert.deepEqual(after.evidence.map(row => [row.id, row.decision]), [[historicalId, 'approve']]);
+  const cutoffWindow = { cutoffFrom: selection.cutoffDate, cutoffTo: selection.cutoffDate };
+  const byOriginalCutoff = await listMasterImportManifestEvidence(db, reviewer, { ...cutoffWindow, asOf });
+  assert.deepEqual(byOriginalCutoff.filters, { asOf, status: null, ...cutoffWindow });
+  assert.equal(byOriginalCutoff.total, '1');
+  assert.deepEqual(byOriginalCutoff.evidence.map(row => [row.id, row.decision]), [[historicalId, null]]);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { cutoffTo: '9999-12-29', asOf })).total, '0');
+  await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { cutoffTo: '9999-12-29', cursor: historicalId }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { cutoffFrom: '2001-01-03', cutoffTo: '2001-01-02' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_CUTOFF_WINDOW' });
   assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: historicalId })).total, '1');
   assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: historicalId })).evidence, []);
   await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: evidence.id }),

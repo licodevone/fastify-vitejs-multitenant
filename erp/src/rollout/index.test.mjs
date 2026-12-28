@@ -743,6 +743,38 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const exhaustedPage = await listCutoverRehearsals(db, planner, id, { status: 'RETURNED', cursor: failed.id });
     assert.deepEqual(exhaustedPage.rehearsals, []);
     assert.equal(exhaustedPage.filteredCount, 2);
+    const historicalSelection = { asOf: '2099-04-30', status: 'PENDING', limit: 1 };
+    const historicalId = randomUUID();
+    const nextDayId = randomUUID();
+    const historyClient = await db.connect();
+    try {
+      await historyClient.query('BEGIN');
+      await historyClient.query(`INSERT INTO erp_rollout_cutover_rehearsal
+        (id, cutover_id, reference, backup_reference, restoration_reference, baseline_count, restored_count,
+          target_minutes, elapsed_minutes, reason, created_by, created_at)
+        VALUES ($1, $3, 'ENS-HISTÓRICO', 'BACKUP', 'RESTAURO', 1, 1, 10, 9, 'Ensaio do recorte', $4, '2099-04-30T23:59:59.999999Z'),
+          ($2, $3, 'ENS-POSTERIOR', 'BACKUP', 'RESTAURO', 1, 1, 10, 9, 'Ensaio posterior', $4, '2099-05-01T00:00:00Z')`,
+      [historicalId, nextDayId, cutover.id, planner.id]);
+      await historyClient.query(`INSERT INTO erp_rollout_cutover_rehearsal_review
+        (rehearsal_id, status, reason, reviewed_by, reviewed_at)
+        VALUES ($1, 'CONFIRMED', 'Parecer posterior', $2, '2099-05-01T00:00:00Z')`, [historicalId, approver.id]);
+      const historical = await listCutoverRehearsals(historyClient, planner, id, historicalSelection);
+      assert.deepEqual(historical.filters, historicalSelection);
+      assert.equal(historical.filteredCount, 1);
+      assert.deepEqual(historical.rehearsals.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+        [[historicalId, 'PENDING', null, null, null]]);
+      assert.deepEqual(await exportCutoverRehearsals(historyClient, planner, id, historicalSelection),
+        { schemaVersion: 1, waveId: id, ...historical });
+      await assert.rejects(listCutoverRehearsals(historyClient, planner, id, { ...historicalSelection, cursor: nextDayId }),
+        { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
+      const nextDay = await listCutoverRehearsals(historyClient, planner, id, { asOf: '2099-05-01', limit: 2 });
+      assert.deepEqual(nextDay.rehearsals.map(row => [row.id, row.status]), [[nextDayId, 'PENDING'], [historicalId, 'CONFIRMED']]);
+    } finally {
+      await historyClient.query('ROLLBACK');
+      historyClient.release();
+    }
+    await assert.rejects(listCutoverRehearsals(null, planner, id, { asOf: '2099-04-31' }),
+      { code: 'INVALID_ROLLOUT_REHEARSAL_CUTOFF' });
     await assert.rejects(listCutoverRehearsals(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
     await assert.rejects(listCutoverRehearsals(null, planner, id, { limit: 101 }), { code: 'INVALID_ROLLOUT_REHEARSAL_PAGE' });
     await assert.rejects(listCutoverRehearsals(null, planner, id, { status: 'APPROVED' }), { code: 'INVALID_ROLLOUT_REHEARSAL_FILTERS' });

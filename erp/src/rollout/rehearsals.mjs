@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -80,9 +81,12 @@ async function getRehearsal(client, cutoverId, id) {
 }
 
 export async function listCutoverRehearsals(db, actor, waveId, {
-  status, outcome, reference, failureCause, diagnosis, limit, cursor,
+  status, outcome, reference, failureCause, diagnosis, asOf, limit, cursor,
 } = {}) {
   const params = scope(actor, waveId);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_ROLLOUT_REHEARSAL_CUTOFF');
+  }
   if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
       || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))
       || (failureCause !== undefined && !['BOTH', 'COUNT_MISMATCH', 'TIME_EXCEEDED'].includes(failureCause))
@@ -96,17 +100,23 @@ export async function listCutoverRehearsals(db, actor, waveId, {
   }
   const after = cursor === undefined ? undefined : identifier(cursor).toLowerCase();
   const paged = limit !== undefined || after !== undefined;
-  const { rows } = await db.query(`WITH scoped AS (
-      SELECT cutover.id FROM erp_rollout_wave wave
+  const { rows } = await db.query(`WITH cutoff AS (
+      SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), scoped AS (
+      SELECT cutover.id, ends_at FROM erp_rollout_wave wave CROSS JOIN cutoff
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+        AND (ends_at IS NULL OR cutover.authorized_at < ends_at)
       WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
     ), anchor AS (
       SELECT evidence.created_at, evidence.id FROM scoped
       JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id AND evidence.id = $8::uuid
+        AND (ends_at IS NULL OR evidence.created_at < ends_at)
     ), filtered AS NOT MATERIALIZED (
       SELECT ${fields}, ${recoveryCause} AS "recoveryCause" FROM scoped
       JOIN erp_rollout_cutover_rehearsal evidence ON evidence.cutover_id = scoped.id
+        AND (ends_at IS NULL OR evidence.created_at < ends_at)
       LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+        AND (ends_at IS NULL OR review.reviewed_at < ends_at)
       WHERE ($5::text IS NULL OR coalesce(review.status, 'PENDING') = $5)
         AND ($6::boolean IS NULL OR (evidence.baseline_count = evidence.restored_count
           AND evidence.elapsed_minutes <= evidence.target_minutes) = $6)
@@ -119,7 +129,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
       CASE WHEN $9::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
     FROM scoped LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...params, size + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
-    after ?? null, paged, failureCause ?? null,
+    after ?? null, paged, failureCause ?? null, asOf ?? null,
   ]);
   if (!rows.length) waveNotFound();
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ensaio desta onda.', 'INVALID_ROLLOUT_REHEARSAL_PAGE');
@@ -131,7 +141,7 @@ export async function listCutoverRehearsals(db, actor, waveId, {
     } } : {}),
   })) : [];
   const truncated = rows.length > size;
-  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, cursor: after,
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference, failureCause, diagnosis, asOf, cursor: after,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     rehearsals, truncated, ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? rehearsals.at(-1).id : null } : {}) };

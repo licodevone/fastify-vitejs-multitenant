@@ -56,10 +56,25 @@ export async function exportCompanyResultClosingReadiness(db, actor, { period } 
 const closingBlockers = ['LEDGER_RECONCILIATION_REQUIRED', 'RESULT_CLOSING_POSTING_REQUIRED', 'RESULT_CLOSING_RESIDUAL_BALANCES'];
 const closingProposalStages = ['NO_PROPOSAL', 'PENDING', 'REJECTED', 'AWAITING_POSTING', 'POSTED', 'REVERSED'];
 
+function closingBranchId(value) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 120) {
+    fail(400, 'Informe o identificador da filial.', 'INVALID_ACCOUNTING_CLOSING_BRANCH');
+  }
+  return value.trim();
+}
+
+function requireClosingBranch(branches, branchId) {
+  if (branchId !== undefined && !branches.some(branch => branch.branchId === branchId)) {
+    fail(404, 'Filial não encontrada na empresa.', 'ACCOUNTING_BRANCH_NOT_FOUND');
+  }
+}
+
 export async function inspectCompanyPeriodClosing(db, actor, {
-  period, branchStatus, blocker, proposalStage, proposalCoverage, resultCoverage, ledgerModuleCoverage,
+  period, branchId, branchStatus, blocker, proposalStage, proposalCoverage, resultCoverage, ledgerModuleCoverage,
 } = {}) {
   requireCompanyClosingPeriod(actor, period);
+  const selectedBranch = closingBranchId(branchId);
   if (branchStatus !== undefined && !['ALL', 'BLOCKED', 'CLEAR'].includes(branchStatus)) {
     fail(400, 'Selecione todas as filiais, filiais com bloqueios ou filiais sem bloqueios.', 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS');
   }
@@ -78,8 +93,6 @@ export async function inspectCompanyPeriodClosing(db, actor, {
   if (ledgerModuleCoverage !== undefined && ledgerModuleCoverage !== '1') {
     fail(400, 'Use ledgerModuleCoverage=1 para consultar as divergências por módulo.', 'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE');
   }
-  const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
-  const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
   const { rows: [policy] } = await db.query(`
     SELECT coalesce(period.status, 'UNREGISTERED') AS "periodStatus"
     FROM erp_accounting_policy policy
@@ -105,6 +118,9 @@ export async function inspectCompanyPeriodClosing(db, actor, {
       ORDER BY proposal.created_at DESC, proposal.id DESC LIMIT 1
     ) latest ON true` : ''}
     WHERE branch.company_id = $1 ORDER BY branch.id`, includeProposals ? [actor.companyId, `${period}-01`] : [actor.companyId]);
+  requireClosingBranch(companyBranches, selectedBranch);
+  const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
+  const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
   const branches = [];
   const ledgerByModule = new Map();
   for (const branch of companyBranches) {
@@ -156,7 +172,8 @@ export async function inspectCompanyPeriodClosing(db, actor, {
     for (const { latestProposal } of branches) byStage[latestProposal?.stage ?? 'NO_PROPOSAL']++;
     proposalSummary = { total: branches.length, byStage };
   }
-  const filters = { ...(branchStatus === undefined ? {} : { branchStatus }), ...(blocker === undefined ? {} : { blocker }),
+  const filters = { ...(selectedBranch === undefined ? {} : { branchId: selectedBranch }),
+    ...(branchStatus === undefined ? {} : { branchStatus }), ...(blocker === undefined ? {} : { blocker }),
     ...(proposalStage === undefined ? {} : { proposalStage }), ...(proposalCoverage ? { proposalCoverage } : {}),
     ...(resultCoverage ? { resultCoverage } : {}), ...(ledgerModuleCoverage ? { ledgerModuleCoverage } : {}) };
   if (ledgerModuleCoverage) {
@@ -173,7 +190,7 @@ export async function inspectCompanyPeriodClosing(db, actor, {
     };
     report.filters = filters;
   }
-  if (branchStatus === undefined && blocker === undefined && proposalStage === undefined) return report;
+  if (selectedBranch === undefined && branchStatus === undefined && blocker === undefined && proposalStage === undefined) return report;
 
   const blockers = Object.fromEntries(closingBlockers.map(code => [code, 0]));
   const blocked = branches.filter(branch => branch.blockers.length > 0);
@@ -182,7 +199,8 @@ export async function inspectCompanyPeriodClosing(db, actor, {
   }
   const branchesByStatus = branchStatus === 'BLOCKED' ? blocked
     : branchStatus === 'CLEAR' ? branches.filter(branch => branch.blockers.length === 0) : branches;
-  const filteredBranches = branchesByStatus.filter(branch => (blocker === undefined || branch.blockers.includes(blocker))
+  const filteredBranches = branchesByStatus.filter(branch => (selectedBranch === undefined || branch.branchId === selectedBranch)
+    && (blocker === undefined || branch.blockers.includes(blocker))
     && (proposalStage === undefined || (branch.latestProposal?.stage ?? 'NO_PROPOSAL') === proposalStage));
   return { ...report, branches: filteredBranches, filters, filteredCount: filteredBranches.length,
     branchSummary: { total: branches.length, blocked: blocked.length, clear: branches.length - blocked.length, byBlocker: blockers } };
@@ -193,9 +211,10 @@ export async function exportCompanyPeriodClosing(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerModuleCoverage, change, blocker } = {}) {
+export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerModuleCoverage, branchId, change, blocker } = {}) {
   requireCompanyClosingPeriod(actor, from);
   requireCompanyClosingPeriod(actor, to);
+  const selectedBranch = closingBranchId(branchId);
   if (from >= to) {
     fail(400, 'Selecione duas competências distintas em ordem cronológica.', 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE');
   }
@@ -206,6 +225,7 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerM
     fail(400, 'Selecione um motivo de bloqueio do fechamento.', 'INVALID_ACCOUNTING_CLOSING_BLOCKER');
   }
   const previous = await inspectCompanyPeriodClosing(db, actor, { period: from, ledgerModuleCoverage });
+  requireClosingBranch(previous.branches, selectedBranch);
   const current = await inspectCompanyPeriodClosing(db, actor, { period: to, ledgerModuleCoverage });
   const previousByBranch = new Map(previous.branches.map(branch => [branch.branchId, branch.blockers]));
   const byBlocker = Object.fromEntries(closingBlockers.map(code => [code, { added: 0, resolved: 0, retained: 0 }]));
@@ -233,16 +253,18 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerM
       return { module, from, to, delta };
     });
   }
-  if (change !== undefined || blocker !== undefined) {
+  if (selectedBranch !== undefined || change !== undefined || blocker !== undefined) {
     const groups = change !== undefined && change !== 'ALL' && change !== 'CLEAR'
       ? [change.toLowerCase()] : ['added', 'resolved', 'retained'];
     const selected = branches.filter(branch => {
+      if (selectedBranch !== undefined && branch.branchId !== selectedBranch) return false;
       if (change === 'CLEAR') return blocker === undefined && groups.every(group => branch[group].length === 0);
       if (blocker !== undefined) return groups.some(group => branch[group].includes(blocker));
-      return change === 'ALL' || groups.some(group => branch[group].length > 0);
+      return change === undefined || change === 'ALL' || groups.some(group => branch[group].length > 0);
     });
     return { ...report, branches: selected, filteredCount: selected.length, totalBranches: branches.length,
-      filters: { ...(change === undefined ? {} : { change }), ...(blocker === undefined ? {} : { blocker }) } };
+      filters: { ...(selectedBranch === undefined ? {} : { branchId: selectedBranch }),
+        ...(change === undefined ? {} : { change }), ...(blocker === undefined ? {} : { blocker }) } };
   }
   return report;
 }

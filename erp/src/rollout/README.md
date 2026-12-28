@@ -41,6 +41,8 @@ Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distint
 
 Na tela, na consulta e no JSON, os ensaios podem ser filtrados por situação da revisão (`status=PENDING|CONFIRMED|RETURNED`), resultado da recuperação (`outcome=WITHIN_TARGET|OUTSIDE_TARGET`) e referência exata (`reference`, sem distinção de maiúsculas). Os filtros atuam antes do limite e a exportação registra o recorte aplicado.
 
+Use `asOf=AAAA-MM-DD` para consultar os ensaios registrados até o fim da data de corte em UTC. Um parecer posterior ao corte aparece como pendente naquele recorte. O painel e a exportação conservam o corte entre as páginas. Os comandos de registro e revisão ficam disponíveis na consulta atual.
+
 `failureCause=COUNT_MISMATCH` seleciona ensaios com contagem divergente dentro do prazo. `TIME_EXCEEDED` seleciona contagens iguais com prazo excedido. `BOTH` exige os dois desvios. A seleção preserva o escopo e ocorre antes da paginação. Quando há filtro por causa ou `diagnosis=1`, cada ensaio inclui `diagnosis.failureCause` (nulo quando a meta foi atingida), `countDelta` (restaurado menos referência, em texto decimal exato) e `minutesDelta` (duração menos prazo).
 
 Envie `limit` de 1 a 100 para obter `filteredCount`, a contagem de todo o recorte. Quando `nextCursor` estiver preenchido, envie esse UUID em `cursor` com os mesmos filtros para avançar pela ordem decrescente de criação e UUID. O painel mantém a contagem do recorte e os filtros no JSON da página selecionada.

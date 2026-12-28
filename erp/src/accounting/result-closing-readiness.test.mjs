@@ -18,6 +18,8 @@ test('diagnóstico empresarial valida acesso e competência antes da leitura', a
     { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, branchStatus: 'UNKNOWN' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH_STATUS' });
+  await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, branchId: [] }),
+    { code: 'INVALID_ACCOUNTING_CLOSING_BRANCH' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, blocker: 'UNKNOWN' }),
     { code: 'INVALID_ACCOUNTING_CLOSING_BLOCKER' });
   await assert.rejects(inspectCompanyPeriodClosing(null, manager, { period, proposalStage: ['POSTED'] }),
@@ -100,6 +102,10 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
     { consistentSnapshot: true });
   const blocker = 'LEDGER_RECONCILIATION_REQUIRED';
   assert.deepEqual(await triage({ blocker }), { ...withBlocked, filters: { blocker } });
+  const clearBranchSelection = { branchId: 'horizonte-sp', branchStatus: 'CLEAR' };
+  assert.deepEqual(await triage(clearBranchSelection), { ...withBlocked, branches: [pending.branches[1]],
+    filteredCount: 1, filters: clearBranchSelection });
+  await assert.rejects(triage({ branchId: 'vertice-pr' }), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
   const stageSelection = { blocker, proposalStage: 'NO_PROPOSAL' };
   const noProposal = await triage(stageSelection);
   assert.deepEqual(noProposal.filters, stageSelection);
@@ -134,6 +140,14 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   const compareFiltered = selection => transaction(db, client => compareCompanyPeriodClosing(client, manager,
     { from: '2035-01', to: period, ...selection }), { consistentSnapshot: true });
   const addedFilter = { change: 'ADDED', blocker };
+  const exactBranch = { branchId: 'horizonte-sp' };
+  assert.deepEqual(await compareFiltered(exactBranch), {
+    ...added, branches: [added.branches[1]], filteredCount: 1, totalBranches: 2, filters: exactBranch,
+  });
+  assert.deepEqual(await compareFiltered({ ...exactBranch, ...addedFilter }), {
+    ...added, branches: [], filteredCount: 0, totalBranches: 2, filters: { ...exactBranch, ...addedFilter },
+  });
+  await assert.rejects(compareFiltered({ branchId: 'vertice-pr' }), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
   assert.deepEqual(await compareFiltered({ ...addedFilter, ledgerModuleCoverage: '1' }),
     { ...addedModules, branches: [added.branches[0]], filteredCount: 1, totalBranches: 2, filters: addedFilter });
   const clearFilter = { change: 'CLEAR' };

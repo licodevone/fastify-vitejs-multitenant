@@ -4609,7 +4609,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     ...Object.fromEntries(Array.from(new FormData(controls)).filter(([, value]) => value)),
   });
   download.download = `prontidao-fechamento-${month}.json`;
-  controls.append(field("branchStatus", "Situação das filiais", {
+  controls.append(field("branchId", "Código da filial", { optional: true, maxLength: 120 }),
+    field("branchStatus", "Situação das filiais", {
     choices: [["ALL", "Todas"], ["BLOCKED", "Com bloqueios"], ["CLEAR", "Sem bloqueios"]],
   }), field("blocker", "Motivo do bloqueio", {
     optional: true, choices: [["", "Todos"], ...Object.entries(blockerLabels)],
@@ -4665,7 +4666,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         NOT_PARTICIPATING: "Sem efetivação registrada" };
       result.append(makeTable(["Filial", "Última proposta", "Encerramento do resultado", "Saldos em contas de resultado", "Bloqueios",
         "Lançamentos ausentes", "Lançamentos sem origem", "Lançamentos divergentes", "Evidências"],
-        report.branches.map(row => [row.branchName, proposalStages[row.latestProposal?.stage ?? "NO_PROPOSAL"],
+        report.branches.map(row => [`${row.branchName} · ${row.branchId}`, proposalStages[row.latestProposal?.stage ?? "NO_PROPOSAL"],
           labels[row.resultClosingStatus] ?? row.resultClosingStatus,
           row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—",
           row.blockers.map(blocker => blockerLabels[blocker] ?? blocker).join(" · ") || "—", row.ledgerSummary.missing,
@@ -4684,6 +4685,7 @@ function renderCompanyPeriodClosingReadiness(month) {
   compare.type = "submit";
   comparisonForm.append(field("from", "Competência de referência", { type: "month" }),
     field("to", "Competência comparada", { type: "month", value: month }),
+    field("branchId", "Código da filial", { optional: true, maxLength: 120 }),
     field("change", "Evolução dos impedimentos", { choices: [["ALL", "Todas as filiais"], ["ADDED", "Novos"],
       ["RESOLVED", "Resolvidos"], ["RETAINED", "Mantidos"], ["CLEAR", "Sem impedimentos nas duas competências"]] }),
     field("blocker", "Motivo do impedimento", { choices: [["", "Todos"], ...Object.entries(blockerLabels)], optional: true }),
@@ -4707,7 +4709,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         Object.entries(report.byBlocker).map(([code, row]) => [blockerLabels[code], row.added, row.resolved, row.retained])),
       element("p", `${report.filteredCount} de ${report.totalBranches} filial(is) na seleção.`),
       report.branches.length ? makeTable(["Filial", "Novos", "Resolvidos", "Mantidos"], report.branches.map(row =>
-        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)]))
+        [`${row.branchName} · ${row.branchId}`, describe(row.added), describe(row.resolved), describe(row.retained)]))
         : element("p", "Nenhuma filial corresponde aos filtros."));
       if (report.ledgerModuleComparison.length) {
         const change = (row, field) => {
@@ -6301,6 +6303,8 @@ function renderMasterImportManifestEvidence(path) {
   submit.type = "submit";
   const manifestResults = { MATCHES: "Correspondente", DIVERGENT: "Divergente", INCONCLUSIVE: "Inconclusiva" };
   form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
+    field("cutoffFrom", "Corte original a partir de (UTC)", { type: "date", optional: true }),
+    field("cutoffTo", "Corte original até (UTC)", { type: "date", optional: true }),
     field("status", "Parecer", { optional: true, choices: [["", "Todos"], ["PENDING", "Pendente"],
       ["APPROVED", "Aprovada"], ["REJECTED", "Rejeitada"]] }),
     field("result", "Comparação do manifesto", { choices: [["ALL", "Todos os resultados"], ...Object.entries(manifestResults)] }),

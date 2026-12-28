@@ -1070,6 +1070,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
   const submit = element('button', 'Filtrar ensaios', 'secondary');
   submit.type = 'submit';
   form.append(field('reference', 'Referência exata do ensaio', { optional: true, maxLength: 160 }),
+    field('asOf', 'Situação ao fim de (UTC)', { type: 'date', optional: true }),
     field('status', 'Situação da revisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('outcome', 'Resultado da recuperação', { optional: true, choices: [
       ['', 'Todos'], ['WITHIN_TARGET', 'Meta atingida'], ['OUTSIDE_TARGET', 'Meta não atingida'],
@@ -1085,8 +1086,16 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
     if (submit.disabled) return;
     submit.disabled = true;
     try {
-      const { rehearsals, filteredCount, nextCursor } = await api(`${path}?${params}`);
+      const { rehearsals, filteredCount, nextCursor, filters } = await api(`${path}?${params}`);
+      const asOf = filters?.asOf;
       const rows = rehearsals.map(row => {
+        const diagnosis = row.diagnosis;
+        const cause = diagnosis?.failureCause ? failureLabels[diagnosis.failureCause] : 'Meta atingida';
+        const cells = [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
+          `${row.restoredCount} / ${row.baselineCount} (Δ ${diagnosis.countDelta})`,
+          `${row.elapsedMinutes} / ${row.targetMinutes} min (Δ ${diagnosis.minutesDelta} min)`,
+          cause, labels[row.status], row.reviewReason ?? row.reason];
+        if (asOf) return cells;
         const controls = element('div', undefined, 'filter');
         controls.append(renderRehearsalComparison(`${path}/${encodeURIComponent(row.id)}/comparison`,
           { api, element, makeTable, labels }));
@@ -1096,18 +1105,12 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
             `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
           )));
         }
-        const diagnosis = row.diagnosis;
-        const cause = diagnosis?.failureCause ? failureLabels[diagnosis.failureCause] : 'Meta atingida';
-        const measured = [
-          `${row.restoredCount} / ${row.baselineCount} (Δ ${diagnosis.countDelta})`,
-          `${row.elapsedMinutes} / ${row.targetMinutes} min (Δ ${diagnosis.minutesDelta} min)`,
-        ];
-        return [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
-          ...measured, cause, labels[row.status],
-          row.reviewReason ?? row.reason, controls];
+        return [...cells, controls];
       });
+      records.hidden = Boolean(asOf);
       results.replaceChildren(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
-        'Duração / prazo', 'Diagnóstico', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio neste recorte.'));
+        'Duração / prazo', 'Diagnóstico', 'Situação', 'Justificativa', ...(asOf ? [] : ['Ações'])], rows)
+        : element('p', 'Nenhum ensaio neste recorte.'));
       const visit = cursor => {
         const page = new URLSearchParams(params);
         if (cursor) page.set('cursor', cursor);
@@ -1117,6 +1120,7 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       if (params.has('cursor')) results.append(button('Primeira página', () => visit()));
       if (nextCursor) results.append(button('Próxima página', () => visit(nextCursor)));
       notice.textContent = `${filteredCount} ensaios no recorte. ${rehearsals.length} nesta página.`;
+      if (asOf) notice.textContent += ` Situação ao fim de ${asOf} (UTC).`;
       download.href = `${path}/export?${params}`;
       download.hidden = false;
     } catch (error) {

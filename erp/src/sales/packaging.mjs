@@ -62,11 +62,41 @@ function requireShipment(shipments, shipmentId) {
   return shipment;
 }
 
-export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId, { sku, billingStatus } = {}) {
+function reconcileShipmentReturns(invoices, returns, invoiceIds) {
+  const balances = new Map();
+  function readLine(invoiceId, sku) {
+    const key = JSON.stringify([invoiceId, sku]);
+    if (!balances.has(key)) balances.set(key, { invoiceId, sku, billed: 0n, returned: 0n, returnIds: new Set() });
+    return balances.get(key);
+  }
+  for (const { id, items } of invoices) {
+    for (const { sku, quantity } of items) readLine(id, sku).billed += BigInt(quantity);
+  }
+  for (const { id, invoiceId, items } of returns) {
+    for (const { sku, quantity } of items) {
+      const line = readLine(invoiceId ?? null, sku);
+      line.returned += BigInt(quantity);
+      line.returnIds.add(id);
+    }
+  }
+  return [...balances.values()].map(({ invoiceId, sku, billed, returned, returnIds }) => {
+    let status = 'CONSISTENT';
+    if (!invoiceIds.has(invoiceId)) status = 'INVOICE_MISSING';
+    else if (billed === 0n) status = 'SKU_NOT_BILLED';
+    else if (returned > billed) status = 'EXCESS_RETURN';
+    return { invoiceId, sku, billedQuantity: String(billed), returnedQuantity: String(returned),
+      netQuantity: String(billed - returned), status, returnIds: [...returnIds] };
+  }).sort((left, right) => (left.invoiceId ?? '').localeCompare(right.invoiceId ?? '') || left.sku.localeCompare(right.sku));
+}
+
+export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId, { sku, billingStatus, returnReconciliation } = {}) {
   const params = scope(actor, saleId, shipmentId, [...readers, 'billing']);
   const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU', 120);
   if (billingStatus !== undefined && !billingStatuses.includes(billingStatus)) {
     fail(400, 'Informe uma situação válida para o faturamento da expedição.', 'INVALID_SHIPMENT_BILLING_STATUS');
+  }
+  if (returnReconciliation !== undefined && returnReconciliation !== '1') {
+    fail(400, 'Use returnReconciliation=1 para conferir devoluções por fatura e SKU.', 'INVALID_SHIPMENT_RETURN_RECONCILIATION');
   }
   const { rows: [sale] } = await db.query(`SELECT snapshot->'shipments' AS shipments, snapshot->'invoices' AS invoices,
     snapshot->'returns' AS returns FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`, params.slice(0, 3));
@@ -98,8 +128,7 @@ export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId,
       unbilledQuantity: String(shipped > billed ? shipped - billed : 0n),
       status: divergent ? 'DIVERGENT' : billed === shipped ? 'BILLED' : billed > 0n ? 'PARTIALLY_BILLED' : 'UNBILLED' };
   }).sort((left, right) => left.sku.localeCompare(right.sku));
-  const report = { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipment.id, items, invoices, returns };
-  if (selectedSku === undefined && billingStatus === undefined) return report;
+  const report = { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipment.id };
   const selected = items.filter(item => (selectedSku === undefined || item.sku === selectedSku)
     && (billingStatus === undefined || item.status === billingStatus));
   const selectedSkus = new Set(selected.map(item => item.sku));
@@ -107,7 +136,15 @@ export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId,
     const lines = document.items.filter(item => selectedSkus.has(item.sku));
     return lines.length ? [{ ...document, items: lines }] : [];
   });
-  return { ...report, items: selected, invoices: selectDocuments(invoices), returns: selectDocuments(returns),
+  const filtered = selectedSku !== undefined || billingStatus !== undefined;
+  const selectedInvoices = filtered ? selectDocuments(invoices) : invoices;
+  const selectedReturns = filtered ? selectDocuments(returns) : returns;
+  const result = { ...report, items: selected, invoices: selectedInvoices, returns: selectedReturns };
+  if (returnReconciliation === '1') {
+    result.returnReconciliation = reconcileShipmentReturns(selectedInvoices, selectedReturns, new Set((sale.invoices ?? []).map(invoice => invoice.id)));
+  }
+  if (!filtered) return result;
+  return { ...result,
     filters: { ...(selectedSku === undefined ? {} : { sku: selectedSku }), ...(billingStatus === undefined ? {} : { billingStatus }) },
     filteredCount: String(selected.length) };
 }

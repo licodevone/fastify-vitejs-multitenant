@@ -94,3 +94,5 @@ Na fila, use `asOf=AAAA-MM-DD` para ver as evidências e os pareceres existentes
 `result=ALL|MATCHES|DIVERGENT|INCONCLUSIVE` exibe `manifestResult` e permite filtrar pelo resultado original da comparação, separadamente do parecer. Uma coleção inconclusiva torna o conjunto inconclusivo. Em sua ausência, qualquer divergência torna o resultado divergente. A fila e o JSON calculam `total` depois dos filtros e antes do cursor, preservando a evidência original.
 
 O filtro `failedCheck` localiza evidências em que uma verificação de prontidão foi registrada como reprovada na conferência original. Selecione `manifestMatches`, `originEvidenceComplete`, `recordsWithoutOccurrences` ou `independentReviewApproved`. O filtro combina com o parecer, o resultado da comparação e a data histórica, com o mesmo recorte no painel e no JSON.
+
+Use `cutoffFrom` e `cutoffTo` para localizar evidências pela data de corte original da conferência do manifesto. Os limites são inclusivos em UTC e podem ser informados separadamente. Com `asOf`, o intervalo continua filtrando a data original e o parecer reflete a situação histórica. A lista e o JSON aplicam o intervalo ao total e ao cursor.

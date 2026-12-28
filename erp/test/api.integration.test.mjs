@@ -1030,6 +1030,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.deepEqual(await get(`${manifestFailedCheckPath}&download=1`, controller), manifestFailedCheck);
   await get(`${manifestResultPath}&failedCheck=unknown`, controller, 400);
+  const originalManifestCutoff = divergentManifest.evidence[0].cutoffDate;
+  const manifestCutoffPath = `${manifestResultPath}&cutoffFrom=${originalManifestCutoff}&cutoffTo=${originalManifestCutoff}`;
+  const manifestByCutoff = await get(manifestCutoffPath, controller);
+  assert.deepEqual(manifestByCutoff, { ...divergentManifest,
+    filters: { ...divergentManifest.filters, cutoffFrom: originalManifestCutoff, cutoffTo: originalManifestCutoff },
+  });
+  assert.deepEqual(await get(`${manifestCutoffPath}&download=1`, controller), manifestByCutoff);
+  assert.equal((await get(`${manifestResultPath}&cutoffTo=2026-02-30`, controller, 400)).code, 'INVALID_MASTER_IMPORT_MANIFEST_CUTOFF_WINDOW');
   assert.equal((await get(manifestReviewWindow, remoteController)).total, '0');
   await get(`${manifestDossierPath}?asOf=2000-01-01`, controller, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
@@ -7722,6 +7730,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rehearsalDownload.headers['content-disposition'], 'attachment; filename="ensaios-corte-retorno.json"');
   assert.equal(rehearsalDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(rehearsalDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalRegistry });
+  const rehearsalCutoff = confirmedRehearsal.json().rehearsal.reviewedAt.slice(0, 10);
+  const historicalRehearsalQuery = `?asOf=${rehearsalCutoff}&limit=1`;
+  const historicalRehearsal = await get(`${rehearsalPath}${historicalRehearsalQuery}`, rolloutPlanner);
+  assert.deepEqual(historicalRehearsal.filters, { asOf: rehearsalCutoff, limit: 1 });
+  assert.equal(historicalRehearsal.rehearsals[0].status, 'CONFIRMED');
+  assert.deepEqual(await get(`${rehearsalExportPath}${historicalRehearsalQuery}`, rolloutPlanner),
+    { schemaVersion: 1, waveId: wave.json().wave.id, ...historicalRehearsal });
+  assert.deepEqual((await get(`${rehearsalPath}?asOf=2000-01-01`, rolloutPlanner)).rehearsals, []);
+  assert.equal((await get(`${rehearsalPath}?asOf=2026-02-30`, rolloutPlanner, 400)).code, 'INVALID_ROLLOUT_REHEARSAL_CUTOFF');
   const pagedRehearsalQuery = '?status=CONFIRMED&limit=1';
   const pagedRehearsal = await get(`${rehearsalPath}${pagedRehearsalQuery}`, rolloutPlanner);
   assert.equal(pagedRehearsal.filteredCount, 1);
@@ -9129,6 +9146,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     branches: periodComparison.branches.filter(row => row.resolved.includes(comparisonBlocker)),
     filteredCount: 1, totalBranches: periodComparison.branches.length, filters: { change: 'RESOLVED', blocker: comparisonBlocker } });
   assert.deepEqual(await get(`${resolvedComparisonPath}&download=1`, localAccountingManager), resolvedComparison);
+  const comparisonBranchQuery = `${resolvedComparisonPath}&branchId=${encodeURIComponent(reversedClosingBranch.branchId)}`;
+  const branchOnlyComparison = await get(comparisonBranchQuery, localAccountingManager);
+  assert.deepEqual(branchOnlyComparison, { ...resolvedComparison,
+    filters: { ...resolvedComparison.filters, branchId: reversedClosingBranch.branchId } });
+  assert.deepEqual(await get(`${comparisonBranchQuery}&download=1`, localAccountingManager), branchOnlyComparison);
+  await get(`${periodComparisonPath}&branchId=vertice-pr`, localAccountingManager, 404);
   assert.equal((await get(`${periodComparisonPath}&change=INVALID`, localAccountingManager, 400)).code,
     'INVALID_ACCOUNTING_CLOSING_COMPARISON_CHANGE');
   assert.equal((await get(`${periodComparisonPath}&blocker=INVALID`, localAccountingManager, 400)).code,
@@ -9157,6 +9180,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(blockedCompanyClosing.branchSummary.total, companyClosingReport.branches.length);
   assert.deepEqual(await get(`${companyClosingPath}/export${blockedCompanyClosingQuery}`, localAccountingManager),
     { schemaVersion: 1, ...blockedCompanyClosing });
+  const closingBranchQuery = `${blockedCompanyClosingQuery}&branchId=${encodeURIComponent(reversedClosingBranch.branchId)}`;
+  const branchOnlyClosing = await get(`${companyClosingPath}${closingBranchQuery}`, localAccountingManager);
+  assert.deepEqual(branchOnlyClosing, { ...blockedCompanyClosing,
+    filters: { ...blockedCompanyClosing.filters, branchId: reversedClosingBranch.branchId } });
+  assert.deepEqual(await get(`${companyClosingPath}/export${closingBranchQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...branchOnlyClosing });
   const closingCoverageQuery = `${blockedCompanyClosingQuery}&proposalCoverage=1`;
   const closingCoverage = await get(`${companyClosingPath}${closingCoverageQuery}`, localAccountingManager);
   assert.equal(closingCoverage.proposalSummary.total, companyClosingReport.branches.length);
@@ -11018,6 +11047,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const returnedLot = await post(warehouse, `${lotSalePath}/return`, { ...returnPayload, lotInspectionReference });
   assert.equal(returnedLot.statusCode, 200, returnedLot.payload);
   assert.equal(returnedLot.json().order.returns[0].lotInspectionReference, lotInspectionReference);
+  const shipmentReturnReconciliation = `${billingCoveragePath}${billedShipmentQuery}&returnReconciliation=1`;
+  const reconciledShipmentReturns = await get(shipmentReturnReconciliation, billing);
+  assert.deepEqual(reconciledShipmentReturns.returnReconciliation, [
+    { invoiceId: 'KIT-FAT-1', sku: 'KIT', billedQuantity: '1', returnedQuantity: '1', netQuantity: '0',
+      status: 'CONSISTENT', returnIds: ['KIT-DEV-1'] },
+  ]);
+  assert.deepEqual(await get(`${shipmentReturnReconciliation}&download=1`, warehouse), reconciledShipmentReturns);
   const restoredLot = (await get(lotQuery, warehouse)).lot;
   assert.equal(restoredLot.lotAvailable, '1');
   assert.ok(restoredLot.events.some(event => event.action === 'sale_return'));

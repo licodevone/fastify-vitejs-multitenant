@@ -310,6 +310,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação técnica. O histórico HTTP compara intervalos completos de cinco minutos com um limite informado e calcula o p95 de volume.
 - Fiscal. A trilha de ensaios internos de pré-entrada de NF-e filtra pela data UTC do parecer, inclusive com corte histórico.
 
+- Dados mestres. A fila de manifestos do legado filtra pela data de corte original da conferência.
+- Contabilidade. O diagnóstico de fechamento e a comparação entre competências podem detalhar uma filial da empresa.
+- Vendas. A cobertura da expedição confere devoluções por fatura e SKU, inclusive quando os totais do SKU coincidem.
+- Implantação. O histórico de ensaios de corte e retorno reconstitui ensaios e pareceres até o fim da data UTC consultada.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
