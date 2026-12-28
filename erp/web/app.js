@@ -6457,6 +6457,8 @@ function renderMasterImportManifestEvidence(path) {
   form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
     field("cutoffFrom", "Corte original a partir de (UTC)", { type: "date", optional: true }),
     field("cutoffTo", "Corte original até (UTC)", { type: "date", optional: true }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }),
     field("status", "Parecer", { optional: true, choices: [["", "Todos"], ["PENDING", "Pendente"],
       ["APPROVED", "Aprovada"], ["REJECTED", "Rejeitada"]] }),
     field("result", "Comparação do manifesto", { choices: [["ALL", "Todos os resultados"], ...Object.entries(manifestResults)] }),
@@ -6481,10 +6483,11 @@ function renderMasterImportManifestEvidence(path) {
     try {
       const { evidence, nextCursor, total } = await api(query.size ? `${path}?${query}` : path);
       if (request !== pageRequest) return;
-      output.replaceChildren(evidence.length ? makeTable(["Extração", "Corte", "Registro", "Resultado", "Parecer", "Conferência"], evidence.map(entry => [
+      output.replaceChildren(evidence.length ? makeTable(["Extração", "Corte", "Registro", "Resultado", "Parecer", "Data do parecer", "Conferência"], evidence.map(entry => [
         entry.sourceReference, entry.cutoffDate, activityDate(entry.createdAt),
         manifestResults[entry.manifestResult] ?? "—",
         entry.decision === "approve" ? "Aprovada" : entry.decision === "reject" ? "Rejeitada" : "Pendente",
+        entry.reviewedAt ? activityDate(entry.reviewedAt) : "—",
         button("Ver conferência", () => showEvidence(entry.id, selection.get("asOf"))),
       ])) : element("p", "Nenhuma evidência corresponde ao recorte da filial."));
       if (total !== undefined) output.prepend(element("p", `${total} evidência(s) no recorte.`));

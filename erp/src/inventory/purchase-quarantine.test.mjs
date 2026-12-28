@@ -360,6 +360,30 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
     assert.deepEqual((await listPurchaseQuarantineSamplingReport(pool, outsider, filters)).rows, []);
     await assert.rejects(listPurchaseQuarantineSamplingReport(null, manager, { ...filters, asOf: '2000-02-30' }),
       { code: 'PURCHASE_QUARANTINE_INVALID_SAMPLING_CUTOFF' });
+    await pool.query(`INSERT INTO erp_purchase_quarantine_release (hold_id, created_by, released_by, released_at, release_reason)
+      VALUES ($1, $2, $3, '2000-01-02T00:00:01Z', 'Liberação de teste')`, [historicalHold, inspector.id, manager.id]);
+    const sampleCutoff = { asOf: filters.asOf };
+    const historicalSamples = await listPurchaseQuarantineSamples(pool, manager, id, historicalHold, sampleCutoff);
+    assert.deepEqual(historicalSamples.samples.map(row => [row.id, row.status, row.reviewReason]), [
+      [approvedSample, 'PENDING', null], [rejectedSample, 'REJECTED', 'Parecer inicial'],
+    ]);
+    assert.equal(historicalSamples.asOf, filters.asOf);
+    const historicalDossier = await exportPurchaseQuarantineSampleDossier(pool, manager, id, historicalHold, approvedSample, sampleCutoff);
+    assert.deepEqual(historicalDossier.sample, historicalSamples.samples[0]);
+    assert.deepEqual(historicalDossier.previous, historicalSamples.samples[1]);
+    assert.deepEqual(historicalDossier.comparison, { sampleSizeDelta: '1', maxDefectiveDelta: '0', defectiveCountDelta: '-1' });
+    assert.equal(historicalDossier.hold.status, 'HELD');
+    assert.equal(historicalDossier.hold.releasedAt, null);
+    assert.equal(historicalDossier.asOf, filters.asOf);
+    const released = await exportPurchaseQuarantineSampleDossier(pool, manager, id, historicalHold, approvedSample, { asOf: '2000-01-02' });
+    assert.equal(released.sample.status, 'APPROVED');
+    assert.equal(released.hold.status, 'RELEASED');
+    await assert.rejects(listPurchaseQuarantineSamples(pool, manager, id, historicalHold, { asOf: '1999-12-31' }),
+      { code: 'PURCHASE_QUARANTINE_NOT_FOUND' });
+    await assert.rejects(listPurchaseQuarantineSamples(pool, outsider, id, historicalHold, sampleCutoff),
+      { code: 'PURCHASE_QUARANTINE_NOT_FOUND' });
+    await assert.rejects(exportPurchaseQuarantineSampleDossier(pool, manager, id, historicalHold, approvedSample, { asOf: '2000-02-30' }),
+      { code: 'PURCHASE_QUARANTINE_INVALID_SAMPLE_CUTOFF' });
   });
 });
 

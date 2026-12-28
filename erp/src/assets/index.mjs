@@ -188,35 +188,50 @@ export async function exportAssetRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function getAsset(db, actor, id) {
+export async function getAsset(db, actor, id, { asOf } = {}) {
   authorize(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC válida para o ativo.', 'INVALID_ASSET_CUTOFF');
+  }
   const { rows: [row] } = await db.query(
-    `SELECT ${columns}, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+    `WITH cutoff AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+     SELECT ${columns}, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
       'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'effectiveDate', to_char(e.effective_date, 'YYYY-MM-DD'),
       'reason', e.reason, 'occurredAt', e.occurred_at) ORDER BY e.id)
-      FROM erp_fixed_asset_event e WHERE e.asset_id = a.id), '[]'::jsonb) AS history
-     FROM erp_fixed_asset a WHERE a.company_id = $1 AND a.branch_id = $2 AND a.id = $3`,
-    [actor.companyId, actor.branchId, identifier(id)],
+      FROM erp_fixed_asset_event e WHERE e.asset_id = a.id AND (ends_at IS NULL OR e.occurred_at < ends_at)), '[]'::jsonb) AS history
+     FROM erp_fixed_asset a CROSS JOIN cutoff
+     WHERE a.company_id = $1 AND a.branch_id = $2 AND a.id = $3 AND (ends_at IS NULL OR a.created_at < ends_at)`,
+    [actor.companyId, actor.branchId, identifier(id), asOf ?? null],
   );
   if (!row) fail(404, 'Ativo não encontrado nesta filial.', 'ASSET_NOT_FOUND');
-  return { ...assetData(row), history: row.history };
+  const asset = { ...assetData(row), history: row.history };
+  if (asOf === undefined) return asset;
+  const activation = asset.history.findLast(entry => entry.action === 'activate');
+  const disposal = asset.history.findLast(entry => entry.action === 'dispose');
+  return { ...asset, asOf, status: asset.history.at(-1)?.nextStatus ?? 'DRAFT',
+    activatedBy: activation?.actorId ?? null, activationDate: activation?.effectiveDate ?? null,
+    disposedBy: disposal?.actorId ?? null, disposalDate: disposal?.effectiveDate ?? null };
 }
 
-export async function getAssetSchedule(db, actor, id) {
-  return projectDepreciation(await getAsset(db, actor, id));
+function projectAssetSnapshot(asset) {
+  return { ...projectDepreciation(asset), ...(asset.asOf === undefined ? {} : { asOf: asset.asOf }) };
 }
 
-export async function exportAssetDossier(db, actor, id) {
-  return { schemaVersion: 1, asset: await getAsset(db, actor, id) };
+export async function getAssetSchedule(db, actor, id, selection) {
+  return projectAssetSnapshot(await getAsset(db, actor, id, selection));
 }
 
-export async function exportAssetSchedule(db, actor, id) {
-  const asset = await getAsset(db, actor, id);
+export async function exportAssetDossier(db, actor, id, selection) {
+  return { schemaVersion: 1, asset: await getAsset(db, actor, id, selection) };
+}
+
+export async function exportAssetSchedule(db, actor, id, selection) {
+  const asset = await getAsset(db, actor, id, selection);
   const { assetTag, name, status, activationDate, disposalDate } = asset;
   return {
     schemaVersion: 1,
     asset: { id: asset.id, assetTag, name, status, activationDate, disposalDate },
-    schedule: projectDepreciation(asset),
+    schedule: projectAssetSnapshot(asset),
   };
 }
 

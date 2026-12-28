@@ -478,6 +478,38 @@ export function renderFixedAssets(container, {
       detail.append(download);
     } catch (error) { if (selection === current) detail.textContent = error.message; }
   }
+  function showAssetSnapshot(asset, path, { title, url, filename, linkLabel, render }) {
+    const current = ++selection;
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar", "secondary");
+    submit.type = "submit";
+    form.append(field("asOf", "Registrado até (UTC)", { type: "date", optional: true }), submit);
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    async function load() {
+      if (submit.disabled) return;
+      submit.disabled = true;
+      output.textContent = "Consultando ativo…";
+      const asOf = new FormData(form).get("asOf");
+      const query = asOf ? `?${new URLSearchParams({ asOf })}` : "";
+      try {
+        const record = await api(`${path}${url}${query}`);
+        if (selection !== current) return;
+        const download = element("a", linkLabel, "secondary");
+        download.href = `${path}${url}/export${query}`;
+        download.download = filename;
+        output.replaceChildren(...(asOf ? [element("p", `Registros até o fim de ${asOf} (UTC).`)] : []),
+          ...render(record), download);
+      } catch (error) { if (selection === current) output.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      void load();
+    });
+    detail.replaceChildren(element("h3", `${title} · ${asset.assetTag}`), form, output);
+    void load();
+  }
   const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
@@ -487,36 +519,22 @@ export function renderFixedAssets(container, {
       controls.append(button("Conferir baixa sem receita", () => showDisposalPreview(asset, `${path}/disposal`)));
       controls.append(button("Conferir alienação por venda", () => showSaleDisposal(asset, `${path}/disposal/sale-preview`)));
     }
-    controls.append(button("Ver histórico patrimonial", async () => {
-      const current = ++selection;
-      detail.textContent = "Consultando histórico patrimonial…";
-      try {
-        const { asset: record } = await api(path);
-        if (selection !== current) return;
-        const download = element("a", "Baixar dossiê patrimonial em JSON", "secondary");
-        download.href = `${path}/export`;
-        detail.replaceChildren(element("h3", `Histórico de ${record.assetTag}`),
-          makeTable(["Ação", "Data efetiva", "Registrada em", "Situação anterior", "Nova situação", "Autor", "Justificativa"], record.history.map(event => [
+    controls.append(button("Ver histórico patrimonial", () => showAssetSnapshot(asset, path, {
+      title: "Histórico patrimonial", url: "", filename: "dossie-cadastro-patrimonial.json", linkLabel: "Baixar dossiê patrimonial em JSON",
+      render: ({ asset: record }) => [element("p", `Situação: ${states[record.status]}.`),
+        record.history.length ? makeTable(["Ação", "Data efetiva", "Registrada em", "Situação anterior", "Nova situação", "Autor", "Justificativa"],
+          record.history.map(event => [
             historyActions[event.action] ?? event.action, event.effectiveDate, activityDate(event.occurredAt),
             states[event.previousStatus] ?? "—", states[event.nextStatus] ?? "—", event.actorId, event.reason ?? "—",
-          ])), download);
-      } catch (error) { if (selection === current) detail.textContent = error.message; }
-    }));
-    if (asset.status !== "DRAFT") controls.append(button("Ver projeção", async () => {
-      const current = ++selection;
-      detail.textContent = "Carregando projeção…";
-      try {
-        const { schedule } = await api(`${path}/schedule`);
-        if (selection !== current) return;
-        const download = element("a", "Baixar cronograma em JSON", "secondary");
-        download.href = `${path}/schedule/export`;
-        download.download = "cronograma-depreciacao.json";
-        detail.replaceChildren(element("h3", `Projeção para ${asset.assetTag}`),
-          makeTable(["Período", "Depreciação", "Acumulada", "Valor projetado"], schedule.periods.map(period => [period.period,
-            ...[period.depreciationMinor, period.accumulatedDepreciationMinor, period.projectedBookValueMinor].map(value => accountingMoney(value, schedule.currency)),
-          ])), download);
-      } catch (error) { if (selection === current) detail.textContent = error.message; }
-    }));
+          ])) : element("p", "Nenhum evento patrimonial no recorte.")],
+    })));
+    if (asset.status !== "DRAFT") controls.append(button("Ver projeção", () => showAssetSnapshot(asset, path, {
+      title: "Projeção de depreciação", url: "/schedule", filename: "cronograma-depreciacao.json", linkLabel: "Baixar cronograma em JSON",
+      render: ({ schedule }) => [schedule.periods.length ? makeTable(["Período", "Depreciação", "Acumulada", "Valor projetado"],
+        schedule.periods.map(period => [period.period,
+          ...[period.depreciationMinor, period.accumulatedDepreciationMinor, period.projectedBookValueMinor].map(value => accountingMoney(value, schedule.currency)),
+        ])) : element("p", "Nenhum período de depreciação no recorte.")],
+    })));
     const postingKinds = asset.status === "DISPOSED" ? ["depreciation", "acquisition", "disposal"] : ["depreciation", "acquisition"];
     if (asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of postingKinds) {
       const acquisition = kind === "acquisition";
@@ -964,7 +982,8 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
   const submit = element("button", "Consultar lacunas", "secondary");
   submit.type = "submit";
   form.append(field("branchId", "Código da filial", { optional: true, maxLength: 120 }),
-    field("account", "Trecho do código da conta local", { optional: true, maxLength: 120 }), submit);
+    field("account", "Trecho do código da conta local", { optional: true, maxLength: 120 }),
+    field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const columns = ["Filial", "Partidas", "Débito", "Crédito", "Movimento líquido"];
@@ -985,6 +1004,8 @@ function renderMappingGaps(base, period, { companyId, currency }, { api, element
       query.set("download", "1");
       download.href = `${path}?${query}`;
       output.replaceChildren(download, makeTable(["Contas no recorte", ...columns.slice(1)], [[totals.accountCount, totals.lineCount, ...money(totals)]]));
+      if (query.has("asOf")) output.prepend(element("p",
+        `Lançamentos ocorridos até o fim de ${query.get("asOf")} (UTC), com o plano de contas e as equivalências atuais.`));
       for (const account of accounts) {
         const title = account.name ? `${account.account} · ${account.name}` : account.account;
         const classification = account.type ? `${types[account.type]} · ${account.active ? "Ativa" : "Inativa"} · ${account.postable ? "Lançável" : "Não lançável"}`

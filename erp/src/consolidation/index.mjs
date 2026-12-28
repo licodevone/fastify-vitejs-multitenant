@@ -256,8 +256,13 @@ export async function readConsolidationBranchIssues(db, actor, {
     nextAfterEntry: report.entries.length > entries.length ? entries.at(-1).entryId : null };
 }
 
-export async function readConsolidationMappingGaps(db, actor, { groupId, period, companyId, currency, afterAccount, branchId, account } = {}) {
+export async function readConsolidationMappingGaps(db, actor, {
+  groupId, period, companyId, currency, afterAccount, branchId, account, asOf,
+} = {}) {
   validateGroupPeriod(actor, groupId, period);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_CONSOLIDATION_MAPPING_CUTOFF');
+  }
   const branch = typeof branchId === 'string' ? branchId.trim() : branchId;
   const term = typeof account === 'string' ? account.trim() : account;
   const validFilter = value => value === undefined || (typeof value === 'string' && value.length > 0 && value.length <= 120 && !value.includes('\0'));
@@ -284,6 +289,7 @@ export async function readConsolidationMappingGaps(db, actor, { groupId, period,
     JOIN erp_ledger_line line ON line.entry_id = ledger.id
     WHERE ($10::text IS NULL OR branch.id = $10)
       AND ($11::text IS NULL OR strpos(lower(line.account), lower($11)) > 0)
+      AND ($12::date IS NULL OR ledger.occurred_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND NOT EXISTS (
       SELECT 1 FROM erp_consolidation_account_map mapping
       WHERE (mapping.group_id, mapping.company_id, mapping.local_account) = (entity.group_id, entity.id, line.account)
@@ -318,13 +324,15 @@ export async function readConsolidationMappingGaps(db, actor, { groupId, period,
       LEFT JOIN erp_chart_account chart ON chart.company_id = entity.id AND chart.code = page.account), '[]') AS accounts
   FROM entity CROSS JOIN totals`,
   [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, companyId, currency, afterAccount ?? null, pageSize + 1,
-    branch ?? null, term ?? null]);
+    branch ?? null, term ?? null, asOf ?? null]);
   if (!row) fail(404, 'Empresa participante do grupo não encontrada nesta competência.', 'CONSOLIDATION_MEMBER_NOT_FOUND');
   const accounts = row.accounts.slice(0, pageSize);
   return { schemaVersion: 1, ...row, period, currency, accounts,
-    ...(branch === undefined && term === undefined ? {} : { filters: {
+    ...(branch === undefined && term === undefined && asOf === undefined ? {} : { filters: {
       ...(branch === undefined ? {} : { branchId: branch }), ...(term === undefined ? {} : { account: term }),
+      ...(asOf === undefined ? {} : { asOf }),
     } }),
+    ...(asOf === undefined ? {} : { accountBasis: 'CURRENT_CHART_AND_MAPPING' }),
     afterAccount: afterAccount ?? null, nextAfterAccount: row.accounts.length > pageSize ? accounts.at(-1).account : null };
 }
 

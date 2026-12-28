@@ -310,15 +310,17 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id) }));
+  app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id, request.query) }));
   app.get('/api/assets/:id/export', async (request, reply) => {
-    const report = await exportAssetDossier(pool, requireActor(request), request.params.id);
+    const report = await exportAssetDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-cadastro-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/assets/:id/schedule', async request => ({ schedule: await getAssetSchedule(pool, requireActor(request), request.params.id) }));
+  app.get('/api/assets/:id/schedule', async request => ({
+    schedule: await getAssetSchedule(pool, requireActor(request), request.params.id, request.query),
+  }));
   app.get('/api/assets/:id/schedule/export', async (request, reply) => {
-    const report = await exportAssetSchedule(pool, requireActor(request), request.params.id);
+    const report = await exportAssetSchedule(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="cronograma-depreciacao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

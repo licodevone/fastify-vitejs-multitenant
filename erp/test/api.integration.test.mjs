@@ -5706,6 +5706,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(mappingGapsDownload.headers['content-disposition'], 'attachment; filename="contas-sem-equivalencia.json"');
   assert.equal(mappingGapsDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(mappingGapsDownload.json(), mappingGaps);
+  const earlyMappingPath = `${mappingGapsPath}&asOf=2000-01-01`;
+  const earlyMappingGaps = await get(earlyMappingPath, groupController);
+  assert.equal(earlyMappingGaps.accountBasis, 'CURRENT_CHART_AND_MAPPING');
+  assert.deepEqual(earlyMappingGaps.filters, { asOf: '2000-01-01' });
+  assert.equal(earlyMappingGaps.totals.lineCount, '0');
+  assert.deepEqual(await get(`${earlyMappingPath}&download=1`, groupController), earlyMappingGaps);
   const mappingAccountQuery = new URLSearchParams({ branchId: 'horizonte-sp', account: '%' });
   const emptyMappingAccount = await get(`${mappingGapsPath}&${mappingAccountQuery}`, groupController);
   assert.deepEqual(emptyMappingAccount.filters, { branchId: 'horizonte-sp', account: '%' });

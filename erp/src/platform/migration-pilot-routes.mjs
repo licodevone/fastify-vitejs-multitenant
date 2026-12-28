@@ -163,12 +163,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const samplesPath = `${quarantinePath}/:purchaseId/:holdId/samples`;
   app.get(samplesPath, async request => {
     const { purchaseId, holdId } = request.params;
-    return listPurchaseQuarantineSamples(pool, requireActor(request), purchaseId, holdId);
+    return listPurchaseQuarantineSamples(pool, requireActor(request), purchaseId, holdId, request.query);
   });
   app.get(`${samplesPath}/:sampleId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { purchaseId, holdId, sampleId } = request.params;
-    const report = await transaction(pool, client => exportPurchaseQuarantineSampleDossier(client, actor, purchaseId, holdId, sampleId),
+    const report = await transaction(pool, client => exportPurchaseQuarantineSampleDossier(client, actor, purchaseId, holdId, sampleId, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-amostra-retencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);

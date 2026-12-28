@@ -374,6 +374,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Produção. A fila de execução filtra etapas pelo intervalo UTC de encerramento e informa a duração no recorte.
 - Folha. O dossiê de apontamentos mostra a revisão e a trilha conhecidas até a data de corte UTC, com validade de vínculo baseada no cadastro atual.
 
+- Consolidação. A conferência das contas sem equivalência aplica corte UTC aos lançamentos da competência e identifica o plano e as equivalências atuais como base da consulta.
+- Patrimônio. O dossiê e a projeção de depreciação usam os eventos de cadastro, ativação e baixa disponíveis até o corte.
+- Qualidade. O histórico e o dossiê de amostras de quarentena reconstituem o estado da retenção e os pareceres até a data de corte UTC.
+- Importação cadastral. O registro de manifestos filtra pela data UTC do parecer e combina o intervalo com o corte histórico.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

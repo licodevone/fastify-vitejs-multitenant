@@ -134,6 +134,21 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, status: 'APPROVED' })).total, '0');
   const after = await listMasterImportManifestEvidence(db, reviewer, { asOf: '2001-01-02', status: 'APPROVED' });
   assert.deepEqual(after.evidence.map(row => [row.id, row.decision]), [[historicalId, 'approve']]);
+  const reviewWindow = { reviewedFrom: '2001-01-02', reviewedTo: '2001-01-02' };
+  const byReview = await listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, status: 'APPROVED', result: 'MATCHES' });
+  assert.deepEqual(byReview.filters, { asOf: null, ...reviewWindow, status: 'APPROVED', result: 'MATCHES' });
+  assert.equal(byReview.total, '1');
+  assert.deepEqual(byReview.evidence.map(row => row.id), [historicalId]);
+  assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, cursor: historicalId })).evidence, []);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, asOf })).total, '0');
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { reviewedTo: asOf })).total, '0');
+  assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' }, reviewWindow)).total, '0');
+  await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { ...reviewWindow, cursor: evidence.id }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { reviewedFrom: '2001-01-03', reviewedTo: '2001-01-02' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_REVIEW_WINDOW' });
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { reviewedTo: '2001-02-29' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_REVIEW_WINDOW' });
   const cutoffWindow = { cutoffFrom: selection.cutoffDate, cutoffTo: selection.cutoffDate };
   const byOriginalCutoff = await listMasterImportManifestEvidence(db, reviewer, { ...cutoffWindow, asOf });
   assert.deepEqual(byOriginalCutoff.filters, { asOf, status: null, ...cutoffWindow });

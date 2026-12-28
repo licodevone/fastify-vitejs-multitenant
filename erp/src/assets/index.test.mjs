@@ -111,6 +111,34 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   });
   await assert.rejects(act(stateManager, 'dispose', '2027-02-01'), { code: 'ASSET_STATE_CONFLICT' });
 
+  await db.query("UPDATE erp_fixed_asset SET created_at = '2026-12-11T10:00:00Z' WHERE id = $1", [asset.id]);
+  await db.query(`UPDATE erp_fixed_asset_event
+    SET occurred_at = CASE action WHEN 'create' THEN '2026-12-11T10:00:01Z'::timestamptz
+      WHEN 'activate' THEN '2026-12-18T23:59:59.999999Z'::timestamptz ELSE '2027-02-02T00:00:00Z'::timestamptz END
+    WHERE asset_id = $1`, [asset.id]);
+  await assert.rejects(getAsset(db, stateManager, asset.id, { asOf: '2026-12-10' }), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(getAsset(db, stateManager, asset.id, { asOf: '2026-02-30' }), { code: 'INVALID_ASSET_CUTOFF' });
+  await assert.rejects(getAsset(db, outside, asset.id, { asOf: '2027-02-02' }), { code: 'ASSET_NOT_FOUND' });
+  const historicalDraft = await getAsset(db, stateManager, asset.id, { asOf: '2026-12-17' });
+  assert.deepEqual([historicalDraft.status, historicalDraft.activatedBy, historicalDraft.activationDate,
+    historicalDraft.disposedBy, historicalDraft.disposalDate], ['DRAFT', null, null, null, null]);
+  assert.deepEqual(historicalDraft.history.map(event => event.action), ['create']);
+  assert.deepEqual((await getAssetSchedule(db, stateManager, asset.id, { asOf: historicalDraft.asOf })).periods, []);
+  const historicalActive = await getAsset(db, stateManager, asset.id, { asOf: '2026-12-18' });
+  assert.deepEqual([historicalActive.status, historicalActive.activatedBy, historicalActive.activationDate,
+    historicalActive.disposedBy, historicalActive.disposalDate], ['ACTIVE', stateManager.id, '2026-12-17', null, null]);
+  assert.deepEqual(historicalActive.history.map(event => event.action), ['create', 'activate']);
+  assert.deepEqual(await exportAssetDossier(db, stateManager, asset.id, { asOf: historicalActive.asOf }),
+    { schemaVersion: 1, asset: historicalActive });
+  const historicalSchedule = await getAssetSchedule(db, stateManager, asset.id, { asOf: historicalActive.asOf });
+  assert.deepEqual(historicalSchedule.periods.map(row => row.period), ['2026-12', '2027-01', '2027-02']);
+  assert.equal(historicalSchedule.asOf, historicalActive.asOf);
+  const pastScheduleExport = await exportAssetSchedule(db, stateManager, asset.id, { asOf: historicalActive.asOf });
+  assert.deepEqual(pastScheduleExport.schedule, historicalSchedule);
+  assert.equal(pastScheduleExport.asset.status, historicalActive.status);
+  const historicalDisposal = await getAssetSchedule(db, stateManager, asset.id, { asOf: '2027-02-02' });
+  assert.deepEqual(historicalDisposal, { ...exported.schedule, asOf: '2027-02-02' });
+
   const largest = await create(registrar, { ...draft, assetTag: 'MAQUINA-02', acquisitionAmountMinor: Number.MAX_SAFE_INTEGER, residualAmountMinor: 1 });
   await transaction(db, client => actOnAsset(client, manager, largest.id, 'activate',
     { effectiveDate: '2026-12-17', reason: 'Ativação para conferência de precisão' }));

@@ -278,6 +278,14 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     assert.deepEqual(branchDetails.filters, { branchId: branchSelection.branchId, account: branchSelection.account });
     assert.deepEqual(branchDetails.totals, { accountCount: '1', lineCount: '1', debitMinor: String(max), creditMinor: '0', netMinor: String(max) });
     assert.deepEqual(branchDetails.accounts[0].branches, [details.accounts[0].branches[0]]);
+    const historical = await readConsolidationMappingGaps(db, controller, { ...branchSelection, asOf: '2026-03-20' });
+    assert.deepEqual(historical, { ...branchDetails, filters: { ...branchDetails.filters, asOf: '2026-03-20' },
+      accountBasis: 'CURRENT_CHART_AND_MAPPING' });
+    const earlier = await readConsolidationMappingGaps(db, controller, { ...branchSelection, asOf: '2026-03-19' });
+    assert.deepEqual(earlier.totals, empty.totals);
+    assert.deepEqual(earlier.accounts, []);
+    await assert.rejects(readConsolidationMappingGaps(null, controller, { ...branchSelection, asOf: '2026-02-30' }),
+      { code: 'INVALID_CONSOLIDATION_MAPPING_CUTOFF' });
     for (const filters of [{ ...branchSelection, account: '%' }, { ...branchSelection, branchId: 'sem-filial' }]) {
       const missing = await readConsolidationMappingGaps(db, controller, filters);
       assert.deepEqual(missing.accounts, []);

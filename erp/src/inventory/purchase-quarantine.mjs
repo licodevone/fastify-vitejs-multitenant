@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { stockPosition } from '../platform/stock.mjs';
 
@@ -9,19 +10,26 @@ const registryColumns = `hold.id, hold.purchase_id AS "purchaseId", hold.sku, ho
     hold.created_at AS "createdAt",
     CASE WHEN release.hold_id IS NULL THEN 'HELD' ELSE 'RELEASED' END AS status,
     release.released_at AS "releasedAt"`;
-const registrySource = `FROM erp_purchase_quarantine hold LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
-  WHERE hold.company_id = $1 AND hold.branch_id = $2`;
-const projection = `SELECT ${registryColumns}, hold.receipt_id AS "receiptId", hold.evidence_reference AS "evidenceReference", hold.reason,
+const utcEnd = parameter => `((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+const beforeEnd = (column, parameter) => parameter
+  ? ` AND (${parameter}::date IS NULL OR ${column} < ${utcEnd(parameter)})` : '';
+const registrySourceAt = parameter => `FROM erp_purchase_quarantine hold
+  LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id${beforeEnd('release.released_at', parameter)}
+  WHERE hold.company_id = $1 AND hold.branch_id = $2${beforeEnd('hold.created_at', parameter)}`;
+const registrySource = registrySourceAt();
+const holdProjection = parameter => `SELECT ${registryColumns}, hold.receipt_id AS "receiptId", hold.evidence_reference AS "evidenceReference", hold.reason,
     hold.created_by AS "createdBy", release.released_by AS "releasedBy", release.release_reason AS "releaseReason"
-  ${registrySource}`;
-const sampleProjection = `SELECT sample.id, sample.revision, sample.sample_size::text AS "sampleSize",
+  ${registrySourceAt(parameter)}`;
+const projection = holdProjection();
+const samplesAt = parameter => `SELECT sample.id, sample.revision, sample.sample_size::text AS "sampleSize",
     sample.max_defective::text AS "maxDefective", sample.defective_count::text AS "defectiveCount", sample.method,
     sample.evidence_reference AS "evidenceReference", sample.created_by AS "createdBy", sample.created_at AS "createdAt",
     COALESCE(review.decision, 'PENDING') AS status, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy",
     review.reviewed_at AS "reviewedAt"
   FROM erp_purchase_quarantine_sample sample
-  LEFT JOIN erp_purchase_quarantine_sample_review review ON review.sample_id = sample.id
-  WHERE sample.hold_id = $1`;
+  LEFT JOIN erp_purchase_quarantine_sample_review review ON review.sample_id = sample.id${beforeEnd('review.reviewed_at', parameter)}
+  WHERE sample.hold_id = $1${beforeEnd('sample.created_at', parameter)}`;
+const sampleProjection = samplesAt();
 
 function scope(actor, allowed = roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
@@ -49,8 +57,8 @@ async function findPurchase(db, keys, lock = false) {
   return row.snapshot;
 }
 
-async function findHold(db, keys, id) {
-  const { rows: [hold] } = await db.query(`${projection} AND hold.purchase_id = $3 AND hold.id = $4`, [...keys, id]);
+async function findHold(db, keys, id, asOf) {
+  const { rows: [hold] } = await db.query(`${holdProjection('$5')} AND hold.purchase_id = $3 AND hold.id = $4`, [...keys, id, asOf ?? null]);
   if (!hold) fail(404, 'Retenção não encontrada nesta compra.', 'PURCHASE_QUARANTINE_NOT_FOUND');
   return hold;
 }
@@ -173,25 +181,33 @@ async function latestSample(db, holdId) {
   return sample;
 }
 
-export async function listPurchaseQuarantineSamples(db, actor, purchaseId, holdId) {
-  const keys = [...scope(actor), identifier(purchaseId)];
-  const hold = await findHold(db, keys, identifier(holdId));
-  const { rows } = await db.query(`${sampleProjection} ORDER BY sample.revision DESC LIMIT $2`, [hold.id, pageSize + 1]);
-  return { samples: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+function validateSampleCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC válida.', 'PURCHASE_QUARANTINE_INVALID_SAMPLE_CUTOFF');
+  }
 }
 
-export async function exportPurchaseQuarantineSampleDossier(db, actor, purchaseId, holdId, sampleId) {
+export async function listPurchaseQuarantineSamples(db, actor, purchaseId, holdId, { asOf } = {}) {
   const keys = [...scope(actor), identifier(purchaseId)];
+  validateSampleCutoff(asOf);
+  const hold = await findHold(db, keys, identifier(holdId), asOf);
+  const { rows } = await db.query(`${samplesAt('$3')} ORDER BY sample.revision DESC LIMIT $2`, [hold.id, pageSize + 1, asOf ?? null]);
+  return { samples: rows.slice(0, pageSize), truncated: rows.length > pageSize, ...(asOf === undefined ? {} : { asOf }) };
+}
+
+export async function exportPurchaseQuarantineSampleDossier(db, actor, purchaseId, holdId, sampleId, { asOf } = {}) {
+  const keys = [...scope(actor), identifier(purchaseId)];
+  validateSampleCutoff(asOf);
   const id = identifier(sampleId);
-  const hold = await findHold(db, keys, identifier(holdId));
-  const { rows: [sample] } = await db.query(`${sampleProjection} AND sample.id = $2`, [hold.id, id]);
+  const hold = await findHold(db, keys, identifier(holdId), asOf);
+  const { rows: [sample] } = await db.query(`${samplesAt('$3')} AND sample.id = $2`, [hold.id, id, asOf ?? null]);
   if (!sample) fail(404, 'Amostra não encontrada nesta retenção.', 'PURCHASE_QUARANTINE_SAMPLE_NOT_FOUND');
-  const { rows: [previous] } = await db.query(`${sampleProjection} AND sample.revision < $2 ORDER BY sample.revision DESC LIMIT 1`,
-    [hold.id, sample.revision]);
+  const { rows: [previous] } = await db.query(`${samplesAt('$3')} AND sample.revision < $2 ORDER BY sample.revision DESC LIMIT 1`,
+    [hold.id, sample.revision, asOf ?? null]);
   const measure = key => String(BigInt(sample[key]) - BigInt(previous[key]));
   const comparison = previous ? { sampleSizeDelta: measure('sampleSize'), maxDefectiveDelta: measure('maxDefective'),
     defectiveCountDelta: measure('defectiveCount') } : null;
-  return { schemaVersion: 1, hold, sample, previous: previous ?? null, comparison };
+  return { schemaVersion: 1, hold, sample, previous: previous ?? null, comparison, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 async function lockHeldQuarantine(client, keys, holdId) {

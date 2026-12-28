@@ -10,16 +10,18 @@ export function renderPurchaseQuarantineSampling({ api, actor, element, field, b
   let loading = false;
   let request = 0;
 
-  async function show(hold) {
+  async function show(hold, asOf) {
     if (!hold) return;
     const current = ++request;
     const path = `${base}/${encodeURIComponent(hold.purchaseId)}/${encodeURIComponent(hold.id)}/samples`;
+    const query = asOf ? `?${new URLSearchParams({ asOf })}` : '';
     result.textContent = 'Consultando amostras…';
     try {
-      const { samples, truncated } = await api(path);
+      const { samples, truncated } = await api(path + query);
       if (current !== request) return;
       result.replaceChildren();
-      if (actor.role === 'quality_inspector' && hold.status === 'HELD'
+      if (asOf) result.append(element('p', `Amostras e pareceres registrados até o fim de ${asOf} (UTC).`));
+      if (!asOf && actor.role === 'quality_inspector' && hold.status === 'HELD'
           && (!samples.length || samples[0].status === 'REJECTED')) {
         result.append(button('Registrar amostra', () => openOperationalForm('Registrar amostra de inspeção', path, [
           { name: 'sampleSize', label: 'Unidades examinadas', options: { type: 'number', min: 1, max: hold.quantity } },
@@ -33,9 +35,9 @@ export function renderPurchaseQuarantineSampling({ api, actor, element, field, b
         samples.map(sample => {
           const actions = element('div', undefined, 'filter');
           const dossier = element('a', 'Baixar dossiê da amostra em JSON', 'secondary');
-          dossier.href = `${path}/${encodeURIComponent(sample.id)}/export`;
+          dossier.href = `${path}/${encodeURIComponent(sample.id)}/export${query}`;
           actions.append(dossier);
-          if (hold.status === 'HELD' && actor.role === 'quality_manager' && sample.status === 'PENDING' && sample.createdBy !== actor.id) {
+          if (!asOf && hold.status === 'HELD' && actor.role === 'quality_manager' && sample.status === 'PENDING' && sample.createdBy !== actor.id) {
             if (BigInt(sample.defectiveCount) <= BigInt(sample.maxDefective)) {
               actions.append(button('Aprovar', () => review(path, sample, 'approve', 'Aprovar amostra')));
             }
@@ -67,11 +69,22 @@ export function renderPurchaseQuarantineSampling({ api, actor, element, field, b
       else {
         const picker = field('holdId', 'Retenção', { choices: holds.map(hold => [hold.id,
           `${hold.sku} · ${hold.receiptId} · ${hold.id.slice(0, 8)} · ${hold.status === 'HELD' ? 'Retido' : 'Liberado'}`]) });
-        const select = picker.querySelector('select');
-        select.addEventListener('change', () => void show(holds.find(hold => hold.id === select.value)));
-        body.append(picker);
+        const form = element('form', undefined, 'filter');
+        const submit = element('button', 'Consultar amostras', 'secondary');
+        submit.type = 'submit';
+        form.append(picker, field('asOf', 'Data de corte em UTC', { type: 'date', optional: true }), submit);
+        const load = () => {
+          const selection = new FormData(form);
+          return show(holds.find(hold => hold.id === selection.get('holdId')), selection.get('asOf'));
+        };
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          void load();
+        });
+        form.addEventListener('change', () => void load());
+        body.append(form);
         if (truncated) body.append(element('p', 'O seletor exibe as retenções mais recentes.'));
-        void show(holds[0]);
+        void load();
       }
       loaded = true;
     } catch (error) { body.textContent = error.message; }
