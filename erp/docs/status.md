@@ -349,6 +349,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Transporte. A fila combina tipo e intervalo UTC sobre a mesma ocorrência e respeita a data de corte.
 - Contabilidade. A posição patrimonial, a série mensal e a comparação consultam lançamentos ocorridos até a data UTC escolhida.
 - Acessos. O dossiê individual usa a data de corte da fila para mostrar o parecer, a evidência de retirada e a conferência disponíveis.
+- Tesouraria. A fila de planos de liquidez filtra pela data UTC do parecer e pode combinar esse intervalo com o corte histórico.
+- Consolidação. A conferência das filiais e dos lançamentos pendentes aplica corte UTC pela ocorrência.
+- Qualidade. O dossiê da inspeção e a trilha corretiva seguem a data de corte UTC escolhida na fila.
+- Implantação. O registro de decisões de exceção reconstitui propostas, pareceres e a situação da ocorrência vinculada até a data de corte.
 
 ## Próximas frentes independentes
 

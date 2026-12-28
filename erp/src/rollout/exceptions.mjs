@@ -4,16 +4,19 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const pageSize = 100;
-const records = `SELECT proposal.id, proposal.cutover_id AS "cutoverId", proposal.issue_id AS "issueId",
+const cutoff = parameter => `((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+const visible = (column, parameter) => parameter ? ` AND (${parameter}::date IS NULL OR ${column} < ${cutoff(parameter)})` : '';
+const records = parameter => `SELECT proposal.id, proposal.cutover_id AS "cutoverId", proposal.issue_id AS "issueId",
     issue.reference AS "issueReference", proposal.revision, proposal.decision,
     proposal.evidence_reference AS "evidenceReference", proposal.reason, COALESCE(review.status, 'PENDING') AS status,
     proposal.created_by AS "createdBy", proposal.created_at AS "createdAt", review.reviewed_by AS "reviewedBy",
     review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_rollout_exception proposal
   JOIN erp_rollout_support_issue issue ON issue.id = proposal.issue_id
-  LEFT JOIN erp_rollout_exception_review review ON review.exception_id = proposal.id
-  WHERE proposal.cutover_id = $1`;
-const latestIssueStatus = `COALESCE((SELECT event.status FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+  LEFT JOIN erp_rollout_exception_review review ON review.exception_id = proposal.id${visible('review.reviewed_at', parameter)}
+  WHERE proposal.cutover_id = $1${visible('proposal.created_at', parameter)}`;
+const latestIssueStatus = parameter => `COALESCE((SELECT event.status FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+  ${visible('event.occurred_at', parameter)}
   ORDER BY event.sequence DESC LIMIT 1), 'OPEN')`;
 
 function identifier(value) {
@@ -46,19 +49,20 @@ async function findCutover(db, params, lock = false) {
   return wave.cutoverId;
 }
 
-async function getRecord(db, cutoverId, id) {
-  const { rows: [record] } = await db.query(`${records} AND proposal.id = $2`, [cutoverId, id]);
+async function getRecord(db, cutoverId, id, asOf) {
+  const { rows: [record] } = await db.query(`${records('$3')} AND proposal.id = $2`, [cutoverId, id, asOf ?? null]);
   if (!record) fail(404, 'Decisão de exceção não encontrada nesta onda.', 'ROLLOUT_EXCEPTION_NOT_FOUND');
   return record;
 }
 
-async function latestConfirmed(db, cutoverId) {
-  const { rows: [record] } = await db.query(`${records} AND review.status = 'CONFIRMED' ORDER BY proposal.revision DESC LIMIT 1`, [cutoverId]);
+async function latestConfirmed(db, cutoverId, asOf) {
+  const { rows: [record] } = await db.query(`${records('$2')} AND review.status = 'CONFIRMED' ORDER BY proposal.revision DESC LIMIT 1`,
+    [cutoverId, asOf ?? null]);
   return record ?? null;
 }
 
 async function verifyEligibility(client, cutoverId, issueId, decision) {
-  const { rows: [issue] } = await client.query(`SELECT issue.severity, ${latestIssueStatus} AS status
+  const { rows: [issue] } = await client.query(`SELECT issue.severity, ${latestIssueStatus()} AS status
     FROM erp_rollout_support_issue issue WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
   if (!issue) fail(404, 'Ocorrência não encontrada nesta onda.', 'ROLLOUT_SUPPORT_ISSUE_NOT_FOUND');
   const effective = await latestConfirmed(client, cutoverId);
@@ -73,12 +77,19 @@ async function verifyEligibility(client, cutoverId, issueId, decision) {
     fail(409, 'A retomada exige a ocorrência da interrupção confirmada.', 'ROLLOUT_EXCEPTION_INTERRUPT_REQUIRED');
   }
   const { rowCount } = await client.query(`SELECT 1 FROM erp_rollout_support_issue issue
-    WHERE issue.cutover_id = $1 AND issue.severity IN ('HIGH', 'CRITICAL') AND ${latestIssueStatus} <> 'CLOSED' LIMIT 1`, [cutoverId]);
+    WHERE issue.cutover_id = $1 AND issue.severity IN ('HIGH', 'CRITICAL') AND ${latestIssueStatus()} <> 'CLOSED' LIMIT 1`, [cutoverId]);
   if (rowCount) fail(409, 'Encerre as ocorrências graves desta onda antes de confirmar a retomada.', 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES');
 }
 
-async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId, reviewedFrom, reviewedTo, limit, cursor } = {}) {
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_ROLLOUT_EXCEPTION_CUTOFF');
+  }
+}
+
+async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId, reviewedFrom, reviewedTo, asOf, limit, cursor } = {}) {
   const keys = scope(actor, waveId);
+  validateCutoff(asOf);
   if ((decision !== undefined && !['INTERRUPT', 'CONTINUE'].includes(decision))
       || (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))) {
     fail(400, 'Informe um tipo de decisão e uma situação de revisão válidos.', 'INVALID_ROLLOUT_EXCEPTION_FILTERS');
@@ -97,12 +108,12 @@ async function readRolloutExceptions(db, actor, waveId, { decision, status, issu
     fail(400, 'Informe uma revisão válida para avançar.', 'INVALID_ROLLOUT_EXCEPTION_CURSOR');
   }
   const paged = limit !== undefined || before !== undefined;
-  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue, reviewedFrom, reviewedTo, cursor: before,
+  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue, reviewedFrom, reviewedTo, asOf, cursor: before,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const cutoverId = await findCutover(db, keys);
   if (!cutoverId) return { filters, report: { exceptions: [], effectiveDecision: null, truncated: false,
     ...(paged ? { filteredCount: '0', nextCursor: null } : {}) } };
-  const { rows } = await db.query(`WITH filtered AS (${records}
+  const { rows } = await db.query(`WITH filtered AS (${records('$10')}
     AND ($3::text IS NULL OR proposal.decision = $3) AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
     AND ($5::uuid IS NULL OR proposal.issue_id = $5)
     AND ($8::date IS NULL OR review.reviewed_at >= ($8::date::timestamp AT TIME ZONE 'UTC'))
@@ -112,10 +123,11 @@ async function readRolloutExceptions(db, actor, waveId, { decision, status, issu
   ) SELECT page.*, meta."filteredCount"
   FROM (SELECT CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
   LEFT JOIN page ON TRUE ORDER BY page.revision DESC`,
-  [cutoverId, size + 1, decision ?? null, status ?? null, issue ?? null, before ?? null, paged, reviewedFrom ?? null, reviewedTo ?? null]);
+  [cutoverId, size + 1, decision ?? null, status ?? null, issue ?? null, before ?? null, paged, reviewedFrom ?? null, reviewedTo ?? null,
+    asOf ?? null]);
   const exceptions = rows[0].id === null ? [] : rows.slice(0, size).map(({ filteredCount, ...record }) => record);
   const truncated = rows.length > size;
-  return { filters, report: { exceptions, effectiveDecision: await latestConfirmed(db, cutoverId), truncated,
+  return { filters, report: { exceptions, effectiveDecision: await latestConfirmed(db, cutoverId, asOf), truncated,
     ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? exceptions.at(-1).revision : null } : {}) } };
 }
 
@@ -128,16 +140,18 @@ export async function exportRolloutExceptions(db, actor, waveId, selection) {
   return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
-export async function exportRolloutExceptionDossier(db, actor, waveId, exceptionId) {
+export async function exportRolloutExceptionDossier(db, actor, waveId, exceptionId, { asOf } = {}) {
   const keys = scope(actor, waveId);
+  validateCutoff(asOf);
   const id = identifier(exceptionId);
   const cutoverId = await findCutover(db, keys);
-  const exception = await getRecord(db, cutoverId, id);
+  const exception = await getRecord(db, cutoverId, id, asOf);
   const { rows: [linkedIssue] } = await db.query(`SELECT issue.id, issue.reference, issue.category, issue.severity,
-    ${latestIssueStatus} AS status FROM erp_rollout_support_issue issue WHERE issue.cutover_id = $1 AND issue.id = $2`,
-  [cutoverId, exception.issueId]);
-  const effective = await latestConfirmed(db, cutoverId);
-  return { schemaVersion: 1, waveId: waveId.toLowerCase(), exception, linkedIssue, effectiveDecisionId: effective?.id ?? null };
+    ${latestIssueStatus('$3')} AS status FROM erp_rollout_support_issue issue WHERE issue.cutover_id = $1 AND issue.id = $2`,
+  [cutoverId, exception.issueId, asOf ?? null]);
+  const effective = await latestConfirmed(db, cutoverId, asOf);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...(asOf === undefined ? {} : { asOf }), exception, linkedIssue,
+    effectiveDecisionId: effective?.id ?? null };
 }
 
 export async function createRolloutException(client, actor, waveId, payload) {

@@ -314,6 +314,24 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       assert.deepEqual(firstAssignment.inspections.map(row => [row.id, row.treatment.status, row.treatment.ownerId,
         row.treatment.assignedDays, row.treatment.assignmentCount, row.treatment.resolutionTargetStatus]),
       [[tested.id, 'ASSIGNED', owner.id, 0, '1', 'PENDING_OVERDUE']]);
+      const historicalSelection = { asOf: '2024-04-02' };
+      const dossier = await getInspection(client, inspector, tested.id, historicalSelection);
+      assert.equal(dossier.asOf, historicalSelection.asOf);
+      assert.equal(dossier.treatment.status, 'ASSIGNED');
+      assert.equal(dossier.treatment.ownerId, owner.id);
+      assert.equal(dossier.treatment.pendingDays, 1);
+      assert.equal(dossier.treatment.assignedDays, 0);
+      assert.equal(dossier.treatment.resolution, null);
+      assert.deepEqual(dossier.treatmentHistory.map(row => row.action), ['OPEN', 'ASSIGN']);
+      const evidence = await verifyCorrectiveTreatment(client, inspector, tested.id, historicalSelection);
+      assert.equal(evidence.asOf, historicalSelection.asOf);
+      assert.equal(evidence.status, 'ASSIGNED');
+      assert.equal(evidence.assignmentCount, 1);
+      assert.equal(evidence.minutesToResolve, null);
+      assert.deepEqual(evidence.events, dossier.treatmentHistory);
+      assert.deepEqual(evidence.issues, []);
+      await assert.rejects(getInspection(client, inspector, passed.id, historicalSelection), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+      await assert.rejects(getInspection(client, other, tested.id, historicalSelection), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
       const selection = { asOf: '2024-04-03', assignmentScope: 'ALL', limit: '1' };
       const firstPage = await listInspectionPage(client, inspector, selection);
       const next = await listInspectionPage(client, inspector, { ...selection, cursor: firstPage.nextCursor });
@@ -333,6 +351,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       await client.query('ROLLBACK TO SAVEPOINT historical_quality_fixture');
     });
     await assert.rejects(listInspectionPage(null, inspector, { asOf: '2024-02-30' }), { code: 'INVALID_QUALITY_INSPECTION_CUTOFF' });
+    await assert.rejects(getInspection(null, inspector, tested.id, { asOf: '2024-02-30' }), { code: 'INVALID_QUALITY_INSPECTION_CUTOFF' });
   });
 
   await t.test('filtra inspeções por resultado e ordem dentro da filial', async () => {

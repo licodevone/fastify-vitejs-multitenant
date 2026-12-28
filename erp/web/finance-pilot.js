@@ -860,36 +860,48 @@ function renderConsolidatedPosition(position, companyNames, { element, makeTable
 }
 
 function renderConsolidationBranchReview(base, period, options) {
-  const { api, element, makeTable } = options;
+  const { api, element, field, makeTable } = options;
   const path = `${base}/branch-review`;
-  const query = new URLSearchParams({ period });
   const section = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cobertura das filiais", "secondary");
+  submit.type = "submit";
+  form.append(field("asOf", "Lançamentos ocorridos até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const periodLabels = { OPEN: "Aberta", CLOSED: "Fechada", UNREGISTERED: "Sem cadastro" };
-  let loading = false;
-  section.addEventListener("toggle", async () => {
-    if (!section.open || loading) return;
-    loading = true;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = new URLSearchParams({ period });
+    const requestedCutoff = new FormData(form).get("asOf");
+    if (requestedCutoff) query.set("asOf", requestedCutoff);
     output.textContent = "Conferindo lançamentos por filial…";
     try {
-      const { companies } = await api(`${path}?${query}`);
+      const { companies, asOf } = await api(`${path}?${query}`);
       const rows = companies.flatMap(company => company.branches.map(branch => [
         company.name, branch.name, periodLabels[company.periodStatus], branch.entryCount, branch.lineCount,
         branch.entriesWithoutLines, branch.invalidEntries, branch.unmappedLines,
         [branch.entriesWithoutLines, branch.invalidEntries, branch.unmappedLines].some(value => value !== "0")
-          ? renderConsolidationBranchIssues(path, { period, companyId: company.companyId, branchId: branch.branchId }, options) : "—",
+          ? renderConsolidationBranchIssues(path, { period, companyId: company.companyId, branchId: branch.branchId,
+            ...(asOf ? { asOf } : {}) }, options) : "—",
       ]));
-      output.replaceChildren(rows.length ? makeTable(["Empresa", "Filial", "Competência da empresa", "Lançamentos", "Partidas",
+      output.replaceChildren(rows.length ? makeTable(["Empresa", "Filial", asOf ? "Situação atual da competência" : "Competência da empresa", "Lançamentos", "Partidas",
         "Sem partidas", "Partidas insuficientes ou valores inconsistentes", "Partidas sem equivalência", "Detalhes"], rows)
         : element("p", "Nenhuma filial participante nesta competência."));
+      if (asOf) output.prepend(element("p", `Lançamentos ocorridos até o fim de ${asOf} (UTC).`));
       const download = element("a", "Baixar conferência em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
-  section.append(element("summary", "Conferir cobertura das filiais"), output);
+  section.append(element("summary", "Conferir cobertura das filiais"), form, output);
   return section;
 }
 
@@ -1399,7 +1411,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     field("planId", "UUID do plano", { optional: true, maxLength: 36 }),
     field("from", "Horizonte a partir de", { type: "date", optional: true }),
     field("to", "Horizonte até", { type: "date", optional: true }),
-    field("recordedThrough", "Data de corte dos registros (UTC)", { type: "date", optional: true }), submit);
+    field("recordedThrough", "Data de corte dos registros (UTC)", { type: "date", optional: true }),
+    field("reviewedFrom", "Com parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Com parecer até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
   let version = 0;
 

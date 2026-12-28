@@ -42,6 +42,8 @@ O painel usa `includeTotal=1` para apresentar o total de planos que atendem aos 
 
 Use `recordedThrough=AAAA-MM-DD` na fila, na exportação da página ou no dossiê para conferir os planos e pareceres registrados até o fim desse dia em UTC. Planos criados depois do corte ficam fora do recorte. Um parecer posterior ao corte deixa o plano em revisão, sem os dados da decisão. A situação histórica vale para os filtros e os totais, e a navegação usa o mesmo corte. O painel histórico permite baixar o dossiê e a página. A projeção da carteira vigente e as ações de registro e decisão ficam na consulta atual.
 
+Use `reviewedFrom` e `reviewedTo` para selecionar planos pela data do parecer, em um intervalo inclusivo em UTC. Cada limite é opcional. Com `recordedThrough`, entram apenas os pareceres disponíveis na data de corte. O painel e o JSON aplicam o intervalo antes do total e do cursor.
+
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.
 
 Com `fundingSchedule=1`, a projeção e o JSON mostram um cronograma indicativo de aportes para atingir o saldo mínimo ao fim de cada dia. Cada aporte cobre apenas a diferença ainda em aberto após os aportes anteriores, que permanecem disponíveis no restante do horizonte. O quadro mostra datas, valores incrementais, saldo com aportes e total acumulado na moeda do plano. O cronograma usa a mesma carteira da projeção e é uma simulação de leitura.

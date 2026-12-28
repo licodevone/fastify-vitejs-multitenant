@@ -179,7 +179,8 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     const { rows } = await client.query(`INSERT INTO erp_ledger_entry
       (company_id, branch_id, period, module, document_id, source_entry_id, source_type, source_reference, currency, occurred_at)
       SELECT 'horizonte', 'horizonte-sp', date '2026-04-01', 'purchase', gen_random_uuid(),
-        source, 'receipt', 'sintetico', 'BRL', '2026-04-02T12:00:00Z'
+        source, 'receipt', 'sintetico', 'BRL', CASE WHEN source = 'SEM-PARTIDA'
+          THEN timestamptz '2026-04-01T23:59:59.999999Z' ELSE timestamptz '2026-04-02T00:00:00Z' END
       FROM unnest(ARRAY['SEM-PARTIDA','INCONSISTENTE']) AS source RETURNING id, source_entry_id`);
     const inconsistent = rows.find(row => row.source_entry_id === 'INCONSISTENTE');
     await client.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,1,'INVENTORY',1,0)", [inconsistent.id]);
@@ -191,6 +192,19 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     const issues = await readConsolidationBranchIssues(client, reviewer, branchSelection);
     assert.equal(issues.filteredCount, '3');
     assert.deepEqual(issues.entries.map(row => row.issues), [['UNMAPPED_LINES'], ['MISSING_LINES'], ['INVALID_LINES']]);
+    const cutoffFilters = { ...april, asOf: '2026-04-01' };
+    const beforeMidnight = await readConsolidationBranchReview(client, reviewer, cutoffFilters);
+    assert.equal(beforeMidnight.asOf, cutoffFilters.asOf);
+    assert.equal(beforeMidnight.companies[0].branches[1].entriesWithoutLines, '1');
+    assert.equal(beforeMidnight.companies[0].branches[1].invalidEntries, '0');
+    const afterMidnight = await readConsolidationBranchReview(client, reviewer, { ...april, asOf: '2026-04-02' });
+    assert.equal(afterMidnight.companies[0].branches[1].invalidEntries, '1');
+    const cutoffIssues = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, asOf: cutoffFilters.asOf });
+    assert.equal(cutoffIssues.filters.asOf, cutoffFilters.asOf);
+    assert.ok(cutoffIssues.entries.some(row => row.issues.includes('MISSING_LINES')));
+    assert.ok(cutoffIssues.entries.every(row => row.entryId !== String(inconsistent.id)));
+    await assert.rejects(readConsolidationBranchReview(client, reviewer, { ...april, asOf: '2026-02-30' }),
+      { code: 'INVALID_CONSOLIDATION_BRANCH_CUTOFF' });
     const invalid = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, issue: 'INVALID_LINES' });
     assert.equal(invalid.entries[0].entryId, String(inconsistent.id));
     assert.equal(invalid.entries[0].debitMinor, '1');

@@ -163,7 +163,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/consolidation/groups/:id/branch-review', async (request, reply) => {
     const actor = requireActor(request, { group: true });
-    const report = await readConsolidationBranchReview(pool, actor, { groupId: request.params.id, period: request.query.period });
+    const report = await readConsolidationBranchReview(pool, actor, { ...request.query, groupId: request.params.id });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-filiais-grupo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

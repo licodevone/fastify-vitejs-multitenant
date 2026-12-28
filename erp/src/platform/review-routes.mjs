@@ -715,7 +715,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get(`${rolloutExceptionPath}/:exceptionId/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { id, exceptionId } = request.params;
-    const report = await transaction(pool, client => exportRolloutExceptionDossier(client, actor, id, exceptionId), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportRolloutExceptionDossier(client, actor, id, exceptionId, request.query),
+      { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-decisao-excecao-corte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

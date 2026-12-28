@@ -477,6 +477,16 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
         { schemaVersion: 1, filters: { status: null, ...nextFilters }, ...next });
       const pending = await listLiquidityPlans(client, treasury, { ...filters, status: 'PENDING' });
       assert.deepEqual(pending, { plans: first.plans, truncated: false, total: '1' });
+      const reviewWindow = { ...filters, reviewedFrom: '2001-02-01', reviewedTo: '2001-02-01' };
+      const reviewedOnCutoff = await listLiquidityPlans(client, treasury, reviewWindow);
+      assert.deepEqual(reviewedOnCutoff, { ...next, total: '1' });
+      assert.deepEqual(await exportLiquidityPlanRegistry(client, treasury, reviewWindow),
+        { schemaVersion: 1, filters: { status: null, ...reviewWindow }, ...reviewedOnCutoff });
+      assert.deepEqual((await listLiquidityPlans(client, treasury, { ...filters, reviewedFrom: '2001-02-02' })).plans, []);
+      await assert.rejects(listLiquidityPlans(client, treasury, { ...reviewWindow, cursor: pendingAtCutoff }),
+        { code: 'INVALID_LIQUIDITY_PLAN_CURSOR' });
+      await assert.rejects(listLiquidityPlans(null, treasury, { reviewedFrom: '2001-02-03', reviewedTo: '2001-02-01' }),
+        { code: 'INVALID_LIQUIDITY_PLAN_REVIEW_RANGE' });
       assert.equal((await listLiquidityPlans(client, treasury, { ...filters, status: 'REJECTED' })).total, '0');
       assert.deepEqual(await exportLiquidityPlanDossier(client, treasury, pendingAtCutoff, { recordedThrough }),
         { schemaVersion: 1, filters: { recordedThrough }, plan: first.plans[0] });

@@ -884,28 +884,29 @@ function renderRolloutExceptions(path, issues, initial, { actor, api, element, f
   const decisions = { INTERRUPT: 'Interromper', CONTINUE: 'Continuar' };
   const statuses = { PENDING: 'Em revisão', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
   section.append(element('h4', 'Decisões de interrupção e continuidade'));
-  if (effectiveDecision) section.append(element('p', `Decisão vigente · ${decisions[effectiveDecision.decision]} · ${effectiveDecision.issueReference}`));
+  const currentActions = element('div');
+  section.append(currentActions);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   if (actor.role === 'rollout_planner' && !exceptions.some(record => record.status === 'PENDING')) {
     const severe = issues.filter(issue => ['HIGH', 'CRITICAL'].includes(issue.severity) && issue.status !== 'CLOSED');
     const evidence = { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } };
     if (effectiveDecision?.decision === 'INTERRUPT') {
-      if (severe.length) section.append(element('p', 'Encerre as ocorrências graves e críticas para propor a retomada.'));
-      else section.append(button('Propor continuidade', () => openOperationalForm('Propor continuidade', path, [evidence, reason],
+      if (severe.length) currentActions.append(element('p', 'Encerre as ocorrências graves e críticas para propor a retomada.'));
+      else currentActions.append(button('Propor continuidade', () => openOperationalForm('Propor continuidade', path, [evidence, reason],
         'O registro exige que as ocorrências graves e críticas tenham sido encerradas.', { decision: 'CONTINUE', issueId: effectiveDecision.issueId },
       )));
     }
-    else if (severe.length) section.append(button('Propor interrupção', () => openOperationalForm('Propor interrupção', path, [
+    else if (severe.length) currentActions.append(button('Propor interrupção', () => openOperationalForm('Propor interrupção', path, [
       { name: 'issueId', label: 'Ocorrência grave ou crítica', options: { choices: severe.map(issue => [issue.id, `${issue.reference} · ${issue.summary}`]) } },
       evidence, reason,
     ], '', { decision: 'INTERRUPT' })));
   }
-  const decisionRow = record => {
+  const decisionRow = (record, asOf) => {
     const controls = element('div', undefined, 'filter');
     const dossier = element('a', 'Baixar dossiê da decisão em JSON', 'secondary');
-    dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
+    dossier.href = `${path}/${encodeURIComponent(record.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ''}`;
     controls.append(dossier);
-    if (record.status === 'PENDING' && actor.role === 'rollout_approver' && record.createdBy !== actor.id) {
+    if (!asOf && record.status === 'PENDING' && actor.role === 'rollout_approver' && record.createdBy !== actor.id) {
       for (const [decision, label] of [['confirm', 'Confirmar decisão'], ['return', 'Devolver para revisão']]) controls.append(button(label,
         () => openOperationalForm(label, `${path}/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
     }
@@ -921,14 +922,19 @@ function renderRolloutExceptions(path, issues, initial, { actor, api, element, f
     field('status', 'Situação da decisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
     field('issueId', 'UUID da ocorrência', { optional: true, maxLength: 36 }),
     field('reviewedFrom', 'Parecer a partir de (UTC)', { type: 'date', optional: true }),
-    field('reviewedTo', 'Parecer até (UTC)', { type: 'date', optional: true }), submit);
+    field('reviewedTo', 'Parecer até (UTC)', { type: 'date', optional: true }),
+    field('asOf', 'Situação ao fim de (UTC)', { type: 'date', optional: true }), submit);
   const notice = element('p');
   notice.setAttribute('role', 'status');
   const output = element('div');
   const download = element('a', 'Baixar decisões de exceção em JSON', 'secondary');
-  function show({ exceptions: selected, filteredCount, nextCursor }, params) {
-    output.replaceChildren(selected.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], selected.map(decisionRow))
+  function show({ exceptions: selected, effectiveDecision: inScope, filteredCount, nextCursor }, params) {
+    const asOf = params.get('asOf');
+    currentActions.hidden = Boolean(asOf);
+    output.replaceChildren(selected.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'],
+      selected.map(record => decisionRow(record, asOf)))
       : element('p', 'Nenhuma decisão neste recorte.'));
+    if (inScope) output.prepend(element('p', `Decisão vigente${asOf ? ` em ${asOf} (UTC)` : ''} · ${decisions[inScope.decision]} · ${inScope.issueReference}`));
     output.append(element('p', `${selected.length} de ${filteredCount} decisões no recorte.`));
     if (params.has('cursor')) {
       const first = new URLSearchParams(params);

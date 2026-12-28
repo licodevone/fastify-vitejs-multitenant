@@ -1661,6 +1661,54 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         linkedIssue: { id: severe.id, reference: severe.reference, category: severe.category, severity: severe.severity, status: 'CLOSED' },
         effectiveDecisionId: continuation.id });
       await assert.rejects(exportRolloutExceptionDossier(db, external, id, pending.id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await transaction(db, async client => {
+        await client.query('SAVEPOINT historical_exception_fixture');
+        const historyWaveId = randomUUID();
+        const historyCutover = randomUUID();
+        const historyIssue = randomUUID();
+        const historyInterrupt = randomUUID();
+        const historyContinue = randomUUID();
+        await client.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by, created_at)
+          VALUES ($1, $2, $3, 'Onda de teste histórico', 'IN_PROGRESS', $4, '2005-01-01T00:00Z')`,
+        [historyWaveId, planner.companyId, planner.branchId, planner.id]);
+        await client.query(`INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by, authorized_at)
+          VALUES ($1, $2, $3, 'Corte de teste', $4, '2005-01-01T01:00Z')`,
+        [historyCutover, historyWaveId, [randomUUID(), randomUUID()], approver.id]);
+        await client.query(`INSERT INTO erp_rollout_support_issue (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+          VALUES ($1, $2, 'OPERATIONAL', 'HIGH', 'TESTE-CORTE', 'Ocorrência histórica', $3, '2005-01-01T02:00Z')`,
+        [historyIssue, historyCutover, planner.id]);
+        await client.query(`INSERT INTO erp_rollout_support_issue_event
+          (issue_id, sequence, action, status, reason, evidence_reference, actor_id, occurred_at) VALUES
+          ($1, 1, 'resolve', 'RESOLVED', 'Corrigida', 'TESTE', $2, '2005-01-02T23:59:59.999999Z'),
+          ($1, 2, 'close', 'CLOSED', 'Validada', NULL, $2, '2005-01-03T00:00Z')`, [historyIssue, approver.id]);
+        await client.query(`INSERT INTO erp_rollout_exception
+          (id, cutover_id, issue_id, revision, decision, evidence_reference, reason, created_by, created_at) VALUES
+          ($1, $3, $4, 1, 'INTERRUPT', 'TESTE', 'Interromper', $5, '2005-01-01T23:59:59.999999Z'),
+          ($2, $3, $4, 2, 'CONTINUE', 'TESTE', 'Retomar', $5, '2005-01-03T00:00Z')`,
+        [historyInterrupt, historyContinue, historyCutover, historyIssue, planner.id]);
+        await client.query(`INSERT INTO erp_rollout_exception_review
+          (exception_id, created_by, status, reviewed_by, reason, reviewed_at) VALUES
+          ($1, $3, 'CONFIRMED', $4, 'Interrupção validada', '2005-01-02T00:00Z'),
+          ($2, $3, 'CONFIRMED', $4, 'Retomada validada', '2005-01-03T00:00Z')`,
+        [historyInterrupt, historyContinue, planner.id, approver.id]);
+
+        const opening = await listRolloutExceptions(client, approver, historyWaveId, { asOf: '2005-01-01', status: 'PENDING', limit: 1 });
+        assert.deepEqual(opening.exceptions.map(row => [row.id, row.status, row.reviewReason]), [[historyInterrupt, 'PENDING', null]]);
+        assert.equal(opening.effectiveDecision, null);
+        const confirmedAtCut = await exportRolloutExceptions(client, approver, historyWaveId,
+          { asOf: '2005-01-02', decision: 'CONTINUE', limit: 1 });
+        assert.equal(confirmedAtCut.filteredCount, '0');
+        assert.equal(confirmedAtCut.effectiveDecision.id, historyInterrupt);
+        assert.equal(confirmedAtCut.filters.asOf, '2005-01-02');
+        const dossierAtCut = await exportRolloutExceptionDossier(client, planner, historyWaveId, historyInterrupt, { asOf: '2005-01-02' });
+        assert.equal(dossierAtCut.linkedIssue.status, 'RESOLVED');
+        assert.equal(dossierAtCut.effectiveDecisionId, historyInterrupt);
+        assert.equal(dossierAtCut.asOf, '2005-01-02');
+        await assert.rejects(exportRolloutExceptionDossier(client, planner, historyWaveId, historyContinue, { asOf: '2005-01-02' }),
+          { code: 'ROLLOUT_EXCEPTION_NOT_FOUND' });
+        await client.query('ROLLBACK TO SAVEPOINT historical_exception_fixture');
+      });
+      await assert.rejects(listRolloutExceptions(null, approver, id, { asOf: '2027-02-29' }), { code: 'INVALID_ROLLOUT_EXCEPTION_CUTOFF' });
       await assert.rejects(listRolloutExceptions(db, approver, id, { status: 'INVALID' }), { code: 'INVALID_ROLLOUT_EXCEPTION_FILTERS' });
       await assert.rejects(exportRolloutExceptions(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutExceptions(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

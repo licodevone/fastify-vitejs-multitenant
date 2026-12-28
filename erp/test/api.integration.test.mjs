@@ -1524,6 +1524,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   await get(`${liquidityPremisePath}?${historicalLiquidityQuery}`, treasury, 404);
   assert.equal((await get(`${liquidityPath}?recordedThrough=2025-02-29`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH');
+  const liquidityReviewDay = liquidityReport.plan.reviewedAt.slice(0, 10);
+  const liquidityReviewFilters = { planId: exactPlanId, reviewedFrom: liquidityReviewDay, reviewedTo: liquidityReviewDay, includeTotal: '1' };
+  const liquidityReviewQuery = new URLSearchParams(liquidityReviewFilters);
+  const liquidityByReview = await get(`${liquidityPath}?${liquidityReviewQuery}`, treasury);
+  assert.equal(liquidityByReview.total, '1');
+  assert.deepEqual(liquidityByReview.plans, [liquidityReport.plan]);
+  assert.deepEqual(await get(`${liquidityPath}/export?${liquidityReviewQuery}`, treasury), {
+    schemaVersion: 1, filters: { status: null, ...liquidityReviewFilters }, ...liquidityByReview,
+  });
+  assert.equal((await get(`${liquidityPath}?reviewedTo=2025-02-29`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_REVIEW_RANGE');
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
   assert.equal(liquidityDownload.statusCode, 200, liquidityDownload.payload);
@@ -2898,6 +2908,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const treatmentEvidenceFile = await app.inject({ url: `${treatmentEvidencePath}?download=1`, headers: { cookie: qualityManager } });
   assert.equal(treatmentEvidenceFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(treatmentEvidenceFile.json(), treatmentEvidence);
+  const inspectionPath = `${qualityUrl}/${inspected.id}`;
+  const cutoffDayUtc = treatmentEvidence.events.at(-1).occurredAt.slice(0, 10);
+  const cutoffQuery = new URLSearchParams({ asOf: cutoffDayUtc });
+  const historicalQualityDetail = await get(`${inspectionPath}?${cutoffQuery}`, inspector);
+  const historicalQualityFile = await get(`${inspectionPath}/export?${cutoffQuery}`, inspector);
+  const historicalTreatmentEvidence = await get(`${treatmentEvidencePath}?${cutoffQuery}&download=1`, inspector);
+  assert.equal(historicalQualityDetail.inspection.asOf, cutoffDayUtc);
+  assert.deepEqual(historicalQualityFile.inspection, historicalQualityDetail.inspection);
+  assert.deepEqual(historicalTreatmentEvidence, { ...treatmentEvidence, asOf: cutoffDayUtc });
+  await get(`${inspectionPath}/export?asOf=2000-01-01`, inspector, 404);
+  await get(`${treatmentEvidencePath}?asOf=2024-02-30`, inspector, 400);
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
   assert.deepEqual((await get(`${qualityUrl}${assignmentAgeQuery}`, inspector)).inspections, []);
@@ -5635,6 +5656,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(branchIssues.branchId, 'horizonte-sp');
   assert.ok(branchIssues.entries.every(row => row.issues.length > 0));
   assert.deepEqual(await get(`${branchIssuesPath}&download=1`, groupController), branchIssues);
+  const earlyBranchReviewPath = `${branchReviewPath}&asOf=2000-01-01`;
+  const earlyBranchReview = await get(earlyBranchReviewPath, groupController);
+  assert.equal(earlyBranchReview.asOf, '2000-01-01');
+  assert.ok(earlyBranchReview.companies.length > 0 && earlyBranchReview.companies.every(company =>
+    company.branches.every(branch => branch.entryCount === '0')));
+  assert.deepEqual(await get(`${earlyBranchReviewPath}&download=1`, groupController), earlyBranchReview);
+  const earlyBranchIssuesPath = `${branchIssuesPath}&asOf=2000-01-01`;
+  const earlyBranchIssues = await get(earlyBranchIssuesPath, groupController);
+  assert.equal(earlyBranchIssues.filters.asOf, '2000-01-01');
+  assert.equal(earlyBranchIssues.filteredCount, '0');
+  assert.deepEqual(await get(`${earlyBranchIssuesPath}&download=1`, groupController), earlyBranchIssues);
+  assert.equal((await get(`${branchIssuesPath}&asOf=2026-02-30`, groupController, 400)).code, 'INVALID_CONSOLIDATION_BRANCH_CUTOFF');
   const filteredBranchIssues = await get(`${branchIssuesPath}&module=inexistente`, groupController);
   assert.equal(filteredBranchIssues.filters.module, 'inexistente');
   assert.deepEqual(filteredBranchIssues.entries, []);
@@ -8166,6 +8199,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rolloutExceptionDownload.headers['content-disposition'], 'attachment; filename="decisoes-excecao-corte.json"');
   assert.equal(rolloutExceptionDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(rolloutExceptionDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rolloutExceptionRegistry });
+  const decisionAsOf = confirmedContinuation.json().exception.reviewedAt.slice(0, 10);
+  const historicalDecisionQuery = `?asOf=${decisionAsOf}`;
+  assert.deepEqual(await get(`${exceptionPath}${historicalDecisionQuery}`, rolloutPlanner), rolloutExceptionRegistry);
+  assert.deepEqual(await get(`${rolloutExceptionExportPath}${historicalDecisionQuery}`, rolloutPlanner),
+    { schemaVersion: 1, waveId: wave.json().wave.id, filters: { asOf: decisionAsOf }, ...rolloutExceptionRegistry });
+  const historicalExceptionDossierPath = `${exceptionPath}/${proposedStop.json().exception.id}/export`;
+  const exceptionDossierToday = await get(historicalExceptionDossierPath, rolloutPlanner);
+  assert.deepEqual(await get(`${historicalExceptionDossierPath}${historicalDecisionQuery}`, rolloutPlanner),
+    { ...exceptionDossierToday, asOf: decisionAsOf });
+  await get(`${historicalExceptionDossierPath}?asOf=2000-01-01`, rolloutPlanner, 404);
   const interruptionFilters = { decision: 'INTERRUPT', status: 'CONFIRMED', issueId: issueIdForDecision };
   const interruptionQuery = new URLSearchParams(interruptionFilters);
   const interruptionRegistry = await get(`${exceptionPath}?${interruptionQuery}`, rolloutPlanner);

@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const groupFormat = /^[a-z0-9][a-z0-9-]{0,59}$/;
@@ -155,7 +156,7 @@ const branchReviewScope = `WITH allowed AS (
     WHERE membership.first_period <= $5 AND (membership.after_last_period IS NULL OR membership.after_last_period > $5)
   )`;
 
-function branchReviewEntries(scope, branchFilter = '') {
+function branchReviewEntries(scope, cutoffParameter, branchFilter = '') {
   return `entries AS (
     SELECT ledger.company_id, ledger.branch_id, ledger.id, ledger.module, ledger.document_id, ledger.source_reference, ledger.currency,
       count(line.entry_id) AS line_count,
@@ -165,6 +166,7 @@ function branchReviewEntries(scope, branchFilter = '') {
     LEFT JOIN erp_ledger_line line ON line.entry_id = ledger.id
     LEFT JOIN erp_consolidation_account_map mapping ON (mapping.group_id, mapping.company_id, mapping.local_account) =
       ($4, ledger.company_id, line.account)
+    WHERE (${cutoffParameter}::date IS NULL OR ledger.occurred_at < ((${cutoffParameter}::date + 1)::timestamp AT TIME ZONE 'UTC'))
     GROUP BY ledger.id
   ), classified AS (
     SELECT entries.*, line_count = 0 AS missing_lines,
@@ -173,9 +175,16 @@ function branchReviewEntries(scope, branchFilter = '') {
   )`;
 }
 
-export async function readConsolidationBranchReview(db, actor, { groupId, period } = {}) {
+function validateBranchReviewCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_CONSOLIDATION_BRANCH_CUTOFF');
+  }
+}
+
+export async function readConsolidationBranchReview(db, actor, { groupId, period, asOf } = {}) {
   validateGroupPeriod(actor, groupId, period);
-  const { rows: [report] } = await db.query(`${branchReviewScope}, ${branchReviewEntries('members')}, coverage AS (
+  validateBranchReviewCutoff(asOf);
+  const { rows: [report] } = await db.query(`${branchReviewScope}, ${branchReviewEntries('members', '$6')}, coverage AS (
     SELECT company_id, branch_id, count(*) AS entry_count, coalesce(sum(line_count), 0) AS line_count,
       count(*) FILTER (WHERE missing_lines) AS empty_count,
       count(*) FILTER (WHERE invalid_lines) AS invalid_count,
@@ -193,13 +202,16 @@ export async function readConsolidationBranchReview(db, actor, { groupId, period
   )
   SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
     ARRAY(SELECT to_jsonb(companies) FROM companies ORDER BY "companyId") AS companies
-  FROM allowed`, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`]);
+  FROM allowed`, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, asOf ?? null]);
   if (!report) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
-  return { schemaVersion: 1, ...report, period };
+  return { schemaVersion: 1, ...report, period, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function readConsolidationBranchIssues(db, actor, { groupId, period, companyId, branchId, issue, afterEntry, module, currency, account } = {}) {
+export async function readConsolidationBranchIssues(db, actor, {
+  groupId, period, companyId, branchId, issue, afterEntry, module, currency, account, asOf,
+} = {}) {
   validateGroupPeriod(actor, groupId, period);
+  validateBranchReviewCutoff(asOf);
   const validKey = value => typeof value === 'string' && value.trim() === value && value.length > 0
     && value.length <= 120 && !value.includes('\0');
   if (!validKey(companyId) || !validKey(branchId)
@@ -214,7 +226,7 @@ export async function readConsolidationBranchIssues(db, actor, { groupId, period
     SELECT branch.company_id, branch.id, branch.name
     FROM members JOIN erp_branch branch ON branch.company_id = members.company_id
     WHERE branch.company_id = $6 AND branch.id = $7
-  ), ${branchReviewEntries('scoped_branch', 'AND ledger.branch_id = member.id')}, filtered AS (
+  ), ${branchReviewEntries('scoped_branch', '$13', 'AND ledger.branch_id = member.id')}, filtered AS (
     SELECT * FROM classified WHERE (($8::text IS NULL AND (missing_lines OR invalid_lines OR unmapped > 0))
       OR ($8 = 'MISSING_LINES' AND missing_lines) OR ($8 = 'INVALID_LINES' AND invalid_lines)
       OR ($8 = 'UNMAPPED_LINES' AND unmapped > 0))
@@ -232,13 +244,14 @@ export async function readConsolidationBranchIssues(db, actor, { groupId, period
         CASE WHEN missing_lines THEN 'MISSING_LINES' END, CASE WHEN invalid_lines THEN 'INVALID_LINES' END,
         CASE WHEN unmapped > 0 THEN 'UNMAPPED_LINES' END], NULL)) FROM page ORDER BY id) AS entries
   FROM allowed`, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, companyId, branchId, issue ?? null,
-    afterEntry ?? null, module ?? null, currency ?? null, account ?? null]);
+    afterEntry ?? null, module ?? null, currency ?? null, account ?? null, asOf ?? null]);
   if (!report) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   if (!report.branchFound) fail(404, 'Filial participante não encontrada na competência.', 'CONSOLIDATION_BRANCH_NOT_FOUND');
   const entries = report.entries.slice(0, 100);
   return { schemaVersion: 1, groupId, period, companyId, branchId, branchName: report.branchName,
     filters: { issue: issue ?? null, afterEntry: afterEntry ?? null, ...(module === undefined ? {} : { module }),
-      ...(currency === undefined ? {} : { currency }), ...(account === undefined ? {} : { account }) },
+      ...(currency === undefined ? {} : { currency }), ...(account === undefined ? {} : { account }),
+      ...(asOf === undefined ? {} : { asOf }) },
     filteredCount: report.filteredCount, entries,
     nextAfterEntry: report.entries.length > entries.length ? entries.at(-1).entryId : null };
 }

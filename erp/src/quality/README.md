@@ -28,7 +28,7 @@ Use `minDefectRateBps` e `maxDefectRateBps` para selecionar pela proporção de 
 
 `inspectedFrom` e `inspectedTo` filtram a data da inspeção em UTC no formato AAAA-MM-DD. Os dois limites são inclusivos, opcionais e combináveis com os demais filtros. O painel exibe a data UTC de cada inspeção e o JSON mantém o intervalo selecionado.
 
-`GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O painel oferece o download por inspeção.
+`GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O detalhe `GET /api/quality/inspections/:id` e o dossiê aceitam `asOf=AAAA-MM-DD` para reconstituir o tratamento e suas idades até o fim da data em UTC. Inspeções registradas após o corte retornam 404. O painel usa o mesmo corte da fila nos downloads por inspeção.
 
 Na fila, **Ver histórico do tratamento** consulta o dossiê ao abrir e mostra os eventos na ordem de registro, com data, autoria, responsável e notas. O painel preserva o download e os controles de atribuição e resolução.
 
@@ -48,7 +48,7 @@ O inspetor pode simular o resultado no painel ou em `POST /api/quality/inspectio
 
 `GET /api/quality/inspections/:id/specification-comparison` compara os critérios registrados na inspeção com a revisão vigente do mesmo SKU na filial. A simulação usa a amostra original e retorna `PASS`, `FAIL` ou `INSUFFICIENT_SAMPLE`. Quando falta especificação vigente, aplica o padrão de uma unidade de amostra e zero defeitos tolerados. O painel diferencia resultado histórico e simulado e permite baixar a comparação em JSON com `download=1`.
 
-O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment-evidence`. A consulta confronta a sequência dos eventos, a última atribuição e a resolução com o tratamento atual da filial. O relatório inclui a contagem de atribuições e, quando a trilha resolvida for consistente, os minutos completos entre abertura e resolução. Use `download=1` para baixar o JSON versionado.
+O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment-evidence`. A consulta confronta a sequência dos eventos, a última atribuição e a resolução com o tratamento atual da filial. Com `asOf=AAAA-MM-DD`, a consulta verifica a consistência dos eventos até o fim da data UTC e do estado reconstituído a partir deles. O relatório inclui a contagem de atribuições e, quando a trilha resolvida for consistente, os minutos completos entre abertura e resolução. Use `download=1` para baixar o JSON versionado.
 
 Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolvedTo` selecionam pela data de resolução do tratamento, com limites inclusivos em UTC. A consulta aplica os limites antes do resumo e da paginação e preserva o mesmo recorte no JSON.
 

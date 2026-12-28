@@ -58,7 +58,9 @@ async function getPlan(db, parameters, id, { lock = false, recordedThrough } = {
   return plan;
 }
 
-async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to, planId, cursor, limit, includeTotal, recordedThrough } = {}) {
+async function readLiquidityPlanRegistry(db, actor, {
+  status, currency, reference, from, to, planId, cursor, limit, includeTotal, recordedThrough, reviewedFrom, reviewedTo,
+} = {}) {
   const parameters = scope(actor);
   validateRecordedThrough(recordedThrough);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
@@ -69,6 +71,10 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
   }
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
     fail(400, 'Informe um intervalo válido para o horizonte dos planos.', 'INVALID_LIQUIDITY_PLAN_RANGE');
+  }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido de parecer em UTC.', 'INVALID_LIQUIDITY_PLAN_REVIEW_RANGE');
   }
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do plano', 120);
   const id = planId === undefined ? undefined : identifier(planId).toLowerCase();
@@ -83,16 +89,19 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
     fail(400, 'Use includeTotal=1 para consultar o total dos planos.', 'INVALID_LIQUIDITY_PLAN_TOTAL');
   }
   const cutoff = utcCutoff('$12');
-  const { rows } = await db.query(`WITH anchor AS (
-    SELECT created_at, id FROM erp_liquidity_plan WHERE company_id = $1 AND branch_id = $2 AND id = $10
-      AND (${cutoff} IS NULL OR created_at < ${cutoff})
-  ), filtered AS NOT MATERIALIZED (${selectPlan(cutoff)}
+  const { rows } = await db.query(`WITH filtered AS NOT MATERIALIZED (${selectPlan(cutoff)}
     AND ($3::text IS NULL OR COALESCE(review.status, 'PENDING') = $3)
     AND ($5::text IS NULL OR plan.currency = $5)
     AND ($6::text IS NULL OR strpos(lower(plan.reference), lower($6)) > 0)
     AND ($7::date IS NULL OR plan.through_date >= $7)
     AND ($8::date IS NULL OR plan.as_of <= $8)
     AND ($9::uuid IS NULL OR plan.id = $9)
+    AND ($13::date IS NULL OR review.reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
+    AND ($14::date IS NULL OR review.reviewed_at < ${utcCutoff('$14')})
+  ), anchor AS (
+    SELECT created_at, id FROM erp_liquidity_plan WHERE company_id = $1 AND branch_id = $2 AND id = $10
+      AND (${cutoff} IS NULL OR created_at < ${cutoff})
+      AND (($13::date IS NULL AND $14::date IS NULL) OR EXISTS (SELECT 1 FROM filtered WHERE id = $10))
   ), page AS (
     SELECT * FROM filtered
     WHERE $10::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
@@ -103,13 +112,13 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
       CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
   ) validation LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...parameters, status ?? null, size + 1, currency ?? null, search ?? null, from ?? null, to ?? null, id ?? null, cursor ?? null, includeTotal === '1',
-    recordedThrough ?? null,
+    recordedThrough ?? null, reviewedFrom ?? null, reviewedTo ?? null,
   ]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de plano desta filial.', 'INVALID_LIQUIDITY_PLAN_CURSOR');
   const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, ...plan }) => plan) : [];
   const truncated = rows.length > size;
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, currency, reference: search, from, to, planId: id,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal, recordedThrough })
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal, recordedThrough, reviewedFrom, reviewedTo })
     .filter(([, value]) => value !== undefined));
   return { filters, registry: { plans, truncated, ...(truncated ? { nextCursor: plans.at(-1).id } : {}),
     ...(includeTotal === '1' ? { total: rows[0].total } : {}) } };

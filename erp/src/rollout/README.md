@@ -109,6 +109,8 @@ O painel, a consulta e o JSON aceitam filtros por decisão (`decision=INTERRUPT|
 
 Os filtros `reviewedFrom` e `reviewedTo` recortam a data de parecer em UTC, com limites inclusivos no formato `AAAA-MM-DD`. Qualquer limite exclui propostas sem parecer. O recorte é aplicado antes da contagem e da paginação e preservado na exportação JSON.
 
+Use `asOf` para consultar as propostas, os pareceres e a decisão vigente ao fim da data indicada em UTC. O dossiê individual também aplica o corte à situação da ocorrência vinculada. O painel usa a mesma data na paginação e nos downloads e oferece os comandos de proposta e revisão na consulta atual.
+
 No painel e no JSON, a lista percorre as decisões em ordem decrescente de revisão. Com `limit` de 1 a 100, a consulta retorna `filteredCount` como texto e `nextCursor` quando houver outra página. Envie essa revisão como `cursor` com os mesmos filtros. A decisão vigente e o total filtrado consideram registros fora da página.
 
 ## Dossiê interno de evidências

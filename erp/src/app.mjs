@@ -1804,9 +1804,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="uso-especificacoes-inspecoes.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
+  app.get('/api/quality/inspections/:id', async request => ({
+    inspection: await getInspection(pool, requireActor(request), request.params.id, request.query),
+  }));
   app.get('/api/quality/inspections/:id/treatment-evidence', async (request, reply) => {
-    const report = await verifyCorrectiveTreatment(pool, requireActor(request), request.params.id);
+    const report = await verifyCorrectiveTreatment(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-tratamento-corretivo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1816,7 +1818,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id/export', async (request, reply) => {
-    const inspection = await getInspection(pool, requireActor(request), request.params.id);
+    const inspection = await getInspection(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-inspecao-producao.json"')
       .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, inspection });
   });

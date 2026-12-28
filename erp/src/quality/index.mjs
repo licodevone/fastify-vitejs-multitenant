@@ -19,6 +19,35 @@ const inspectionColumns = (referenceAt = 'statement_timestamp()') => `i.id, i.co
   CASE WHEN t.status = 'ASSIGNED'
     THEN greatest(0, floor(extract(epoch FROM ${referenceAt} - t.assigned_at) / 86400))::int END AS assigned_days`;
 
+const treatmentAtCutoff = `LEFT JOIN LATERAL (
+       SELECT status, owner_id, action_plan, assigned_by, assigned_at, resolution, resolved_by, resolved_at
+       FROM erp_quality_treatment WHERE clock.cutoff IS NULL AND inspection_id = i.id
+       UNION ALL
+       SELECT CASE latest.action WHEN 'OPEN' THEN 'OPEN' WHEN 'ASSIGN' THEN 'ASSIGNED' WHEN 'RESOLVE' THEN 'RESOLVED' END,
+         assignment.owner_id, assignment.note, assignment.actor_id, assignment.occurred_at,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.note END,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.actor_id END,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.occurred_at END
+       FROM (
+         SELECT id, action, note, actor_id, occurred_at FROM erp_quality_treatment_event
+         WHERE inspection_id = i.id AND occurred_at < clock.cutoff
+         ORDER BY occurred_at DESC, id DESC LIMIT 1
+       ) latest LEFT JOIN LATERAL (
+         SELECT owner_id, note, actor_id, occurred_at FROM erp_quality_treatment_event
+         WHERE inspection_id = i.id AND action = 'ASSIGN' AND (occurred_at, id) <= (latest.occurred_at, latest.id)
+         ORDER BY occurred_at DESC, id DESC LIMIT 1
+       ) assignment ON latest.action IN ('ASSIGN', 'RESOLVE')
+     ) t ON true`;
+
+const reportingClock = parameter => `SELECT ((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff,
+  coalesce(((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond', statement_timestamp()) AS reference_at`;
+
+function validateInspectionCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_QUALITY_INSPECTION_CUTOFF');
+  }
+}
+
 function authorize(actor, roles = readRoles) {
   if (!roles.has(actor?.role) || !actor?.id || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não tem autorização para esta ação de qualidade.', 'QUALITY_ACCESS_DENIED');
@@ -78,22 +107,27 @@ async function treatmentEvent(client, id, action, actorId, ownerId = null, note 
   );
 }
 
-export async function getInspection(db, actor, id) {
+export async function getInspection(db, actor, id, { asOf } = {}) {
   authorize(actor);
+  validateInspectionCutoff(asOf);
   const { rows: [row] } = await db.query(
-    `SELECT ${inspectionColumns()},
+    `WITH reporting_clock AS (${reportingClock('$4')})
+     SELECT ${inspectionColumns('clock.reference_at')},
        coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id, 'ownerId', e.owner_id,
          'note', e.note, 'occurredAt', e.occurred_at) ORDER BY e.id)
-       FROM erp_quality_treatment_event e WHERE e.inspection_id = i.id), '[]'::jsonb) AS treatment_history
-     FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
-     WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3`, [identifier(id), actor.companyId, actor.branchId],
+       FROM erp_quality_treatment_event e WHERE e.inspection_id = i.id
+         AND (clock.cutoff IS NULL OR e.occurred_at < clock.cutoff)), '[]'::jsonb) AS treatment_history
+     FROM erp_quality_inspection i CROSS JOIN reporting_clock clock
+     ${treatmentAtCutoff}
+     WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3 AND (clock.cutoff IS NULL OR i.inspected_at < clock.cutoff)`,
+    [identifier(id), actor.companyId, actor.branchId, asOf ?? null],
   );
   if (!row) fail(404, 'Inspeção não encontrada nesta filial.', 'QUALITY_INSPECTION_NOT_FOUND');
-  return { ...inspection(row), treatmentHistory: row.treatment_history };
+  return { ...inspection(row), treatmentHistory: row.treatment_history, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function verifyCorrectiveTreatment(db, actor, id) {
-  const { id: inspectionId, result, treatment, inspectorId, treatmentHistory: events } = await getInspection(db, actor, id);
+export async function verifyCorrectiveTreatment(db, actor, id, selection) {
+  const { id: inspectionId, result, treatment, inspectorId, treatmentHistory: events, asOf } = await getInspection(db, actor, id, selection);
   const issues = new Set();
   let expectedStatus = null;
   let assignment;
@@ -143,7 +177,7 @@ export async function verifyCorrectiveTreatment(db, actor, id) {
     const elapsed = Date.parse(end?.occurredAt) - Date.parse(start?.occurredAt);
     return Number.isFinite(elapsed) && elapsed >= 0 ? Math.floor(elapsed / 60000) : null;
   };
-  return { schemaVersion: 1, inspectionId, status, assignmentCount, issues: [...issues], events,
+  return { schemaVersion: 1, inspectionId, status, assignmentCount, issues: [...issues], events, ...(asOf === undefined ? {} : { asOf }),
     minutesToResolve: status === 'RESOLVED' && !issues.size ? elapsedMinutes(events[0], resolution) : null };
 }
 
@@ -190,9 +224,7 @@ export async function readInspectionSpecificationUsage(db, actor, { inspectedFro
       || Date.parse(inspectedTo) - Date.parse(inspectedFrom) > 365 * 86_400_000) {
     fail(400, 'Informe um intervalo de até 366 dias de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
   }
-  if (asOf !== undefined && !isBusinessDate(asOf)) {
-    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_QUALITY_INSPECTION_CUTOFF');
-  }
+  validateInspectionCutoff(asOf);
   const selectedSku = inspectionSku(sku);
   validateInspectionResult(result);
   const criterion = inspectionCriterion(specification);
@@ -393,10 +425,7 @@ async function readInspectionList(db, actor, {
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
   const { rows } = await db.query(
-    `WITH reporting_clock AS (
-      SELECT (($30::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff,
-        coalesce((($30::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond', statement_timestamp()) AS reference_at
-    ), scoped AS (
+    `WITH reporting_clock AS (${reportingClock('$30')}), scoped AS (
      SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status,
        t.owner_id, t.action_plan, t.assigned_by, t.assigned_at, t.resolution, t.resolved_by, t.resolved_at,
        CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects,
@@ -408,25 +437,7 @@ async function readInspectionList(db, actor, {
            CASE WHEN clock.reference_at <= deadline.expires_at THEN 'PENDING_ON_TIME' ELSE 'PENDING_OVERDUE' END
        END END AS resolution_target_status
      FROM erp_quality_inspection i CROSS JOIN reporting_clock clock
-     LEFT JOIN LATERAL (
-       SELECT status, owner_id, action_plan, assigned_by, assigned_at, resolution, resolved_by, resolved_at
-       FROM erp_quality_treatment WHERE clock.cutoff IS NULL AND inspection_id = i.id
-       UNION ALL
-       SELECT CASE latest.action WHEN 'OPEN' THEN 'OPEN' WHEN 'ASSIGN' THEN 'ASSIGNED' WHEN 'RESOLVE' THEN 'RESOLVED' END,
-         assignment.owner_id, assignment.note, assignment.actor_id, assignment.occurred_at,
-         CASE WHEN latest.action = 'RESOLVE' THEN latest.note END,
-         CASE WHEN latest.action = 'RESOLVE' THEN latest.actor_id END,
-         CASE WHEN latest.action = 'RESOLVE' THEN latest.occurred_at END
-       FROM (
-         SELECT id, action, note, actor_id, occurred_at FROM erp_quality_treatment_event
-         WHERE inspection_id = i.id AND occurred_at < clock.cutoff
-         ORDER BY occurred_at DESC, id DESC LIMIT 1
-       ) latest LEFT JOIN LATERAL (
-         SELECT owner_id, note, actor_id, occurred_at FROM erp_quality_treatment_event
-         WHERE inspection_id = i.id AND action = 'ASSIGN' AND (occurred_at, id) <= (latest.occurred_at, latest.id)
-         ORDER BY occurred_at DESC, id DESC LIMIT 1
-       ) assignment ON latest.action IN ('ASSIGN', 'RESOLVE')
-     ) t ON true
+     ${treatmentAtCutoff}
      CROSS JOIN LATERAL (SELECT CASE WHEN $25::int IS NOT NULL AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
        THEN floor(extract(epoch FROM t.resolved_at - i.inspected_at) / 3600)::bigint END AS resolution_hours) timing
      CROSS JOIN LATERAL (SELECT i.inspected_at + $26::int * interval '1 hour' AS expires_at) deadline
