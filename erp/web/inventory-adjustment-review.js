@@ -220,6 +220,67 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     const history = element('details');
     const entries = element('div');
     entries.setAttribute('aria-live', 'polite');
+    const comparisonNotice = element('p');
+    comparisonNotice.setAttribute('aria-live', 'polite');
+    const historicalComparison = element('div');
+    historicalComparison.setAttribute('aria-live', 'polite');
+    const labels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
+      basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
+      pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência',
+      postingDraft: 'Minuta de partidas' };
+    let baseline;
+    let comparisonVersion = 0;
+    const comparisonButtons = new Map();
+    function updateComparisonButtons() {
+      for (const [id, control] of comparisonButtons) control.disabled = !baseline || baseline.id === id;
+    }
+    function compareHistoricalDraft(record) {
+      const compare = button('Comparar com a referência', async () => {
+        const version = ++comparisonVersion;
+        const params = new URLSearchParams({ from: baseline.id, to: record.id });
+        const endpoint = `${url}/records/comparison?${params}`;
+        historicalComparison.textContent = 'Comparando minutas registradas…';
+        try {
+          const { from, to, changedFields, amountDeltaMinor, accountChanges } = await api(endpoint);
+          if (version !== comparisonVersion) return;
+          const download = element('a', 'Baixar comparação histórica em JSON', 'secondary');
+          download.href = `${endpoint}&download=1`;
+          const value = record => `${record.report.postingDraft.amountMinor} ${record.report.postingDraft.currency}`;
+          const original = (record, label) => {
+            const link = element('a', label);
+            link.href = `${url}/records/${encodeURIComponent(record.id)}?download=1`;
+            return link;
+          };
+          historicalComparison.replaceChildren(element('p', `Referência: ${activityDate(from.recordedAt)}. Comparada: ${activityDate(to.recordedAt)}.`),
+            element('p', changedFields.length ? `Mudanças: ${changedFields.map(key => labels[key] ?? key).join(', ')}.`
+              : 'As duas minutas têm a mesma documentação.'),
+            makeTable(['Referência em unidades mínimas', 'Comparada em unidades mínimas', 'Variação'],
+              [[value(from), value(to), amountDeltaMinor ?? 'Moedas distintas']]));
+          const amounts = line => line ? `${line.debitMinor} / ${line.creditMinor}` : '—';
+          if (accountChanges.length) historicalComparison.append(makeTable(['Conta', 'Referência (débito / crédito)',
+            'Comparada (débito / crédito)', 'Variação (débito / crédito)'], accountChanges.map(row => [
+            row.account, amounts(row.from), amounts(row.to),
+            row.debitDeltaMinor === null ? '—' : `${row.debitDeltaMinor} / ${row.creditDeltaMinor}`,
+          ])));
+          const evidence = record => [record.report.rule?.id ?? '—', record.report.basis?.id ?? '—',
+            record.report.reconciliation?.id ?? '—'];
+          historicalComparison.append(makeTable(['Registro', 'Regra', 'Base documental', 'Conferência de valoração'], [
+            [original(from, 'Baixar registro de referência'), ...evidence(from)],
+            [original(to, 'Baixar registro comparado'), ...evidence(to)],
+          ]), download);
+        } catch (error) { if (version === comparisonVersion) historicalComparison.textContent = error.message; }
+      });
+      comparisonButtons.set(record.id, compare);
+      const controls = element('div');
+      controls.append(button('Usar como referência', () => {
+        baseline = record;
+        comparisonVersion += 1;
+        comparisonNotice.textContent = `Referência selecionada: minuta de ${activityDate(record.recordedAt)}.`;
+        historicalComparison.replaceChildren();
+        updateComparisonButtons();
+      }), compare);
+      return controls;
+    }
     let loading = false;
     async function loadHistory(cursor) {
       if (loading) return;
@@ -229,6 +290,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (cursor) params.set('cursor', cursor);
         const endpoint = `${url}/records`;
         const report = await api(`${endpoint}?${params}`);
+        comparisonButtons.clear();
         const rows = report.records.map(record => {
           const recordEndpoint = `${url}/records/${encodeURIComponent(record.id)}`;
           const endpoint = `${recordEndpoint}/comparison`;
@@ -246,10 +308,6 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               const comparison = await api(endpoint);
               const download = element('a', 'Baixar comparação em JSON', 'secondary');
               download.href = `${endpoint}?download=1`;
-              const labels = { traceStatus: 'Movimento físico', periodStatus: 'Situação da competência', rule: 'Regra de lançamento',
-                basis: 'Base documental', reconciliation: 'Conciliação da valoração', ledgerAmount: 'Valor do razão',
-                pendingWithdrawalId: 'Retirada pendente', blockers: 'Bloqueios', status: 'Prontidão', period: 'Competência',
-                postingDraft: 'Minuta de partidas' };
               output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
                 : `Mudanças detectadas em ${comparison.changedFields.map(key => labels[key] ?? key).join(', ')}.`), download);
             } catch (error) { output.textContent = error.message; }
@@ -257,21 +315,24 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           });
           return [activityDate(record.recordedAt), record.recordedBy, record.reason,
             record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizado',
-            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', reviewPanel(record, recordEndpoint), recordDownload, details];
+            record.hasPostingDraft ? 'Registrada' : 'Sem minuta registrada', reviewPanel(record, recordEndpoint), recordDownload, details,
+            record.hasPostingDraft ? compareHistoricalDraft(record) : '—'];
         });
+        updateComparisonButtons();
         const { current, outdated } = report.validitySummary;
         const download = element('a', 'Baixar página do histórico em JSON', 'secondary');
         download.href = `${endpoint}?${params}&download=1`;
         entries.replaceChildren(rows.length ? element('p', `Nesta página: ${current} vigente(s) e ${outdated} desatualizado(s).`)
           : element('p', 'Nenhum registro documental para este ajuste.'));
-        if (rows.length) entries.append(makeTable(['Data', 'Responsável', 'Justificativa', 'Vigência', 'Minuta', 'Parecer', 'Registro', 'Comparação'], rows));
+        if (rows.length) entries.append(makeTable(['Data', 'Responsável', 'Justificativa', 'Vigência', 'Minuta', 'Parecer', 'Registro',
+          'Comparação atual', 'Comparação histórica'], rows));
         entries.append(download);
         if (cursor) entries.append(button('Primeira página', () => void loadHistory()));
         if (report.nextCursor) entries.append(button('Próxima página', () => void loadHistory(report.nextCursor)));
       } catch (error) { entries.textContent = error.message; }
       finally { loading = false; }
     }
-    history.append(element('summary', 'Histórico de prontidão documental'), entries);
+    history.append(element('summary', 'Histórico de prontidão documental'), comparisonNotice, entries, historicalComparison);
     history.addEventListener('toggle', () => { if (history.open) void loadHistory(); });
     section.append(inspect, result, history);
     return section;

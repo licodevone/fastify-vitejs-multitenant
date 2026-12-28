@@ -137,9 +137,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const bankWorklistFilters =
     ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
-      minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective, candidateMaxDays } }) =>
+      minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
+      candidateMaxDays, candidateOverlap } }) =>
       ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
-        minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective, candidateMaxDays });
+        minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
+        candidateMaxDays, candidateOverlap });
   app.get('/api/bank/reconciliation-events', async (request, reply) => {
     const report = await listBankReconciliationEvents(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="trilha-conciliacao-bancaria.json"');

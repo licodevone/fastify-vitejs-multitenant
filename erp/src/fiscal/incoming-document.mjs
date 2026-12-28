@@ -243,30 +243,48 @@ export async function recordIncomingNfeInternalTest(db, actor, id, input) {
   return { schemaVersion: 1, documentId: readiness.documentId, verification: 'unverified', record };
 }
 
-export async function listIncomingNfeInternalTests(db, actor, id, { cursor } = {}) {
+export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outcome, recordedFrom, recordedTo } = {}) {
   requireRole(actor);
   checkId(id);
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para o histórico de ensaios.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
   }
+  if (outcome !== undefined && !['PASSED', 'FAILED'].includes(outcome)) {
+    fail(400, 'Selecione o resultado aprovado ou reprovado.', 'INVALID_NFE_INTERNAL_TEST_OUTCOME_FILTER');
+  }
+  if ((recordedFrom !== undefined && !isBusinessDate(recordedFrom)) || (recordedTo !== undefined && !isBusinessDate(recordedTo))
+    || (recordedFrom && recordedTo && recordedFrom > recordedTo)) {
+    fail(400, 'Informe um intervalo válido para as datas de registro em UTC.', 'INVALID_NFE_INTERNAL_TEST_DATE_FILTER');
+  }
   const { rows } = await db.query(`WITH document AS (
       SELECT id FROM erp_incoming_nfe WHERE id = $1 AND company_id = $2 AND branch_id = $3
+    ), scope AS NOT MATERIALIZED (
+      SELECT * FROM erp_incoming_nfe_internal_test WHERE document_id = (SELECT id FROM document)
+        AND ($7::date IS NULL OR recorded_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($8::date IS NULL OR recorded_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scope WHERE ($6::text IS NULL OR outcome = $6)
     ), anchor AS (
-      SELECT id, recorded_at FROM erp_incoming_nfe_internal_test WHERE document_id = (SELECT id FROM document) AND id = $4
+      SELECT recorded_at, id FROM filtered WHERE id = $4
     ), page AS (
-      SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
-      WHERE document_id = (SELECT id FROM document)
-        AND ($4::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
+      SELECT ${internalTestColumns} FROM filtered
+      WHERE ($4::uuid IS NULL OR (recorded_at, id) < (SELECT recorded_at, id FROM anchor))
       ORDER BY recorded_at DESC, id DESC LIMIT $5
     )
-    SELECT page.*, document.id AS "documentId", ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    SELECT page.*, document.id AS "documentId", ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $9 THEN (SELECT jsonb_build_object(
+        'passed', count(*) FILTER (WHERE outcome = 'PASSED')::text,
+        'failed', count(*) FILTER (WHERE outcome = 'FAILED')::text) FROM scope) END AS "outcomeSummary"
     FROM document LEFT JOIN page ON true ORDER BY "recordedAt" DESC, page.id DESC`,
-  [id, actor.companyId, actor.branchId, cursor ?? null, internalTestLimit + 1]);
+  [id, actor.companyId, actor.branchId, cursor ?? null, internalTestLimit + 1, outcome ?? null,
+    recordedFrom ?? null, recordedTo ?? null, Boolean(outcome || recordedFrom || recordedTo)]);
   if (!rows.length) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
-  const [{ documentId, cursorFound }] = rows;
-  if (!cursorFound) fail(400, 'Use um cursor do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
-  const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, ...record }) => record) : [];
+  const [{ documentId, cursorFound, outcomeSummary }] = rows;
+  if (!cursorFound) fail(400, 'Use um cursor do recorte do histórico desta pré-entrada.', 'INVALID_NFE_INTERNAL_TEST_CURSOR');
+  const records = rows[0].id ? rows.slice(0, internalTestLimit).map(({ documentId, cursorFound, outcomeSummary, ...record }) => record) : [];
   return { schemaVersion: 1, documentId, verification: 'unverified', records,
+    ...(outcomeSummary ? { outcomeSummary,
+      filters: Object.fromEntries(Object.entries({ outcome, recordedFrom, recordedTo }).filter(([, value]) => value !== undefined)) } : {}),
     nextCursor: rows.length > internalTestLimit ? records.at(-1).id : null };
 }
 

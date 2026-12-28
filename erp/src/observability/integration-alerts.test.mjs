@@ -135,6 +135,18 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const pendingLifecycle = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailLifecycle: '1' });
   assert.equal(pendingLifecycle.detail.filteredCount, '1');
   assert.equal(pendingLifecycle.detail.entries[0].alertStatus, null);
+  const pendingTiming = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMinHours: '144' });
+  assert.deepEqual(pendingTiming.sources, coverage.sources);
+  assert.equal(pendingTiming.detail.filters.minHours, 144);
+  assert.equal(pendingTiming.detail.filteredCount, '1');
+  assert.equal(pendingTiming.detail.entries[0].alertCreatedAt, null);
+  assert.equal(pendingTiming.detail.entries[0].elapsedHours, 144);
+  const tooRecent = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMinHours: '145' });
+  assert.deepEqual(tooRecent.detail.entries, []);
+  assert.equal(tooRecent.detail.filteredCount, '0');
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailTiming: '0' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING' });
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailMinHours: '876001' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_MIN_HOURS' });
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailLifecycle: '0' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIFECYCLE' });
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailAlertStatus: 'PENDING' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER' });
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, detailSelection)).detail.entries, []);
@@ -166,6 +178,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const recordedDetail = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailStatus: 'MATERIALIZED' });
   const recordedAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === `NFE-PREVIEW:${preview}`);
   assert.equal(recordedDetail.detail.entries[0].alertId, recordedAlert.id);
+  const recordedTiming = await getIntegrationAlertCoverage(db, actor, { detailTiming: '1', detailReference: recordedAlert.evidenceReference });
+  assert.equal(recordedTiming.detail.entries[0].alertCreatedAt, recordedAlert.createdAt.toISOString());
+  assert.equal(recordedTiming.detail.entries[0].elapsedHours, 144);
   const openLifecycle = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'OPEN', limit: 1 });
   assert.equal(openLifecycle.detail.filteredCount, '2');
   assert.equal(openLifecycle.detail.entries[0].alertStatus, 'OPEN');

@@ -146,6 +146,8 @@ Use `candidatePerspective=STATEMENT` para conferir, em cada linha bancária livr
 
 Em ambas as perspectivas, informe `candidateMaxDays` de 0 a 366 para conferir candidatos dentro de uma distância inclusiva entre a data local do documento e a data da linha de extrato. O zero exige a mesma data. O limite `asOf` permanece aplicável. O painel transporta a janela para o detalhe de extratos ou documentos, e a exportação registra o valor em `filters.candidateMaxDays`.
 
+Na perspectiva `candidatePerspective=STATEMENT`, use `candidateOverlap=ALL` para medir candidatos compartilhados. `SHARED` seleciona linhas com pelo menos um candidato que também pode conciliar outra linha bancária livre da filial. `EXCLUSIVE` seleciona linhas com candidatos que só correspondem à própria linha. A disputa considera todas as contas da filial até `asOf`, respeita a janela de dias e inclui linhas fora dos filtros de exibição. A página e o JSON mostram `sharedCandidateCount` por linha e `candidateOverlapSummary` antes dos filtros de candidatos e da paginação.
+
 `invoiceId` filtra pelo identificador exato da nota ou fatura antes dos totais e da paginação. Combine com `documentId` para restringir ao pedido, pois notas de pedidos distintos podem compartilhar identificador. A projeção de caixa abre a mesma fila com a data de referência, o pedido, a nota ou fatura e o tipo da liquidação. A fila mostra apenas liquidações já registradas e ainda pendentes, e usa seus valores para buscar candidatos.
 
 ## Conferência de saldo do extrato

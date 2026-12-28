@@ -384,6 +384,16 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.ok(historicRuns.records.every(row => row.readiness.purchaseRevision === 4));
     const earlierRun = await listIncomingNfeInternalTests(db, actor, declared.id, { cursor: failedRun.id });
     assert.deepEqual(earlierRun.records.map(row => row.id), [firstRun.id]);
+    const failedHistory = await listIncomingNfeInternalTests(db, actor, declared.id, { outcome: 'FAILED' });
+    assert.deepEqual(failedHistory.records.map(row => row.id), [failedRun.id]);
+    assert.deepEqual(failedHistory.outcomeSummary, { passed: '1', failed: '1' });
+    const failedDay = failedRun.recordedAt.toISOString().slice(0, 10);
+    const selectedDay = await listIncomingNfeInternalTests(db, actor, declared.id, { recordedFrom: failedDay, recordedTo: failedDay });
+    assert.ok(selectedDay.records.some(row => row.id === failedRun.id));
+    assert.deepEqual((await listIncomingNfeInternalTests(db, actor, declared.id, { recordedTo: '2000-01-01' })).outcomeSummary,
+      { passed: '0', failed: '0' });
+    await assert.rejects(listIncomingNfeInternalTests(db, actor, declared.id, { outcome: 'FAILED', cursor: firstRun.id }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
 
     const noProtocol = await registerIncomingNfe(db, actor, { purchaseId,
       xml: upload(xmlLine(1), '4').xml.replace('<nProt>000000000000000</nProt>', '') });

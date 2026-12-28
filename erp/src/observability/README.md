@@ -46,6 +46,8 @@ O detalhamento aceita `limit` de 1 a 100. Quando houver mais evidências, envie 
 
 `detailLifecycle=1` inclui o estado do alerta em cada evidência e `detail.filteredCount` com o total do recorte detalhado antes da página. `detailAlertStatus=OPEN|ACKNOWLEDGED|CLOSED` recorta evidências com alerta nesse estado e também ativa os dois campos. Evidências sem alerta têm `alertStatus` nulo. Os totais por fonte preservam toda a janela da filial.
 
+`detailTiming=1` inclui a data UTC do registro do alerta, quando existir, e as horas completas entre a evidência e o alerta. Para evidências pendentes, as horas são contadas até o momento da consulta. `detailMinHours` de 0 a 876000 ativa o detalhamento e seleciona apenas evidências que atingiram a duração informada. O total do detalhe conta o recorte antes da página. Os totais por fonte abrangem toda a janela da filial.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

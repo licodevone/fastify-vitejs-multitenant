@@ -55,7 +55,7 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
-import { compareInventoryAdjustmentPostingEvidenceRecord, inspectInventoryAdjustmentPostingEvidence,
+import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentPostingEvidence,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
   reviewInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts }
   from './inventory/adjustment-posting-evidence.mjs';
@@ -998,6 +998,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       { module: 'inventory-adjustment-posting-evidence', id, payload },
       client => recordInventoryAdjustmentPostingEvidence(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).header('Cache-Control', 'private, no-store').send(record);
+  });
+  app.get(`${postingEvidenceRecordsPath}/comparison`, async (request, reply) => {
+    const report = await compareInventoryPostingDraftRecords(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-historica-minutas.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${postingEvidenceRecordsPath}/:recordId`, async (request, reply) => {
     const { id, recordId } = request.params;

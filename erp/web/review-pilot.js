@@ -822,6 +822,9 @@ function renderBankWorklist(context) {
       choices: [["", "—"], ["ALL", "Conferir todos"], ...Object.entries(candidateLabels)] }),
     field("candidateMaxDays", "Distância máxima entre as datas dos candidatos",
       { optional: true, type: "number", min: 0, max: 366 }),
+    field("candidateOverlap", "Candidatos compartilhados entre linhas de extrato", { optional: true,
+      choices: [["", "—"], ["ALL", "Conferir compartilhamento"], ["SHARED", "Com candidatos compartilhados"],
+        ["EXCLUSIVE", "Com candidatos exclusivos"]] }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -834,6 +837,7 @@ function renderBankWorklist(context) {
     const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.invoiceId ?? "—", row.recordedOn, row.ageDays,
       direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
     if (candidateCutoff) cells.splice(9, 0, row.candidateCount ?? "—");
+    if (row.sharedCandidateCount !== undefined) cells.splice(10, 0, row.sharedCandidateCount);
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato",
       () => openMatchingStatements(row, candidateCutoff, candidateMaxDays))];
@@ -866,6 +870,10 @@ function renderBankWorklist(context) {
     const candidateState = fields.get("candidateState");
     if (fields.get("candidatePerspective")) params.set("candidatePerspective", fields.get("candidatePerspective"));
     if (fields.get("candidateMaxDays")) params.set("candidateMaxDays", fields.get("candidateMaxDays"));
+    if (fields.get("candidateOverlap")) {
+      params.set("candidatePerspective", "STATEMENT");
+      params.set("candidateOverlap", fields.get("candidateOverlap"));
+    }
     if (candidateState === "ALL") params.set("candidateCoverage", "1");
     else if (candidateState) params.set("candidateState", candidateState);
     for (const bound of ["minAmountMinor", "maxAmountMinor"]) {
@@ -901,6 +909,11 @@ function renderBankWorklist(context) {
       if (data.candidateSummary) output.append(element("h4", statementPerspective
         ? "Candidatos do ERP por linha de extrato" : "Candidatos no extrato por documento"),
         makeTable(Object.values(candidateLabels), [[data.candidateSummary.none, data.candidateSummary.unique, data.candidateSummary.multiple]]));
+      if (data.candidateOverlapSummary) {
+        const { none, shared, exclusive } = data.candidateOverlapSummary;
+        output.append(makeTable(["Linhas sem candidatos", "Linhas com candidatos compartilhados", "Linhas com candidatos exclusivos"],
+          [[none, shared, exclusive]]));
+      }
       if (data.currencyTotals.length) {
         output.append(element("h4", "Resumo das pendências por moeda"), makeTable(
           ["Moeda", "Entradas", "Valor das entradas", "Saídas", "Valor das saídas", "Diferença"],
@@ -920,6 +933,7 @@ function renderBankWorklist(context) {
       if (data.lines.length) {
         const shownColumns = [...columns];
         if (data.candidateSummary) shownColumns.splice(9, 0, statementPerspective ? "Candidatos do ERP" : "Candidatos no extrato");
+        if (data.candidateOverlapSummary) shownColumns.splice(10, 0, "Candidatos compartilhados");
         const candidateCutoff = data.candidateSummary ? data.asOf : null;
         output.append(element("h4", "Pendências da página"),
           makeTable(shownColumns, data.lines.map(row =>

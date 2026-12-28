@@ -3073,10 +3073,14 @@ function renderIntegrationAlertCoverage() {
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
     if (detail) {
       if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
-      output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência", "Estado do alerta", "Alerta"], detail.entries.map(row => {
+      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined;
+      output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência",
+        ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), "Estado do alerta", "Alerta"], detail.entries.map(row => {
         const alert = row.alertId ? element("a", "Baixar dossiê do alerta em JSON") : "Aguardando registro";
         if (row.alertId) alert.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
-        return [labels[row.source], row.evidenceReference, activityDate(row.observedAt), alertStatuses[row.alertStatus] ?? "—", alert];
+        return [labels[row.source], row.evidenceReference, activityDate(row.observedAt),
+          ...(timing ? [row.alertCreatedAt ? activityDate(row.alertCreatedAt) : "—", row.elapsedHours] : []),
+          alertStatuses[row.alertStatus] ?? "—", alert];
       })) : element("p", "Nenhuma evidência nos filtros de detalhamento."));
       const paging = new URLSearchParams(query);
       if (paging.has("detailCursor")) {
@@ -3107,7 +3111,10 @@ function renderIntegrationAlertCoverage() {
   controls.addEventListener("submit", event => {
     event.preventDefault();
     const query = new URLSearchParams([...new FormData(controls)].filter(([, value]) => value));
-    if ([...query.keys()].some(key => key.startsWith("detail"))) query.set("detailLifecycle", "1");
+    if ([...query.keys()].some(key => key.startsWith("detail"))) {
+      query.set("detailLifecycle", "1");
+      query.set("detailTiming", "1");
+    }
     void consultCoverage(query);
   });
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
@@ -3116,6 +3123,7 @@ function renderIntegrationAlertCoverage() {
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
     field("detailAlertStatus", "Estado do alerta registrado", { optional: true, choices: [["", "Todos"], ...Object.entries(alertStatuses)] }),
+    field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");
@@ -6954,6 +6962,13 @@ function incomingNfeHomologationReadiness(id) {
 
 function renderIncomingNfeInternalTests(path) {
   const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar histórico", "secondary");
+  submit.type = "submit";
+  form.append(field("outcome", "Resultado do ensaio", { optional: true,
+    choices: [["", "Todos"], ["PASSED", "Aprovado"], ["FAILED", "Reprovado"]] }),
+  field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
+  field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   const selection = element("p");
   const comparison = element("div");
@@ -7001,12 +7016,14 @@ function renderIncomingNfeInternalTests(path) {
       if (version === comparisonVersion) comparison.textContent = error.message;
     }
   }
-  async function load(cursor) {
+  async function load(filters = [...new FormData(form)].filter(([, value]) => value), cursor) {
     if (loading) return;
     loading = true;
+    submit.disabled = true;
     output.textContent = "Consultando ensaios registrados…";
     try {
-      const query = new URLSearchParams(cursor ? { cursor } : {});
+      const query = new URLSearchParams(filters);
+      if (cursor) query.set("cursor", cursor);
       const [page, validity] = await Promise.all([api(`${path}?${query}`), api(`${path}/validity`)]);
       const download = element("a", "Baixar ensaios em JSON", "secondary");
       query.set("download", "1");
@@ -7026,15 +7043,21 @@ function renderIncomingNfeInternalTests(path) {
           return [record.reference, record.outcome === "PASSED" ? "Aprovado" : "Reprovado", record.readiness.purchaseRevision ?? "—",
             record.recordedBy, activityDate(record.recordedAt), actions];
         }))
-        : element("p", "Nenhum ensaio interno registrado."), download);
+        : element("p", "Nenhum ensaio interno corresponde aos filtros."), download);
+      if (page.outcomeSummary) validityDownload.after(element("p",
+        `${page.outcomeSummary.passed} aprovado(s) e ${page.outcomeSummary.failed} reprovado(s) no período, antes do filtro de resultado.`));
       if (validity.changedFields.length) validityDownload.before(makeTable(["Campos alterados desde o último ensaio"],
         validity.changedFields.map(field => [incomingNfeTestFields[field] ?? field])));
-      if (cursor) output.append(button("Primeira página", () => void load()));
-      if (page.nextCursor) output.append(button("Próxima página", () => void load(page.nextCursor)));
+      if (cursor) output.append(button("Primeira página", () => void load(filters)));
+      if (page.nextCursor) output.append(button("Próxima página", () => void load(filters, page.nextCursor)));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { loading = false; submit.disabled = false; }
   }
-  panel.append(element("summary", "Histórico dos ensaios internos"), output, selection, comparison);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  panel.append(element("summary", "Histórico dos ensaios internos"), form, output, selection, comparison);
   panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   return panel;
 }

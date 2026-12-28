@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
 const candidateStates = new Set(['NONE', 'UNIQUE', 'MULTIPLE']);
+const candidateOverlapFilters = new Set(['ALL', 'SHARED', 'EXCLUSIVE']);
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
@@ -111,7 +112,7 @@ WITH receipt_scope AS (
   FROM pending
   WHERE $24::boolean AND (source = 'STATEMENT') = $27::boolean
 ), candidate_counts AS (
-  SELECT target.currency, target.direction, target.amount, target.match_date, count(*) AS candidates
+  SELECT target.currency, target.direction, target.amount, target.match_date, count(*) AS candidates, NULL::bigint AS shared
   FROM erp_bank_statement_entry entry
   JOIN candidate_targets target
     ON (target.currency, target.direction, target.amount) = (entry.currency, entry.direction, entry.amount_minor)
@@ -120,7 +121,15 @@ WITH receipt_scope AS (
     AND entry.matched_purchase_id IS NULL AND entry.matched_sale_id IS NULL
   GROUP BY target.currency, target.direction, target.amount, target.match_date
   UNION ALL
-  SELECT target.currency, target.direction, target.amount, target.match_date, count(*)
+  SELECT target.currency, target.direction, target.amount, target.match_date, count(*),
+    count(*) FILTER (WHERE CASE WHEN $29::text IS NOT NULL THEN EXISTS (
+      SELECT 1 FROM erp_bank_statement_entry competing
+      WHERE competing.company_id = $1 AND competing.branch_id = $2 AND competing.posted_on <= $3::date
+        AND competing.matched_purchase_id IS NULL AND competing.matched_sale_id IS NULL
+        AND (competing.currency, competing.direction, competing.amount_minor) = (document.currency, document.direction, document.amount)
+        AND ($28::integer IS NULL OR competing.posted_on BETWEEN document.recorded_on - $28::integer AND document.recorded_on + $28::integer)
+      OFFSET 1
+    ) ELSE false END)
   FROM source_rows document
   JOIN candidate_targets target
     ON (target.currency, target.direction, target.amount) = (document.currency, document.direction, document.amount)
@@ -131,12 +140,17 @@ WITH receipt_scope AS (
   SELECT pending.*, CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean
       THEN coalesce(candidates, 0)::text END AS candidate_count,
     CASE WHEN $24::boolean AND (source = 'STATEMENT') = $27::boolean THEN CASE coalesce(candidates, 0)
-      WHEN 0 THEN 'NONE' WHEN 1 THEN 'UNIQUE' ELSE 'MULTIPLE' END END AS candidate_state
+      WHEN 0 THEN 'NONE' WHEN 1 THEN 'UNIQUE' ELSE 'MULTIPLE' END END AS candidate_state,
+    CASE WHEN $29::text IS NOT NULL THEN coalesce(shared, 0)::text END AS shared_candidate_count,
+    CASE WHEN $29::text IS NOT NULL THEN CASE
+      WHEN coalesce(candidates, 0) = 0 THEN 'NONE'
+      WHEN shared > 0 THEN 'SHARED' ELSE 'EXCLUSIVE' END END AS candidate_overlap
   FROM pending LEFT JOIN candidate_counts ON
     (pending.currency, pending.direction, pending.amount) = (candidate_counts.currency, candidate_counts.direction, candidate_counts.amount)
     AND (candidate_counts.match_date IS NULL OR candidate_counts.match_date = pending.recorded_on)
 ), available AS (
-  SELECT * FROM assessed WHERE $25::text IS NULL OR candidate_state = $25
+  SELECT * FROM assessed WHERE ($25::text IS NULL OR candidate_state = $25)
+    AND ($29::text IS NULL OR $29 = 'ALL' OR candidate_overlap = $29)
 ), filtered AS (
   SELECT *, CASE WHEN $21::boolean THEN -amount ELSE 0 END AS priority_amount
   FROM available WHERE $8::text IS NULL OR bucket = $8
@@ -159,7 +173,7 @@ WITH receipt_scope AS (
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId",
          COALESCE(statement_entry_id, document_id) AS cursor_id, priority_amount,
-         candidate_count, candidate_state, invoice_id
+         candidate_count, candidate_state, shared_candidate_count, candidate_overlap, invoice_id
   FROM filtered
   WHERE $15::date IS NULL OR (priority_amount, recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
     > (-$22::numeric, $15::date, $16::text, $17::text, $18::uuid)
@@ -177,17 +191,26 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
            'multiple', count(*) FILTER (WHERE candidate_state = 'MULTIPLE')::text)
          FROM assessed WHERE $8::text IS NULL OR bucket = $8
        ) END AS "candidateSummary",
-       coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state', 'invoice_id'])
+       CASE WHEN $29::text IS NOT NULL THEN (
+         SELECT jsonb_build_object('none', count(*) FILTER (WHERE candidate_overlap = 'NONE')::text,
+           'shared', count(*) FILTER (WHERE candidate_overlap = 'SHARED')::text,
+           'exclusive', count(*) FILTER (WHERE candidate_overlap = 'EXCLUSIVE')::text)
+         FROM assessed WHERE $8::text IS NULL OR bucket = $8
+       ) END AS "candidateOverlapSummary",
+       coalesce((SELECT jsonb_agg((to_jsonb(lines) - ARRAY['cursor_id', 'priority_amount', 'candidate_count', 'candidate_state',
+         'shared_candidate_count', 'candidate_overlap', 'invoice_id'])
          || CASE WHEN invoice_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('invoiceId', invoice_id) END
          || CASE WHEN candidate_state IS NULL THEN '{}'::jsonb
            ELSE jsonb_build_object('candidateCount', candidate_count, 'candidateState', candidate_state) END
+         || CASE WHEN candidate_overlap IS NULL THEN '{}'::jsonb
+           ELSE jsonb_build_object('sharedCandidateCount', shared_candidate_count, 'candidateOverlap', candidate_overlap) END
          ORDER BY priority_amount, "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
   minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
-  candidatePerspective, candidateMaxDays,
+  candidatePerspective, candidateMaxDays, candidateOverlap,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -222,6 +245,10 @@ async function readBankReconciliationWorklist(db, actor, {
       'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE');
   }
   const statementPerspective = candidatePerspective === 'STATEMENT';
+  if (candidateOverlap !== undefined && (!statementPerspective || !candidateOverlapFilters.has(candidateOverlap))) {
+    fail(400, 'Selecione a perspectiva do extrato e uma opção válida de compartilhamento de candidatos.',
+      'INVALID_BANK_WORKLIST_CANDIDATE_OVERLAP');
+  }
   if (statementPerspective && ((source !== undefined && source !== 'STATEMENT') || documentId !== undefined || invoiceId !== undefined)) {
     fail(400, 'Consulte os candidatos de extrato com filtros de linhas bancárias.', 'INVALID_BANK_WORKLIST_CANDIDATE_PERSPECTIVE');
   }
@@ -240,11 +267,13 @@ async function readBankReconciliationWorklist(db, actor, {
   if (minimumAmount !== null && maximumAmount !== null && BigInt(minimumAmount) > BigInt(maximumAmount)) {
     fail(400, 'Informe o menor valor antes do maior.', 'INVALID_BANK_WORKLIST_AMOUNT_RANGE');
   }
-  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines, currencyTotals: totals, candidateSummary }] } = await db.query(worklist,
+  const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines,
+    currencyTotals: totals, candidateSummary, candidateOverlapSummary }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, effectiveSource ?? null, accountCode ?? null,
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
-      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective, candidateMaxDays ?? null]);
+      currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective,
+      candidateMaxDays ?? null, candidateOverlap ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -258,6 +287,7 @@ async function readBankReconciliationWorklist(db, actor, {
     report: { asOf, summary, agingBuckets, lines: page, truncated,
       ...(currencyTotals ? { currencyTotals: totals } : {}),
       ...(includeCandidates ? { candidateSummary } : {}),
+      ...(candidateOverlap === undefined ? {} : { candidateOverlapSummary }),
       ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId,
         ...(sort ? [last.amountMinor, currency] : [])]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: effectiveSource ?? null,
@@ -274,6 +304,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(candidateState === undefined ? {} : { candidateState }),
       ...(candidatePerspective === undefined ? {} : { candidatePerspective }),
       ...(candidateMaxDays === undefined ? {} : { candidateMaxDays: Number(candidateMaxDays) }),
+      ...(candidateOverlap === undefined ? {} : { candidateOverlap }),
       ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

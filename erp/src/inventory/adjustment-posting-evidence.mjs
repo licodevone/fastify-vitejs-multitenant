@@ -242,6 +242,48 @@ export async function compareInventoryAdjustmentPostingEvidenceRecord(client, ac
   return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields, recorded: record, current };
 }
 
+export async function compareInventoryPostingDraftRecords(db, actor, countId, { from, to } = {}) {
+  validateInventoryAdjustmentScope(actor, countId);
+  if ([from, to].some(id => typeof id !== 'string' || id.length !== 36 || !uuid.test(id))
+    || from.toLowerCase() === to.toLowerCase()) {
+    fail(400, 'Selecione dois registros distintos com minuta.', 'INVALID_INVENTORY_POSTING_DRAFT_COMPARISON');
+  }
+  const { rows } = await db.query(`SELECT ${fields}, report, ${reviewProjection}
+    FROM erp_inventory_posting_evidence_record evidence
+    WHERE id IN ($4, $5) AND count_id = (SELECT id FROM erp_inventory_count
+      WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'APPROVED')`,
+  [countId, actor.companyId, actor.branchId, from, to]);
+  if (rows.length !== 2) {
+    fail(404, 'Registro documental não encontrado nesta contagem.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
+  }
+  const byId = new Map(rows.map(({ review, ...record }) => [record.id, review ? { ...record, review } : record]));
+  const before = byId.get(from.toLowerCase());
+  const after = byId.get(to.toLowerCase());
+  const beforeDraft = before.report.postingDraft;
+  const afterDraft = after.report.postingDraft;
+  if (!beforeDraft || !afterDraft) {
+    fail(409, 'Os dois registros precisam conter minutas.', 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED');
+  }
+  const sameCurrency = beforeDraft.currency === afterDraft.currency;
+  const beforeLines = new Map(beforeDraft.lines.map(line => [line.account, line]));
+  const afterLines = new Map(afterDraft.lines.map(line => [line.account, line]));
+  const accountChanges = [...new Set([...beforeLines.keys(), ...afterLines.keys()])].sort().flatMap(account => {
+    const from = beforeLines.get(account) ?? null;
+    const to = afterLines.get(account) ?? null;
+    if (sameCurrency && isDeepStrictEqual(from, to)) return [];
+    return [{ account, from, to,
+      debitDeltaMinor: sameCurrency ? differenceMinor(from?.debitMinor, to?.debitMinor) : null,
+      creditDeltaMinor: sameCurrency ? differenceMinor(from?.creditMinor, to?.creditMinor) : null }];
+  });
+  return { schemaVersion: 1, countId: before.countId, from: before, to: after,
+    changedFields: changedEvidenceFields(before.report, after.report),
+    amountDeltaMinor: sameCurrency ? differenceMinor(beforeDraft.amountMinor, afterDraft.amountMinor) : null, accountChanges };
+}
+
+function differenceMinor(from = '0', to = '0') {
+  return String(BigInt(to) - BigInt(from));
+}
+
 function changedEvidenceFields(recorded, current) {
   return [...new Set([...Object.keys(recorded), ...Object.keys(current)])].sort()
     .filter(key => key !== 'postingDraft' || Object.hasOwn(recorded, key))

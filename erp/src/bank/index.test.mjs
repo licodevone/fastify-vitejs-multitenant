@@ -1030,6 +1030,27 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const nextStatementPage = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, cursor: statementPage.nextCursor });
     assert.deepEqual(nextStatementPage.lines.map(row => [row.reference, row.candidateState]), [['D-01', 'UNIQUE']]);
     assert.deepEqual(nextStatementPage.candidateSummary, statementPage.candidateSummary);
+    const overlaps = await exportBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'SHARED' });
+    assert.deepEqual(overlaps.candidateOverlapSummary, { none: '0', shared: '2', exclusive: '1' });
+    assert.equal(overlaps.filters.candidateOverlap, 'SHARED');
+    assert.deepEqual(overlaps.lines.map(row => [row.reference, row.candidateCount, row.sharedCandidateCount, row.candidateOverlap]),
+      [['D-01', '1', '1', 'SHARED']]);
+    const nextOverlap = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'SHARED', cursor: overlaps.nextCursor });
+    assert.deepEqual(nextOverlap.lines.map(row => row.reference), ['D-02']);
+    assert.deepEqual(nextOverlap.candidateOverlapSummary, overlaps.candidateOverlapSummary);
+    const exclusiveOverlap = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'EXCLUSIVE' });
+    assert.deepEqual(exclusiveOverlap.lines.map(row => [row.reference, row.sharedCandidateCount]), [['C-01', '0']]);
+    const narrowedOverlap = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'SHARED', reference: 'D-01' });
+    assert.deepEqual(narrowedOverlap.candidateOverlapSummary, { none: '0', shared: '1', exclusive: '0' });
+    assert.equal(narrowedOverlap.lines[0].sharedCandidateCount, '1');
+    const noOverlap = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateOverlap: 'SHARED', candidateMaxDays: '0' });
+    assert.deepEqual(noOverlap.candidateOverlapSummary, { none: '2', shared: '0', exclusive: '1' });
+    assert.deepEqual(noOverlap.lines, []);
     const sameDay = await listBankReconciliationWorklist(client, treasury,
       { ...statementSelection, limit: '5', candidateMaxDays: '0' });
     assert.deepEqual(sameDay.candidateSummary, { none: '2', unique: '1', multiple: '0' });
@@ -1053,6 +1074,8 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateOverlap: 'SHARED' }),
+    { code: 'INVALID_BANK_WORKLIST_CANDIDATE_OVERLAP' });
   for (const candidateMaxDays of ['367', '-1', '01', ['0']]) {
     await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateMaxDays }),
       { code: 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW' });
