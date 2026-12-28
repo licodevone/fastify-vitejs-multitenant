@@ -303,13 +303,13 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
     details.addEventListener("toggle", () => { if (details.open) void load(); });
     return details;
   }
-  const renderRow = draft => {
+  const renderRow = (draft, asOf) => {
     const actions = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(draft.id)}`;
     const dossier = element("a", "Baixar dossiê da preparação em JSON", "secondary");
-    dossier.href = `${path}/export`;
+    dossier.href = asOf ? `${path}/export?${new URLSearchParams({ asOf })}` : `${path}/export`;
     actions.append(dossier, renderComparison(path));
-    if (actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
+    if (!asOf && actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
       for (const [action, title] of [["ready", "Revisar prontidão"], ["cancel", "Cancelar preparação"]]) {
         if (action === "ready" && draft.status !== "DRAFT") continue;
         actions.append(button(title, () => openOperationalForm(title, `${path}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
@@ -321,18 +321,19 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
   const submit = element("button", "Consultar preparações", "secondary");
   submit.type = "submit";
   filters.append(field("status", "Situação da preparação", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
-    field("saleId", "UUID da venda", { optional: true, maxLength: 36 }), submit);
+    field("saleId", "UUID da venda", { optional: true, maxLength: 36 }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
   const firstPage = () => new URLSearchParams({ limit: "50" });
-  function show({ drafts, filteredCount, nextCursor }, query) {
+  function show({ drafts, filteredCount, nextCursor, asOf }, query) {
     const download = element("a", "Baixar metadados da página em JSON", "secondary");
     download.href = `${base}/export?${query}`;
     output.replaceChildren(drafts.length
-      ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], drafts.map(renderRow))
+      ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], drafts.map(draft => renderRow(draft, asOf)))
       : element("p", "Nenhuma preparação neste recorte da filial."), download);
-    feedback.textContent = `${filteredCount} preparações no recorte.`;
+    feedback.textContent = `${filteredCount} preparações no recorte.${asOf ? ` Situação até ${asOf} (UTC).` : ""}`;
     if (query.has("cursor")) output.append(button("Primeira página", () => {
       const first = new URLSearchParams(query);
       first.delete("cursor");

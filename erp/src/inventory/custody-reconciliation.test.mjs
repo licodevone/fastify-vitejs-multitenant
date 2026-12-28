@@ -6,9 +6,10 @@ import { migrate } from '../platform/store.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from './custody-reconciliation.mjs';
 import { exportCustodyIssueReversals, listCustodyIssueReversals } from './custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from './transferred-lot-trace.mjs';
+import { exportTransferredLotCustody, listTransferredLotCustody } from './transfers.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
-const destination = { companyId: 'horizonte', branchId: 'horizonte-mg', role: 'warehouse' };
+const destination = { companyId: 'horizonte', branchId: 'horizonte-mg', role: 'warehouse', id: 'estoque' };
 const origin = { ...destination, branchId: 'horizonte-sp' };
 
 test('conciliação de custódia confere o cursor e o perfil antes da consulta', async () => {
@@ -25,6 +26,9 @@ test('conciliação de custódia confere o cursor e o perfil antes da consulta',
     { code: 'INVALID_CUSTODY_RECONCILIATION_EVIDENCE_SCOPE' });
   await assert.rejects(getTransferredLotTrace(db, destination, { sku: 'AAA', lotCode: 'LOT-01', reconcileDispatches: '0' }),
     { code: 'INVALID_CUSTODY_TRACE_RECONCILIATION' });
+  await assert.rejects(listTransferredLotCustody(db, destination, { expiryDays: '366' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_DAYS' });
+  await assert.rejects(listTransferredLotCustody(db, destination, { expiryStatus: 'UNKNOWN' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_STATUS' });
+  await assert.rejects(listTransferredLotCustody(db, destination, { qualityStatus: 'UNKNOWN' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_QUALITY_STATUS' });
 });
 
 test('conciliação de custódia pagina por situação e SKU com total e exportação de todo o recorte', { skip: !url }, async t => {
@@ -183,5 +187,28 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
       issues: ['RECEIPT_OVER_DISPATCH', 'CUSTODY_RECEIPT_MISMATCH'],
     });
     assert.deepEqual(await exportTransferredLotTrace(db, destination, options), { schemaVersion: 1, ...divergent });
+  });
+
+  await t.test('classifica a validade no destino e combina bloqueio de qualidade no painel e no JSON', async () => {
+    const selection = { sku: 'AAA', summary: '1' };
+    const undated = await listTransferredLotCustody(db, destination, selection);
+    assert.deepEqual(undated.summary, [{ expiryStatus: 'WITHOUT_EXPIRY', qualityHeld: false, lotCount: '1' }]);
+    await db.query(`INSERT INTO erp_production_lot_expiry (report_id, expires_on, reason, recorded_by)
+      VALUES ('30000000-0000-4000-8000-000000000001', erp_lot_business_date('horizonte', 'horizonte-mg') + 1, 'Teste de horizonte', 'estoque');
+      INSERT INTO erp_production_lot_quality_hold (id, report_id, reason, held_by)
+      VALUES (gen_random_uuid(), '30000000-0000-4000-8000-000000000001', 'Teste de bloqueio', 'qualidade')`);
+    const outside = await listTransferredLotCustody(db, destination, { ...selection, expiryDays: '0' });
+    assert.equal(outside.lots[0].expiryStatus, 'VALID');
+    const filters = { ...selection, expiryDays: '1', expiryStatus: 'DUE_SOON', qualityStatus: 'HELD' };
+    const due = await listTransferredLotCustody(db, destination, filters);
+    assert.equal(due.filteredCount, '1');
+    assert.equal(due.lots[0].qualityHeld, true);
+    assert.equal(due.lots[0].expiryStatus, 'DUE_SOON');
+    assert.equal(due.lots[0].expiredAtDestination, false);
+    assert.deepEqual(due.summary, [{ expiryStatus: 'DUE_SOON', qualityHeld: true, lotCount: '1' }]);
+    assert.deepEqual(await exportTransferredLotCustody(db, destination, filters), { schemaVersion: 1, filters: { ...filters, expiryDays: 1 }, ...due });
+    assert.deepEqual((await listTransferredLotCustody(db, destination, { ...filters, qualityStatus: 'CLEAR' })).lots, []);
+    assert.deepEqual((await listTransferredLotCustody(db, origin, filters)).summary, []);
+    assert.equal((await listTransferredLotCustody(db, destination, { sku: 'AAA' })).lots[0].expiryStatus, undefined);
   });
 });

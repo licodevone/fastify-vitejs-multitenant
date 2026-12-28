@@ -248,13 +248,17 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerM
 }
 
 export async function inspectBranchClosingReconciliation(db, actor,
-  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField, amountSummary, fieldSummary } = {}) {
+  { period, branchId, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField,
+    amountSummary, fieldSummary, accountSummary } = {}) {
   requireCompanyClosingPeriod(actor, period);
   if (amountSummary !== undefined && amountSummary !== '1') {
     fail(400, 'Use amountSummary=1 para incluir os totais monetários por moeda.', 'INVALID_LEDGER_DIFFERENCE_AMOUNT_SUMMARY');
   }
   if (fieldSummary !== undefined && fieldSummary !== '1') {
     fail(400, 'Use fieldSummary=1 para incluir a contagem de divergências por campo.', 'INVALID_LEDGER_DIFFERENCE_FIELD_SUMMARY');
+  }
+  if (accountSummary !== undefined && accountSummary !== '1') {
+    fail(400, 'Use accountSummary=1 para incluir os totais monetários por conta.', 'INVALID_LEDGER_DIFFERENCE_ACCOUNT_SUMMARY');
   }
   const { rows: [branch] } = await db.query(`
     SELECT id AS "branchId", name AS "branchName"
@@ -263,7 +267,8 @@ export async function inspectBranchClosingReconciliation(db, actor,
 
   const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId },
     { period, offset, status, documentId, sourceEntryId, account, currency, module, mismatchField,
-      includeModuleSummary: true, includeAmountSummary: amountSummary === '1', includeFieldSummary: fieldSummary === '1' });
+      includeModuleSummary: true, includeAmountSummary: amountSummary === '1', includeFieldSummary: fieldSummary === '1',
+      includeAccountSummary: accountSummary === '1' });
   const position = Number(offset);
   const { missing, extra, mismatched } = report.summary;
   const filters = { ...(status === undefined ? {} : { status }), ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
@@ -272,7 +277,7 @@ export async function inspectBranchClosingReconciliation(db, actor,
     ...(currency === undefined ? {} : { currency: currency.trim().toUpperCase() }),
     ...(module === undefined ? {} : { module: module.trim().toLowerCase() }),
     ...(mismatchField === undefined ? {} : { mismatchField }), ...(amountSummary === undefined ? {} : { amountSummary }),
-    ...(fieldSummary === undefined ? {} : { fieldSummary }) };
+    ...(fieldSummary === undefined ? {} : { fieldSummary }), ...(accountSummary === undefined ? {} : { accountSummary }) };
   return { ...branch, ...report, offset: position, nextOffset: report.truncated ? position + report.differences.length : null,
     filteredCount: report.filteredCount ?? missing + extra + mismatched, ...(Object.keys(filters).length ? { filters } : {}) };
 }

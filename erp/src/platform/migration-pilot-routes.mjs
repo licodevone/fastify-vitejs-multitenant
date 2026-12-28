@@ -13,7 +13,7 @@ import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportS
   listServiceSlaQueue, listServiceTickets, readServiceSlaCycles } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
-import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
+import { getCustomerPortal, getCustomerPortalGrant, getCustomerPortalOrder, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, exportPurchaseQuarantineSampleDossier,
@@ -33,7 +33,7 @@ import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, l
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockCountLocationReview, listStockLocationCoverage,
   exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers,
-  listTransferredLotCustody } from '../inventory/transfers.mjs';
+  exportTransferredLotCustody, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
@@ -254,6 +254,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/customer-portal', async request => getCustomerPortal(pool, requireActor(request, { customerPortal: true })));
+  app.get('/api/customer-portal/orders/:id', async (request, reply) => {
+    const order = await getCustomerPortalOrder(pool, requireActor(request, { customerPortal: true }), request.params.id);
+    return reply.header('Cache-Control', 'private, no-store').send({ order });
+  });
   app.get('/api/localization/cross-border/sources', async request => listCrossBorderSources(pool, requireActor(request)));
   app.post('/api/localization/cross-border/preflight', async request => ({
     preflight: await buildCrossBorderPreflight(pool, requireActor(request), bodyObject(request)),
@@ -331,7 +335,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="dossie-transferencia-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request), { sku: request.query.sku }));
+  app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request), request.query));
+  app.get('/api/stock/transferred-lots/export', async (request, reply) => {
+    const report = await exportTransferredLotCustody(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="lotes-em-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
   app.get('/api/stock/transferred-lots/trace/export', async (request, reply) => {
     const report = await exportTransferredLotTrace(pool, requireActor(request), request.query);

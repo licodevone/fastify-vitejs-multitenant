@@ -93,6 +93,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Câmbio. A cobertura de cotações e a comparação entre fontes usam somente as versões e aprovações disponíveis até o corte UTC.
 - Transporte fiscal. As prévias de CT-e e MDF-e podem ser consultadas e exportadas com as versões e pareceres registrados até o corte UTC.
 - Governança. A fila de programações de testes filtra pelo atraso mínimo e resume a quantidade e o maior atraso por situação antes da paginação.
+- Contabilidade. O diagnóstico de fechamento detalha débitos, créditos e linhas incompletas dos lançamentos selecionados por conta e moeda antes da paginação.
+- Fiscal. A fila e o dossiê de preparações internas de NF-e de saída reconstroem o estado até um corte UTC, com os mesmos filtros na exportação.
+- Portal do cliente. O detalhe do pedido confere a concessão vigente e mostra quantidades pedidas, expedidas e pendentes, com o último despacho.
+- Estoque. A fila de lotes em custódia classifica a validade no fuso da filial de destino e permite combinar o prazo com a situação de qualidade.
 
 ## Próximas frentes independentes
 

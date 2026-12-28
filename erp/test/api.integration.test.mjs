@@ -6317,6 +6317,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(outboundDossierFile.headers['content-disposition'], 'attachment; filename="dossie-preparacao-fiscal-saida.json"');
   assert.equal(outboundDossierFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(outboundDossierFile.json(), { schemaVersion: 1, draft: reviewedDraft.json().draft });
+  const historicalOutboundDay = reviewedDraft.json().draft.reviewedAt.slice(0, 10);
+  const historicalOutboundQuery = `asOf=${historicalOutboundDay}&saleId=${domesticId}&status=READY`;
+  const historicalOutboundPage = await get(`${fiscalListPath}?${historicalOutboundQuery}`, billing);
+  assert.equal(historicalOutboundPage.asOf, historicalOutboundDay);
+  assert.equal(historicalOutboundPage.filteredCount, '1');
+  assert.deepEqual((await get(`${fiscalListPath}/export?${historicalOutboundQuery}`, billing)).drafts, outboundMetadata);
+  assert.deepEqual(await get(`${outboundDossierPath}?asOf=${historicalOutboundDay}`, billing),
+    { ...outboundDossierFile.json(), asOf: historicalOutboundDay });
+  assert.equal((await get(`${outboundDossierPath}?asOf=2000-01-01`, billing, 404)).code, 'FISCAL_OUT_DRAFT_NOT_FOUND');
   const outboundComparisonPath = `${fiscalListPath}/${reviewedDraft.json().draft.id}/comparison`;
   const outboundComparison = await get(outboundComparisonPath, fiscalReviewer);
   const reviewedOutboundLines = reviewedDraft.json().draft.lines;
@@ -8155,6 +8164,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(branchAmounts.filters, { ...documentReconciliation.filters, amountSummary: '1' });
   assert.deepEqual(await get(`${branchReconciliationPath}/export${branchAmountFilter}`, localAccountingManager),
     { schemaVersion: 1, ...branchAmounts });
+  const branchAccountSummaryFilter = `${branchAmountFilter}&accountSummary=1`;
+  const branchAccountSummary = await get(`${branchReconciliationPath}${branchAccountSummaryFilter}`, localAccountingManager);
+  assert.deepEqual(branchAccountSummary.accountSummary, []);
+  assert.equal(branchAccountSummary.filters.accountSummary, '1');
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${branchAccountSummaryFilter}`, localAccountingManager),
+    { schemaVersion: 1, ...branchAccountSummary });
   assert.equal((await get(`${branchReconciliationPath}${branchFilter}&documentId=invalid`, localAccountingManager, 400)).code,
     'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
   const sourceEntryFilter = `${branchFilter}&${new URLSearchParams({ sourceEntryId: 'ID-LANCAMENTO-INEXISTENTE' })}`;
@@ -9531,12 +9546,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(portalResult.customer.id, customerId);
   assert.ok(portalResult.orders.some(order => order.id === saleForLoad.id));
   assert.ok(!portalResult.orders.some(order => order.id === domesticId));
+  const portalOrderPath = `/api/customer-portal/orders/${saleForLoad.id}`;
+  const portalOrder = await app.inject({ url: portalOrderPath, headers: { cookie: portal } });
+  assert.equal(portalOrder.statusCode, 200, portalOrder.payload);
+  assert.equal(portalOrder.headers['cache-control'], 'private, no-store');
+  assert.equal(portalOrder.json().order.id, saleForLoad.id);
+  assert.ok(portalOrder.json().order.lastShipmentAt);
+  assert.ok(portalOrder.json().order.items.some(row => BigInt(row.shippedQuantity) > 0n));
+  assert.doesNotMatch(portalOrder.payload, /lotCode|positionId|allocationId|journal|customerPartner/);
+  await get(`/api/customer-portal/orders/${domesticId}`, portal, 404);
+  await get(portalOrderPath, crmManager, 403);
   const portalTicket = portalResult.tickets.find(row => row.id === ticket.id);
   assert.equal(portalTicket.salesOrderId, saleForLoad.id);
   assert.equal(portalTicket.description, undefined);
   const revokedPortal = await post(crmManager, grantUrl, { version: grantedPortal.json().grant.version, partnerId: null, reason: 'Encerrar acesso piloto' });
   assert.equal(revokedPortal.statusCode, 200, revokedPortal.payload);
   assert.deepEqual((await get('/api/customer-portal', portal)).orders, []);
+  await get(portalOrderPath, portal, 404);
 
   const packetUrl = '/api/fiscal/transport/loads/' + stagedLoad.json().load.id + '/packet';
   await get(packetUrl, dispatcher, 403);
@@ -9869,6 +9895,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
   const filteredCustody = await get('/api/stock/transferred-lots?sku=kit', receivingWarehouse);
   assert.deepEqual(filteredCustody.lots, custody.lots.filter(row => row.sku === 'KIT'));
+  const custodyClassQuery = '?sku=KIT&expiryStatus=WITHOUT_EXPIRY&qualityStatus=CLEAR&summary=1';
+  const classifiedCustody = await get(`/api/stock/transferred-lots${custodyClassQuery}`, receivingWarehouse);
+  assert.ok(classifiedCustody.lots.some(row => row.lotCode === trackedTransferItem.lotCode));
+  assert.ok(classifiedCustody.lots.every(row => row.expiryStatus === 'WITHOUT_EXPIRY' && !row.qualityHeld));
+  const custodyClassFile = await get(`/api/stock/transferred-lots/export${custodyClassQuery}`, receivingWarehouse);
+  assert.deepEqual(custodyClassFile, { schemaVersion: 1, filters: {
+    sku: 'KIT', expiryStatus: 'WITHOUT_EXPIRY', qualityStatus: 'CLEAR', expiryDays: 30, summary: '1',
+  }, ...classifiedCustody });
   assert.deepEqual((await get('/api/stock/transferred-lots?sku=SEM-CUSTODIA', receivingWarehouse)).lots, []);
   assert.equal((await get('/api/stock/transferred-lots?sku=%00', receivingWarehouse, 400)).code, 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU');
   await get('/api/stock/transferred-lots?sku=KIT', requester, 403);

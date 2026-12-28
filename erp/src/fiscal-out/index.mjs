@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isValidBrazilianCnpj, normalizeBrazilianCnpj } from '../localization/brasil.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -12,6 +13,22 @@ const originIssues = new Set(['FISCAL_OUT_SALE_NOT_FOUND', 'FISCAL_OUT_INVOICE_N
 const draftRegistryLimit = 100;
 const draftRegistryColumns = `id, sale_id AS "saleId", status, environment, created_at AS "createdAt",
   reviewed_at AS "reviewedAt", cancelled_at AS "cancelledAt"`;
+const visibleDraftColumns = `id, company_id, branch_id, sale_id, invoice_id, environment, verification, customer_snapshot, currency,
+  invoice_total_minor, line_snapshot, created_by, created_at,
+  CASE WHEN ends_at IS NULL THEN status WHEN cancelled_at < ends_at THEN 'CANCELLED'
+    WHEN reviewed_at < ends_at THEN 'READY' ELSE 'DRAFT' END AS status,
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN reviewed_at END AS reviewed_at,
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN reviewed_by END AS reviewed_by,
+  CASE WHEN ends_at IS NULL OR reviewed_at < ends_at THEN review_reason END AS review_reason,
+  CASE WHEN ends_at IS NULL OR cancelled_at < ends_at THEN cancelled_at END AS cancelled_at,
+  CASE WHEN ends_at IS NULL OR cancelled_at < ends_at THEN cancelled_by END AS cancelled_by,
+  CASE WHEN ends_at IS NULL OR cancelled_at < ends_at THEN cancellation_reason END AS cancellation_reason`;
+
+function validateDraftCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FISCAL_OUT_CUTOFF');
+  }
+}
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de preparação fiscal.', 'FISCAL_OUT_ACCESS_DENIED');
@@ -92,8 +109,9 @@ async function readOrigin(client, actor, saleId, invoiceId, { lock = true } = {}
   };
 }
 
-async function readOutboundFiscalDrafts(db, actor, { saleId, status, limit, cursor } = {}, columns) {
+async function readOutboundFiscalDrafts(db, actor, { saleId, status, limit, cursor, asOf } = {}, columns) {
   authorize(actor, draftReaders);
+  validateDraftCutoff(asOf);
   const selectedSale = saleId === undefined ? null : identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND').toLowerCase();
   if (status !== undefined && !draftStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de saída.', 'INVALID_FISCAL_OUT_STATUS');
@@ -105,10 +123,13 @@ async function readOutboundFiscalDrafts(db, actor, { saleId, status, limit, curs
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para a lista de preparações.', 'INVALID_FISCAL_OUT_CURSOR');
   }
-  const paged = limit !== undefined || cursor !== undefined;
-  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
-      SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2
+  const paged = limit !== undefined || cursor !== undefined || asOf !== undefined;
+  const { rows } = await db.query(`WITH cutoff AS (
+      SELECT (($8::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), scoped AS NOT MATERIALIZED (
+      SELECT ${visibleDraftColumns} FROM erp_outbound_fiscal_draft CROSS JOIN cutoff WHERE company_id = $1 AND branch_id = $2
         AND ($3::uuid IS NULL OR sale_id = $3)
+        AND (ends_at IS NULL OR created_at < ends_at)
     ), anchor AS (
       SELECT created_at, id FROM scoped WHERE id = $6::uuid
     ), filtered AS NOT MATERIALIZED (
@@ -120,14 +141,15 @@ async function readOutboundFiscalDrafts(db, actor, { saleId, status, limit, curs
       CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
       ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY sort_at DESC, id DESC`,
-    [actor.companyId, actor.branchId, selectedSale, status ?? null, size + 1, cursor ?? null, paged]);
+    [actor.companyId, actor.branchId, selectedSale, status ?? null, size + 1, cursor ?? null, paged, asOf ?? null]);
   const { cursorFound, filteredCount } = rows[0];
   if (!cursorFound) fail(400, 'Use um cursor da filial e da venda consultadas.', 'INVALID_FISCAL_OUT_CURSOR');
   const drafts = rows[0].id ? rows.slice(0, size).map(({ sort_at, filteredCount, cursorFound, ...draft }) => draft) : [];
   const truncated = rows.length > size;
   return { drafts, truncated, pagination: paged ? { truncated, filteredCount,
     nextCursor: truncated ? drafts.at(-1).id : null } : {}, filters: { saleId: selectedSale, status: status ?? null,
-    ...(limit !== undefined ? { limit: size } : {}), ...(cursor !== undefined ? { cursor: cursor.toLowerCase() } : {}) } };
+    ...(limit !== undefined ? { limit: size } : {}), ...(cursor !== undefined ? { cursor: cursor.toLowerCase() } : {}),
+    ...(asOf === undefined ? {} : { asOf }) } };
 }
 
 export async function listOutboundFiscalDrafts(db, actor, selection) {
@@ -135,8 +157,8 @@ export async function listOutboundFiscalDrafts(db, actor, selection) {
 }
 
 export async function readOutboundFiscalDraftPage(db, actor, selection) {
-  const { drafts, pagination } = await readOutboundFiscalDrafts(db, actor, selection, '*');
-  return { drafts: drafts.map(expose), ...pagination };
+  const { drafts, pagination, filters } = await readOutboundFiscalDrafts(db, actor, selection, '*');
+  return { drafts: drafts.map(expose), ...pagination, ...(filters.asOf === undefined ? {} : { asOf: filters.asOf }) };
 }
 
 export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
@@ -144,16 +166,19 @@ export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, drafts, truncated, ...pagination };
 }
 
-export async function exportOutboundFiscalDraftDossier(db, actor, id) {
-  const draft = await readDraft(db, actor, id);
-  return { schemaVersion: 1, draft: expose(draft) };
+export async function exportOutboundFiscalDraftDossier(db, actor, id, { asOf } = {}) {
+  const draft = await readDraft(db, actor, id, asOf);
+  return { schemaVersion: 1, draft: expose(draft), ...(asOf === undefined ? {} : { asOf }) };
 }
 
-async function readDraft(db, actor, id) {
+async function readDraft(db, actor, id, asOf) {
   authorize(actor, draftReaders);
+  validateDraftCutoff(asOf);
   const { rows: [draft] } = await db.query(
-    'SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $3',
-    [actor.companyId, actor.branchId, identifier(id, 'FISCAL_OUT_DRAFT_NOT_FOUND')],
+    `WITH cutoff AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+     SELECT ${visibleDraftColumns} FROM erp_outbound_fiscal_draft CROSS JOIN cutoff
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND (ends_at IS NULL OR created_at < ends_at)`,
+    [actor.companyId, actor.branchId, identifier(id, 'FISCAL_OUT_DRAFT_NOT_FOUND'), asOf ?? null],
   );
   if (!draft) fail(404, 'Preparação fiscal não encontrada na filial.', 'FISCAL_OUT_DRAFT_NOT_FOUND');
   return draft;

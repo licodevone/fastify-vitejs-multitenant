@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from './customer-portal.mjs';
+import { getCustomerPortal, getCustomerPortalGrant, getCustomerPortalOrder, setCustomerPortalGrant } from './customer-portal.mjs';
 
 const manager = { id: 'manager', role: 'crm_manager', companyId: 'co', branchId: 'main' };
 const portalUser = { ...manager, id: 'main-customer_portal', role: 'customer_portal' };
@@ -14,6 +14,8 @@ test('portal exige a identidade de demonstração dedicada e restringe a gestão
   const noDb = { query: async () => assert.fail('não deveria consultar o banco') };
   await assert.rejects(getCustomerPortal(noDb, manager), { code: 'CRM_PORTAL_ACCESS_DENIED' });
   await assert.rejects(getCustomerPortal(noDb, { ...portalUser, id: 'other-customer_portal' }), { code: 'CRM_PORTAL_ACCESS_DENIED' });
+  await assert.rejects(getCustomerPortalOrder(noDb, manager, randomUUID()), { code: 'CRM_PORTAL_ACCESS_DENIED' });
+  await assert.rejects(getCustomerPortalOrder(noDb, portalUser, 'invalid'), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   await assert.rejects(getCustomerPortalGrant(noDb, portalUser), { code: 'CRM_PORTAL_ACCESS_DENIED' });
   await assert.rejects(setCustomerPortalGrant(noDb, portalUser, {}), { code: 'CRM_PORTAL_ACCESS_DENIED' });
   await assert.rejects(setCustomerPortalGrant(noDb, manager, { version: 0, partnerId: randomUUID(), branchId: 'other', reason: 'Não autorizado' }),
@@ -45,9 +47,14 @@ test('portal filtra dados no servidor, preserva a evidência da concessão e rev
   const snapshot = (id, status = 'CONFIRMED') => ({
     customerPartner: { id, taxId: 'dado protegido' }, status, currency: 'BRL', totalMinor: 1000, journal: ['interno'],
   });
+  const shipmentDate = '2026-01-02T10:00:00.000Z';
+  const partial = { ...snapshot(first, 'PARTIALLY_SHIPPED'),
+    items: [{ sku: 'CAIXA', quantity: 4, unitPriceMinor: 30 }, { sku: 'FITA', quantity: 1 }],
+    shipments: [{ occurredAt: '2026-01-01T10:00:00.000Z', items: [{ sku: 'CAIXA', quantity: 1, positionId: 'privado' }] },
+      { occurredAt: shipmentDate, items: [{ sku: 'CAIXA', quantity: 2, lotCode: 'interno' }] }] };
   await db.query(`INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES
     ($1,'co','main',$2), ($3,'co','main',$4), ($5,'co','main',$6), ($7,'co','other',$2)`,
-  [sale, snapshot(first), draft, snapshot(first, 'DRAFT'), otherSale, snapshot(second), otherBranchSale]);
+  [sale, partial, draft, snapshot(first, 'DRAFT'), otherSale, snapshot(second), otherBranchSale]);
   await db.query(`INSERT INTO erp_crm_service_ticket
     (id, company_id, branch_id, partner_id, partner_name, sales_order_id, subject, description, created_by)
     VALUES ($1,'co','main',$2,'A',$3,'Entrega','nota interna','agent'),
@@ -58,6 +65,7 @@ test('portal filtra dados no servidor, preserva a evidência da concessão e rev
   const change = (version, partnerId) => transaction(db, client => setCustomerPortalGrant(client, manager,
     { version, partnerId, reason: 'Revisão de concessão' }));
   assert.equal((await getCustomerPortal(db, portalUser)).customer, null);
+  await assert.rejects(getCustomerPortalOrder(db, portalUser, sale), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   assert.deepEqual(await getCustomerPortalGrant(db, manager), { grant: null });
   await assert.rejects(change(0, external), { code: 'CUSTOMER_NOT_FOUND' });
   const grant = await change(0, first);
@@ -72,8 +80,18 @@ test('portal filtra dados no servidor, preserva a evidência da concessão e rev
   assert.equal(view.tickets.find(record => record.id === draftTicket).salesOrderId, null);
   assert.equal(view.tickets[0].description, undefined);
   assert.equal(view.tickets[0].createdBy, undefined);
+  const detail = await getCustomerPortalOrder(db, portalUser, sale);
+  assert.deepEqual(detail, { id: sale, status: 'PARTIALLY_SHIPPED', currency: 'BRL', totalMinor: '1000',
+    updatedAt: new Date(view.orders[0].updatedAt), lastShipmentAt: new Date(shipmentDate), items: [
+      { sku: 'CAIXA', orderedQuantity: '4', shippedQuantity: '3', pendingQuantity: '1' },
+      { sku: 'FITA', orderedQuantity: '1', shippedQuantity: '0', pendingQuantity: '1' },
+    ] });
+  for (const hidden of [draft, otherSale, otherBranchSale]) {
+    await assert.rejects(getCustomerPortalOrder(db, portalUser, hidden), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
+  }
   await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [first]);
   assert.equal((await getCustomerPortal(db, portalUser)).customer, null);
+  await assert.rejects(getCustomerPortalOrder(db, portalUser, sale), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   assert.equal((await getCustomerPortalGrant(db, manager)).grant.active, false);
   const racing = await Promise.allSettled([change(1, second), change(1, null)]);
   assert.equal(racing.filter(result => result.status === 'fulfilled').length, 1);
@@ -84,5 +102,6 @@ test('portal filtra dados no servidor, preserva a evidência da concessão e rev
   assert.equal(revoked.customer, null);
   assert.deepEqual(revoked.tickets, []);
   assert.deepEqual(revoked.orders, []);
+  await assert.rejects(getCustomerPortalOrder(db, portalUser, sale), { code: 'CRM_PORTAL_ORDER_NOT_FOUND' });
   await assert.rejects(db.query('DELETE FROM erp_crm_customer_portal_grant WHERE version = 1'), /append-only/);
 });

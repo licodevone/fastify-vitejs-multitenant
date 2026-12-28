@@ -894,16 +894,39 @@ export function renderCustomerPortalGrant(grant, { element, button, openOperatio
   return section;
 }
 
-export function renderCustomerPortal(container, data, { element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText }) {
+export function renderCustomerPortal(container, data, { api, element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText }) {
   const header = element("h2", data.customer?.name ?? "Portal do cliente");
   if (!data.customer) {
     container.replaceChildren(header, element("p", "O perfil de demonstração ainda não tem acesso a um cliente ativo nesta filial."));
     return;
   }
   const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
+  function shipmentDetails(orderId) {
+    const details = element("details");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    details.append(element("summary", "Consultar expedição"), output);
+    let loading = false;
+    details.addEventListener("toggle", async () => {
+      if (!details.open || loading) return;
+      loading = true;
+      output.textContent = "Consultando expedição…";
+      try {
+        const { order } = await api(`/api/customer-portal/orders/${encodeURIComponent(orderId)}`);
+        output.replaceChildren(element("p", order.lastShipmentAt
+          ? `Última expedição registrada em ${activityDate(order.lastShipmentAt)}.`
+          : "Nenhuma expedição registrada."),
+        order.items.length ? makeTable(["SKU", "Pedido", "Expedido", "A expedir"],
+          order.items.map(row => [row.sku, row.orderedQuantity, row.shippedQuantity, row.pendingQuantity]))
+          : element("p", "Nenhum item disponível para este pedido."));
+      } catch (error) { output.textContent = error.message; }
+      finally { loading = false; }
+    });
+    return details;
+  }
   container.replaceChildren(header, element("h3", "Pedidos"),
-    data.orders.length ? makeTable(["Pedido", "Situação", "Valor", "Atualizado em"], data.orders.map(order => [
-      purchaseNumber(order), statusText(order.status), accountingMoney(order.totalMinor, order.currency), activityDate(order.updatedAt),
+    data.orders.length ? makeTable(["Pedido", "Situação", "Valor", "Atualizado em", "Expedição"], data.orders.map(order => [
+      purchaseNumber(order), statusText(order.status), accountingMoney(order.totalMinor, order.currency), activityDate(order.updatedAt), shipmentDetails(order.id),
     ])) : element("p", "Nenhum pedido disponível."),
     element("h3", "Chamados"),
     data.tickets.length ? makeTable(["Assunto", "Pedido", "Situação", "Atualizado em", "Prazo de resolução"], data.tickets.map(ticket => [

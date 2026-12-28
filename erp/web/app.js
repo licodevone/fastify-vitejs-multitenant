@@ -472,7 +472,7 @@ function renderAlternate() {
   if (state.view === "projetos") return renderProjects(container);
   if (state.view === "crm") return renderCrm(container);
   if (state.view === "portal-cliente") return renderCustomerPortal(container, state.customerPortal, {
-    element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText,
+    api, element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText,
   });
   if (state.view === "operacoes-internacionais") return renderCrossBorderPreflight(container, state.crossBorderSources, {
     actor: state.actor, api, element, field, button, makeTable, accountingMoney, statusText, purchaseNumber, openOperationalForm, activityDate,
@@ -4285,7 +4285,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     field("documentId", "ID do documento", { maxLength: 36, optional: true }),
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
-    field("currency", "Código da moeda", { maxLength: 3, optional: true }), submit);
+    field("currency", "Código da moeda", { maxLength: 3, optional: true }),
+    field("accountSummary", "Totais por conta", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }), submit);
     const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters, amountSummary: "1", fieldSummary: "1" });
     let loading = false;
     async function loadPage(offset, filters, control) {
@@ -4295,7 +4296,8 @@ function renderCompanyPeriodClosingReadiness(month) {
       notice.textContent = "Consultando divergências da filial.";
       try {
         const report = await api(`${branchPath}?${pageQuery(offset, filters)}`);
-        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary, report.amountSummary, report.fieldSummary);
+        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary,
+          report.amountSummary, report.fieldSummary, report.accountSummary);
         const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
         notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
@@ -4305,7 +4307,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = [], amountSummary = [], fieldSummary = []) {
+    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = [], amountSummary = [], fieldSummary = [], accountSummary = []) {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
       download.href = `${branchPath}/export?${pageQuery(offset, filters)}`;
       const controls = element("div", undefined, "filter");
@@ -4342,14 +4344,22 @@ function renderCompanyPeriodClosingReadiness(month) {
         totals.firstElementChild.prepend(element("caption", "Divergências antes do filtro por campo"));
         content.prepend(totals);
       }
+      const money = (minor, currency) => /^[A-Z]{3}$/.test(currency ?? "")
+        ? accountingMoney(minor, currency) : `${minor} unidade(s) mínima(s)`;
+      const amountHeaders = ["Moeda", "Débitos na origem", "Créditos na origem", "Débitos no razão", "Créditos no razão",
+        "Linhas incompletas na origem", "Linhas incompletas no razão"];
+      const amountCells = item => [item.currency ?? "Sem moeda",
+        money(item.sourceDebitMinor, item.currency), money(item.sourceCreditMinor, item.currency),
+        money(item.ledgerDebitMinor, item.currency), money(item.ledgerCreditMinor, item.currency),
+        item.incompleteSourceLines, item.incompleteLedgerLines];
+      if (accountSummary.length) {
+        const accounts = makeTable(["Conta", ...amountHeaders],
+          accountSummary.map(item => [item.account ?? "Sem conta", ...amountCells(item)]));
+        accounts.firstElementChild.prepend(element("caption", "Partidas dos lançamentos selecionados por conta e moeda"));
+        content.prepend(accounts);
+      }
       if (amountSummary.length) {
-        const money = (minor, currency) => /^[A-Z]{3}$/.test(currency ?? "")
-          ? accountingMoney(minor, currency) : `${minor} unidade(s) mínima(s)`;
-        const totals = makeTable(["Moeda", "Débitos na origem", "Créditos na origem", "Débitos no razão", "Créditos no razão",
-          "Linhas incompletas na origem", "Linhas incompletas no razão"], amountSummary.map(item => [item.currency ?? "Sem moeda",
-          money(item.sourceDebitMinor, item.currency), money(item.sourceCreditMinor, item.currency),
-          money(item.ledgerDebitMinor, item.currency), money(item.ledgerCreditMinor, item.currency),
-          item.incompleteSourceLines, item.incompleteLedgerLines]));
+        const totals = makeTable(amountHeaders, amountSummary.map(amountCells));
         totals.firstElementChild.prepend(element("caption", "Valores das divergências em toda a seleção"));
         content.prepend(totals);
       }

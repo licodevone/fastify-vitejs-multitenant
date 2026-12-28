@@ -191,4 +191,31 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   await assert.rejects(exportOutboundFiscalDraftRegistry(db, { ...reviewer, role: 'requester' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
   await act(reviewer, first.nextCursor, 'cancel');
   assert.deepEqual(await readOutboundFiscalDraftPage(db, reviewer, after), { ...second, filteredCount: '101' });
+
+  await db.query(`UPDATE erp_outbound_fiscal_draft SET created_at = '2002-01-01T23:59:59.999999Z',
+    reviewed_at = '2002-01-02T00:00:00Z', cancelled_at = '2002-01-03T00:00:00Z' WHERE id = $1`, [draft.id]);
+  await db.query(`UPDATE erp_outbound_fiscal_draft SET created_at = '2002-01-02T00:00:00Z' WHERE id = $1`, [later.id]);
+  const historicalSelection = { asOf: '2002-01-01', status: 'DRAFT', limit: '1' };
+  const historicalPage = await readOutboundFiscalDraftPage(db, reviewer, historicalSelection);
+  assert.equal(historicalPage.asOf, historicalSelection.asOf);
+  assert.equal(historicalPage.filteredCount, '1');
+  assert.equal(historicalPage.nextCursor, null);
+  const [historical] = historicalPage.drafts;
+  assert.deepEqual([historical.id, historical.status, historical.reviewedAt, historical.reviewedBy, historical.reviewReason,
+    historical.cancelledAt, historical.cancelledBy, historical.cancellationReason], [draft.id, 'DRAFT', null, null, null, null, null, null]);
+  assert.deepEqual(await exportOutboundFiscalDraftDossier(db, biller, draft.id, historicalSelection),
+    { schemaVersion: 1, asOf: historicalSelection.asOf, draft: historical });
+  const historicalExport = await exportOutboundFiscalDraftRegistry(db, reviewer, historicalSelection);
+  assert.deepEqual(historicalExport.drafts, [metadata(historical)]);
+  assert.equal(historicalExport.filters.asOf, historicalSelection.asOf);
+  assert.doesNotMatch(JSON.stringify(historicalExport), /customer|reviewReason|cancelledBy/);
+  const readyAtCutoff = await readOutboundFiscalDraftPage(db, reviewer, { asOf: '2002-01-02', status: 'READY' });
+  assert.deepEqual(readyAtCutoff.drafts.map(row => [row.id, row.reviewedBy, row.cancelledAt]), [[draft.id, reviewer.id, null]]);
+  const cancelledAtCutoff = await exportOutboundFiscalDraftDossier(db, reviewer, draft.id, { asOf: '2002-01-03' });
+  assert.equal(cancelledAtCutoff.draft.status, 'CANCELLED');
+  assert.equal(cancelledAtCutoff.draft.cancelledBy, reviewer.id);
+  assert.equal((await readOutboundFiscalDraftPage(db, remote, historicalSelection)).filteredCount, '0');
+  await assert.rejects(exportOutboundFiscalDraftDossier(db, reviewer, later.id, historicalSelection), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(readOutboundFiscalDraftPage(db, reviewer, { ...historicalSelection, cursor: later.id }), { code: 'INVALID_FISCAL_OUT_CURSOR' });
+  await assert.rejects(readOutboundFiscalDraftPage(null, reviewer, { asOf: '2002-02-29' }), { code: 'INVALID_FISCAL_OUT_CUTOFF' });
 });

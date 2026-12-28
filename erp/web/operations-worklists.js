@@ -1207,11 +1207,11 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   details.append(element("summary", "Transferências entre filiais"), filters, output);
   const labels = { create: "Criação", dispatch: "Despachar", receive: "Recebimento", cancel: "Cancelar" };
   const warehouse = actor.role === "warehouse";
+  const expiryLabels = { EXPIRED: "Vencido", DUE_SOON: "Vence no horizonte", VALID: "Vence após o horizonte", WITHOUT_EXPIRY: "Sem validade" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let transferQuery = "";
-  let selectedCustodySku = "";
+  let custodyQuery = new URLSearchParams({ summary: "1" });
   let selectedReleaseStatus = "";
-  const custodyUrl = sku => sku ? `${custodyPath}?${new URLSearchParams({ sku })}` : custodyPath;
   filters.addEventListener("submit", event => {
     event.preventDefault();
     if (search.disabled) return;
@@ -1227,7 +1227,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     try {
       const query = transferQuery;
       const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
-        api(`${path}${query}`), api(custodyUrl(selectedCustodySku)), api(releasePath),
+        api(`${path}${query}`), api(`${custodyPath}?${custodyQuery}`), api(releasePath),
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
@@ -1259,32 +1259,45 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       const custodyForm = element("form", undefined, "filter");
       const custodySubmit = element("button", "Consultar lotes em custódia", "secondary");
       custodySubmit.type = "submit";
-      custodyForm.append(field("sku", "SKU em custódia", { optional: true, maxLength: 80, value: selectedCustodySku }), custodySubmit);
+      custodyForm.append(field("sku", "SKU em custódia", { optional: true, maxLength: 80, value: custodyQuery.get("sku") ?? "" }),
+        field("expiryStatus", "Situação da validade", { optional: true, choices: [["", "Todas"], ...Object.entries(expiryLabels)],
+          value: custodyQuery.get("expiryStatus") ?? "" }),
+        field("expiryDays", "Horizonte de validade em dias", { type: "number", min: 0, max: 365, value: custodyQuery.get("expiryDays") ?? "30" }),
+        field("qualityStatus", "Qualidade", { optional: true, choices: [["", "Todas"], ["HELD", "Bloqueado"], ["CLEAR", "Sem bloqueio"]],
+          value: custodyQuery.get("qualityStatus") ?? "" }), custodySubmit);
       const custodyOutput = element("div");
       custodyOutput.setAttribute("aria-live", "polite");
       output.append(element("h4", "Lotes em custódia nesta filial"),
         element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
         custodyForm, custodyOutput);
-      function showCustody({ lots, truncated }) {
+      function showCustody({ lots, truncated, asOf, filteredCount, summary }) {
         custodyOutput.replaceChildren(lots.length ? makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], lots.map(lot => [
-          lot.sku, lot.lotCode, lot.originBranchId, lot.quantity, lot.expiresOn ?? "—", lot.qualityHeld ? "Bloqueado" : "Sem bloqueio",
+          lot.sku, lot.lotCode, lot.originBranchId, lot.quantity,
+          lot.expiresOn ? `${expiryLabels[lot.expiryStatus]} · ${lot.expiresOn}` : expiryLabels.WITHOUT_EXPIRY, lot.qualityHeld ? "Bloqueado" : "Sem bloqueio",
           warehouse && !lot.expiresOn && !lot.qualityHeld && !releaseRegistry.releases.some(release => release.reportId === lot.reportId && release.status === "PENDING")
             ? button("Solicitar liberação", () => openOperationalForm("Solicitar liberação para estoque genérico", releasePath, [
               { name: "quantity", label: `Quantidade (até ${lot.quantity})`, options: { maxLength: 19, value: lot.quantity } },
               { name: "evidenceReference", label: "Referência da conferência física", options: { maxLength: 160 } }, reason,
             ], `Lote ${lot.lotCode} de ${lot.originBranchId}. A liberação exige revisão independente.`, { reportId: lot.reportId })) : "—",
         ])) : element("p", "Nenhum lote em custódia neste recorte."));
-        if (truncated) custodyOutput.append(element("p", "Exibindo um recorte dos lotes em custódia."));
+        custodyOutput.prepend(element("p", `${filteredCount} lotes no recorte em ${asOf}, na data local da filial.`));
+        if (summary.length) custodyOutput.prepend(makeTable(["Validade", "Qualidade", "Lotes"],
+          summary.map(row => [expiryLabels[row.expiryStatus], row.qualityHeld ? "Bloqueado" : "Sem bloqueio", row.lotCount])));
+        if (truncated) custodyOutput.append(element("p", "Exibindo os primeiros 100 lotes em custódia."));
+        const download = element("a", "Baixar lotes em custódia em JSON", "secondary");
+        download.href = `${custodyPath}/export?${custodyQuery}`;
+        custodyOutput.append(download);
       }
       custodyForm.addEventListener("submit", async event => {
         event.preventDefault();
         if (custodySubmit.disabled) return;
-        const sku = new FormData(custodyForm).get("sku").trim();
+        const selection = new URLSearchParams([...new FormData(custodyForm)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+        selection.set("summary", "1");
         custodySubmit.disabled = true;
         try {
-          const report = await api(custodyUrl(sku));
+          const report = await api(`${custodyPath}?${selection}`);
           if (!custodyForm.isConnected) return;
-          selectedCustodySku = sku;
+          custodyQuery = selection;
           showCustody(report);
         } catch (error) {
           custodyOutput.replaceChildren(element("p", error.message));

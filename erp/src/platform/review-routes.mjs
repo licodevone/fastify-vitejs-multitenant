@@ -311,7 +311,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/outbound/drafts/:id/export', async (request, reply) => {
-    const report = await exportOutboundFiscalDraftDossier(pool, requireActor(request), request.params.id);
+    const report = await exportOutboundFiscalDraftDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-preparacao-fiscal-saida.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

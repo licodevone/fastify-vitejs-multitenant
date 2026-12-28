@@ -150,16 +150,17 @@ WITH bounds AS (
          count(*) FILTER (WHERE status = 'MISMATCH')::int AS mismatched
   FROM filtered WHERE $12::boolean GROUP BY module
 ), amount_lines AS (
-  SELECT side.currency, side.origin, line.value->>'debitMinor' AS debit, line.value->>'creditMinor' AS credit
+  SELECT side.currency, side.origin, line.value->>'account' AS account,
+    line.value->>'debitMinor' AS debit, line.value->>'creditMinor' AS credit
   FROM filtered
   CROSS JOIN LATERAL (VALUES
     ('source', source_metadata->>'currency', source_lines, status <> 'EXTRA'),
     ('ledger', posted_metadata->>'currency', posted_lines, status <> 'MISSING')
   ) side(origin, currency, lines, present)
   LEFT JOIN LATERAL jsonb_array_elements(side.lines) line(value) ON true
-  WHERE $14::boolean AND side.present
+  WHERE ($14::boolean OR $16::boolean) AND side.present
 ), amount_totals AS (
-  SELECT currency,
+  SELECT currency, account, grouping(account) AS by_currency,
     coalesce(sum(debit) FILTER (WHERE origin = 'source'), 0)::text AS "sourceDebitMinor",
     coalesce(sum(credit) FILTER (WHERE origin = 'source'), 0)::text AS "sourceCreditMinor",
     coalesce(sum(debit) FILTER (WHERE origin = 'ledger'), 0)::text AS "ledgerDebitMinor",
@@ -167,11 +168,12 @@ WITH bounds AS (
     count(*) FILTER (WHERE origin = 'source' AND (debit IS NULL OR credit IS NULL))::text AS "incompleteSourceLines",
     count(*) FILTER (WHERE origin = 'ledger' AND (debit IS NULL OR credit IS NULL))::text AS "incompleteLedgerLines"
   FROM (
-    SELECT currency, origin, CASE WHEN debit ~ '^[0-9]{1,42}$' THEN debit::numeric END AS debit,
+    SELECT currency, account, origin, CASE WHEN debit ~ '^[0-9]{1,42}$' THEN debit::numeric END AS debit,
       CASE WHEN credit ~ '^[0-9]{1,42}$' THEN credit::numeric END AS credit
     FROM amount_lines
   ) amounts
-  GROUP BY currency
+  GROUP BY GROUPING SETS ((currency), (currency, account))
+  HAVING ($14::boolean AND grouping(account) = 1) OR ($16::boolean AND grouping(account) = 0)
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
        CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $8::text IS NOT NULL OR $9::text IS NOT NULL
@@ -181,8 +183,13 @@ SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FRO
          coalesce((SELECT jsonb_agg(to_jsonb(module_totals) ORDER BY module) FROM module_totals), '[]')
        END AS "moduleSummary",
        CASE WHEN $14::boolean THEN
-         coalesce((SELECT jsonb_agg(to_jsonb(amount_totals) ORDER BY currency NULLS LAST) FROM amount_totals), '[]')
+         coalesce((SELECT jsonb_agg(to_jsonb(amount_totals) - ARRAY['account', 'by_currency'] ORDER BY currency NULLS LAST)
+           FROM amount_totals WHERE by_currency = 1), '[]')
        END AS "amountSummary",
+       CASE WHEN $16::boolean THEN
+         coalesce((SELECT jsonb_agg(to_jsonb(amount_totals) - 'by_currency' ORDER BY currency NULLS LAST, account NULLS LAST)
+           FROM amount_totals WHERE by_currency = 0), '[]')
+       END AS "accountSummary",
        CASE WHEN $15::boolean THEN
          coalesce((SELECT jsonb_agg(to_jsonb(field_totals) ORDER BY field) FROM field_totals), '[]')
        END AS "fieldSummary",
@@ -214,7 +221,7 @@ function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
 
 export async function reconcileLedger(db, actor,
   { period, offset = 0, status, documentId, sourceEntryId, account, currency, module, mismatchField,
-    includeModuleSummary = false, includeAmountSummary = false, includeFieldSummary = false } = {}) {
+    includeModuleSummary = false, includeAmountSummary = false, includeFieldSummary = false, includeAccountSummary = false } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
@@ -247,7 +254,7 @@ export async function reconcileLedger(db, actor,
   }
   const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`,
     detailLimit, start, status ?? null, documentId ?? null, sourceEntryId?.trim() ?? null, accountCode || null, currencyCode || null,
-    moduleCode || null, includeModuleSummary, mismatchField ?? null, includeAmountSummary, includeFieldSummary]);
+    moduleCode || null, includeModuleSummary, mismatchField ?? null, includeAmountSummary, includeFieldSummary, includeAccountSummary]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -263,6 +270,7 @@ export async function reconcileLedger(db, actor,
     ...(report.filteredCount == null ? {} : { filteredCount }),
     ...(includeModuleSummary ? { moduleSummary: report.moduleSummary } : {}),
     ...(includeAmountSummary ? { amountSummary: report.amountSummary } : {}),
+    ...(includeAccountSummary ? { accountSummary: report.accountSummary } : {}),
     ...(includeFieldSummary ? { fieldSummary: report.fieldSummary } : {}) };
 }
 

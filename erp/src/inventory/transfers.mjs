@@ -180,26 +180,71 @@ async function dispatchLots(client, actor, id, items, reason) {
   }
 }
 
-export async function listTransferredLotCustody(db, actor, { sku } = {}) {
+async function readTransferredLotCustody(db, actor, { sku, expiryStatus, expiryDays, qualityStatus, summary } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   const product = typeof sku === 'string' ? sku.trim().toUpperCase() : '';
   if (sku !== undefined && !skuPattern.test(product)) {
     fail(400, 'Informe um SKU válido para consultar os lotes em custódia.', 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU');
   }
-  const { rows } = await db.query(`SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
+  if (expiryStatus !== undefined && !['EXPIRED', 'DUE_SOON', 'VALID', 'WITHOUT_EXPIRY'].includes(expiryStatus)) {
+    fail(400, 'Informe uma situação de validade válida.', 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_STATUS');
+  }
+  if (qualityStatus !== undefined && !['HELD', 'CLEAR'].includes(qualityStatus)) {
+    fail(400, 'Informe uma situação de qualidade válida.', 'INVALID_TRANSFERRED_LOT_CUSTODY_QUALITY_STATUS');
+  }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar os totais da custódia.', 'INVALID_TRANSFERRED_LOT_CUSTODY_SUMMARY');
+  }
+  const days = typeof expiryDays === 'string' && /^(0|[1-9]\d{0,2})$/.test(expiryDays) ? Number(expiryDays) : expiryDays ?? 30;
+  if (!Number.isInteger(days) || days < 0 || days > 365) {
+    fail(400, 'Informe um horizonte de 0 a 365 dias.', 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_DAYS');
+  }
+  const detailed = expiryStatus !== undefined || expiryDays !== undefined || qualityStatus !== undefined || summary === '1';
+  const { rows: [row] } = await db.query(`WITH clock AS (SELECT erp_lot_business_date($1, $2) AS today),
+    grouped AS (SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
       dispatch.report_id AS "reportId", sum(custody.available)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn",
-      coalesce(expiry.expires_on < erp_lot_business_date($1, $2), false) AS "expiredAtDestination",
+      coalesce(expiry.expires_on < clock.today, false) AS "expiredAtDestination",
+      CASE WHEN expiry.expires_on IS NULL THEN 'WITHOUT_EXPIRY'
+        WHEN expiry.expires_on < clock.today THEN 'EXPIRED' WHEN expiry.expires_on <= clock.today + $5::int THEN 'DUE_SOON'
+        ELSE 'VALID' END AS "expiryStatus",
       EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold quality WHERE quality.report_id = dispatch.report_id) AS "qualityHeld"
     FROM erp_transferred_lot_custody_balance custody
     JOIN erp_transferred_lot_dispatch dispatch USING (transfer_id, sku, lot_code)
     JOIN erp_stock_transfer transfer ON transfer.id = custody.transfer_id
     LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = dispatch.report_id
+    CROSS JOIN clock
     WHERE custody.company_id = $1 AND custody.branch_id = $2 AND custody.available > 0
       AND ($3::text IS NULL OR custody.sku = $3)
-    GROUP BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id, expiry.expires_on
-    ORDER BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id LIMIT $4`,
-  [...params, product || null, pageSize + 1]);
-  return { lots: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    GROUP BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id, expiry.expires_on, clock.today
+    ), filtered AS (
+      SELECT * FROM grouped WHERE ($6::text IS NULL OR "expiryStatus" = $6)
+        AND ($7::boolean IS NULL OR "qualityHeld" = $7)
+    ), page AS (SELECT * FROM filtered ORDER BY sku, "lotCode", "originBranchId", "reportId" LIMIT $4),
+    totals AS (
+      SELECT "expiryStatus", "qualityHeld", count(*)::text AS "lotCount"
+      FROM filtered WHERE $8::boolean GROUP BY "expiryStatus", "qualityHeld"
+    )
+    SELECT to_char(today, 'YYYY-MM-DD') AS "asOf",
+      ARRAY(SELECT CASE WHEN $8::boolean THEN to_jsonb(page) ELSE to_jsonb(page) - 'expiryStatus' END
+        FROM page ORDER BY sku, "lotCode", "originBranchId", "reportId") AS lots,
+      CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+      ARRAY(SELECT to_jsonb(totals) FROM totals ORDER BY "expiryStatus", "qualityHeld") AS summary
+    FROM clock`, [...params, product || null, pageSize + 1, days, expiryStatus ?? null,
+    qualityStatus === undefined ? null : qualityStatus === 'HELD', detailed]);
+  const filters = { ...(product ? { sku: product } : {}), ...(expiryStatus === undefined ? {} : { expiryStatus }),
+    ...(qualityStatus === undefined ? {} : { qualityStatus }), ...(detailed ? { expiryDays: days } : {}),
+    ...(summary === undefined ? {} : { summary }) };
+  return { filters, report: { lots: row.lots.slice(0, pageSize), truncated: row.lots.length > pageSize,
+    ...(detailed ? { asOf: row.asOf, filteredCount: row.filteredCount, summary: row.summary } : {}) } };
+}
+
+export async function listTransferredLotCustody(db, actor, selection) {
+  return (await readTransferredLotCustody(db, actor, selection)).report;
+}
+
+export async function exportTransferredLotCustody(db, actor, selection) {
+  const { filters, report } = await readTransferredLotCustody(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function createStockTransfer(client, actor, payload = {}) {
