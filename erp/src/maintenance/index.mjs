@@ -101,23 +101,42 @@ export async function createAsset(client, actor, input) {
   return asset;
 }
 
-async function readWorkOrderPage(db, actor, { assetCode = null, cursor = null, status } = {}) {
+async function readWorkOrderPage(db, actor, { assetCode = null, cursor = null, status, completionStatus } = {}) {
   requireRole(actor, planner, technician);
   if (status !== undefined && !workOrderStatuses.includes(status)) {
     fail(400, 'Situação de ordem de manutenção inválida.', 'INVALID_MAINTENANCE_ORDER_STATUS');
+  }
+  if (completionStatus !== undefined && !['ALL', 'ON_TIME', 'LATE', 'NO_DEADLINE'].includes(completionStatus)) {
+    fail(400, 'Informe uma classificação de prazo de conclusão válida.', 'INVALID_MAINTENANCE_COMPLETION_STATUS');
   }
   const filters = {
     assetCode: assetCode === null ? null : code(assetCode),
     cursor: cursor === null ? null : orderId(cursor, 400).toLowerCase(),
     status: status ?? null,
+    ...(completionStatus === undefined ? {} : { completionStatus }),
   };
   const { rows } = await db.query(
-    `SELECT ${orders} FROM erp_maintenance_order
-     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3)
-       AND ($4::uuid IS NULL OR id > $4) AND ($5::text IS NULL OR status = $5)
-     ORDER BY id LIMIT $6`, [actor.companyId, actor.branchId, filters.assetCode, filters.cursor, filters.status, pageSize + 1],
+    `WITH filtered AS (
+      SELECT work.*, timing."completionStatus"
+      FROM erp_maintenance_order work CROSS JOIN LATERAL (
+        SELECT CASE WHEN work.status = 'COMPLETED' AND work.finished_at IS NOT NULL THEN
+          CASE WHEN work.due_at IS NULL THEN 'NO_DEADLINE' WHEN work.finished_at <= work.due_at THEN 'ON_TIME' ELSE 'LATE' END
+        END AS "completionStatus"
+      ) timing
+      WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3)
+        AND ($5::text IS NULL OR status = $5)
+        AND ($7::text IS NULL OR ($7 = 'ALL' AND timing."completionStatus" IS NOT NULL) OR timing."completionStatus" = $7)
+    ), page AS (
+      SELECT ${orders}, "completionStatus" FROM filtered WHERE ($4::uuid IS NULL OR id > $4) ORDER BY id LIMIT $6
+    ), summary AS (
+      SELECT CASE WHEN $7::text IS NOT NULL THEN (SELECT count(*)::text FROM filtered) END AS total
+    ) SELECT page.*, summary.total FROM summary LEFT JOIN page ON true ORDER BY page.id`,
+    [actor.companyId, actor.branchId, filters.assetCode, filters.cursor, filters.status, pageSize + 1, completionStatus ?? null],
   );
-  const page = { workOrders: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+  const workOrders = rows[0].id ? rows.slice(0, pageSize).map(({ total, completionStatus: timing, ...order }) =>
+    ({ ...order, ...(completionStatus === undefined ? {} : { completionStatus: timing }) })) : [];
+  const page = { workOrders, nextCursor: rows.length > pageSize ? workOrders.at(-1).id : null,
+    ...(completionStatus === undefined ? {} : { total: rows[0].total }) };
   return { filters, page };
 }
 

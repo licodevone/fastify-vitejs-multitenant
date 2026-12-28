@@ -259,6 +259,23 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.ok(+detail.finishedAt >= +detail.startedAt);
   assert.equal((await listWorkOrders(db, tech, { assetCode: 'M-01' })).workOrders.length, 3);
   assert.deepEqual((await listMaintenanceWorkOrderWorklist(db, tech)).workOrders.map(row => row.id), [parallel.id]);
+  const rollbackCompletionFixture = new Error('Encerrar cenário de conclusão por prazo');
+  await assert.rejects(transaction(db, async client => {
+    const byCompletion = { assetCode: 'M-01', completionStatus: 'ALL' };
+    for (const [deadline, expected] of [['finished_at', 'ON_TIME'], ["finished_at - interval '1 microsecond'", 'LATE'], ['NULL', 'NO_DEADLINE']]) {
+      await client.query(`UPDATE erp_maintenance_order SET due_at = ${deadline} WHERE id = $1`, [done.id]);
+      const result = await listWorkOrders(client, tech, byCompletion);
+      assert.deepEqual(result.workOrders.map(row => [row.id, row.completionStatus]), [[done.id, expected]]);
+      assert.equal(result.total, '1');
+      const selection = { ...byCompletion, completionStatus: expected, cursor: done.id };
+      assert.deepEqual(await exportMaintenanceOrders(client, tech, selection), { schemaVersion: 1,
+        filters: { ...selection, status: null }, workOrders: [], nextCursor: null, total: '1' });
+    }
+    assert.equal((await listWorkOrders(client, tech, { ...byCompletion, status: 'CANCELLED' })).total, '0');
+    assert.equal((await listWorkOrders(client, { ...tech, branchId: 'mg' }, byCompletion)).total, '0');
+    throw rollbackCompletionFixture;
+  }), error => error === rollbackCompletionFixture);
+  await assert.rejects(listWorkOrders(null, tech, { completionStatus: '' }), { code: 'INVALID_MAINTENANCE_COMPLETION_STATUS' });
   await assert.rejects(db.query('DELETE FROM erp_maintenance_order_history'), /append-only/);
 
   await t.test('filtra a situação do cadastro antes do limite e mantém o cursor no mesmo recorte', async () => {

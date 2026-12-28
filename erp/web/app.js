@@ -1886,6 +1886,7 @@ function renderMaintenance(container) {
     ])));
   }
   const states = { REQUESTED: "Solicitada", IN_PROGRESS: "Em execução", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
+  const completionLabels = { ON_TIME: "No prazo", LATE: "Após o prazo", NO_DEADLINE: "Sem prazo registrado" };
   const actionLabels = { create: "Solicitação", start: "Início", finish: "Conclusão", cancel: "Cancelamento" };
   const history = element("section", undefined, "accounting-section");
   history.setAttribute("aria-live", "polite");
@@ -1922,13 +1923,16 @@ function renderMaintenance(container) {
       controls.append(button("Concluir", () => openOperationalForm("Concluir manutenção", `${actions}/finish`, [{ name: "reason", label: "Serviço realizado" }])));
     }
     return [order.assetCode, order.type === "preventive" ? "Preventiva" : "Corretiva", order.summary, states[order.status],
-      order.status === "IN_PROGRESS" && order.downtime ? "Indisponível" : "—", controls];
+      order.status === "IN_PROGRESS" && order.downtime ? "Indisponível" : "—",
+      ...(order.completionStatus ? [completionLabels[order.completionStatus]] : []), controls];
   };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar ordens de manutenção", "secondary");
   submit.type = "submit";
   form.append(field("assetCode", "Código do ativo", { optional: true }),
-    field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+    field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("completionStatus", "Prazo de conclusão", { optional: true,
+      choices: [["", "Qualquer ordem"], ["ALL", "Todas as concluídas"], ...Object.entries(completionLabels)] }), submit);
   const results = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
@@ -1940,7 +1944,8 @@ function renderMaintenance(container) {
     const downloadPage = element("a", "Baixar esta página de ordens em JSON", "secondary");
     downloadPage.href = query.size ? `${base}/export?${query}` : `${base}/export`;
     results.append(page.workOrders.length
-      ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], page.workOrders.map(orderRow))
+      ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", ...(query.has("completionStatus") ? ["Prazo de conclusão"] : []),
+        "Ações"], page.workOrders.map(orderRow))
       : element("p", "Nenhuma ordem de manutenção neste recorte.", "empty"), downloadPage);
     orderCursor = page.nextCursor;
     more.hidden = !orderCursor;
@@ -1954,7 +1959,8 @@ function renderMaintenance(container) {
       const page = await api(query.size ? `${base}?${query}` : base);
       showOrders(page, query, Boolean(cursor));
       selection = params;
-      notice.textContent = `Ordens nesta página: ${page.workOrders.length}.`;
+      notice.textContent = page.total === undefined ? `Ordens nesta página: ${page.workOrders.length}.`
+        : `${page.total} ordens no recorte. ${page.workOrders.length} nesta página.`;
     } catch (error) {
       notice.textContent = error.message;
     } finally {

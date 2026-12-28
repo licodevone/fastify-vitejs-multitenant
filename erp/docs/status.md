@@ -150,6 +150,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Projetos. O histórico de mão de obra aceita um intervalo de competências com totais exatos por moeda e situação antes da paginação.
 - Qualidade. A fila de tratamentos filtra pela duração mínima até a resolução e resume a maior duração no recorte.
 
+- Manutenção. A lista e o JSON classificam ordens concluídas no prazo, após o prazo ou sem prazo registrado, com total antes do cursor.
+- Transporte. A cobertura de frete filtra cargas sem contratação ativa por horas completas desde a liberação.
+- Estoque. O cadastro de transferências filtra entradas e saídas da filial e pagina o recorte com total e visibilidade de rascunhos.
+- Folha. A prévia mensal verifica uma meta interna de revisão por categoria e conta movimentos decididos ou pendentes fora do prazo.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

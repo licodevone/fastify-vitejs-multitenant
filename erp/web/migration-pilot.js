@@ -410,7 +410,8 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
     field('eventTo', 'Movimento até', { type: 'date', optional: true }),
     field('reference', 'Referência interna completa', { optional: true, maxLength: 80 }),
-    field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }), submit);
+    field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }),
+    field('reviewTargetHours', 'Meta interna de revisão (h)', { type: 'number', min: 1, max: 87600, optional: true }), submit);
   const result = element('section', undefined, 'accounting-section');
   result.setAttribute('aria-live', 'polite');
   container.replaceChildren(title, element('p', 'Registre quantidades de referência. Este piloto não calcula remuneração nem envia eventos ao eSocial.'), form, result);
@@ -421,6 +422,10 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     periodChanged(period);
     const query = new URLSearchParams({ period, reviewFlow: '1' });
     const inputQuery = new URLSearchParams([...filters].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (inputQuery.has('reviewTargetHours')) {
+      query.set('reviewTargetHours', inputQuery.get('reviewTargetHours'));
+      inputQuery.delete('reviewTargetHours');
+    }
     if (inputQuery.has('categoryCode')) inputQuery.set('categoryCode', inputQuery.get('categoryCode').toUpperCase());
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
@@ -498,6 +503,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
           form.elements.namedItem('period').value = period;
           form.elements.namedItem('status').value = status;
           form.elements.namedItem('assignmentValidity').value = validity;
+          form.elements.namedItem('reviewTargetHours').value = query.get('reviewTargetHours') ?? '';
           void load();
         }, 'table-button');
         const validityLabel = { VALID: 'dentro da vigência do vínculo', INVALID: 'fora da vigência do vínculo' };
@@ -526,10 +532,14 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       result.append(element('h4', 'Conferência da competência'),
         element('p', readinessLabels[preview.readiness.status]), summary,
         element('h4', 'Conferência por categoria'), categorySummary);
-      if (preview.reviewFlow?.length) result.append(element('h4', 'Ciclos de revisão por categoria'),
-        makeTable(['Categoria', 'Aguardando revisão', 'Aprovações', 'Rejeições', 'Mínimo (h)', 'Média (h)', 'Máximo (h)'],
+      const target = preview.reviewTargetHours;
+      if (preview.reviewFlow?.length) result.append(element('h4', target === undefined
+        ? 'Ciclos de revisão por categoria' : `Ciclos de revisão por categoria · Meta de ${target} h`),
+        makeTable(['Categoria', 'Aguardando revisão', 'Aprovações', 'Rejeições', 'Mínimo (h)', 'Média (h)', 'Máximo (h)',
+          ...(target === undefined ? [] : ['Decididos no prazo', 'Decididos após a meta', 'Aguardando após a meta'])],
           preview.reviewFlow.map(row => [row.categoryCode, row.pending, row.approved, row.rejected,
-            row.minimumHours ?? '—', row.averageHours ?? '—', row.maximumHours ?? '—'])));
+            row.minimumHours ?? '—', row.averageHours ?? '—', row.maximumHours ?? '—',
+            ...(target === undefined ? [] : [row.withinTarget, row.overTarget, row.pendingOverTarget])])));
       result.append(monthDownload,
         renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }),
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);

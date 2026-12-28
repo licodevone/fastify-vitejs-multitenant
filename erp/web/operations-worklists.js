@@ -1228,6 +1228,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const search = element("button", "Consultar transferências", "secondary");
   search.type = "submit";
   filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("direction", "Sentido na filial", { optional: true, choices: [["", "Entrada e saída"], ["INBOUND", "Entrada"], ["OUTBOUND", "Saída"]] }),
     field("sku", "SKU do item", { optional: true, maxLength: 80 }),
     field("lotCode", "Código do lote", { optional: true, maxLength: 80 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), search);
@@ -1236,14 +1237,15 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const warehouse = actor.role === "warehouse";
   const expiryLabels = { EXPIRED: "Vencido", DUE_SOON: "Vence no horizonte", VALID: "Vence após o horizonte", WITHOUT_EXPIRY: "Sem validade" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  let transferQuery = "";
+  let transferQuery = new URLSearchParams({ limit: "50" });
   let custodyQuery = new URLSearchParams({ summary: "1" });
   let selectedReleaseStatus = "";
   filters.addEventListener("submit", event => {
     event.preventDefault();
     if (search.disabled) return;
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    transferQuery = params.size ? `?${params}` : "";
+    params.set("limit", "50");
+    transferQuery = params;
     void refresh();
   });
   async function refresh() {
@@ -1253,8 +1255,8 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     output.textContent = "Consultando transferências…";
     try {
       const query = transferQuery;
-      const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
-        api(`${path}${query}`), api(`${custodyPath}?${custodyQuery}`), api(releasePath),
+      const [{ branches, transfers, total, nextCursor }, custody, releaseRegistry] = await Promise.all([
+        api(`${path}?${query}`), api(`${custodyPath}?${custodyQuery}`), api(releasePath),
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
@@ -1279,10 +1281,20 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       if (warehouse && branches.length) output.append(renderTransferForm(branches));
       output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
         : element("p", "Nenhuma transferência neste recorte da filial."));
-      if (truncated) output.append(element("p", "Exibindo as transferências mais recentes neste recorte."));
-      const download = element("a", "Baixar este recorte de transferências em JSON", "secondary");
-      download.href = `${path}/export${query}`;
+      output.append(element("p", `${total} transferências no recorte.`));
+      const download = element("a", "Baixar esta página de transferências em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
       output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página de transferências", () => {
+        transferQuery = new URLSearchParams(query);
+        transferQuery.delete("cursor");
+        void refresh();
+      }));
+      if (nextCursor) output.append(button("Próximas transferências", () => {
+        transferQuery = new URLSearchParams(query);
+        transferQuery.set("cursor", nextCursor);
+        void refresh();
+      }));
       const custodyForm = element("form", undefined, "filter");
       const custodySubmit = element("button", "Consultar lotes em custódia", "secondary");
       custodySubmit.type = "submit";

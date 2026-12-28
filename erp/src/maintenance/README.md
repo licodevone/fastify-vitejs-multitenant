@@ -12,6 +12,8 @@ A consulta e a exportação aceitam `q` para buscar um trecho literal do nome ou
 
 `GET /api/maintenance/orders/export` baixa a página do cadastro em JSON com `schemaVersion: 1`, os filtros aplicados, `workOrders` e `nextCursor`. A exportação usa as mesmas permissões, filtros e ordenação da consulta e reflete o cadastro no momento do download.
 
+Use `completionStatus=ALL|ON_TIME|LATE|NO_DEADLINE` para consultar ordens concluídas e classificar o horário da conclusão em relação ao prazo cadastrado. Uma conclusão exatamente no prazo é `ON_TIME`. A consulta e o JSON informam a classificação por ordem e o total do recorte antes do cursor.
+
 `GET /api/maintenance/orders/:id/export` baixa o dossiê JSON da ordem da filial com `schemaVersion: 1` e os dados do detalhe. O histórico inclui situação anterior e posterior, autoria, horário e justificativa registrada em cada transição.
 
 ## Fila de ordens abertas

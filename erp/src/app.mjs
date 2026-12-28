@@ -1812,11 +1812,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => createAsset(client, actor, payload));
     return reply.code(201).send({ asset });
   });
-  app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
-    { cursor: request.query.cursor, assetCode: request.query.assetCode, status: request.query.status }));
+  app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request), request.query));
   app.get('/api/maintenance/orders/export', async (request, reply) => {
-    const { cursor, assetCode, status } = request.query;
-    const report = await exportMaintenanceOrders(pool, requireActor(request), { cursor, assetCode, status });
+    const report = await exportMaintenanceOrders(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ordens-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

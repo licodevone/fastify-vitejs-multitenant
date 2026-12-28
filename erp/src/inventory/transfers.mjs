@@ -81,28 +81,57 @@ function transferSearchCode(value, field) {
   return code;
 }
 
-async function readStockTransfers(db, actor, { status, sku, lotCode, reference } = {}) {
+async function readStockTransfers(db, actor, { status, sku, lotCode, reference, direction, cursor, limit } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (status !== undefined && !transferStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a transferência.', 'INVALID_STOCK_TRANSFER_STATUS');
   }
+  if (direction !== undefined && !['INBOUND', 'OUTBOUND'].includes(direction)) {
+    fail(400, 'Selecione transferências de entrada ou saída da filial.', 'INVALID_STOCK_TRANSFER_DIRECTION');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 transferências.', 'INVALID_STOCK_TRANSFER_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de transferência válido.', 'INVALID_STOCK_TRANSFER_CURSOR');
+  }
+  const anchor = cursor?.toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
   const itemSku = sku === undefined ? undefined : transferSearchCode(sku, 'o SKU');
   const itemLot = lotCode === undefined ? undefined : transferSearchCode(lotCode, 'o código do lote');
   const term = reference === undefined ? undefined : requiredText(reference, 'um trecho da referência', 120);
   const [destinations, records] = await Promise.all([
     db.query('SELECT id, name FROM erp_branch WHERE company_id = $1 AND id <> $2 ORDER BY name, id', params),
-    db.query(`${projection} WHERE transfer.company_id = $1 AND ${visible}
+    db.query(`WITH anchor AS (
+      SELECT transfer.created_at, transfer.id FROM erp_stock_transfer transfer
+      WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $9
+    ), filtered AS NOT MATERIALIZED (
+      ${projection} WHERE transfer.company_id = $1 AND ${visible}
       AND ($3::text IS NULL OR ${transferStatus} = $3)
       AND (($5::text IS NULL AND $6::text IS NULL) OR EXISTS (
         SELECT 1 FROM jsonb_array_elements(transfer.items) AS item
         WHERE ($5::text IS NULL OR item->>'sku' = $5) AND ($6::text IS NULL OR item->>'lotCode' = $6)
       )) AND ($7::text IS NULL OR strpos(lower(transfer.reference), lower($7)) > 0)
-      ORDER BY transfer.created_at DESC, transfer.id DESC LIMIT $4`,
-    [...params, status ?? null, pageSize + 1, itemSku ?? null, itemLot ?? null, term ?? null]),
+      AND ($8::text IS NULL OR ($8 = 'INBOUND' AND transfer.destination_branch_id = $2)
+        OR ($8 = 'OUTBOUND' AND transfer.origin_branch_id = $2))
+    ), page AS (
+      SELECT * FROM filtered WHERE $9::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $4
+    ) SELECT page.*, meta.total, meta."cursorFound"
+      FROM (SELECT ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+        CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+      LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`,
+    [...params, status ?? null, size + 1, itemSku ?? null, itemLot ?? null, term ?? null, direction ?? null, anchor ?? null, paged]),
   ]);
-  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term })
+  if (!records.rows[0].cursorFound) fail(400, 'Use um cursor de transferência visível nesta filial.', 'INVALID_STOCK_TRANSFER_CURSOR');
+  const transfers = records.rows[0].id ? records.rows.slice(0, size).map(({ cursorFound, total, ...transfer }) => transfer) : [];
+  const truncated = records.rows.length > size;
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term,
+    direction, cursor: anchor, limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined)) };
-  return { filters, registry: { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize } };
+  return { filters, registry: { branches: destinations.rows, transfers, truncated,
+    ...(paged ? { total: records.rows[0].total, nextCursor: truncated ? transfers.at(-1).id : null } : {}) } };
 }
 
 export async function listStockTransfers(db, actor, selection) {

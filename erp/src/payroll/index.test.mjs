@@ -339,4 +339,38 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   const submittedAge = await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS', revisionAge: '1', minRevisionDays: '0' });
   assert.deepEqual(submittedAge.inputs.map(({ id, revisionAgeDays }) => [id, revisionAgeDays]), [[older, 0]]);
   assert.equal((await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS' })).filteredTotal, 0);
+
+  const targetCategory = { code: 'META-PILOTO', unit: 'hours', name: 'Meta da revisão interna' };
+  await transaction(db, client => createPayrollCategory(client, officer, targetCategory));
+  await db.query(`WITH fixtures AS (
+    INSERT INTO erp_payroll_input (id, company_id, branch_id, period, collaborator_id, assignment_id, category_code, reference, owner_id)
+    SELECT gen_random_uuid(), 'a', 'sp', '2026-04-01', $1, $2, $3, 'META-' || index, 'prep'
+    FROM generate_series(1, 4) index RETURNING id, reference, period
+  ), events AS (
+    SELECT id, period, 1 AS version, 'DRAFT' AS status, 'create' AS action, 'prep' AS actor,
+      statement_timestamp() - interval '50 hours' AS occurred_at, NULL::text AS reason FROM fixtures
+    UNION ALL SELECT id, period, 2, 'SUBMITTED', 'submit', 'prep', statement_timestamp() -
+      CASE WHEN reference = 'META-4' THEN interval '1 hour' ELSE interval '48 hours' END, NULL FROM fixtures
+    UNION ALL SELECT id, period, 3, 'APPROVED', 'review', 'officer', statement_timestamp() - interval '24 hours', 'No limite'
+      FROM fixtures WHERE reference = 'META-1'
+    UNION ALL SELECT id, period, 3, 'REJECTED', 'review', 'officer', statement_timestamp() - interval '23 hours 59 minutes 59 seconds', 'Depois do limite'
+      FROM fixtures WHERE reference = 'META-2'
+  ) INSERT INTO erp_payroll_revision (input_id, period, version, event_date, quantity, status, action, acted_by, acted_at, review_reason)
+  SELECT id, period, version, '2026-04-14', 1, status, action, actor, occurred_at, reason FROM events`,
+  [worker, assignment, targetCategory.code]);
+  const targetSelection = { period, reviewTargetHours: '24' };
+  const targetPreview = await previewPayrollMonth(db, officer, targetSelection);
+  assert.equal(targetPreview.reviewTargetHours, 24);
+  assert.deepEqual(targetPreview.reviewFlow.find(row => row.categoryCode === targetCategory.code), {
+    categoryCode: targetCategory.code, pending: '2', approved: '1', rejected: '1', minimumHours: '24', averageHours: '24',
+    maximumHours: '24', withinTarget: '1', overTarget: '1', pendingOverTarget: '1',
+  });
+  const targetExport = await exportPayrollMonthSummary(db, officer, targetSelection);
+  assert.equal(targetExport.reviewTargetHours, 24);
+  assert.deepEqual(targetExport.reviewFlow, targetPreview.reviewFlow);
+  assert.deepEqual((await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, targetSelection)).reviewFlow, []);
+  for (const invalid of ['0', '1.5', '01', '87601', ['24']]) {
+    await assert.rejects(previewPayrollMonth(null, officer, { ...targetSelection, reviewTargetHours: invalid }),
+      { code: 'INVALID_PAYROLL_REVIEW_TARGET' });
+  }
 });

@@ -2747,6 +2747,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.ok(!(await get(maintenanceWorklistPath, technician)).workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder));
   assert.equal(finished.statusCode, 200, finished.payload);
+  const completedMaintenanceQuery = 'assetCode=MONT-01&completionStatus=NO_DEADLINE';
+  const completedMaintenance = await get(`${maintenanceUrl}?${completedMaintenanceQuery}`, technician);
+  assert.deepEqual(completedMaintenance.workOrders.map(order => [order.id, order.completionStatus]), [[requested.json().order.id, 'NO_DEADLINE']]);
+  assert.equal(completedMaintenance.total, '1');
+  assert.deepEqual(await get(`${maintenanceUrl}/export?${completedMaintenanceQuery}`, technician), { schemaVersion: 1,
+    filters: { assetCode: 'MONT-01', cursor: null, status: null, completionStatus: 'NO_DEADLINE' }, ...completedMaintenance });
   const releaseEvidencePath = `${maintenanceCostPath}/releases`;
   await get(releaseEvidencePath, requester, 403);
   const releaseEvidence = await get(releaseEvidencePath, technician);
@@ -7655,6 +7661,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const payrollReviewFlow = (await get(`${payrollUrl}/preview${payrollReviewFlowQuery}`, payrollOfficer)).preview.reviewFlow;
   assert.ok(payrollReviewFlow.some(row => row.categoryCode === 'H01' && row.approved === '1'));
   assert.deepEqual((await get(`${payrollUrl}/preview/export${payrollReviewFlowQuery}`, payrollOfficer)).reviewFlow, payrollReviewFlow);
+  const payrollReviewTargetQuery = '?period=2026-12&reviewTargetHours=24';
+  const payrollReviewTarget = (await get(`${payrollUrl}/preview${payrollReviewTargetQuery}`, payrollOfficer)).preview;
+  assert.equal(payrollReviewTarget.reviewTargetHours, 24);
+  assert.ok(payrollReviewTarget.reviewFlow.some(row => row.categoryCode === 'H01' && row.withinTarget === '1' && row.overTarget === '0'));
+  const payrollReviewTargetFile = await get(`${payrollUrl}/preview/export${payrollReviewTargetQuery}`, payrollOfficer);
+  assert.equal(payrollReviewTargetFile.reviewTargetHours, 24);
+  assert.deepEqual(payrollReviewTargetFile.reviewFlow, payrollReviewTarget.reviewFlow);
+  await get(`${payrollUrl}/preview?period=2026-12&reviewTargetHours=0`, payrollOfficer, 400);
   const payrollReadinessPath = `${payrollUrl}/readiness?period=2026-12&blocker=DRAFT_INPUTS`;
   await get(payrollReadinessPath, controller, 403);
   const payrollReadiness = await get(payrollReadinessPath, payrollPreparer);
@@ -9589,6 +9603,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(freightCoverageDownload.statusCode, 200, freightCoverageDownload.payload);
   assert.equal(freightCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-contratacao-frete.json"');
   assert.deepEqual(freightCoverageDownload.json(), freightCoverage);
+  const agedFreightCoveragePath = `${freightCoveragePath}&minUncontractedHours=0`;
+  const agedFreightCoverage = await get(agedFreightCoveragePath, deliveryReceiver);
+  assert.deepEqual(agedFreightCoverage, { ...freightCoverage, filters: { ...freightCoverage.filters, minUncontractedHours: 0 },
+    loads: [], summary: [], contractTotals: [] });
+  assert.deepEqual(await get(`${agedFreightCoveragePath}&download=1`, deliveryReceiver), agedFreightCoverage);
+  await get(`${freightCoveragePath}&minUncontractedHours=-1`, deliveryReceiver, 400);
   const freightContractRegistry = await get(contractsPath, deliveryReceiver);
   const freightContractExportPath = `${contractsPath}/export`;
   await get(freightContractExportPath, requester, 403);
@@ -10159,6 +10179,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const trackedTransferPath = `${transferPath}/${trackedTransferId}/actions`;
   assert.ok((await get(`${transferPath}?status=DRAFT`, warehouse)).transfers.some(row => row.id === trackedTransferId));
   assert.ok(!(await get(`${transferPath}?status=DRAFT`, receivingWarehouse)).transfers.some(row => row.id === trackedTransferId));
+  assert.equal((await get(`${transferPath}?direction=INBOUND&limit=1&cursor=${trackedTransferId}`, receivingWarehouse, 400)).code,
+    'INVALID_STOCK_TRANSFER_CURSOR');
   const hiddenDrafts = await get(`${transferPath}/export?status=DRAFT`, receivingWarehouse);
   assert.ok(!hiddenDrafts.transfers.some(row => row.id === trackedTransferId));
   const trackedDispatch = await post(warehouse, `${trackedTransferPath}/dispatch`, { reason: 'Unidade despachada com identificação' });
@@ -10180,6 +10202,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(transferDownload.headers['content-disposition'], 'attachment; filename="transferencias-estoque.json"');
   assert.equal(transferDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(transferDownload.json(), { schemaVersion: 1, filters: { status: 'RECEIVED' }, ...receivedTransfers });
+  const inboundTransferQuery = 'status=RECEIVED&direction=INBOUND&reference=MT-LOTE-01&limit=1';
+  const inboundTransfers = await get(`${transferPath}?${inboundTransferQuery}`, receivingWarehouse);
+  assert.equal(inboundTransfers.total, '1');
+  assert.equal(inboundTransfers.nextCursor, null);
+  assert.deepEqual(inboundTransfers.transfers.map(row => row.id), [trackedTransferId]);
+  assert.deepEqual(await get(`${transferPath}/export?${inboundTransferQuery}`, receivingWarehouse), {
+    schemaVersion: 1, filters: { status: 'RECEIVED', reference: 'MT-LOTE-01', limit: 1, direction: 'INBOUND' }, ...inboundTransfers,
+  });
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
   const filteredCustody = await get('/api/stock/transferred-lots?sku=kit', receivingWarehouse);
   assert.deepEqual(filteredCustody.lots, custody.lots.filter(row => row.sku === 'KIT'));

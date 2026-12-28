@@ -137,12 +137,17 @@ export async function exportFreightContracts(db, actor, loadId, selection) {
   return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
-export async function readFreightContractCoverage(db, actor, { from, to, carrierId, coverage, cursor } = {}) {
+export async function readFreightContractCoverage(db, actor, { from, to, carrierId, coverage, minUncontractedHours, cursor } = {}) {
   const scoped = scope(actor);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
       || (carrierId !== undefined && (!validId(carrierId) || carrierId.length !== 36))
       || (coverage !== undefined && !coverageStatuses.has(coverage))) {
     fail(400, 'Informe datas, transportadora e situação válidas para a cobertura do frete.', 'INVALID_FREIGHT_COVERAGE_FILTER');
+  }
+  const minimumHours = typeof minUncontractedHours === 'string' && /^(0|[1-9][0-9]{0,4})$/.test(minUncontractedHours)
+    ? Number(minUncontractedHours) : minUncontractedHours;
+  if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 87600)) {
+    fail(400, 'Informe um mínimo de 0 a 87600 horas completas sem contratação.', 'INVALID_FREIGHT_COVERAGE_AGE');
   }
   const position = typeof cursor === 'string' ? cursor.split('|') : [];
   if (cursor !== undefined && (position.length !== 2 || position[0].length !== 27 || !utcCursor.test(position[0])
@@ -172,6 +177,8 @@ export async function readFreightContractCoverage(db, actor, { from, to, carrier
       AND ($3::date IS NULL OR load.decided_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
       AND ($4::date IS NULL OR load.decided_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND ($5::uuid IS NULL OR load.carrier_id = $5)
+      AND ($10::integer IS NULL OR (contract.id IS NULL
+        AND load.decided_at <= statement_timestamp() - make_interval(hours => $10)))
   ), selected AS (
     SELECT * FROM classified WHERE ($6::text IS NULL OR coverage = $6)
   ), status_totals AS (
@@ -182,18 +189,23 @@ export async function readFreightContractCoverage(db, actor, { from, to, carrier
     FROM selected WHERE "contractId" IS NOT NULL GROUP BY coverage, "contractCurrency"
   ), page AS (
     SELECT *, to_char(decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "releasedAt",
-      contract_minor::text AS "contractMinor"
+      contract_minor::text AS "contractMinor",
+      CASE WHEN $10::integer IS NOT NULL THEN floor(extract(epoch FROM statement_timestamp() - decided_at) / 3600)::text END AS "uncontractedHours"
     FROM selected WHERE ($7::timestamptz IS NULL OR (decided_at, "loadId") < ($7, $8::uuid))
     ORDER BY decided_at DESC, "loadId" DESC LIMIT $9
   )
   SELECT ARRAY(SELECT to_jsonb(status_totals) FROM status_totals ORDER BY coverage) AS summary,
     ARRAY(SELECT to_jsonb(contract_totals) FROM contract_totals ORDER BY status, currency) AS "contractTotals",
-    ARRAY(SELECT to_jsonb(page) - 'decided_at' - 'contract_minor' FROM page ORDER BY decided_at DESC, "loadId" DESC) AS loads`,
-  [...scoped, from ?? null, to ?? null, carrier, coverage ?? null, position[0] ?? null, position[1] ?? null, coveragePageSize + 1]);
+    ARRAY(SELECT to_jsonb(page) - 'decided_at' - 'contract_minor'
+      - (CASE WHEN $10::integer IS NULL THEN ARRAY['uncontractedHours'] ELSE ARRAY[]::text[] END)
+      FROM page ORDER BY decided_at DESC, "loadId" DESC) AS loads`,
+  [...scoped, from ?? null, to ?? null, carrier, coverage ?? null, position[0] ?? null, position[1] ?? null, coveragePageSize + 1,
+    minimumHours ?? null]);
   const loads = report.loads.slice(0, coveragePageSize);
   const truncated = report.loads.length > coveragePageSize;
   const last = loads.at(-1);
   return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, carrierId: carrier, coverage: coverage ?? null,
+    ...(minimumHours === undefined ? {} : { minUncontractedHours: minimumHours }),
     cursor: cursor ?? null }, summary: report.summary, contractTotals: report.contractTotals, loads, truncated,
   nextCursor: truncated ? `${last.releasedAt}|${last.loadId}` : null };
 }

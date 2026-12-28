@@ -302,11 +302,17 @@ export async function applyPayrollAction(client, actor, inputId, action, input) 
   return insertRevision(client, actor, previous.id, previous.period, previous.version + 1, event, status, action, reason);
 }
 
-export async function previewPayrollMonth(db, actor, { period, reviewFlow } = {}) {
+export async function previewPayrollMonth(db, actor, { period, reviewFlow, reviewTargetHours } = {}) {
   requireRead(actor);
   if (reviewFlow !== undefined && reviewFlow !== '1') {
     fail(400, 'Use reviewFlow=1 para consultar os ciclos de revisão.', 'INVALID_PAYROLL_REVIEW_FLOW');
   }
+  const reviewTarget = reviewTargetHours === undefined ? null : Number(reviewTargetHours);
+  if (reviewTarget !== null && (String(reviewTarget) !== reviewTargetHours || !Number.isInteger(reviewTarget)
+    || reviewTarget < 1 || reviewTarget > 87600)) {
+    fail(400, 'Informe uma meta interna de revisão de 1 a 87600 horas.', 'INVALID_PAYROLL_REVIEW_TARGET');
+  }
+  const includeReviewFlow = reviewFlow === '1' || reviewTarget !== null;
   const { rows: [result] } = await db.query(
     `WITH current_inputs AS MATERIALIZED (
        SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
@@ -325,29 +331,36 @@ export async function previewPayrollMonth(db, actor, { period, reviewFlow } = {}
        FROM current_inputs GROUP BY "categoryCode", "categoryName", unit
      ), review_cycles AS (
        SELECT entry.category_code AS code, decision.status,
-         greatest(0, extract(epoch FROM decision.acted_at - submission.acted_at) / 3600) AS hours
+         greatest(0, extract(epoch FROM decision.acted_at - submission.acted_at)) AS seconds
        FROM erp_payroll_input entry
        JOIN erp_payroll_revision decision ON decision.input_id = entry.id AND decision.action = 'review'
        JOIN erp_payroll_revision submission ON submission.input_id = entry.id
          AND submission.version = decision.version - 1 AND submission.action = 'submit'
        WHERE $5::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
        UNION ALL
-       SELECT "categoryCode", status, NULL::numeric FROM current_inputs WHERE $5::boolean AND status = 'SUBMITTED'
+       SELECT "categoryCode", status, extract(epoch FROM statement_timestamp() - "actedAt")
+       FROM current_inputs WHERE $5::boolean AND status = 'SUBMITTED'
      ), review_totals AS (
        SELECT code AS "categoryCode", count(*) FILTER (WHERE status = 'SUBMITTED')::text AS pending,
          count(*) FILTER (WHERE status = 'APPROVED')::text AS approved,
          count(*) FILTER (WHERE status = 'REJECTED')::text AS rejected,
-         floor(min(hours))::text AS "minimumHours", floor(avg(hours))::text AS "averageHours",
-         floor(max(hours))::text AS "maximumHours"
+         floor((min(seconds) FILTER (WHERE status <> 'SUBMITTED')) / 3600)::text AS "minimumHours",
+         floor((avg(seconds) FILTER (WHERE status <> 'SUBMITTED')) / 3600)::text AS "averageHours",
+         floor((max(seconds) FILTER (WHERE status <> 'SUBMITTED')) / 3600)::text AS "maximumHours",
+         count(*) FILTER (WHERE status <> 'SUBMITTED' AND seconds <= $6::numeric * 3600)::text AS "withinTarget",
+         count(*) FILTER (WHERE status <> 'SUBMITTED' AND seconds > $6::numeric * 3600)::text AS "overTarget",
+         count(*) FILTER (WHERE status = 'SUBMITTED' AND seconds > $6::numeric * 3600)::text AS "pendingOverTarget"
        FROM review_cycles GROUP BY code
      )
      SELECT coalesce((SELECT jsonb_object_agg(status, jsonb_build_object('valid', valid, 'invalid', invalid))
          FROM status_totals), '{}') AS "statusTotals",
        coalesce((SELECT jsonb_agg(to_jsonb(detail) ORDER BY id) FROM detail), '[]') AS inputs,
        coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals",
-       CASE WHEN $5::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(review_totals) ORDER BY "categoryCode") FROM review_totals), '[]')
+       CASE WHEN $5::boolean THEN coalesce((SELECT jsonb_agg(CASE WHEN $6::numeric IS NULL
+         THEN to_jsonb(review_totals) - ARRAY['withinTarget', 'overTarget', 'pendingOverTarget']
+         ELSE to_jsonb(review_totals) END ORDER BY "categoryCode") FROM review_totals), '[]')
        END AS "reviewFlow"`,
-    [actor.companyId, actor.branchId, month(period), pageSize, reviewFlow === '1'],
+    [actor.companyId, actor.branchId, month(period), pageSize, includeReviewFlow, reviewTarget],
   );
   const { statusTotals, inputs, categoryTotals } = result;
   const byStatus = [...inputStatuses].map(status => ({ status, ...(statusTotals[status] ?? { valid: 0, invalid: 0 }) }));
@@ -361,13 +374,15 @@ export async function previewPayrollMonth(db, actor, { period, reviewFlow } = {}
   const readiness = { status: total === 0 ? 'EMPTY' : blockers.length ? 'PENDING' : 'REVIEWED', byStatus, blockers };
   return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
     counts, total, invalidAssignments, categoryTotals, readiness, inputs, truncated: total > inputs.length,
-    ...(reviewFlow === '1' ? { reviewFlow: result.reviewFlow } : {}) };
+    ...(includeReviewFlow ? { reviewFlow: result.reviewFlow } : {}),
+    ...(reviewTarget === null ? {} : { reviewTargetHours: reviewTarget }) };
 }
 
 export async function exportPayrollMonthSummary(db, actor, selection) {
-  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness, reviewFlow } = await previewPayrollMonth(db, actor, selection);
+  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness, reviewFlow,
+    reviewTargetHours } = await previewPayrollMonth(db, actor, selection);
   return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness,
-    ...(reviewFlow === undefined ? {} : { reviewFlow }) };
+    ...(reviewFlow === undefined ? {} : { reviewFlow }), ...(reviewTargetHours === undefined ? {} : { reviewTargetHours }) };
 }
 
 export async function listPayrollReadiness(db, actor, {

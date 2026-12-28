@@ -161,6 +161,22 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(unfiltered.transfers.length, 100);
     assert.ok(unfiltered.transfers.every(transfer => transfer.status === 'DRAFT'));
     assert.ok(!unfiltered.transfers.some(transfer => transfer.id === mixed.id));
+    const outboundFilters = { direction: 'OUTBOUND', status: 'DRAFT', limit: '100' };
+    const outbound = await listStockTransfers(db, controller, outboundFilters);
+    assert.equal(outbound.total, '102');
+    assert.deepEqual(outbound.transfers, unfiltered.transfers);
+    const nextOutbound = await listStockTransfers(db, controller, { ...outboundFilters, cursor: outbound.nextCursor });
+    assert.equal(nextOutbound.total, '102');
+    assert.equal(nextOutbound.nextCursor, null);
+    assert.equal(nextOutbound.transfers.at(-1).id, mixed.id);
+    assert.equal(new Set([...outbound.transfers, ...nextOutbound.transfers].map(row => row.id)).size, 102);
+    assert.deepEqual(await exportStockTransfers(db, controller, { ...outboundFilters, cursor: outbound.nextCursor.toUpperCase() }), {
+      schemaVersion: 1, filters: { status: 'DRAFT', direction: 'OUTBOUND', limit: 100, cursor: outbound.nextCursor }, ...nextOutbound,
+    });
+    await assert.rejects(listStockTransfers(db, target, { direction: 'INBOUND', cursor: outbound.nextCursor }),
+      { code: 'INVALID_STOCK_TRANSFER_CURSOR' });
+    await assert.rejects(listStockTransfers(db, outside, { cursor: outbound.nextCursor }), { code: 'INVALID_STOCK_TRANSFER_CURSOR' });
+    assert.equal((await listStockTransfers(db, target, { direction: 'INBOUND', status: 'DRAFT', limit: '1' })).total, '0');
     const filters = { status: 'DRAFT', sku: ' b ', lotCode: 'lot-b', reference: ' 100%_x ' };
     const matching = await listStockTransfers(db, controller, filters);
     assert.deepEqual(matching.transfers, [mixed]);
@@ -182,6 +198,10 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     const received = await listStockTransfers(db, target, { status: 'RECEIVED' });
     assert.ok(received.transfers.some(row => row.id === order.id));
     assert.ok(received.transfers.every(row => row.status === 'RECEIVED'));
+    const inbound = await listStockTransfers(db, target, { direction: 'INBOUND', status: 'RECEIVED', limit: '1' });
+    assert.equal(inbound.total, String(received.transfers.length));
+    assert.deepEqual(inbound.transfers, received.transfers.slice(0, 1));
+    assert.deepEqual((await listStockTransfers(db, target, { direction: 'OUTBOUND', status: 'RECEIVED' })).transfers, []);
     assert.deepEqual(await exportStockTransfers(db, controller), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
     assert.deepEqual(await exportStockTransfers(db, target, { status: 'RECEIVED' }), {
       schemaVersion: 1, filters: { status: 'RECEIVED' }, ...received,
@@ -189,6 +209,8 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.deepEqual((await exportStockTransfers(db, target, { status: 'DRAFT' })).transfers, []);
     assert.deepEqual((await exportStockTransfers(db, outside, { status: 'RECEIVED' })).transfers, []);
     await assert.rejects(listStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
+    await assert.rejects(listStockTransfers(null, controller, { direction: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_DIRECTION' });
+    await assert.rejects(listStockTransfers(null, controller, { limit: '101' }), { code: 'INVALID_STOCK_TRANSFER_LIMIT' });
     await assert.rejects(listStockTransfers(db, { ...main, role: 'requester' }, { status: 'DRAFT' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
     await assert.rejects(exportStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
     await assert.rejects(exportStockTransfers(db, { ...main, role: 'requester' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
