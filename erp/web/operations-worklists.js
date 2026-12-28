@@ -790,7 +790,8 @@ export function renderMaintenanceReversalQueue({ actor, api, element, field, but
   submit.type = "submit";
   filters.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(maintenanceReversalStates)] }),
     field("orderId", "UUID da ordem", { optional: true, maxLength: 36 }),
-    field("sku", "SKU da peça", { optional: true, maxLength: 120 }), submit);
+    field("sku", "SKU da peça", { optional: true, maxLength: 120 }),
+    field("asOf", "Data de corte (UTC)", { type: "date", optional: true }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Revisão de estornos de manutenção"), filters, output);
@@ -809,8 +810,11 @@ export function renderMaintenanceReversalQueue({ actor, api, element, field, but
     output.textContent = "Consultando estornos…";
     try {
       const { reversals, total, nextCursor } = await api(`${path}?${query}`);
-      output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate })
+      const asOf = query.get("asOf");
+      output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate,
+        readOnly: Boolean(asOf) })
         : element("p", "Nenhuma solicitação de estorno nesta consulta."));
+      if (asOf) output.prepend(element("p", `Situação ao fim de ${asOf} em UTC.`));
       output.append(element("p", `${total} solicitações de estorno no recorte.`));
       const download = element("a", "Baixar estornos de peças em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -833,10 +837,10 @@ export function renderMaintenanceReversalQueue({ actor, api, element, field, but
 
 const maintenanceReversalStates = { PENDING: "Em revisão", APPROVED: "Estornado", REJECTED: "Rejeitado" };
 
-function maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+function maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate, readOnly }) {
   return makeTable(["Ordem", "SKU", "Quantidade", "Evidência", "Solicitada em", "Situação", "Parecer", "Ações"], reversals.map(row => {
     const actions = element("div", undefined, "filter");
-    if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
+    if (!readOnly && actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
       const path = `/api/maintenance/orders/${encodeURIComponent(row.orderId)}/part-reversals/${encodeURIComponent(row.id)}/review`;
       for (const [decision, title] of [["approve", "Aprovar estorno"], ["reject", "Rejeitar estorno"]]) actions.append(button(title,
         () => openOperationalForm(title, path, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));

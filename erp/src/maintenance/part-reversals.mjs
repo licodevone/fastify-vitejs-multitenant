@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
@@ -9,13 +10,16 @@ const readers = [planner, 'maintenance_technician', controller];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const pageSize = 100;
 const effectiveStatus = "COALESCE(review.status, 'PENDING')";
-const projection = `SELECT request.id, request.order_id AS "orderId", request.part_id AS "partId", part.sku,
+const projection = (historical = false) => `SELECT request.id, request.order_id AS "orderId", request.part_id AS "partId", part.sku,
   request.quantity::text, request.evidence_reference AS "evidenceReference", request.reason,
   ${effectiveStatus} AS status, request.created_by AS "createdBy", request.created_at AS "createdAt",
   review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_maintenance_part_reversal request JOIN erp_maintenance_part part ON part.id = request.part_id
+  ${historical ? 'CROSS JOIN boundary' : ''}
   LEFT JOIN erp_maintenance_part_reversal_review review ON review.reversal_id = request.id
-  WHERE request.company_id = $1 AND request.branch_id = $2`;
+    ${historical ? 'AND (cutoff IS NULL OR review.reviewed_at < cutoff)' : ''}
+  WHERE request.company_id = $1 AND request.branch_id = $2
+    ${historical ? 'AND (cutoff IS NULL OR request.created_at < cutoff)' : ''}`;
 
 function scope(actor, roles, orderId) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -38,7 +42,7 @@ function requiredText(value, label, max) {
 function expose(row) { return { ...row, quantity: Number(row.quantity) }; }
 
 async function findReversal(db, keys, id) {
-  const { rows: [record] } = await db.query(`${projection} AND request.order_id = $3 AND request.id = $4`, [...keys, id]);
+  const { rows: [record] } = await db.query(`${projection()} AND request.order_id = $3 AND request.id = $4`, [...keys, id]);
   if (!record) fail(404, 'Estorno não encontrado nesta ordem.', 'MAINTENANCE_PART_REVERSAL_NOT_FOUND');
   return expose(record);
 }
@@ -69,8 +73,11 @@ function ensureRemaining(part, approved, quantity) {
   }
 }
 
-async function readMaintenancePartReversals(db, actor, orderId, { status, orderId: orderFilter, sku, limit, cursor } = {}) {
+async function readMaintenancePartReversals(db, actor, orderId, { status, orderId: orderFilter, sku, limit, cursor, asOf } = {}) {
   const keys = scope(actor, orderId === undefined ? [controller] : readers, orderId);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MAINTENANCE_PART_REVERSAL_CUTOFF');
+  }
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o estorno de peças.', 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS');
   }
@@ -90,9 +97,11 @@ async function readMaintenancePartReversals(db, actor, orderId, { status, orderI
     const order = await db.query('SELECT 1 FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
     if (!order.rowCount) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   }
-  const extended = [orderFilter, product, limit, cursor].some(value => value !== undefined);
-  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
-      ${projection} AND ($3::uuid IS NULL OR request.order_id = $3)
+  const extended = [orderFilter, product, limit, cursor, asOf].some(value => value !== undefined);
+  const { rows } = await db.query(`WITH boundary AS (
+      SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff
+    ), scoped AS NOT MATERIALIZED (
+      ${projection(true)} AND ($3::uuid IS NULL OR request.order_id = $3)
         AND ($5::uuid IS NULL OR request.order_id = $5) AND ($6::text IS NULL OR part.sku = $6)
     ), anchor AS (
       SELECT $9::boolean AS pending, "createdAt", id FROM scoped WHERE id = $8::uuid
@@ -105,7 +114,8 @@ async function readMaintenancePartReversals(db, actor, orderId, { status, orderI
       SELECT CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
         $8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound"
     ) meta LEFT JOIN page ON true ORDER BY page.pending DESC, page."createdAt" DESC, page.id DESC`,
-  [...keys, status ?? null, orderFilter ?? null, product ?? null, size + 1, cursor?.slice(2) ?? null, cursor?.startsWith('1.') ?? false, extended]);
+  [...keys, status ?? null, orderFilter ?? null, product ?? null, size + 1, cursor?.slice(2) ?? null, cursor?.startsWith('1.') ?? false,
+    extended, asOf ?? null]);
   if (!rows[0].cursorFound) {
     fail(400, 'Use um cursor de estorno do recorte desta filial.', 'INVALID_MAINTENANCE_PART_REVERSAL_CURSOR');
   }
@@ -113,7 +123,7 @@ async function readMaintenancePartReversals(db, actor, orderId, { status, orderI
   const truncated = rows.length > size;
   // Preserve the anchor's priority if it is reviewed between page requests.
   const nextCursor = truncated ? `${Number(rows[size - 1].pending)}.${rows[size - 1].id}` : null;
-  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ orderId: orderFilter?.toLowerCase(), sku: product,
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ orderId: orderFilter?.toLowerCase(), sku: product, asOf,
     limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() }).filter(([, value]) => value !== undefined)) };
   return { filters, report: { reversals, truncated, ...(extended ? { total: rows[0].total, nextCursor } : {}) } };
 }

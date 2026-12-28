@@ -168,6 +168,8 @@ Na perspectiva do extrato, combine `candidateMaxDays` ou `candidateDatePosition`
 
 `GET /api/bank/statements/:id/projected-documents` compara uma linha livre com os saldos atuais em aberto da projeção de tesouraria. A correspondência exige moeda, direção e valor exatos. O relatório separa pagamentos disponíveis, pagamentos bloqueados, recebimentos e reembolsos. Use `dueFrom` e `dueTo` para selecionar vencimentos com limites inclusivos. Os totais consideram o recorte completo e a lista mostra até 100 documentos. `download=1` baixa o mesmo JSON. Para conciliar a linha, registre primeiro o pagamento, recebimento ou reembolso.
 
+`POST /api/bank/statements/:id/projected-documents/review` registra uma conferência documental imutável por linha livre. A controladoria informa `documentId`, `invoiceId`, `field` e `reason`, com identidade distinta de quem importou a linha. O comando confere novamente o saldo exato e preserva o retrato consultado, a justificativa, a autoria e a data. O registro continua visível no painel e no JSON após a conciliação efetiva. A conferência preserva a condição da linha, os saldos dos documentos e as partidas do razão.
+
 ## Conferência de saldo do extrato
 
 Em **Conferir saldo do extrato**, a tesouraria ou a controladoria informa os saldos inicial e final do extrato de origem, a conta, a moeda e o período inclusivo. A consulta soma créditos e subtrai débitos da mesma conta e moeda na filial. O JSON de `GET /api/bank/statements/balance-check` aceita `accountCode`, `currency`, `from`, `to`, `openingMinor`, `declaredClosingMinor` e `download=1`. Valores informados e calculados usam inteiros com sinal em texto e unidades monetárias mínimas. A diferença é calculada como saldo calculado menos saldo final informado.

@@ -27,7 +27,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
     REVIEW_POSTING_AMOUNT: 'Conferir o valor por partida',
     RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Consultar a valoração oficial',
-    AWAIT_POSTING: 'Conferir lançamento', POSTED: 'Lançado no razão',
+    AWAIT_POSTING: 'Conferir lançamento', POSTED: 'Lançado no razão', REVERSED: 'Estornado no razão',
     NO_ADJUSTMENT: 'Sem ajuste a preparar' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
@@ -327,10 +327,21 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             { evidenceId: report.approval.id })));
         }
         if (report.posting) {
-          const { ledgerEntryId, period, postedAt, postedBy, reason } = report.posting;
+          const { ledgerEntryId, period, postedAt, postedBy, reason, reversal } = report.posting;
           readinessOutput.append(element('p',
             `Lançamento ${ledgerEntryId} no razão de ${period}, registrado por ${postedBy} em ${activityDate(postedAt)}.`),
           element('p', reason));
+          if (reversal) {
+            readinessOutput.append(element('p',
+              `Estorno ${reversal.ledgerEntryId} no razão de ${reversal.period}, registrado por ${reversal.reversedBy} em ${activityDate(reversal.reversedAt)}.`),
+            element('p', reversal.reason));
+          } else if (actor.role === 'controller' && actor.id !== postedBy) {
+            readinessOutput.append(button('Estornar lançamento no razão', () => openOperationalForm('Estornar lançamento no razão',
+              `${path}/${encodeURIComponent(countId)}/reverse-posting`, [
+                { name: 'effectiveOn', label: 'Data contábil', options: { type: 'date' } },
+                { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } },
+              ], 'O estorno inverte a partida original e preserva o estoque físico.')));
+          }
         } else if (report.valuation?.validity === 'CURRENT' && actor.role === 'accounting_manager'
           && actor.id !== report.valuation.recordedBy) {
           readinessOutput.append(button('Lançar ajuste no razão', () => openOperationalForm('Lançar ajuste no razão',

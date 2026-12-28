@@ -58,7 +58,7 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
 import { readInventoryAdjustmentCostSources } from './inventory/adjustment-cost-sources.mjs';
 import { compareInventoryAdjustmentPostingEvidenceRecord, compareInventoryPostingDraftRecords, inspectInventoryAdjustmentPostingEvidence,
   inspectInventoryAdjustmentValuationReadiness,
-  postRecordedInventoryAdjustment, recordInventoryAdjustmentOfficialValuation,
+  postRecordedInventoryAdjustment, recordInventoryAdjustmentOfficialValuation, reverseInventoryAdjustmentPosting,
   listInventoryAdjustmentPostingEvidenceRecords, readInventoryAdjustmentPostingEvidenceRecord, recordInventoryAdjustmentPostingEvidence,
   reviewInventoryAdjustmentPostingEvidence, listInventoryPostingDrafts }
   from './inventory/adjustment-posting-evidence.mjs';
@@ -989,6 +989,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const payload = bodyObject(request);
     const report = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-posting', id, payload },
       client => postRecordedInventoryAdjustment(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/stock/inventory-adjustments/:id/reverse-posting', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const report = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-posting-reversal', id, payload },
+      client => reverseInventoryAdjustmentPosting(client, actor, id, payload), { consistentSnapshot: true });
     return reply.code(201).header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/stock/inventory-adjustments/:id/cost-sources', async (request, reply) => {

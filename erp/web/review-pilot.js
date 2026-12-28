@@ -114,6 +114,7 @@ export function renderBank(container, context) {
       void loadHistory(new FormData(historyForm).get("historyAction"));
     });
     dossier.append(history, bankEntryDossierLink(element, entry.id, entry.reference));
+    if (matched) dossier.append(renderBankProjectedDocuments(entry, context));
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control, dossier];
   };
@@ -542,7 +543,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
   return section;
 }
 
-function renderBankProjectedDocuments(entry, { api, element, field, makeTable, accountingMoney }) {
+function renderBankProjectedDocuments(entry, { actor, api, button, element, field, makeTable, accountingMoney, openOperationalForm, activityDate }) {
   const path = `/api/bank/statements/${encodeURIComponent(entry.id)}/projected-documents`;
   const labels = { payableMinor: "Pagamento previsto", blockedPayableMinor: "Pagamento bloqueado",
     collectibleMinor: "Recebimento previsto", refundableMinor: "Reembolso previsto" };
@@ -568,9 +569,23 @@ function renderBankProjectedDocuments(entry, { api, element, field, makeTable, a
       status.textContent = report.entry.matched ? "Lançamento já conciliado." : count
         ? `Exibindo ${report.documents.length} de ${count} documentos de mesmo valor.`
         : "Nenhum documento projetado de mesmo valor neste recorte.";
-      if (report.documents.length) output.append(makeTable(["Tipo", "Contraparte", "Pedido", "Nota ou fatura", "Vencimento", "Saldo"],
-        report.documents.map(row => [labels[row.field], row.counterparty ?? "—", row.documentId, row.invoiceId, row.dueDate ?? "—",
-          accountingMoney(row.amountMinor, row.currency)])));
+      const register = actor?.role === "controller" && actor.id !== entry.importedBy && !report.entry.matched && !report.review;
+      if (report.review) {
+        const { document, reviewedBy, reviewedAt, reason } = report.review;
+        output.append(element("h4", "Conferência registrada"),
+          makeTable(["Tipo", "Pedido", "Documento", "Saldo conferido", "Responsável", "Data", "Justificativa"],
+            [[labels[document.field], document.documentId, document.invoiceId, accountingMoney(document.amountMinor, document.currency),
+              reviewedBy, activityDate(reviewedAt), reason]]));
+      }
+      if (report.documents.length) output.append(makeTable(["Tipo", "Contraparte", "Pedido", "Nota ou fatura", "Vencimento", "Saldo",
+        ...(register ? ["Ações"] : [])], report.documents.map(row => [
+        labels[row.field], row.counterparty ?? "—", row.documentId, row.invoiceId, row.dueDate ?? "—",
+        accountingMoney(row.amountMinor, row.currency),
+        ...(register ? [button("Registrar conferência", () => openOperationalForm(`Conferir documento ${row.invoiceId}`, `${path}/review`,
+          [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+          "A linha continua disponível para conciliação com um pagamento, recebimento ou reembolso efetivo.",
+          { documentId: row.documentId, invoiceId: row.invoiceId, field: row.field }))] : []),
+      ])));
       const download = element("a", "Baixar conferência em JSON", "secondary");
       query.set("download", "1");
       download.href = `${path}?${query}`;
@@ -578,14 +593,15 @@ function renderBankProjectedDocuments(entry, { api, element, field, makeTable, a
     } catch (error) { status.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  details.append(element("summary", "Conferir documentos projetados em aberto"),
+  details.append(element("summary", "Conferência de documentos projetados"),
     element("p", "A consulta compara os saldos atuais em aberto. Para conciliar, use um pagamento, recebimento ou reembolso registrado."),
     form, status, output);
   return details;
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument,
+function renderBankMatchCandidates(entry, context, targetDocument,
   { through, maxDays, datePosition } = {}) {
+  const { api, button, element, field, makeTable, accountingMoney, openBankMatch } = context;
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -680,7 +696,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
     actions.open = true;
     actions.append(targetSearch);
   }
-  actions.append(form, status, results, renderBankProjectedDocuments(entry, { api, element, field, makeTable, accountingMoney }));
+  actions.append(form, status, results, renderBankProjectedDocuments(entry, context));
   return actions;
 }
 

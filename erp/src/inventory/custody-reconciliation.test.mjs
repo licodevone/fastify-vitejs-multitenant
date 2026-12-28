@@ -24,6 +24,13 @@ test('conciliação de custódia confere o cursor e o perfil antes da consulta',
     { code: 'INVALID_CUSTODY_RECONCILIATION_DETAILS' });
   await assert.rejects(listCustodyReconciliation(db, destination, { sku: 'AAA', evidenceScope: 'ALL' }),
     { code: 'INVALID_CUSTODY_RECONCILIATION_EVIDENCE_SCOPE' });
+  await assert.rejects(listCustodyReconciliation(db, destination, { physicalGap: '0' }),
+    { code: 'INVALID_CUSTODY_RECONCILIATION_PHYSICAL_GAP' });
+  for (const filters of [{ minPhysicalGap: '-1' }, { maxPhysicalGap: '1.5' }, { minPhysicalGap: '3', maxPhysicalGap: '2' },
+    { minPhysicalGap: '9'.repeat(31) }]) {
+    await assert.rejects(listCustodyReconciliation(db, destination, filters),
+      { code: 'INVALID_CUSTODY_RECONCILIATION_PHYSICAL_GAP_RANGE' });
+  }
   await assert.rejects(getTransferredLotTrace(db, destination, { sku: 'AAA', lotCode: 'LOT-01', reconcileDispatches: '0' }),
     { code: 'INVALID_CUSTODY_TRACE_RECONCILIATION' });
   await assert.rejects(listTransferredLotCustody(db, destination, { expiryDays: '366' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_EXPIRY_DAYS' });
@@ -106,6 +113,32 @@ test('conciliação de custódia pagina por situação e SKU com total e exporta
   const otherBranch = await listCustodyReconciliation(db, origin, selection);
   assert.equal(otherBranch.filteredCount, '1');
   assert.deepEqual(otherBranch.rows.map(row => row.sku), ['SKU-FORA']);
+  await t.test('mede a insuficiência física após reservas e aplica o intervalo antes dos totais', async () => {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('ALTER TABLE erp_stock_position DISABLE TRIGGER erp_production_lot_stock_protection');
+      await client.query("UPDATE erp_stock_position SET reserved = on_hand WHERE company_id = 'horizonte' AND branch_id = 'horizonte-mg' AND sku = 'AAA'");
+      const onlyShortage = { minPhysicalGap: '1', maxPhysicalGap: '1', pagination: '1', summary: '1', limit: 1 };
+      const shortage = await listCustodyReconciliation(client, destination, onlyShortage);
+      assert.equal(shortage.filteredCount, '1');
+      assert.deepEqual(shortage.rows.map(row => [row.sku, row.physicalQuantity, row.reservedQuantity, row.physicalGapQuantity]),
+        [['AAA', '10', '10', '1']]);
+      assert.deepEqual(shortage.summary, { matched: '0', divergent: '1', byIssue: [{ issue: 'INSUFFICIENT_PHYSICAL', count: '1' }] });
+      assert.deepEqual(await exportCustodyReconciliation(client, destination, onlyShortage),
+        { schemaVersion: 1, filters: { sku: null, ...onlyShortage }, ...shortage });
+      const zero = await listCustodyReconciliation(client, destination, { ...onlyShortage, minPhysicalGap: '0', maxPhysicalGap: '0' });
+      assert.equal(zero.filteredCount, '101');
+      assert.equal(zero.rows[0].physicalGapQuantity, '0');
+      assert.equal((await listCustodyReconciliation(client, origin, onlyShortage)).filteredCount, '0');
+      const details = await listCustodyReconciliation(client, destination, { sku: 'AAA', details: '1', physicalGap: '1' });
+      assert.equal(details.rows[0].physicalGapQuantity, '1');
+      assert.ok(details.evidence);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
   const legacy = await listCustodyReconciliation(db, destination, { sku: 'SKU-001', details: '1' });
   assert.deepEqual(Object.keys(legacy), ['rows', 'truncated', 'evidence']);
   assert.equal(legacy.evidence.movements.entries.length, 1);

@@ -3,11 +3,13 @@ import { fail } from '../platform/errors.mjs';
 const readers = new Set(['warehouse', 'controller']);
 const defaultLimit = 50;
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const quantityPattern = /^(?:0|[1-9]\d{0,29})$/;
 const issueCodes = new Set(['RECEIPT_MISMATCH', 'RECEIPT_OVERDRAWN', 'ALLOCATION_MISMATCH', 'MOVEMENT_MISMATCH',
   'CUSTODY_BALANCE_MISMATCH', 'INSUFFICIENT_PHYSICAL']);
 
 async function readCustodyReconciliation(db, actor, {
   sku, status, issue, limit = defaultLimit, details, evidenceScope, pagination, cursor, summary,
+  physicalGap, minPhysicalGap, maxPhysicalGap,
 } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
@@ -34,6 +36,15 @@ async function readCustodyReconciliation(db, actor, {
   if (summary !== undefined && summary !== '1') {
     fail(400, 'Use summary=1 para consultar o resumo da conciliação de custódia.', 'INVALID_CUSTODY_RECONCILIATION_SUMMARY');
   }
+  if (physicalGap !== undefined && physicalGap !== '1') {
+    fail(400, 'Use physicalGap=1 para consultar a insuficiência física.', 'INVALID_CUSTODY_RECONCILIATION_PHYSICAL_GAP');
+  }
+  if ([minPhysicalGap, maxPhysicalGap].some(value => value !== undefined && (typeof value !== 'string' || !quantityPattern.test(value)))
+      || (minPhysicalGap !== undefined && maxPhysicalGap !== undefined && BigInt(minPhysicalGap) > BigInt(maxPhysicalGap))) {
+    fail(400, 'Informe um intervalo crescente de insuficiência física em unidades inteiras.',
+      'INVALID_CUSTODY_RECONCILIATION_PHYSICAL_GAP_RANGE');
+  }
+  const includeGap = physicalGap === '1' || minPhysicalGap !== undefined || maxPhysicalGap !== undefined;
   const [priority, afterSku, extra] = typeof cursor === 'string' && cursor.length <= 82 ? cursor.split('|') : [];
   if (cursor !== undefined && (!['0', '1'].includes(priority) || !skuPattern.test(afterSku ?? '')
       || afterSku.trim() !== afterSku || extra !== undefined)) {
@@ -105,6 +116,7 @@ async function readCustodyReconciliation(db, actor, {
       (coalesce(disposition_totals.issued, 0) - coalesce(disposition_totals.reversed, 0))::text AS "issuedQuantity",
       coalesce(disposition_totals.reversed, 0)::text AS "reversedQuantity", coalesce(position.on_hand, 0)::text AS "physicalQuantity",
       coalesce(position.reserved, 0)::text AS "reservedQuantity", all_protected.quantity::text AS "totalProtectedQuantity",
+      greatest(0, all_protected.quantity - coalesce(position.on_hand::numeric - position.reserved, 0)) AS physical_gap,
       array_remove(ARRAY[
         CASE WHEN receipts.conflicts > 0 THEN 'RECEIPT_MISMATCH' END,
         CASE WHEN receipts.overdrawn > 0 THEN 'RECEIPT_OVERDRAWN' END,
@@ -121,21 +133,22 @@ async function readCustodyReconciliation(db, actor, {
   ), filtered AS (
     SELECT *, CASE WHEN cardinality(issues) > 0 THEN 0 ELSE 1 END AS priority FROM summary
     WHERE ($5::boolean IS NULL OR (cardinality(issues) > 0) = $5) AND ($6::text IS NULL OR $6 = ANY(issues))
+      AND ($11::numeric IS NULL OR physical_gap >= $11) AND ($12::numeric IS NULL OR physical_gap <= $12)
   ), page AS (
     SELECT * FROM filtered WHERE $7::int IS NULL OR (sku <> $8 AND (priority, sku) > ($7::int, $8::text))
     ORDER BY priority, sku LIMIT $4
-  ) SELECT page.*, meta."filteredCount", meta.summary${details ? `, jsonb_build_object(
+  ) SELECT page.*, page.physical_gap::text AS "physicalGapQuantity", meta."filteredCount", meta.summary${details ? `, jsonb_build_object(
       'receipts', ARRAY(SELECT jsonb_build_object('receiptId', receipt_id::text, 'lotCode', lot_code, 'expectedQuantity', expected::text,
           'recordedQuantity', recorded::text, 'availableQuantity', available::text, 'quantityMismatch', conflict)
-        FROM receipt_checks WHERE $11::boolean OR conflict OR available < 0
-        ORDER BY ($11 AND (conflict OR coalesce(available < 0, false))) DESC, receipt_id, lot_code LIMIT 51),
+        FROM receipt_checks WHERE $13::boolean OR conflict OR available < 0
+        ORDER BY ($13 AND (conflict OR coalesce(available < 0, false))) DESC, receipt_id, lot_code LIMIT 51),
       'allocations', ARRAY(SELECT jsonb_build_object('requestId', id, 'reportId', report_id, 'purpose', purpose,
           'expectedQuantity', quantity::text, 'allocatedQuantity', allocated::text, 'matchesScope', matches_scope)
-        FROM dispositions WHERE $11 OR conflict ORDER BY ($11 AND conflict) DESC, id LIMIT 51),
+        FROM dispositions WHERE $13 OR conflict ORDER BY ($13 AND conflict) DESC, id LIMIT 51),
       'movements', ARRAY(SELECT jsonb_build_object('sourceId', source_id, 'sourceType', source_type, 'expectedDelta', expected::text,
           'recordedDelta', recorded::text, 'entryCount', coalesce(entries, 0)::text, 'stockOnly', stock_only)
-        FROM movement_checks WHERE $11 OR conflict ORDER BY ($11 AND conflict) DESC, source_type, source_id LIMIT 51)
-    ) AS evidence, CASE WHEN $11 THEN jsonb_build_object(
+        FROM movement_checks WHERE $13 OR conflict ORDER BY ($13 AND conflict) DESC, source_type, source_id LIMIT 51)
+    ) AS evidence, CASE WHEN $13 THEN jsonb_build_object(
       'receipts', (SELECT count(*)::text FROM receipt_checks),
       'allocations', (SELECT count(*)::text FROM dispositions),
       'movements', (SELECT count(*)::text FROM movement_checks)
@@ -149,16 +162,19 @@ async function readCustodyReconciliation(db, actor, {
       ) FROM filtered) END AS summary) meta
     LEFT JOIN page ON true ORDER BY page.priority, page.sku`,
   [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null,
-    priority ?? null, afterSku ?? null, paged, summary === '1', ...(details ? [allEvidence] : [])]);
+    priority ?? null, afterSku ?? null, paged, summary === '1', minPhysicalGap ?? null, maxPhysicalGap ?? null, ...(details ? [allEvidence] : [])]);
   const filters = { sku: product || null, limit: size,
     ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }),
     ...(details === undefined ? {} : { details }), ...(evidenceScope === undefined ? {} : { evidenceScope }),
     ...(pagination === undefined ? {} : { pagination }),
+    ...(physicalGap === undefined ? {} : { physicalGap }),
+    ...(minPhysicalGap === undefined ? {} : { minPhysicalGap }), ...(maxPhysicalGap === undefined ? {} : { maxPhysicalGap }),
     ...(cursor === undefined ? {} : { cursor }), ...(summary === undefined ? {} : { summary }) };
   const page = rows[0].sku === null ? [] : rows.slice(0, size);
   const truncated = rows.length > size;
   const last = page.at(-1);
-  const report = { rows: page.map(({ priority, filteredCount, evidence, evidenceTotals, summary, ...row }) => row), truncated,
+  const report = { rows: page.map(({ priority, filteredCount, evidence, evidenceTotals, summary, physical_gap, physicalGapQuantity, ...row }) =>
+    ({ ...row, ...(includeGap ? { physicalGapQuantity } : {}) })), truncated,
     ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? `${last.priority}|${last.sku}` : null } : {}),
     ...(summary === '1' ? { summary: rows[0].summary } : {}) };
   if (details && page.length) {

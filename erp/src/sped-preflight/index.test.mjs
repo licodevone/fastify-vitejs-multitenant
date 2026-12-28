@@ -78,7 +78,7 @@ test('conferência determinística do razão por filial inclui saldos acumulados
     await client.query(await readFile(new URL('../projects/189-project-indirect-cost-postings.sql', import.meta.url), 'utf8'));
     for (const file of ['007-inventory-counts.sql', '221-inventory-posting-evidence-records.sql',
       '227-inventory-posting-evidence-review.sql', '232-inventory-adjustment-official-valuation.sql',
-      '233-inventory-adjustment-postings.sql']) {
+      '233-inventory-adjustment-postings.sql', '234-inventory-adjustment-posting-reversals.sql']) {
       await client.query(await readFile(new URL(`../inventory/${file}`, import.meta.url), 'utf8'));
     }
   });

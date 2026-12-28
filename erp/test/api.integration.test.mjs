@@ -11231,6 +11231,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedPartReversal = await get(`${maintenanceReversalQueue}${partReversalQuery}`, controller);
   assert.equal(scopedPartReversal.total, '1');
   assert.equal(scopedPartReversal.reversals[0].id, reversalIdForPart);
+  const maintenanceReversalCutoff = scopedPartReversal.reversals[0].reviewedAt.slice(0, 10);
+  const historicalPartReversalQuery = `${partReversalQuery}&asOf=${maintenanceReversalCutoff}`;
+  assert.deepEqual(await get(`${maintenanceReversalQueue}${historicalPartReversalQuery}`, controller), scopedPartReversal);
+  assert.deepEqual((await get(`${maintenanceReversalQueue}/export${historicalPartReversalQuery}`, controller)).filters,
+    { status: 'APPROVED', limit: 1, orderId: maintenanceOrderId, sku: 'CAIXA', asOf: maintenanceReversalCutoff });
   assert.deepEqual(await get(`${maintenanceReversalQueue}/export${partReversalQuery}`, controller), {
     schemaVersion: 1, filters: { status: 'APPROVED', limit: 1, orderId: maintenanceOrderId, sku: 'CAIXA' }, ...scopedPartReversal,
   });
@@ -11914,6 +11919,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(BigInt(summarizedCustody.summary.matched) + BigInt(summarizedCustody.summary.divergent), BigInt(summarizedCustody.filteredCount));
   assert.deepEqual((await get(`${custodyReconciliationExportPath}&pagination=1&summary=1&limit=1`, receivingWarehouse)).summary,
     summarizedCustody.summary);
+  const custodyGapQuery = 'physicalGap=1&minPhysicalGap=0&maxPhysicalGap=0&pagination=1&summary=1';
+  const custodyGap = await get(`${custodyReconciliationPath}&${custodyGapQuery}`, receivingWarehouse);
+  assert.equal(custodyGap.filteredCount, '1');
+  assert.deepEqual(custodyGap.rows, [{ ...reconciledCustody, physicalGapQuantity: '0' }]);
+  assert.deepEqual(await get(`${custodyReconciliationExportPath}&${custodyGapQuery}`, receivingWarehouse), {
+    schemaVersion: 1, ...custodyGap, filters: { sku: issueLotSelection.sku, limit: 50, physicalGap: '1',
+      minPhysicalGap: '0', maxPhysicalGap: '0', pagination: '1', summary: '1' },
+  });
+  assert.deepEqual((await get(`${custodyReconciliationPath}&minPhysicalGap=1`, receivingWarehouse)).rows, []);
   assert.deepEqual(await get(`${custodyReconciliationPath}&status=MATCHED`, receivingWarehouse), custodyReconciliation);
   assert.deepEqual(await get(`${custodyReconciliationExportPath}&status=MATCHED`, receivingWarehouse), {
     schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50, status: 'MATCHED' },
@@ -12027,4 +12041,61 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`/api/accounting/reconciliation?${inventoryLedgerFilters}`, controller)).differences, []);
   assert.equal((await get(`/api/stock/inventory-adjustments?countId=${count.id}&reviewStep=POSTED`, controller)).adjustments.length, 1);
   await assert.rejects(pool.query('DELETE FROM erp_inventory_adjustment_posting WHERE count_id = $1', [count.id]), { code: 'P0001' });
+
+  const inventoryReversalPath = `/api/stock/inventory-adjustments/${count.id}/reverse-posting`;
+  const { rows: [{ effectiveOn: inventoryReversalDate }] } = await pool.query(`SELECT to_char(occurred_at AT TIME ZONE time_zone, 'YYYY-MM-DD') AS "effectiveOn"
+    FROM erp_ledger_entry ledger JOIN erp_accounting_policy policy USING (company_id) WHERE ledger.id = $1`,
+  [inventoryPosting.ledgerEntryId]);
+  const inventoryReversalInput = { effectiveOn: inventoryReversalDate, reason: 'Estorno contábil conferido' };
+  assert.equal((await post(localAccountingManager, inventoryReversalPath, inventoryReversalInput)).statusCode, 403);
+  assert.equal((await post(remoteController, inventoryReversalPath, inventoryReversalInput)).statusCode, 404);
+  assert.equal((await post(controller, inventoryReversalPath, { ...inventoryReversalInput, effectiveOn: '2027-01-31' })).json().code,
+    'INVENTORY_ADJUSTMENT_REVERSAL_PERIOD');
+  const inventoryStockBeforeReversal = await get('/api/stock', warehouse);
+  const inventoryReversalKeys = [randomUUID(), randomUUID()];
+  const inventoryReversalAttempts = await Promise.all(inventoryReversalKeys.map(key =>
+    post(controller, inventoryReversalPath, inventoryReversalInput, key)));
+  assert.deepEqual(inventoryReversalAttempts.map(response => response.statusCode).sort(), [201, 409],
+    inventoryReversalAttempts.map(response => response.payload).join('\n'));
+  const inventoryReversalIndex = inventoryReversalAttempts.findIndex(response => response.statusCode === 201);
+  const inventoryReversed = inventoryReversalAttempts[inventoryReversalIndex].json();
+  assert.deepEqual((await post(controller, inventoryReversalPath, inventoryReversalInput,
+    inventoryReversalKeys[inventoryReversalIndex])).json(), inventoryReversed);
+  const { reversal: inventoryReversal } = inventoryReversed;
+  const reversedInventoryLedger = await get(`/api/accounting/ledger?${inventoryLedgerFilters}&entryKind=REVERSAL`, controller);
+  assert.equal(reversedInventoryLedger.entries.length, 1);
+  assert.equal(String(reversedInventoryLedger.entries[0].id), inventoryReversal.ledgerEntryId);
+  assert.equal(reversedInventoryLedger.entries[0].reversalOf, count.id);
+  assert.deepEqual(reversedInventoryLedger.entries[0].lines, documentedPostingEvidence.postingDraft.lines.map(
+    ({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor })));
+  assert.deepEqual(await get('/api/stock', warehouse), inventoryStockBeforeReversal);
+  assert.deepEqual((await get(`${inventoryValuationReadinessPath}?download=1`, controller)).posting.reversal, inventoryReversal);
+  assert.deepEqual((await get(`/api/accounting/reconciliation?${inventoryLedgerFilters}`, controller)).differences, []);
+  assert.equal((await get(`/api/stock/inventory-adjustments?countId=${count.id}&reviewStep=REVERSED`, controller)).adjustments.length, 1);
+  await assert.rejects(pool.query('DELETE FROM erp_inventory_adjustment_posting_reversal WHERE count_id = $1', [count.id]), { code: 'P0001' });
+
+  const projectedReviewPurchaseId = randomUUID();
+  await pool.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+    SELECT $1, company_id, branch_id, $2 FROM erp_bank_statement_entry WHERE id = $3`,
+  [projectedReviewPurchaseId, { currency: 'BRL', invoices: [
+    { id: 'NOTA-PROJ-TESTE', status: 'OPEN', totalMinor: 24681, dueDate: '2026-12-22' },
+  ] }, correctEntry.id]);
+  const reviewedStatement = await post(treasury, bankUrl, {
+    accountCode: 'B-CONF', accountLabel: 'Conta da conferência',
+    entries: [{ reference: 'CONF-PROJETADA', postedOn: '2026-12-20', currency: 'BRL', direction: 'DEBIT', amountMinor: 24681 }],
+  });
+  const statementForReview = reviewedStatement.json().imported.entries[0];
+  const projectedReviewPath = `${bankUrl}/${statementForReview.id}/projected-documents`;
+  const projectedReviewInput = { documentId: projectedReviewPurchaseId, invoiceId: 'NOTA-PROJ-TESTE',
+    field: 'payableMinor', reason: 'Documento conferido sem registro de pagamento' };
+  assert.equal((await post(treasury, `${projectedReviewPath}/review`, projectedReviewInput)).statusCode, 403);
+  const projectedReviewKey = randomUUID();
+  const recordedProjectedReview = await post(controller, `${projectedReviewPath}/review`, projectedReviewInput, projectedReviewKey);
+  assert.equal(recordedProjectedReview.statusCode, 201, recordedProjectedReview.payload);
+  assert.deepEqual((await post(controller, `${projectedReviewPath}/review`, projectedReviewInput, projectedReviewKey)).json(),
+    recordedProjectedReview.json());
+  const projectedReviewReport = await get(`${projectedReviewPath}?download=1`, treasury);
+  assert.equal(projectedReviewReport.entry.matched, false);
+  assert.equal(projectedReviewReport.documents.find(row => row.documentId === projectedReviewPurchaseId).amountMinor, '24681');
+  assert.deepEqual(projectedReviewReport.review, recordedProjectedReview.json().review);
 });

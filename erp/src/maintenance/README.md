@@ -94,6 +94,8 @@ A fila da controladoria, `GET /api/maintenance/part-reversals`, aceita `status=P
 
 Use `limit` de 1 a 100 e envie `nextCursor` como `cursor` com os mesmos filtros para navegar. `total` informa o número de solicitações no recorte consultado antes da paginação. Sem os novos parâmetros, a API mantém o limite de 100 solicitações e o indicador de truncamento. O download em `GET /api/maintenance/part-reversals/export` retorna JSON versionado com os filtros e a página da última consulta.
 
+O filtro `asOf` reconstitui a fila ao fim do dia UTC. Solicitações posteriores ficam fora do recorte e pareceres posteriores permanecem pendentes na consulta histórica. O painel histórico oferece consulta e exportação e mantém os totais e o cursor do mesmo recorte.
+
 ## Conferência para custeio de peças
 
 A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados e a quantidade líquida. Cada consumo e estorno é conferido com o movimento de estoque de origem. As quantidades são inteiros textuais e solicitações rejeitadas ou pendentes ficam fora do cálculo. Divergências de quantidade, vínculo, SKU ou reserva exigem conferência antes do custeio.

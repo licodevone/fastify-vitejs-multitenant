@@ -1122,6 +1122,33 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
         { code: 'INVALID_MAINTENANCE_PART_REVERSAL_CURSOR', statusCode: 400 });
       await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { ...selection, limit: '101' }),
         { code: 'INVALID_MAINTENANCE_PART_REVERSAL_LIMIT', statusCode: 400 });
+      const [beforeId, afterId] = [randomUUID(), randomUUID()];
+      await probe.query(`INSERT INTO erp_maintenance_part_reversal
+        (id, company_id, branch_id, order_id, part_id, quantity, evidence_reference, reason, created_by, created_at)
+        VALUES ($1, 'a', 'sp', $3, $4, 1, 'UTC', 'Solicitação visível no corte', $5, '2025-02-01T23:59:59.999999Z'),
+          ($2, 'a', 'sp', $3, $4, 1, 'UTC', 'Solicitação após o corte', $5, '2025-02-02T00:00:00Z')`,
+      [beforeId, afterId, active.id, part.id, planner.id]);
+      await probe.query(`INSERT INTO erp_maintenance_part_reversal_review
+        (reversal_id, created_by, status, reviewed_by, reviewed_at, reason)
+        VALUES ($1, $2, 'REJECTED', $3, '2025-02-02T00:00:00Z', 'Parecer após o corte')`, [beforeId, planner.id, controller.id]);
+      const historicalSelection = { asOf: '2025-02-01', orderId: active.id, limit: '1' };
+      const historical = await listMaintenancePartReversals(probe, controller, undefined, historicalSelection);
+      assert.equal(historical.total, '1');
+      assert.equal(historical.nextCursor, null);
+      assert.deepEqual(historical.reversals.map(row => [row.id, row.status, row.reviewedBy, row.reviewedAt, row.reviewReason]),
+        [[beforeId, 'PENDING', null, null, null]]);
+      assert.deepEqual(await exportMaintenancePartReversals(probe, controller, historicalSelection), {
+        schemaVersion: 1, filters: { status: null, ...historicalSelection, limit: 1 }, ...historical,
+      });
+      const nextDate = await listMaintenancePartReversals(probe, controller, undefined, { ...historicalSelection, asOf: '2025-02-02' });
+      assert.equal(nextDate.total, '2');
+      assert.equal(nextDate.nextCursor, `1.${afterId}`);
+      const historicalTail = await listMaintenancePartReversals(probe, controller, undefined, {
+        ...historicalSelection, asOf: '2025-02-02', cursor: nextDate.nextCursor,
+      });
+      assert.deepEqual(historicalTail.reversals.map(row => [row.id, row.status]), [[beforeId, 'REJECTED']]);
+      await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { ...historicalSelection, cursor: nextDate.nextCursor }),
+        { code: 'INVALID_MAINTENANCE_PART_REVERSAL_CURSOR' });
       await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
         SELECT 'a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0 FROM generate_series(1, 20)`, [item.sku, last.id]);
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);

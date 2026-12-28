@@ -1,6 +1,7 @@
 import { compareBankBalanceEvidence, compareBankStatementClosingBalances, compareBankStatementProjectedDocuments, createBankBalanceEvidence, exportBankStatementImportReceipts, exportBankStatementRegistry, getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
-  listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence } from '../bank/index.mjs';
+  listBankBalanceEvidence, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
+  reviewBankBalanceEvidence } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
@@ -107,6 +108,14 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="documentos-projetados-extrato.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/bank/statements/:id/projected-documents/review', { bodyLimit: 4096 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const { id } = request.params;
+    const report = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'bank-projected-document-review', id, payload },
+      client => recordBankProjectedDocumentReview(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).header('Cache-Control', 'private, no-store').send(report);
   });
   const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id, request.query);
   app.get('/api/bank/statements/:id', async (request, reply) => {

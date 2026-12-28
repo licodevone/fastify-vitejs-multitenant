@@ -67,6 +67,20 @@ WITH bounds AS (
   JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = valuation.evidence_id
   WHERE posting.company_id = $1 AND posting.branch_id = $2
   UNION ALL
+  SELECT reversal.count_id, 'inventory_adjustment' AS module, jsonb_build_object('journal', jsonb_build_array(
+    jsonb_build_object('id', reversal.id, 'occurredAt', reversal.effective_at,
+      'currency', evidence.report #>> '{postingDraft,currency}', 'sourceType', 'inventory_count_reversal',
+      'sourceId', reversal.count_id::text, 'reversalOf', reversal.count_id::text, 'lines', inverted.value)))
+  FROM erp_inventory_adjustment_posting_reversal reversal
+  JOIN erp_inventory_adjustment_official_valuation valuation ON valuation.count_id = reversal.count_id
+  JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = valuation.evidence_id
+  CROSS JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object('account', line.value->>'account',
+      'debitMinor', line.value->>'creditMinor', 'creditMinor', line.value->>'debitMinor') ORDER BY line.number) AS value
+    FROM jsonb_array_elements(evidence.report #> '{postingDraft,lines}') WITH ORDINALITY line(value, number)
+  ) inverted
+  WHERE reversal.company_id = $1 AND reversal.branch_id = $2
+  UNION ALL
   SELECT posting.id, 'result_closing' AS module, jsonb_build_object('journal', posting.journal || coalesce(reversal.journal, '[]'::jsonb))
   FROM erp_result_closing_posting posting LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
   WHERE posting.company_id = $1 AND posting.branch_id = $2

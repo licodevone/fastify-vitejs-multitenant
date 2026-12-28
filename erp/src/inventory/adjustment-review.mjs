@@ -6,7 +6,7 @@ const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
 const periodStatuses = new Set(['OPEN', 'CLOSED', 'PERIOD_MISSING', 'POLICY_MISSING']);
 const reviewSteps = new Set(['NO_ADJUSTMENT', 'VERIFY_MOVEMENT', 'REVIEW_CALENDAR', 'REVIEW_POSTING_RULE',
-  'REVIEW_VALUATION_BASIS', 'REVIEW_POSTING_AMOUNT', 'RECONCILE_VALUATION', 'AWAIT_OFFICIAL_VALUATION', 'AWAIT_POSTING', 'POSTED']);
+  'REVIEW_VALUATION_BASIS', 'REVIEW_POSTING_AMOUNT', 'RECONCILE_VALUATION', 'AWAIT_OFFICIAL_VALUATION', 'AWAIT_POSTING', 'POSTED', 'REVERSED']);
 const validPeriod = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].[0-9]{6}Z$/;
@@ -156,7 +156,8 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              approved_reconciliation.id AS "approvedReconciliationId",
              CASE WHEN candidate.delta = 0 AND NOT trace.has_quantity THEN 'NOT_REQUIRED'
                   ELSE 'PENDING_COST_BASIS' END AS "valuationStatus",
-             CASE WHEN posting.count_id IS NOT NULL THEN 'POSTED'
+             CASE WHEN reversal.count_id IS NOT NULL THEN 'REVERSED'
+                  WHEN posting.count_id IS NOT NULL THEN 'POSTED'
                   WHEN trace.status = 'ZERO_DIFFERENCE' THEN 'NO_ADJUSTMENT'
                   WHEN trace.status <> 'TRACE_CONFIRMED' THEN 'VERIFY_MOVEMENT'
                   WHEN candidate."accountingPeriodStatus" <> 'OPEN' THEN 'REVIEW_CALENDAR'
@@ -178,6 +179,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
         AND approved_reconciliation.basis_id = basis.id AND approved_reconciliation.status = 'APPROVED'
       LEFT JOIN erp_inventory_adjustment_official_valuation official ON official.count_id = candidate."countId"
       LEFT JOIN erp_inventory_adjustment_posting posting ON posting.count_id = official.count_id
+      LEFT JOIN erp_inventory_adjustment_posting_reversal reversal ON reversal.count_id = posting.count_id
     ), selected AS (
       SELECT * FROM classified WHERE ($7::text IS NULL OR status = $7)
         AND ($11::text IS NULL OR "accountingPeriodStatus" = $11)

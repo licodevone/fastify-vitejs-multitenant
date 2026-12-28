@@ -270,10 +270,15 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. A rastreabilidade de lotes transferidos filtra pela situação da conferência do despacho e informa os totais de toda a origem.
 - Projetos. A apuração de mão de obra reconstitui pareceres e totais por moeda até a data de corte UTC.
 
+- Inventário. A controladoria pode estornar um ajuste no razão em competência aberta, com partida inversa, vínculo ao lançamento original e trilha independente.
+- Banco. A conferência de um documento projetado pode ser registrada como evidência imutável de uma linha livre do extrato, sem baixa do documento.
+- Estoque. A conciliação de custódia filtra a diferença entre a quantidade protegida e o estoque físico livre após reservas, com totais antes da paginação.
+- Manutenção. A fila de estornos de peças reconstitui as solicitações e os pareceres disponíveis até a data de corte UTC.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
 2. Contabilidade. Implementar regras de contabilização configuráveis por entidade e ampliar as demonstrações.
-3. Vendas e estoque. Aprofundar devolução e custeio, definir o estorno de ajustes lançados e avançar do diagnóstico de documentos projetados para o vínculo bancário.
+3. Vendas e estoque. Aprofundar devolução e custeio e integrar a conferência de documentos projetados à conciliação bancária definitiva.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
 5. Operação técnica. Validar recuperação a ponto no tempo com volumes do piloto e armazenamento independente. Ampliar alertas para falhas das integrações, planejar SSO corporativo e calibrar a capacidade com o volume previsto.

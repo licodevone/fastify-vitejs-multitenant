@@ -12,7 +12,8 @@ import {
   getBankBalanceEvidence, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, listBankBalanceEvidence,
   importBankStatement, listBankStatementEntries,
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
-  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, reviewBankBalanceEvidence, unmatchPurchaseBankStatementEntry,
+  previewBankStatementImport, readBankStatementBalance, readBankStatementRegistry, recordBankProjectedDocumentReview,
+  reviewBankBalanceEvidence, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -29,7 +30,8 @@ async function bankFixture(t) {
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
     './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql',
-    './187-bank-statement-import-receipt-lines.sql', './188-bank-statement-reconciliation-events.sql', './219-bank-balance-evidence.sql']) {
+    './187-bank-statement-import-receipt-lines.sql', './188-bank-statement-reconciliation-events.sql', './219-bank-balance-evidence.sql',
+    './235-bank-projected-document-review.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -79,6 +81,36 @@ test('compara saldos projetados com linhas bancárias por direção, valor, moed
   await assert.rejects(compareBankStatementProjectedDocuments(db, remote, debit.id), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
   await assert.rejects(compareBankStatementProjectedDocuments(null, controller, debit.id, { dueTo: '2026-02-30' }),
     { code: 'INVALID_BANK_PROJECTED_DUE_WINDOW' });
+
+  const projectedDocument = filtered.documents[0];
+  const { documentId, invoiceId, field } = projectedDocument;
+  const review = (actor, selection = { documentId, invoiceId, field, reason: 'Nota vinculada para acompanhamento' }) => transaction(db,
+    client => recordBankProjectedDocumentReview(client, actor, debit.id, selection), { consistentSnapshot: true });
+  await assert.rejects(review(treasury), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(review(remote), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+  await assert.rejects(review({ ...controller, id: treasury.id }), { code: 'BANK_PROJECTED_REVIEW_SEGREGATION' });
+  await assert.rejects(review(controller, { documentId, invoiceId: 'OUTRO-SALDO', field, reason: 'Saldo diferente' }),
+    { code: 'BANK_PROJECTED_DOCUMENT_UNAVAILABLE' });
+  const contenders = await Promise.allSettled([review(controller), review(controller)]);
+  assert.equal(contenders.filter(row => row.status === 'fulfilled').length, 1);
+  assert.ok(['BANK_PROJECTED_REVIEW_EXISTS', '40001'].includes(contenders.find(row => row.status === 'rejected').reason.code));
+  const recorded = contenders.find(row => row.status === 'fulfilled').value;
+  assert.deepEqual(recorded.review.document, projectedDocument);
+  assert.equal(recorded.review.reviewedBy, controller.id);
+  assert.equal(recorded.review.reason, 'Nota vinculada para acompanhamento');
+  const reviewed = await compareBankStatementProjectedDocuments(db, treasury, debit.id);
+  assert.deepEqual(reviewed, { ...outgoing, review: recorded.review });
+  await assert.rejects(db.query('DELETE FROM erp_bank_projected_document_review WHERE statement_entry_id = $1', [debit.id]),
+    { code: '55000' });
+  await transaction(db, client => matchBankStatementEntry(client, controller, {
+    statementEntryId: debit.id, purchase: { id: documentId, companyId: treasury.companyId, branchId: treasury.branchId,
+      currency: 'BRL', payments: [{ id: 'P-CONF', status: 'RECORDED', amountMinor: 2000 }] }, paymentId: 'P-CONF',
+  }));
+  const matched = await compareBankStatementProjectedDocuments(db, treasury, debit.id);
+  assert.equal(matched.entry.matched, true);
+  assert.deepEqual(matched.documents, []);
+  assert.deepEqual(matched.review, recorded.review);
+  await assert.rejects(review(controller), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
 });
 
 test('recibos de importação preservam autoria, precisão, escopo e idempotência', { skip: !url }, async t => {

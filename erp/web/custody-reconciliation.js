@@ -51,12 +51,15 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
   }
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
     field('status', 'Resultado da conferência', { optional: true, choices: [['', 'Todos'], ['MATCHED', 'Conferido'], ['DIVERGENT', 'Com divergências']] }),
-    field('issue', 'Tipo de divergência', { optional: true, choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
+    field('issue', 'Tipo de divergência', { optional: true, choices: [['', 'Todos'], ...Object.entries(labels)] }),
+    field('minPhysicalGap', 'Insuficiência física mínima', { optional: true, inputMode: 'numeric', maxLength: 30 }),
+    field('maxPhysicalGap', 'Insuficiência física máxima', { optional: true, inputMode: 'numeric', maxLength: 30 }), submit);
   let loaded = false;
   function selection() {
     const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     params.set('pagination', '1');
     params.set('summary', '1');
+    params.set('physicalGap', '1');
     return params;
   }
   async function load(params = selection()) {
@@ -67,9 +70,9 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     try {
       const { rows, filteredCount, nextCursor, summary } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
-        'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
+        'Físico', 'Reservado', 'Proteção total do SKU', 'Insuficiência física', 'Conferência', 'Evidência'], rows.map(row => {
         return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
-          row.protectedQuantity, row.physicalQuantity, row.reservedQuantity, row.totalProtectedQuantity,
+          row.protectedQuantity, row.physicalQuantity, row.reservedQuantity, row.totalProtectedQuantity, row.physicalGapQuantity,
           row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku)];
       }))
         : element('p', 'Nenhum registro de custódia no recorte.'));

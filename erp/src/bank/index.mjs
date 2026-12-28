@@ -1327,37 +1327,83 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   return competition === undefined ? report : { ...report, competition };
 }
 
-export async function compareBankStatementProjectedDocuments(db, actor, id, { dueFrom, dueTo } = {}) {
-  authorize(actor, ['treasury', 'controller']);
+const projectedReviewColumns = `document, reason, reviewed_by AS "reviewedBy",
+  to_char(reviewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "reviewedAt"`;
+const projectedKinds = {
+  payableMinor: 'payable', blockedPayableMinor: 'blockedPayable', collectibleMinor: 'collectible', refundableMinor: 'refundable',
+};
+
+async function readProjectedDocumentEntry(db, actor, id, lock = false) {
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   }
+  const { rows: [row] } = await db.query(`SELECT entry.id, to_char(entry.posted_on, 'YYYY-MM-DD') AS "postedOn", entry.currency,
+    entry.direction, entry.amount_minor::text AS "amountMinor", entry.imported_by AS "importedBy",
+    entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL AS matched,
+    (SELECT row_to_json(review) FROM (
+      SELECT ${projectedReviewColumns} FROM erp_bank_projected_document_review WHERE statement_entry_id = entry.id
+    ) review) AS review
+    FROM erp_bank_statement_entry entry WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3
+    ${lock ? 'FOR UPDATE OF entry' : ''}`, [actor.companyId, actor.branchId, id]);
+  if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  return row;
+}
+
+async function exactProjectedDocuments(db, actor, entry, selection) {
+  const { documents } = await getCashForecast(db, actor, {
+    asOf: entry.postedOn, currency: entry.currency,
+    field: entry.direction === 'CREDIT' ? 'collectibleMinor' : undefined, ...selection,
+  });
+  return documents.filter(document => document.amountMinor === entry.amountMinor
+    && (entry.direction === 'CREDIT' ? document.field === 'collectibleMinor' : document.field !== 'collectibleMinor'));
+}
+
+export async function compareBankStatementProjectedDocuments(db, actor, id, { dueFrom, dueTo } = {}) {
+  authorize(actor, ['treasury', 'controller']);
   if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
       || (dueFrom && dueTo && dueFrom > dueTo)) {
     fail(400, 'Informe um intervalo válido de vencimentos dos documentos projetados.', 'INVALID_BANK_PROJECTED_DUE_WINDOW');
   }
-  const { rows: [entry] } = await db.query(`SELECT id, to_char(posted_on, 'YYYY-MM-DD') AS "postedOn", currency, direction,
-    amount_minor::text AS "amountMinor", matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
-    FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
-  [actor.companyId, actor.branchId, id]);
-  if (!entry) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
-
+  const { importedBy, review, ...entry } = await readProjectedDocumentEntry(db, actor, id);
   const basis = 'OPEN_DOCUMENTS_CURRENT_BALANCES';
   const filters = { dueFrom: dueFrom ?? null, dueTo: dueTo ?? null };
   const summary = { payable: 0, blockedPayable: 0, collectible: 0, refundable: 0 };
-  if (entry.matched) return { schemaVersion: 1, basis, entry, filters, summary, documents: [], truncated: false };
-  const { documents } = await getCashForecast(db, actor, {
-    asOf: entry.postedOn, currency: entry.currency, dueFrom, dueTo,
-    field: entry.direction === 'CREDIT' ? 'collectibleMinor' : undefined,
-  });
-  const fields = { payableMinor: 'payable', blockedPayableMinor: 'blockedPayable', collectibleMinor: 'collectible', refundableMinor: 'refundable' };
-  const exact = documents.filter(document => document.amountMinor === entry.amountMinor
-    && (entry.direction === 'CREDIT' || document.field !== 'collectibleMinor'));
-  for (const document of exact) summary[fields[document.field]]++;
+  const view = { schemaVersion: 1, basis, entry, filters, summary, ...(review ? { review } : {}) };
+  if (entry.matched) return { ...view, documents: [], truncated: false };
+  const exact = await exactProjectedDocuments(db, actor, entry, { dueFrom, dueTo });
+  for (const document of exact) summary[projectedKinds[document.field]]++;
   exact.sort((left, right) => (left.dueDate ?? '9999-12-31').localeCompare(right.dueDate ?? '9999-12-31')
     || left.documentId.localeCompare(right.documentId) || String(left.invoiceId).localeCompare(String(right.invoiceId))
     || left.field.localeCompare(right.field));
-  return { schemaVersion: 1, basis, entry, filters, summary, documents: exact.slice(0, 100), truncated: exact.length > 100 };
+  return { ...view, documents: exact.slice(0, 100), truncated: exact.length > 100 };
+}
+
+export async function recordBankProjectedDocumentReview(client, actor, id, payload) {
+  authorize(actor, ['controller']);
+  const { documentId, invoiceId, field, reason } = payload;
+  if (typeof documentId !== 'string' || documentId.length !== 36 || !uuid.test(documentId)
+      || typeof invoiceId !== 'string' || !invoiceId.trim() || invoiceId.length > 120 || invoiceId.includes('\0')
+      || typeof field !== 'string' || !Object.hasOwn(projectedKinds, field)
+      || Object.keys(payload).some(key => !['documentId', 'invoiceId', 'field', 'reason'].includes(key))) {
+    fail(400, 'Informe a referência completa do documento projetado.', 'INVALID_BANK_PROJECTED_DOCUMENT');
+  }
+  const justification = label(reason, 'a justificativa da conferência', 400);
+  const entry = await readProjectedDocumentEntry(client, actor, id, true);
+  if (entry.matched) fail(409, 'Lançamento bancário já conciliado.', 'BANK_STATEMENT_ALREADY_MATCHED');
+  if (entry.review) fail(409, 'O lançamento já tem uma conferência de documento projetado.', 'BANK_PROJECTED_REVIEW_EXISTS');
+  if (entry.importedBy === actor.id) {
+    fail(403, 'A conferência exige responsável distinto de quem importou a linha.', 'BANK_PROJECTED_REVIEW_SEGREGATION');
+  }
+  const candidates = await exactProjectedDocuments(client, actor, entry, { documentId, invoiceId, field });
+  if (candidates.length !== 1) {
+    fail(409, 'O documento deve estar em aberto e apresentar moeda, direção e valor exatos.', 'BANK_PROJECTED_DOCUMENT_UNAVAILABLE');
+  }
+  const { rows: [review] } = await client.query(`INSERT INTO erp_bank_projected_document_review
+    (statement_entry_id, document, reason, reviewed_by) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (statement_entry_id) DO NOTHING RETURNING ${projectedReviewColumns}`,
+  [entry.id, candidates[0], justification, actor.id]);
+  if (!review) fail(409, 'O lançamento já tem uma conferência de documento projetado.', 'BANK_PROJECTED_REVIEW_EXISTS');
+  return { schemaVersion: 1, statementEntryId: entry.id, review };
 }
 
 async function recordReconciliationEvent(client, actor, statementEntryId, action, documentType, orderId, documentId) {
