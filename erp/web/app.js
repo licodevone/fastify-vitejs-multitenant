@@ -2163,7 +2163,8 @@ function renderProjectBillingFiscalQueue() {
     field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }),
     field("fiscalReferenceStatus", "Situação da referência fiscal", { choices: [["", "Todas"], ...Object.entries(references)], optional: true }),
     field("fiscalReferenceFrom", "Declaração a partir de (UTC)", { type: "date", optional: true }),
-    field("fiscalReferenceTo", "Declaração até (UTC)", { type: "date", optional: true }), submit);
+    field("fiscalReferenceTo", "Declaração até (UTC)", { type: "date", optional: true }),
+    field("minPendingReviewDays", "Espera mínima das revisões pendentes (dias)", { type: "number", min: 0, max: 2147483647, optional: true }), submit);
   const next = button("Próxima página", () => {
     const params = new URLSearchParams(current);
     params.set("cursor", cursor);
@@ -2178,22 +2179,27 @@ function renderProjectBillingFiscalQueue() {
     submit.disabled = next.disabled = true;
     status.textContent = "Consultando fila fiscal…";
     try {
+      params.set("reviewTiming", "1");
       const report = await api(`${path}?${params}`);
       const rows = report.rows.map(row => {
         const dossier = element("a", "Baixar dossiê em JSON", "secondary");
         dossier.href = `/api/projects/${encodeURIComponent(row.projectId)}/billing/${encodeURIComponent(row.id)}/readiness/export`;
+        const reviewTime = row.pendingReviewDays !== null ? `${row.pendingReviewDays} d em revisão`
+          : row.reviewDurationDays !== null ? `${row.reviewDurationDays} d até o parecer` : "—";
         return [row.reference, row.id, row.projectId, row.period, customers[row.customerStatus], references[row.fiscalReferenceStatus], row.fiscalReferenceDeclaredOn ?? "—",
-          row.fiscalBlockerCodes.map(code => blockers[code] ?? code).join(" · "), dossier];
+          reviewTime, row.fiscalBlockerCodes.map(code => blockers[code] ?? code).join(" · "), dossier];
       });
       const exportPage = element("a", "Baixar página em JSON", "secondary");
       exportPage.href = `${path}/export?${params}`;
       const summary = element("section");
-      const { total, groups } = report.summary;
+      const { total, groups, maxPendingReviewDays } = report.summary;
       summary.append(element("p", `Cobranças aprovadas no recorte: ${total}.`));
+      if (maxPendingReviewDays !== null) summary.append(element("p",
+        `Maior espera no recorte em ${report.reviewReferenceDate} (UTC): ${maxPendingReviewDays} d.`));
       if (groups.length) summary.append(makeTable(["Tomador", "Referência fiscal", "Cobranças no recorte"],
         groups.map(row => [customers[row.customerStatus], references[row.fiscalReferenceStatus], row.count])));
       output.replaceChildren(summary, rows.length ? makeTable(["Referência comercial", "UUID da cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal",
-        "Data da declaração (UTC)", "Pendências fiscais", "Dossiê"], rows)
+        "Data da declaração (UTC)", "Tempo de revisão", "Pendências fiscais", "Dossiê"], rows)
         : element("p", "Nenhuma cobrança aprovada no recorte."), exportPage);
       status.textContent = `${rows.length} preparação(ões) de cobrança nesta página.`;
       current = params;
@@ -7433,12 +7439,15 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
     CURRENCY_MISMATCH: "Moeda divergente", DIRECTION_MISMATCH: "Direção divergente" };
   let loading = false;
   form.append(field("status", "Situação da conferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
-    field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }), submit);
+    field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
+    field("paymentId", "Identificador exato do pagamento", { optional: true, maxLength: 120 }),
+    field("postedFrom", "Data de lançamento a partir de", { optional: true, type: "date" }),
+    field("postedTo", "Data de lançamento até", { optional: true, type: "date" }), submit);
   async function load() {
     if (loading) return;
     loading = true;
     submit.disabled = true;
-    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     params.set("invoiceId", invoiceId);
     output.textContent = "Conferindo pagamentos no extrato…";
     try {
@@ -7450,8 +7459,9 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
         [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
       if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
-        output.append(makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+        output.append(makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Data do lançamento", "Valor no extrato", "Diferenças"], records.map(row => [
           row.paymentId, accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
+          row.statement?.postedOn ?? "—",
           row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
           row.issues.map(code => issues[code]).join(", ") || "—",
         ])));

@@ -101,6 +101,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Operação paralela. O painel e o JSON filtram observações pelo intervalo de registro em UTC, em combinação com a data de negócio. O indicador de prontidão considera toda a onda.
 - Planejamento. A previsão pode confrontar a demanda estimada para o mês seguinte ao histórico com o estoque livre atual do SKU na filial.
 - Regras fiscais sintéticas. O painel e o JSON permitem selecionar uma versão aprovada anterior da mesma regra como base de comparação.
+- Orçamento. A execução de uma competência pode ser comparada com uma anterior, com diferenças exatas por moeda e os mesmos filtros nas duas competências.
+- Compras. A conferência bancária da nota permite selecionar um pagamento e o intervalo de datas do extrato, mantendo os totais da nota.
+- Projetos. A fila fiscal de cobranças mostra o tempo de espera ou de conclusão da revisão da declaração e filtra pendências pela idade mínima em dias UTC.
+- Tesouraria. A fila e os dossiês de planos de liquidez podem ser consultados e exportados com os planos e pareceres registrados até o fim da data de corte em UTC.
 
 ## Próximas frentes independentes
 

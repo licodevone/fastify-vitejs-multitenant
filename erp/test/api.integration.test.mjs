@@ -1336,6 +1336,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   assert.deepEqual(await get(liquidityPremisePath, controller), { schemaVersion: 1, plan: liquidityReport.plan });
+  const historicalLiquidityFilters = { recordedThrough: '2000-01-01', includeTotal: '1' };
+  const historicalLiquidityQuery = new URLSearchParams(historicalLiquidityFilters);
+  const historicalLiquidity = await get(`${liquidityPath}?${historicalLiquidityQuery}`, treasury);
+  assert.deepEqual(historicalLiquidity, { plans: [], truncated: false, total: '0' });
+  assert.deepEqual(await get(`${liquidityPath}/export?${historicalLiquidityQuery}`, treasury), {
+    schemaVersion: 1, filters: { status: null, ...historicalLiquidityFilters }, ...historicalLiquidity,
+  });
+  await get(`${liquidityPremisePath}?${historicalLiquidityQuery}`, treasury, 404);
+  assert.equal((await get(`${liquidityPath}?recordedThrough=2025-02-29`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH');
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
   assert.equal(liquidityDownload.statusCode, 200, liquidityDownload.payload);
@@ -3677,6 +3686,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const proposedFiscalReference = await post(projectManager, fiscalReferencePath, referenceDeclaration);
   assert.equal(proposedFiscalReference.statusCode, 201, proposedFiscalReference.payload);
   const fiscalReferenceId = proposedFiscalReference.json().reference.id;
+  const pendingReviewQuery = `${fiscalQueueQuery}&minPendingReviewDays=0`;
+  await get(`${fiscalQueuePath}${pendingReviewQuery}`, projectManager, 403);
+  const pendingFiscalTiming = await get(`${fiscalQueuePath}${pendingReviewQuery}`, controller);
+  assert.equal(pendingFiscalTiming.filters.minPendingReviewDays, 0);
+  assert.equal(pendingFiscalTiming.rows[0].fiscalReferenceStatus, 'PENDING');
+  assert.equal(pendingFiscalTiming.rows[0].pendingReviewDays, pendingFiscalTiming.summary.maxPendingReviewDays);
+  assert.equal(pendingFiscalTiming.rows[0].reviewDurationDays, null);
+  const pendingTimingDownload = await get(`${fiscalQueuePath}/export${pendingReviewQuery}`, controller);
+  assert.equal(pendingTimingDownload.schemaVersion, 1);
+  assert.equal(pendingTimingDownload.filters.reviewTiming, '1');
+  assert.equal(pendingTimingDownload.rows[0].id, pendingFiscalTiming.rows[0].id);
+  assert.equal(pendingTimingDownload.rows[0].pendingReviewDays, pendingTimingDownload.summary.maxPendingReviewDays);
   const reviewedFiscalReference = await post(controller, `${fiscalReferencePath}/${fiscalReferenceId}/review`,
     { decision: 'approve', reason: 'Referência conferida pela controladoria' });
   assert.equal(reviewedFiscalReference.statusCode, 200, reviewedFiscalReference.payload);
@@ -4560,6 +4581,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(selectedBudgetCenter.centers.length, 1);
   assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${selectedBudgetCenterQuery}`, budgetApprover),
     { schemaVersion: 1, ...selectedBudgetCenter });
+  const budgetComparisonQuery = `${selectedBudgetCenterQuery}&compareTo=2000-01`;
+  const budgetComparison = await get(`${budgetPeriodUsagePath}?${budgetComparisonQuery}`, budgetApprover);
+  assert.deepEqual(budgetComparison.comparison, { period: '2000-01', currencies: [], differences: selectedBudgetCenter.currencies });
+  assert.deepEqual(await get(`${budgetPeriodUsagePath}/export?${budgetComparisonQuery}`, budgetApprover),
+    { schemaVersion: 1, ...budgetComparison });
+  await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}&compareTo=${date}`, budgetApprover, 400);
   const budgetUsageExportPath = `${budgetUsagePath}/export`;
   await get(budgetUsageExportPath, requester, 403);
   const budgetUsageDownload = await app.inject({ url: budgetUsageExportPath, headers: { cookie: budgetApprover } });

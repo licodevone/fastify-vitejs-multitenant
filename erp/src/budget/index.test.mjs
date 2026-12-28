@@ -362,6 +362,25 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   const [{ costCenterCode, costCenterName, ...supportTotals }] = support.centers;
   assert.deepEqual([costCenterCode, costCenterName, supportTotals.approvedMinor, supportTotals.releasedMinor], ['APOIO', 'Apoio', String(large), '0']);
   assert.deepEqual(support.currencies, [supportTotals]);
+  const compareTo = '2026-10';
+  const baselineBrl = await limit(manager, { ...budgetRef, period: compareTo, amountMinor: 50 });
+  const baselineEur = await limit(manager, { ...budgetRef, period: compareTo, currency: 'EUR', amountMinor: 5 });
+  await approve(approver, baselineBrl.id);
+  await approve(approver, baselineEur.id);
+  const compared = await getBudgetPeriodUsage(db, approver, { period, compareTo, byCenter: '1' });
+  assert.deepEqual(compared.currencies, portfolio.currencies);
+  assert.deepEqual(compared.centers, byCenter.centers);
+  assert.equal(compared.comparison.period, compareTo);
+  assert.deepEqual(compared.comparison.currencies.map(row => [row.currency, row.approvedMinor]), [['BRL', '50'], ['EUR', '5']]);
+  assert.deepEqual(compared.comparison.differences.map(row => [row.currency, row.approvedMinor, row.budgetCount]),
+    [['BRL', String(2n * BigInt(large) - 50n), '1'], ['EUR', '-5', '-1'], ['USD', '10', '1']]);
+  const comparedSupport = await getBudgetPeriodUsage(db, approver, { period, compareTo, costCenterCode: 'APOIO', currency: 'BRL' });
+  assert.deepEqual(comparedSupport.comparison.currencies, []);
+  assert.deepEqual(comparedSupport.comparison.differences, [supportTotals]);
+  const isolatedComparison = await getBudgetPeriodUsage(db, remote, { period, compareTo });
+  assert.deepEqual(isolatedComparison.comparison, { period: compareTo, currencies: [], differences: [] });
+  await assert.rejects(getBudgetPeriodUsage(null, approver, { period, compareTo: period }), { code: 'INVALID_BUDGET_COMPARISON_PERIOD' });
+  await assert.rejects(getBudgetPeriodUsage(null, approver, { period, compareTo: '2026-13' }), { code: 'INVALID_BUDGET_PERIOD' });
   assert.deepEqual(await getBudgetPeriodUsage(db, remote, { period, byCenter: '1' }), { period, currency: null, currencies: [], centers: [] });
   await assert.rejects(getBudgetPeriodUsage(null, approver, { period, byCenter: '0' }), { code: 'INVALID_BUDGET_PERIOD_DETAIL' });
   assert.deepEqual(await getBudgetPeriodUsage(db, remote, { period }), { period, currency: null, currencies: [] });

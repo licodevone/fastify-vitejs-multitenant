@@ -88,6 +88,29 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.equal((await get(controller, `${path}&status=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_STATUS');
   assert.equal((await get(controller, `${path}&issue=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
 
+  const paymentResponse = await get(controller, `${path}&paymentId=%20P-REFERENCIA%20`);
+  assert.equal(paymentResponse.statusCode, 200, paymentResponse.payload);
+  assert.deepEqual(paymentResponse.json(), { ...verified, filters: { paymentId: 'P-REFERENCIA' },
+    selection: { count: 1, amountMinor: '1000' }, records: [verified.records[1]] });
+  const dateFilters = { postedFrom: '2026-12-20', postedTo: '2026-12-20' };
+  const datedPath = `${path}&${new URLSearchParams(dateFilters)}`;
+  const dated = await get(controller, datedPath);
+  assert.equal(dated.statusCode, 200, dated.payload);
+  assert.deepEqual(dated.json(), { ...verified, filters: dateFilters,
+    selection: { count: 1, amountMinor: '1000' }, records: [verified.records[0]] });
+  assert.deepEqual((await get(controller, `${datedPath}&download=1`)).json(), dated.json());
+  for (const suffix of ['paymentId=P', 'postedFrom=2026-12-21', 'postedTo=2026-12-19', 'postedFrom=2026-12-20&status=REFERENCE_ONLY']) {
+    const excluded = await get(controller, `${path}&${suffix}`);
+    assert.equal(excluded.statusCode, 200, excluded.payload);
+    assert.deepEqual(excluded.json().selection, { count: 0, amountMinor: '0' });
+  }
+  for (const suffix of ['postedFrom=2026-02-29', 'postedFrom=2026-12-21&postedTo=2026-12-20']) {
+    assert.equal((await get(controller, `${path}&${suffix}`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
+  }
+  for (const suffix of ['paymentId=%20', 'paymentId=P-INTERNO&paymentId=P-REFERENCIA', `paymentId=${'X'.repeat(121)}`]) {
+    assert.equal((await get(controller, `${path}&${suffix}`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_ID');
+  }
+
   await pool.query('UPDATE erp_bank_statement_entry SET amount_minor = 999 WHERE id = $1', [statementEntryId]);
   const divergent = (await report()).records[0];
   assert.equal(divergent.status, 'DIVERGENT');
@@ -98,6 +121,9 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.deepEqual(selected.json(), { ...await report(), filters: { status: 'DIVERGENT', issue: 'AMOUNT_MISMATCH' },
     selection: { count: 1, amountMinor: '1000' }, records: [divergent] });
   assert.deepEqual((await get(controller, `${divergentPath}&download=1`)).json(), selected.json());
+  const datedDivergent = await get(controller, `${divergentPath}&postedFrom=2026-12-20&paymentId=P-INTERNO`);
+  assert.equal(datedDivergent.statusCode, 200, datedDivergent.payload);
+  assert.deepEqual(datedDivergent.json().records, [divergent]);
   const empty = (await get(controller, `${path}&issue=LINK_MISMATCH`)).json();
   assert.deepEqual(empty.selection, { count: 0, amountMinor: '0' });
   assert.deepEqual(empty.records, []);

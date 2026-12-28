@@ -138,7 +138,7 @@ export async function exportBudgetRegistry(db, actor, selection) {
 
 function budgetUsageCtes(mode = 'allocation') {
   const budgetSelection = mode === 'period'
-    ? "lim.period = $3 AND lim.status = 'APPROVED' AND ($4::text IS NULL OR lim.currency = $4) AND ($5::text IS NULL OR center.code = $5)"
+    ? "lim.period IN ($3::date, $7::date) AND lim.status = 'APPROVED' AND ($4::text IS NULL OR lim.currency = $4) AND ($5::text IS NULL OR center.code = $5)"
     : 'lim.id = $3';
   const selection = mode === 'revision' ? 'AND allocation.purchase_id = $4 AND allocation.revision = $5' : '';
   return `
@@ -193,9 +193,25 @@ function budgetUsageCtes(mode = 'allocation') {
     )`;
 }
 
-export async function getBudgetPeriodUsage(db, actor, { period, currency, costCenterCode, byCenter } = {}) {
+function compareBudgetCurrencies(currencies, referenceCurrencies) {
+  const current = new Map(currencies.map(({ currency, ...totals }) => [currency, totals]));
+  const reference = new Map(referenceCurrencies.map(({ currency, ...totals }) => [currency, totals]));
+  return [...new Set([...current.keys(), ...reference.keys()])].sort().map(currency => {
+    const currentTotals = current.get(currency);
+    const referenceTotals = reference.get(currency);
+    const differences = Object.keys(currentTotals ?? referenceTotals).map(key => [key,
+      (BigInt(currentTotals?.[key] ?? '0') - BigInt(referenceTotals?.[key] ?? '0')).toString()]);
+    return { currency, ...Object.fromEntries(differences) };
+  });
+}
+
+export async function getBudgetPeriodUsage(db, actor, { period, currency, costCenterCode, byCenter, compareTo } = {}) {
   authorize(actor, usageRoles);
   const date = periodDate(period);
+  const referenceDate = compareTo === undefined ? null : periodDate(compareTo);
+  if (referenceDate && referenceDate >= date) {
+    fail(400, 'Escolha uma competência de referência anterior à consultada.', 'INVALID_BUDGET_COMPARISON_PERIOD');
+  }
   const selectedCurrency = currency === undefined ? null : validCurrency(currency);
   const code = normalizeCostCenterCode(costCenterCode);
   if (byCenter !== undefined && byCenter !== '1') {
@@ -211,26 +227,31 @@ export async function getBudgetPeriodUsage(db, actor, { period, currency, costCe
       count(*) FILTER (WHERE usage.source_matches IS FALSE) AS mismatches
     FROM usage GROUP BY usage.budget_id
   ), totals AS (
-    SELECT currency, center_code, center_name, count(*) AS budget_count, sum(amount_minor) AS approved,
+    SELECT budget.period, currency, center_code, center_name, count(*) AS budget_count, sum(amount_minor) AS approved,
       sum(reserved) AS reserved, sum(committed) AS committed, sum(released) AS released, sum(invoiced) AS invoiced,
       sum(paid) AS paid, sum(open_payable) AS open_payable, sum(blocked) AS blocked, sum(mismatches) AS mismatches
     FROM budget LEFT JOIN execution ON execution.budget_id = budget.id
-    GROUP BY GROUPING SETS ((currency), (currency, center_code, center_name))
-    HAVING GROUPING(center_code) = 1 OR $6::boolean
+    GROUP BY budget.period, currency, GROUPING SETS ((), (center_code, center_name))
+    HAVING GROUPING(center_code) = 1 OR ($6::boolean AND budget.period = $3)
   )
-  SELECT currency, center_code AS "costCenterCode", center_name AS "costCenterName",
+  SELECT to_char(period, 'YYYY-MM') AS "budgetPeriod", currency, center_code AS "costCenterCode", center_name AS "costCenterName",
     budget_count::text AS "budgetCount", approved::text AS "approvedMinor",
     coalesce(reserved, 0)::text AS "reservedMinor", coalesce(committed, 0)::text AS "committedMinor",
     (approved - coalesce(reserved, 0) - coalesce(committed, 0))::text AS "availableMinor",
     coalesce(released, 0)::text AS "releasedMinor", coalesce(invoiced, 0)::text AS "invoicedMinor",
     coalesce(paid, 0)::text AS "paidMinor", coalesce(open_payable, 0)::text AS "openPayableMinor",
     coalesce(blocked, 0)::text AS "blockedInvoiceMinor", coalesce(mismatches, 0)::text AS "mismatchCount"
-  FROM totals ORDER BY currency, center_code`,
-  [actor.companyId, actor.branchId, date, selectedCurrency, code ?? null, byCenter === '1']);
-  const currencies = rows.filter(row => row.costCenterCode === null)
-    .map(({ costCenterCode: _code, costCenterName: _name, ...values }) => values);
+  FROM totals ORDER BY period, currency, center_code`,
+  [actor.companyId, actor.branchId, date, selectedCurrency, code ?? null, byCenter === '1', referenceDate]);
+  const currencyTotals = month => rows.filter(row => row.budgetPeriod === month && row.costCenterCode === null)
+    .map(({ budgetPeriod: _period, costCenterCode: _code, costCenterName: _name, ...values }) => values);
+  const currencies = currencyTotals(period);
+  const referenceCurrencies = currencyTotals(compareTo);
   return { period, currency: selectedCurrency, currencies, ...(code === undefined ? {} : { costCenterCode: code }),
-    ...(byCenter === '1' ? { centers: rows.filter(row => row.costCenterCode !== null) } : {}) };
+    ...(byCenter === '1' ? { centers: rows.filter(row => row.costCenterCode !== null)
+      .map(({ budgetPeriod: _period, ...center }) => center) } : {}),
+    ...(referenceDate ? { comparison: { period: compareTo, currencies: referenceCurrencies,
+      differences: compareBudgetCurrencies(currencies, referenceCurrencies) } } : {}) };
 }
 
 const usageBudget = `jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,

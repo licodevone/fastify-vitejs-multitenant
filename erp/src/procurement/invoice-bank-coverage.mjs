@@ -1,3 +1,4 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { purchaseInvoice } from './index.mjs';
 
@@ -12,7 +13,9 @@ export function requirePurchaseInvoiceBankReader(actor) {
   }
 }
 
-export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, { status, issue } = {}) {
+export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
+  status, issue, paymentId, postedFrom, postedTo,
+} = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
     fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
@@ -23,6 +26,14 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   }
   if (issue !== undefined && !coverageIssues.has(issue)) {
     fail(400, 'Informe uma divergência válida para a conferência bancária da nota.', 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
+  }
+  const selectedPaymentId = typeof paymentId === 'string' ? paymentId.trim() : undefined;
+  if (paymentId !== undefined && (!selectedPaymentId || selectedPaymentId.length > 120)) {
+    fail(400, 'Informe um identificador de pagamento de até 120 caracteres.', 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_ID');
+  }
+  if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
+    || (postedFrom && postedTo && postedFrom > postedTo)) {
+    fail(400, 'Informe datas de lançamento válidas em ordem no formato AAAA-MM-DD.', 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
   }
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
   const referencedIds = payments.map(payment => payment.reconciliation?.bankStatement?.id)
@@ -67,10 +78,17 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
-  if (status === undefined && issue === undefined) return report;
+  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo })
+    .filter(([, value]) => value !== undefined));
+  if (!Object.keys(filters).length) return report;
+  const hasPostedRange = postedFrom !== undefined || postedTo !== undefined;
   const filtered = records.filter(record => (status === undefined || record.status === status)
-    && (issue === undefined || record.issues.includes(issue)));
-  return { ...report, filters: { ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }) },
+    && (issue === undefined || record.issues.includes(issue))
+    && (selectedPaymentId === undefined || record.paymentId === selectedPaymentId)
+    && (!hasPostedRange || (record.statement?.postedOn
+      && (postedFrom === undefined || record.statement.postedOn >= postedFrom)
+      && (postedTo === undefined || record.statement.postedOn <= postedTo))));
+  return { ...report, filters,
     selection: { count: filtered.length, amountMinor: String(filtered.reduce((total, record) => total + BigInt(record.amountMinor), 0n)) },
     records: filtered };
 }

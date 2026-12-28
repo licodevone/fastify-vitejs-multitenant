@@ -111,6 +111,7 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
   const submit = element("button", "Conferir competência", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência das dotações", { type: "month" }),
+    field("compareTo", "Competência de referência", { type: "month", optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("costCenterCode", "Código do centro de custo", { optional: true, maxLength: 32 }),
     field("byCenter", "Detalhamento", { optional: true, choices: [["", "Por moeda"], ["1", "Por moeda e centro de custo"]] }), submit);
@@ -124,6 +125,7 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
     if (submit.disabled) return;
     const data = new FormData(form);
     const params = new URLSearchParams({ period: data.get("period") });
+    if (data.get("compareTo")) params.set("compareTo", data.get("compareTo"));
     const currency = data.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     const center = data.get("costCenterCode").trim().toUpperCase();
@@ -141,6 +143,13 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
         ? makeTable(headers, report.currencies.map(values)) : element("p", "Nenhuma dotação aprovada neste recorte."));
       if (report.centers?.length) result.append(makeTable(["Centro de custo", ...headers], report.centers.map(row =>
         [`${row.costCenterCode} · ${row.costCenterName}`, ...values(row)])));
+      if (report.comparison) {
+        const { period, currencies, differences } = report.comparison;
+        result.append(element("h4", `Competência de referência · ${period}`), currencies.length
+          ? makeTable(headers, currencies.map(values)) : element("p", "Nenhuma dotação aprovada na referência para os filtros aplicados."));
+        if (differences.length) result.append(element("h4", `Variação de ${period} a ${report.period}`),
+          makeTable(headers, differences.map(values)));
+      }
       result.append(download);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -1365,7 +1374,8 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("planId", "UUID do plano", { optional: true, maxLength: 36 }),
     field("from", "Horizonte a partir de", { type: "date", optional: true }),
-    field("to", "Horizonte até", { type: "date", optional: true }), submit);
+    field("to", "Horizonte até", { type: "date", optional: true }),
+    field("recordedThrough", "Data de corte dos registros (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
   let version = 0;
 
@@ -1653,12 +1663,18 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     if (submit.disabled) return;
     params.set("includeTotal", "1");
     const query = `?${params}`;
+    const recordedThrough = params.get("recordedThrough");
+    if (recordedThrough) {
+      version += 1;
+      projectionOutput.replaceChildren();
+    }
     submit.disabled = true;
     output.textContent = "Consultando planos…";
     try {
       const { plans, nextCursor, total } = await api(path + query);
       output.replaceChildren(element("p", `${total} plano(s) no recorte da filial.`));
-      if (actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
+      if (recordedThrough) output.append(element("p", `Situação registrada até o fim de ${recordedThrough} (UTC).`));
+      if (!recordedThrough && actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
         { name: "reference", label: "Referência do plano" }, { name: "currency", label: "Moeda (código de três letras)", options: { maxLength: 3, value: "BRL" } },
         { name: "asOf", label: "Data inicial", options: { type: "date", value: asOf } }, { name: "through", label: "Data final", options: { type: "date" } },
         { name: "openingMinor", label: "Saldo inicial em unidades mínimas, como centavos", options: { maxLength: 31 } },
@@ -1667,12 +1683,13 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const rows = plans.map(plan => {
         const controls = element("div", undefined, "filter");
         const dossier = element("a", "Baixar premissas e parecer em JSON", "secondary");
-        dossier.href = `${path}/${encodeURIComponent(plan.id)}/export`;
+        const dossierQuery = recordedThrough ? `?${new URLSearchParams({ recordedThrough })}` : "";
+        dossier.href = `${path}/${encodeURIComponent(plan.id)}/export${dossierQuery}`;
         const identity = element("details");
         identity.append(element("summary", "Ver UUID do plano"), element("p", plan.id));
         controls.append(dossier, identity);
-        if (plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
-        if (actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
+        if (!recordedThrough && plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
+        if (!recordedThrough && actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label, () => openOperationalForm(
             `${label} plano de liquidez`, `${path}/${encodeURIComponent(plan.id)}/review`, [reason], "", { decision },
           )));

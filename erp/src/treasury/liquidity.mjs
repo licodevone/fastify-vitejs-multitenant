@@ -7,12 +7,14 @@ const roles = ['treasury', 'controller', 'accounting_manager'];
 const dayLength = 86400000;
 const listLimit = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const selectPlan = `SELECT plan.id, plan.reference, plan.currency, to_char(plan.as_of, 'YYYY-MM-DD') AS "asOf",
+const utcCutoff = parameter => `((${parameter}::date + 1)::timestamp AT TIME ZONE 'UTC')`;
+const selectPlan = cutoff => `SELECT plan.id, plan.reference, plan.currency, to_char(plan.as_of, 'YYYY-MM-DD') AS "asOf",
   to_char(plan.through_date, 'YYYY-MM-DD') AS through, plan.opening_minor::text AS "openingMinor", plan.minimum_minor::text AS "minimumMinor",
   plan.reason, COALESCE(review.status, 'PENDING') AS status, plan.created_by AS "createdBy", plan.created_at AS "createdAt",
   review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_liquidity_plan plan LEFT JOIN erp_liquidity_plan_review review ON review.plan_id = plan.id
-  WHERE plan.company_id = $1 AND plan.branch_id = $2`;
+    AND (${cutoff} IS NULL OR review.reviewed_at < ${cutoff})
+  WHERE plan.company_id = $1 AND plan.branch_id = $2 AND (${cutoff} IS NULL OR plan.created_at < ${cutoff})`;
 
 function scope(actor, permitted = roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !permitted.includes(actor.role)) {
@@ -43,14 +45,22 @@ function amount(value, signed) {
 
 function utcMillis(value) { return Date.parse(`${value}T00:00:00.000Z`); }
 
-async function getPlan(db, parameters, id, lock = false) {
-  const { rows: [plan] } = await db.query(`${selectPlan} AND plan.id = $3${lock ? ' FOR UPDATE OF plan' : ''}`, [...parameters, id]);
+function validateRecordedThrough(value) {
+  if (value !== undefined && !isBusinessDate(value)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH');
+  }
+}
+
+async function getPlan(db, parameters, id, { lock = false, recordedThrough } = {}) {
+  const { rows: [plan] } = await db.query(`${selectPlan(utcCutoff('$4'))} AND plan.id = $3${lock ? ' FOR UPDATE OF plan' : ''}`,
+    [...parameters, id, recordedThrough ?? null]);
   if (!plan) fail(404, 'Plano de liquidez não encontrado nesta filial.', 'LIQUIDITY_PLAN_NOT_FOUND');
   return plan;
 }
 
-async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to, planId, cursor, limit, includeTotal } = {}) {
+async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to, planId, cursor, limit, includeTotal, recordedThrough } = {}) {
   const parameters = scope(actor);
+  validateRecordedThrough(recordedThrough);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os planos de liquidez.', 'INVALID_LIQUIDITY_PLAN_STATUS');
   }
@@ -72,9 +82,11 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
   if (includeTotal !== undefined && includeTotal !== '1') {
     fail(400, 'Use includeTotal=1 para consultar o total dos planos.', 'INVALID_LIQUIDITY_PLAN_TOTAL');
   }
+  const cutoff = utcCutoff('$12');
   const { rows } = await db.query(`WITH anchor AS (
     SELECT created_at, id FROM erp_liquidity_plan WHERE company_id = $1 AND branch_id = $2 AND id = $10
-  ), filtered AS NOT MATERIALIZED (${selectPlan}
+      AND (${cutoff} IS NULL OR created_at < ${cutoff})
+  ), filtered AS NOT MATERIALIZED (${selectPlan(cutoff)}
     AND ($3::text IS NULL OR COALESCE(review.status, 'PENDING') = $3)
     AND ($5::text IS NULL OR plan.currency = $5)
     AND ($6::text IS NULL OR strpos(lower(plan.reference), lower($6)) > 0)
@@ -91,12 +103,13 @@ async function readLiquidityPlanRegistry(db, actor, { status, currency, referenc
       CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
   ) validation LEFT JOIN page ON true ORDER BY page."createdAt" DESC, page.id DESC`, [
     ...parameters, status ?? null, size + 1, currency ?? null, search ?? null, from ?? null, to ?? null, id ?? null, cursor ?? null, includeTotal === '1',
+    recordedThrough ?? null,
   ]);
   if (!rows[0].cursorFound) fail(400, 'Informe um cursor de plano desta filial.', 'INVALID_LIQUIDITY_PLAN_CURSOR');
   const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, total, ...plan }) => plan) : [];
   const truncated = rows.length > size;
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, currency, reference: search, from, to, planId: id,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal })
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size, includeTotal, recordedThrough })
     .filter(([, value]) => value !== undefined));
   return { filters, registry: { plans, truncated, ...(truncated ? { nextCursor: plans.at(-1).id } : {}),
     ...(includeTotal === '1' ? { total: rows[0].total } : {}) } };
@@ -111,9 +124,11 @@ export async function exportLiquidityPlanRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function exportLiquidityPlanDossier(db, actor, id) {
-  const plan = await getPlan(db, scope(actor), identifier(id));
-  return { schemaVersion: 1, plan };
+export async function exportLiquidityPlanDossier(db, actor, id, { recordedThrough } = {}) {
+  const parameters = scope(actor);
+  validateRecordedThrough(recordedThrough);
+  const plan = await getPlan(db, parameters, identifier(id), { recordedThrough });
+  return { schemaVersion: 1, ...(recordedThrough === undefined ? {} : { filters: { recordedThrough } }), plan };
 }
 
 export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {
@@ -137,7 +152,7 @@ export async function createLiquidityPlan(client, actor, { reference, currency, 
 export async function reviewLiquidityPlan(client, actor, id, { decision, reason } = {}) {
   const parameters = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_LIQUIDITY_PLAN_DECISION');
-  const plan = await getPlan(client, parameters, identifier(id), true);
+  const plan = await getPlan(client, parameters, identifier(id), { lock: true });
   if (plan.createdBy === actor.id) fail(403, 'A decisão exige revisão independente.', 'LIQUIDITY_PLAN_SEGREGATION');
   if (plan.status !== 'PENDING') fail(409, 'O plano já recebeu uma decisão.', 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
   const { rowCount } = await client.query(`INSERT INTO erp_liquidity_plan_review (plan_id, created_by, status, reason, reviewed_by)

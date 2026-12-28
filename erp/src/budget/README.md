@@ -22,6 +22,8 @@ Em **Execução orçamentária por competência**, os mesmos perfis da conferên
 
 Use `costCenterCode` para consultar um código exato antes dos totais. Com `byCenter=1`, o painel e o JSON também mostram os valores por centro de custo e moeda, incluindo dotações aprovadas sem alocação. Os totais por moeda continuam disponíveis no mesmo recorte.
 
+Use `compareTo=AAAA-MM` para comparar com uma competência anterior. Os mesmos filtros são aplicados às duas competências. `comparison` traz os totais da referência e as diferenças exatas por moeda, calculadas como o valor consultado menos o valor de referência. Uma moeda ausente em um dos lados contribui com zero para a diferença. As duas competências usam a situação dos documentos no momento da consulta.
+
 O painel permite baixar a execução do orçamento em `GET /api/budget/allocations/:id/usage/export`. O JSON com `schemaVersion: 1` usa a mesma consulta, com as permissões da filial, os valores exatos em texto e o indicador de truncamento. O arquivo reflete a execução vigente no momento do download.
 
 A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `RELEASED`) antes da paginação. O parâmetro `limit` aceita de 1 a 100 revisões. Use `nextCursor` como `cursor` para avançar por UUID da compra e revisão decrescente dentro da compra. O painel baixa a página exibida com os mesmos filtros e os totais de toda a dotação.

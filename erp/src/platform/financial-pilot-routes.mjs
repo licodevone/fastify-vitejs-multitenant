@@ -49,7 +49,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${liquidityPath}/:id/export`, async (request, reply) => {
-    const dossier = await exportLiquidityPlanDossier(pool, requireActor(request), request.params.id);
+    const dossier = await exportLiquidityPlanDossier(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-plano-liquidez.json"')
       .header('Cache-Control', 'private, no-store').send(dossier);
   });

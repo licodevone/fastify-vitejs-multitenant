@@ -23,6 +23,9 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanRegistry(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
   await assert.rejects(listLiquidityPlans(db, treasury, { includeTotal: 'yes' }), { code: 'INVALID_LIQUIDITY_PLAN_TOTAL' });
+  await assert.rejects(listLiquidityPlans(db, treasury, { recordedThrough: '2025-02-29' }), { code: 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH' });
+  await assert.rejects(exportLiquidityPlanDossier(db, treasury, randomUUID(), { recordedThrough: '2026-12-01T00:00:00Z' }),
+    { code: 'INVALID_LIQUIDITY_PLAN_RECORDED_THROUGH' });
   await assert.rejects(exportLiquidityPlanRegistry(db, { ...treasury, role: 'sales' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanDossier(db, treasury, `${randomUUID()}\n`), { code: 'INVALID_LIQUIDITY_PLAN_ID' });
 });
@@ -421,6 +424,48 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(await listLiquidityPlans(pool, treasury, { status: 'REJECTED' }), { plans: [rejected], truncated: false });
     assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, { status: 'PENDING' }),
       { plans: [], truncated: false });
+    await transaction(pool, async client => {
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      const ids = Array.from({ length: 5 }, () => randomUUID());
+      const [approvedAtCutoff, pendingAtCutoff, createdAfterCutoff, otherBranch, otherCompany] = ids;
+      await client.query(`INSERT INTO erp_liquidity_plan
+        (id, company_id, branch_id, reference, currency, as_of, through_date, opening_minor, minimum_minor, reason, created_by, created_at)
+        SELECT id, company_id, branch_id, 'CORTE-UTC-' || position, 'BRL', '2001-02-02', '2001-02-03', 100, 0, 'Registro histórico',
+          $5, created_at FROM unnest($1::uuid[], $2::text[], $3::text[], $4::timestamptz[])
+          WITH ORDINALITY AS fixture(id, company_id, branch_id, created_at, position)`, [ids,
+        ['comp1', 'comp1', 'comp1', 'comp1', 'comp2'], ['sp', 'sp', 'sp', 'mg', 'sp'],
+        ['2001-02-01T10:00:00Z', '2001-02-01T23:59:59.999999Z', '2001-02-02T00:00:00Z', '2001-02-01T10:00:00Z', '2001-02-01T10:00:00Z'],
+        treasury.id]);
+      await client.query(`INSERT INTO erp_liquidity_plan_review (plan_id, created_by, status, reason, reviewed_by, reviewed_at)
+        VALUES ($1, $3, 'APPROVED', 'Decisão dentro do corte', $4, '2001-02-01T23:59:59.999999Z'),
+               ($2, $3, 'REJECTED', 'Decisão posterior ao corte', $4, '2001-02-02T00:00:00Z')`,
+      [approvedAtCutoff, pendingAtCutoff, treasury.id, controller.id]);
+      const recordedThrough = '2001-02-01';
+      const filters = { recordedThrough, currency: 'BRL', from: '2001-02-03', reference: 'CORTE-UTC', limit: 1, includeTotal: '1' };
+      const first = await listLiquidityPlans(client, treasury, filters);
+      assert.equal(first.total, '2');
+      assert.equal(first.truncated, true);
+      assert.equal(first.nextCursor, pendingAtCutoff);
+      assert.deepEqual(first.plans.map(({ id, status, reviewedBy, reviewedAt, reviewReason }) => [id, status, reviewedBy, reviewedAt, reviewReason]),
+        [[pendingAtCutoff, 'PENDING', null, null, null]]);
+      const nextFilters = { ...filters, cursor: first.nextCursor };
+      const next = await listLiquidityPlans(client, treasury, nextFilters);
+      assert.equal(next.total, '2');
+      assert.equal(next.truncated, false);
+      assert.deepEqual(next.plans.map(({ id, status }) => [id, status]), [[approvedAtCutoff, 'APPROVED']]);
+      assert.deepEqual(await exportLiquidityPlanRegistry(client, treasury, nextFilters),
+        { schemaVersion: 1, filters: { status: null, ...nextFilters }, ...next });
+      const pending = await listLiquidityPlans(client, treasury, { ...filters, status: 'PENDING' });
+      assert.deepEqual(pending, { plans: first.plans, truncated: false, total: '1' });
+      assert.equal((await listLiquidityPlans(client, treasury, { ...filters, status: 'REJECTED' })).total, '0');
+      assert.deepEqual(await exportLiquidityPlanDossier(client, treasury, pendingAtCutoff, { recordedThrough }),
+        { schemaVersion: 1, filters: { recordedThrough }, plan: first.plans[0] });
+      assert.equal((await exportLiquidityPlanDossier(client, treasury, pendingAtCutoff, { recordedThrough: '2001-02-02' })).plan.status, 'REJECTED');
+      for (const id of [createdAfterCutoff, otherBranch, otherCompany]) {
+        await assert.rejects(listLiquidityPlans(client, treasury, { ...filters, cursor: id }), { code: 'INVALID_LIQUIDITY_PLAN_CURSOR' });
+        await assert.rejects(exportLiquidityPlanDossier(client, treasury, id, { recordedThrough }), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+      }
+    });
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan WHERE id = $1', [plan.id]), /append-only/);
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan_review WHERE plan_id = $1', [plan.id]), /append-only/);
     const extended = await create({ ...scenario, reference: 'TES-DOIS-MESES', through: '2027-01-02' });

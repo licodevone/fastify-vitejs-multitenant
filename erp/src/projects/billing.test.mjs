@@ -360,6 +360,25 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     const pendingFiscal = await fiscalQueue('PENDING');
     assert.deepEqual(pendingFiscal.rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'PENDING']]);
     assert.equal(pendingFiscal.rows[0].fiscalReferenceDeclaredOn, '2021-04-06');
+    assert.equal(Object.hasOwn(pendingFiscal.rows[0], 'pendingReviewDays'), false);
+    const elapsedDays = (from, to) => (Date.parse(to) - Date.parse(from)) / 86_400_000;
+    const aged = await fiscalQueue('PENDING', { minPendingReviewDays: '1' });
+    const pendingDays = elapsedDays('2021-04-06', aged.reviewReferenceDate);
+    assert.equal(aged.filters.minPendingReviewDays, 1);
+    assert.equal(aged.filters.reviewTiming, '1');
+    assert.deepEqual(aged.rows, [{ ...pendingFiscal.rows[0], pendingReviewDays: pendingDays, reviewDurationDays: null }]);
+    assert.deepEqual(aged.summary, { ...pendingFiscal.summary, maxPendingReviewDays: pendingDays });
+    const afterCursor = await fiscalQueue('PENDING', { reviewTiming: '1', cursor: replacement.id });
+    assert.deepEqual(afterCursor.rows, []);
+    assert.equal(afterCursor.summary.total, '1');
+    assert.equal(afterCursor.summary.maxPendingReviewDays, elapsedDays('2021-04-06', afterCursor.reviewReferenceDate));
+    const tooRecent = await fiscalQueue(undefined, { minPendingReviewDays: 100000 });
+    assert.deepEqual(tooRecent.rows, []);
+    assert.equal(tooRecent.summary.maxPendingReviewDays, null);
+    for (const minPendingReviewDays of ['-1', '1.5', ' 1', '2147483648', null]) {
+      await assert.rejects(fiscalQueue(undefined, { minPendingReviewDays }), { code: 'PROJECT_BILLING_INVALID_MIN_PENDING_REVIEW_DAYS' });
+    }
+    await assert.rejects(fiscalQueue(undefined, { reviewTiming: '0' }), { code: 'PROJECT_BILLING_INVALID_REVIEW_TIMING' });
     assert.deepEqual((await fiscalQueue('PENDING', { fiscalReferenceFrom: '2021-04-06' })).rows, pendingFiscal.rows);
     assert.deepEqual((await fiscalQueue(undefined, { fiscalReferenceTo: '2021-04-05' })).rows, []);
     assert.deepEqual((await fiscalQueue('MISSING', { fiscalReferenceTo: '2021-04-06' })).rows, []);
@@ -421,6 +440,12 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.equal(queue.filters.fiscalReferenceStatus, 'APPROVED');
     assert.deepEqual(queue.rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'APPROVED']]);
     assert.deepEqual(queue.summary, { total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'APPROVED', count: '1' }] });
+    const approvedTiming = await exportProjectBillingFiscalQueue(db, reviewer, { ...approvedFilters, reviewTiming: '1' });
+    assert.deepEqual(approvedTiming.rows.map(row => [row.id, row.pendingReviewDays, row.reviewDurationDays]), [
+      [replacement.id, null, elapsedDays('2021-04-07', fiscalReference.reviewedAt.slice(0, 10))],
+    ]);
+    assert.equal(approvedTiming.summary.maxPendingReviewDays, null);
+    assert.deepEqual((await fiscalQueue('APPROVED', { minPendingReviewDays: 0 })).rows, []);
     const [row] = queue.rows;
     assert.deepEqual(row.fiscalBlockerCodes, ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
     assert.equal(Object.hasOwn(row, 'fiscalReference'), false);

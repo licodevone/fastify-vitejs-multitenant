@@ -139,7 +139,8 @@ function fiscalBillingBlockers(customerStatus, approvedReference) {
 }
 
 export async function listProjectBillingFiscalQueue(db, actor, {
-  period, customerStatus, fiscalReferenceStatus, fiscalReferenceFrom, fiscalReferenceTo, projectId, billingId, reference, cursor, limit = 50,
+  period, customerStatus, fiscalReferenceStatus, fiscalReferenceFrom, fiscalReferenceTo, projectId, billingId, reference,
+  reviewTiming, minPendingReviewDays, cursor, limit = 50,
 } = {}) {
   requireBillingRole(actor, ['controller']);
   if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
@@ -165,6 +166,15 @@ export async function listProjectBillingFiscalQueue(db, actor, {
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido da fila.', 'PROJECT_BILLING_INVALID_QUEUE_CURSOR');
   }
+  if (reviewTiming !== undefined && reviewTiming !== '1') {
+    fail(400, 'Use reviewTiming=1 para consultar os prazos de revisão da declaração.', 'PROJECT_BILLING_INVALID_REVIEW_TIMING');
+  }
+  const minimumDays = typeof minPendingReviewDays === 'string' && /^(0|[1-9]\d{0,9})$/.test(minPendingReviewDays)
+    ? Number(minPendingReviewDays) : minPendingReviewDays;
+  if (minimumDays !== undefined && (!Number.isInteger(minimumDays) || minimumDays < 0 || minimumDays > 2147483647)) {
+    fail(400, 'Informe um número inteiro não negativo de dias de espera.', 'PROJECT_BILLING_INVALID_MIN_PENDING_REVIEW_DAYS');
+  }
+  const includeTiming = reviewTiming === '1' || minimumDays !== undefined;
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite inteiro entre 1 e 100.', 'PROJECT_BILLING_INVALID_QUEUE_LIMIT');
@@ -174,11 +184,16 @@ export async function listProjectBillingFiscalQueue(db, actor, {
   const normalizedCursor = cursor?.toLowerCase() ?? null;
   const normalizedBillingId = billingId?.toLowerCase() ?? null;
   const referenceTerm = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência comercial', 120);
-  const { rows: [result] } = await db.query(`WITH filtered AS (
+  const { rows: [result] } = await db.query(`WITH reference_clock AS (
+    SELECT (statement_timestamp() AT TIME ZONE 'UTC')::date AS today
+    ), filtered AS (
     SELECT draft.id, draft.project_id AS "projectId", draft.reference,
       to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus",
       coalesce(fiscal.status, 'MISSING') AS "fiscalReferenceStatus",
-      to_char(fiscal.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "fiscalReferenceDeclaredOn"
+      to_char(fiscal.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "fiscalReferenceDeclaredOn",
+      CASE WHEN $13::boolean AND fiscal.status = 'PENDING' THEN timing.pending_days END AS "pendingReviewDays",
+      CASE WHEN $13::boolean AND fiscal.reviewed_at IS NOT NULL
+        THEN greatest(0, (fiscal.reviewed_at AT TIME ZONE 'UTC')::date - timing.declared_on) END AS "reviewDurationDays"
     FROM erp_project_billing draft
     JOIN erp_project_measurement measurement ON measurement.company_id = draft.company_id
       AND measurement.branch_id = draft.branch_id AND measurement.project_id = draft.project_id
@@ -188,9 +203,14 @@ export async function listProjectBillingFiscalQueue(db, actor, {
       AND contract.id = measurement.contract_id
     ${effectiveCustomerJoin}
     LEFT JOIN LATERAL (
-      SELECT reference.status, reference.created_at FROM erp_project_billing_fiscal_reference reference
+      SELECT reference.status, reference.created_at, reference.reviewed_at FROM erp_project_billing_fiscal_reference reference
       WHERE reference.billing_id = draft.id ORDER BY reference.sequence DESC LIMIT 1
     ) fiscal ON true
+    CROSS JOIN reference_clock
+    CROSS JOIN LATERAL (
+      SELECT (fiscal.created_at AT TIME ZONE 'UTC')::date AS declared_on,
+        greatest(0, reference_clock.today - (fiscal.created_at AT TIME ZONE 'UTC')::date) AS pending_days
+    ) timing
     WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.status = 'APPROVED'
       AND ($3::date IS NULL OR (measurement.measured_on >= $3::date AND measurement.measured_on < $3::date + interval '1 month'))
       AND ($4::text IS NULL OR (${customerStatusField}) = $4)
@@ -200,34 +220,42 @@ export async function listProjectBillingFiscalQueue(db, actor, {
       AND ($10::date IS NULL OR fiscal.created_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
       AND ($11::uuid IS NULL OR draft.id = $11)
       AND ($12::text IS NULL OR strpos(lower(draft.reference), lower($12)) > 0)
+      AND ($14::integer IS NULL OR (fiscal.status = 'PENDING' AND timing.pending_days >= $14))
     ), page AS (
       SELECT * FROM filtered WHERE ($7::uuid IS NULL OR id > $7)
       ORDER BY id LIMIT $8
     ), groups AS (
-      SELECT "customerStatus", "fiscalReferenceStatus", count(*) AS count
+      SELECT "customerStatus", "fiscalReferenceStatus", count(*) AS count, max("pendingReviewDays") AS pending_days
       FROM filtered GROUP BY "customerStatus", "fiscalReferenceStatus"
     )
     SELECT (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY id), '[]'::jsonb) FROM page) AS rows,
       jsonb_build_object('total', coalesce(sum(count), 0)::text, 'groups', coalesce(jsonb_agg(
         jsonb_build_object('customerStatus', "customerStatus", 'fiscalReferenceStatus', "fiscalReferenceStatus", 'count', count::text)
-        ORDER BY "customerStatus", "fiscalReferenceStatus"), '[]'::jsonb)) AS summary
+        ORDER BY "customerStatus", "fiscalReferenceStatus"), '[]'::jsonb)) AS summary,
+      max(pending_days) AS "maxPendingReviewDays",
+      to_char((SELECT today FROM reference_clock), 'YYYY-MM-DD') AS "reviewReferenceDate"
     FROM groups`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null,
     fiscalReferenceStatus ?? null, normalizedProjectId, normalizedCursor, size + 1, fiscalReferenceFrom ?? null, fiscalReferenceTo ?? null,
-    normalizedBillingId, referenceTerm ?? null]);
+    normalizedBillingId, referenceTerm ?? null, includeTiming, minimumDays ?? null]);
   const { rows, summary } = result;
   const truncated = rows.length > size;
-  const page = rows.slice(0, size).map(row => ({
-    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, row.fiscalReferenceStatus === 'APPROVED').map(blocker => blocker.code),
+  const page = rows.slice(0, size).map(({ pendingReviewDays, reviewDurationDays, ...row }) => ({
+    ...row, ...(includeTiming ? { pendingReviewDays, reviewDurationDays } : {}),
+    fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, row.fiscalReferenceStatus === 'APPROVED').map(blocker => blocker.code),
   }));
   return {
     filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size,
       ...(fiscalReferenceStatus === undefined ? {} : { fiscalReferenceStatus }),
       ...(fiscalReferenceFrom === undefined ? {} : { fiscalReferenceFrom }),
       ...(fiscalReferenceTo === undefined ? {} : { fiscalReferenceTo }),
+      ...(includeTiming ? { reviewTiming: '1' } : {}),
+      ...(minimumDays === undefined ? {} : { minPendingReviewDays: minimumDays }),
       ...(billingId === undefined ? {} : { billingId: normalizedBillingId }),
       ...(referenceTerm === undefined ? {} : { reference: referenceTerm }),
       ...(projectId === undefined ? {} : { projectId: normalizedProjectId }) },
-    rows: page, summary, truncated, nextCursor: truncated ? page.at(-1).id : null,
+    ...(includeTiming ? { reviewReferenceDate: result.reviewReferenceDate } : {}),
+    rows: page, summary: includeTiming ? { ...summary, maxPendingReviewDays: result.maxPendingReviewDays } : summary,
+    truncated, nextCursor: truncated ? page.at(-1).id : null,
   };
 }
 
