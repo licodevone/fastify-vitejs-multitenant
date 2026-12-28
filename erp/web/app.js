@@ -3624,6 +3624,20 @@ const ledgerOriginLabels = { purchase: "Compras", sales: "Vendas", correction: "
   asset_acquisition: "Aquisição patrimonial", asset_disposal: "Baixa patrimonial", result_closing: "Encerramento",
   project_indirect_cost: "Custo indireto de projeto" };
 
+function appendIncomeStatementOrigins(output, currencies) {
+  const originLabel = module => ledgerOriginLabels[module] ?? module;
+  const breakdown = currencies.flatMap(group => (group.origins ?? []).map(origin => ({ ...origin, currency: group.currency })));
+  if (!breakdown.length) return;
+  output.append(makeTable(["Origem no razão", "Moeda", "Receitas", "Despesas", "Resultado", "Classificação"],
+    breakdown.map(row => [originLabel(row.module), row.currency,
+      ...[row.revenueMinor, row.expenseMinor, row.resultMinor].map(amount => accountingMoney(amount, row.currency)),
+      row.status === "INCOMPLETE" ? "Há contas sem classificação" : "Completa"])));
+  const missing = breakdown.flatMap(({ module, currency, unclassifiedAccounts }) =>
+    unclassifiedAccounts.map(row => [originLabel(module), row.account, currency,
+      accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)]));
+  if (missing.length) output.append(makeTable(["Origem no razão", "Conta sem classificação", "Moeda", "Débito", "Crédito"], missing));
+}
+
 function renderMonthlyIncomeStatement(month) {
   const path = "/api/accounting/monthly-income-statement";
   const section = element("details", undefined, "accounting-section");
@@ -3636,7 +3650,6 @@ function renderMonthlyIncomeStatement(month) {
     field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const originLabel = module => ledgerOriginLabels[module] ?? module;
   let loaded = false;
   async function load() {
     if (submit.disabled) return;
@@ -3663,17 +3676,7 @@ function renderMonthlyIncomeStatement(month) {
               accountingMoney(row.debitMinor, group.currency), accountingMoney(row.creditMinor, group.currency)])));
         }
       }
-      const breakdown = currencies.flatMap(group => (group.origins ?? []).map(origin => ({ ...origin, currency: group.currency })));
-      if (breakdown.length) {
-        output.append(makeTable(["Origem no razão", "Moeda", "Receitas", "Despesas", "Resultado", "Classificação"],
-          breakdown.map(row => [originLabel(row.module), row.currency,
-            ...[row.revenueMinor, row.expenseMinor, row.resultMinor].map(amount => accountingMoney(amount, row.currency)),
-            row.status === "INCOMPLETE" ? "Há contas sem classificação" : "Completa"])));
-        const missing = breakdown.flatMap(({ module, currency, unclassifiedAccounts }) =>
-          unclassifiedAccounts.map(row => [originLabel(module), row.account, currency,
-            accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)]));
-        if (missing.length) output.append(makeTable(["Origem no razão", "Conta sem classificação", "Moeda", "Débito", "Crédito"], missing));
-      }
+      appendIncomeStatementOrigins(output, currencies);
       const download = element("a", "Baixar resultado contábil em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
       output.append(download);
@@ -3751,7 +3754,8 @@ function renderAccumulatedIncomeStatement(month) {
   form.append(field("from", "Competência inicial", { type: "month", value: `${month.slice(0, 4)}-01` }),
     field("to", "Competência final", { type: "month", value: month }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("account", "Código completo da conta", { optional: true, maxLength: 40 }), submit);
+    field("account", "Código completo da conta", { optional: true, maxLength: 40 }),
+    field("originBreakdown", "Detalhamento por origem", { optional: true, choices: [["", "Sem detalhamento"], ["1", "Mostrar origens"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const totalsColumns = ["Moeda", "Receitas", "Despesas", "Resultado", "Classificação"];
@@ -3768,6 +3772,7 @@ function renderAccumulatedIncomeStatement(month) {
     const account = data.get("account").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (account) params.set("account", account);
+    if (data.get("originBreakdown")) params.set("originBreakdown", "1");
     submit.disabled = true;
     output.textContent = "Consultando o resultado acumulado…";
     try {
@@ -3787,6 +3792,7 @@ function renderAccumulatedIncomeStatement(month) {
           accountingMoney(row.debitMinor, group.currency), accountingMoney(row.creditMinor, group.currency)])));
       if (issues.length) output.append(element("h4", "Movimentos em contas sem classificação"),
         makeTable(["Competência", "Conta", "Moeda", "Débito", "Crédito"], issues));
+      appendIncomeStatementOrigins(output, report.currencies);
       const download = element("a", "Baixar resultado acumulado em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.append(download);
@@ -6835,6 +6841,7 @@ function incomingNfeInternalTestTrail() {
   const reviews = { UNREVIEWED: "Sem parecer", CONFIRMED: "Confirmado", REJECTED: "Rejeitado" };
   form.append(field("recordedFrom", "Registrados a partir de (UTC)", { type: "date", optional: true }),
     field("recordedTo", "Registrados até (UTC)", { type: "date", optional: true }),
+    field("asOf", "Reconstruir até (UTC)", { type: "date", optional: true }),
     field("outcome", "Resultado", { optional: true, choices: [["", "Todos"], ...Object.entries(results)] }),
     field("reviewStatus", "Parecer independente", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
   async function load(filters, cursor) {
@@ -6844,11 +6851,12 @@ function incomingNfeInternalTestTrail() {
     if (cursor) query.set("cursor", cursor);
     output.textContent = "Consultando ensaios da filial…";
     try {
-      const { entries, summary, reviewSummary, nextCursor } = await api(`${endpoint}?${query}`);
+      const { entries, summary, reviewSummary, nextCursor, filters: selection } = await api(`${endpoint}?${query}`);
       query.set("download", "1");
       const download = element("a", "Baixar página de ensaios em JSON", "secondary");
       download.href = `${endpoint}?${query}`;
       output.replaceChildren(element("p", `${summary.passed} aprovado(s) e ${summary.failed} reprovado(s) no período.`));
+      if (selection.asOf) output.append(element("p", `Ensaios e pareceres registrados até ${selection.asOf} (UTC).`));
       output.append(element("p", `${reviewSummary.unreviewed} sem parecer, ${reviewSummary.confirmed} confirmado(s) e ${reviewSummary.rejected} rejeitado(s) no período.`));
       output.append(entries.length ? makeTable(["Ensaio", "Resultado", "Parecer", "Data do parecer", "Revisão da compra", "Registrado em", "Autor", "Pré-entrada"],
         entries.map(row => {

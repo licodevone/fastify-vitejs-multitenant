@@ -5590,6 +5590,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const noLinkIssue = { code: 'NO_RECORDED_LINK', refundCount: '1', amountMinor: String(saleRefundReport.settlement.amountMinor) };
   assert.deepEqual(noLinkIssueQueue.invoices[0].bankIssues, [noLinkIssue]);
   assert.deepEqual(noLinkIssueQueue.bankIssueSummary, [{ ...noLinkIssue, currency: 'BRL', invoiceCount: '1' }]);
+  assert.deepEqual(noLinkIssueQueue.invoices[0].bankAffected, { refundCount: '1', amountMinor: noLinkIssue.amountMinor });
+  assert.deepEqual(noLinkIssueQueue.bankAffectedSummary,
+    [{ currency: 'BRL', invoiceCount: '1', refundCount: '1', amountMinor: noLinkIssue.amountMinor }]);
   assert.deepEqual(noLinkIssueQueue.summary, agedRefund.summary);
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${noLinkIssueQuery}`, treasury),
     { schemaVersion: 1, ...noLinkIssueQueue });
@@ -7519,6 +7522,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accumulatedIncomeDownload.headers['cache-control'], 'private, no-store');
   assert.equal(accumulatedIncomeDownload.headers['content-disposition'], 'attachment; filename="resultado-contabil-acumulado.json"');
   assert.deepEqual(accumulatedIncomeDownload.json(), accumulatedIncome);
+  const accumulatedOriginsPath = `${accumulatedIncomePath}&originBreakdown=1`;
+  const accumulatedIncomeOrigins = await get(accumulatedOriginsPath, controller);
+  assert.equal(accumulatedIncomeOrigins.originBreakdown, '1');
+  assert.deepEqual(accumulatedIncomeOrigins.months, accumulatedIncome.months);
+  assert.deepEqual(accumulatedIncomeOrigins.currencies.map(({ origins, ...totals }) => totals), accumulatedIncome.currencies);
+  assert.ok(accumulatedIncomeOrigins.currencies[0].origins.some(row => row.module === 'sales'));
+  assert.deepEqual(await get(`${accumulatedOriginsPath}&download=1`, controller), accumulatedIncomeOrigins);
+  assert.equal((await get(`${accumulatedIncomePath}&originBreakdown=0`, controller, 400)).code,
+    'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN');
   const financialPositionPath = '/api/accounting/financial-position';
   await get(`${financialPositionPath}?${incomeStatementQuery}`, warehouse, 403);
   const financialPosition = await get(`${financialPositionPath}?${incomeStatementQuery}`, controller);
@@ -10095,6 +10107,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'INVALID_NFE_INTERNAL_TEST_CURSOR');
   assert.equal((await get(`${fiscalUrl}/internal-test-trail?reviewStatus=INVALID`, accounts, 400)).code,
     'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
+  const nfeHistoricalTrailPath = `${fiscalUrl}/internal-test-trail?asOf=2000-01-01`;
+  const nfeHistoricalTrail = await get(nfeHistoricalTrailPath, accounts);
+  assert.equal(nfeHistoricalTrail.filters.asOf, '2000-01-01');
+  assert.deepEqual(nfeHistoricalTrail.entries, []);
+  assert.deepEqual(nfeHistoricalTrail.reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '0' });
+  assert.deepEqual(await get(`${nfeHistoricalTrailPath}&download=1`, controller), nfeHistoricalTrail);
+  assert.equal((await get(`${fiscalUrl}/internal-test-trail?asOf=2000-02-30`, accounts, 400)).code, 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   await get(`${failedNfeHistoryPath}&cursor=${passedInternalNfe.id}`, accounts, 400);
   const nfeRetestComparisonQuery = `${nfeRetestComparisonPath}?from=${failedInternalNfe.id}&to=${passedInternalNfe.id}`;
   const nfeRetestComparison = await get(nfeRetestComparisonQuery, accounts);

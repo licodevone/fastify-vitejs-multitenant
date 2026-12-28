@@ -458,6 +458,20 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       ['BRL', 'INCOMPLETE', '9007199254741012', '12', '9007199254741000'],
       ['USD', 'CLASSIFIED', '0', '5', '-5'],
     ]);
+    const accumulatedOrigins = await readAccumulatedIncomeStatement(pool, actor, { ...accumulatedFilters, originBreakdown: '1' });
+    assert.equal(accumulatedOrigins.originBreakdown, '1');
+    assert.deepEqual(accumulatedOrigins.months, accumulated.months);
+    assert.deepEqual(accumulatedOrigins.currencies.map(({ origins: detail, ...totals }) => totals), accumulated.currencies);
+    assert.deepEqual(origins(accumulatedOrigins.currencies[0]), [
+      ['purchase', '0', '12', '-12'], ['sales', '9007199254741012', '0', '9007199254741012'],
+    ]);
+    assert.deepEqual(origins(accumulatedOrigins.currencies[1]), [['purchase', '0', '5', '-5']]);
+    assert.equal(accumulatedOrigins.currencies[0].origins[0].status, 'INCOMPLETE');
+    assert.deepEqual(accumulatedOrigins.currencies[0].origins[0].unclassifiedAccounts, may.currencies[0].unclassifiedAccounts);
+    assert.deepEqual((await readAccumulatedIncomeStatement(pool, { ...actor, branchId: 'mg' },
+      { ...accumulatedFilters, account: 'TEST_REVENUE', originBreakdown: '1' })).currencies, []);
+    await assert.rejects(readAccumulatedIncomeStatement(null, actor, { ...accumulatedFilters, originBreakdown: '0' }),
+      { code: 'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN' });
     const selectedAccumulated = await readAccumulatedIncomeStatement(pool, actor,
       { ...accumulatedFilters, from: '2026-04', currency: 'BRL', account: ' test_revenue ' });
     assert.equal(selectedAccumulated.account, 'TEST_REVENUE');
@@ -591,6 +605,7 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
     assert.deepEqual(await readAccumulatedIncomeStatement(pool, actor, accumulatedFilters), accumulated);
+    assert.deepEqual(await readAccumulatedIncomeStatement(pool, actor, { ...accumulatedFilters, originBreakdown: '1' }), accumulatedOrigins);
     assert.deepEqual(await compareMonthlyIncomeStatements(pool, actor, { from: '2026-05', to: period, currency: 'BRL' }), comparison);
     const [afterClosing] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
     assert.equal(afterClosing.equityMinor, '21');

@@ -428,10 +428,17 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   const issueQueue = await listSalesInvoiceRefundWorklist(db, actor, { ...bankWindow, bankIssue: 'AMOUNT_MISMATCH' });
   assert.deepEqual(issueQueue.invoices[0].bankIssues, divergentAudit.bankIssueSummary);
   assert.equal(issueQueue.invoices[0].pendingRefundMinor, '145');
+  assert.deepEqual(issueQueue.invoices[0].bankAffected, { refundCount: '3', amountMinor: '145' });
+  assert.deepEqual(issueQueue.bankAffectedSummary,
+    [{ currency: 'BRL', invoiceCount: '1', refundCount: '3', amountMinor: '145' }]);
+  assert.equal(Object.hasOwn(bankBreakdown, 'bankAffectedSummary'), false);
+  assert.equal(Object.hasOwn(bankBreakdown.invoices[0], 'bankAffected'), false);
   const tooYoungIssue = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, bankIssue: 'AMOUNT_MISMATCH' });
   assert.deepEqual(tooYoungIssue.invoices, []);
   assert.deepEqual(tooYoungIssue.bankIssueSummary,
     [{ code: 'NO_RECORDED_LINK', currency: 'BRL', invoiceCount: '1', refundCount: '1', amountMinor: '75' }]);
+  assert.deepEqual(tooYoungIssue.bankAffectedSummary,
+    [{ currency: 'BRL', invoiceCount: '1', refundCount: '1', amountMinor: '75' }]);
   assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, agingSelection), { schemaVersion: 1, ...aged });
   const todayAged = await listSalesInvoiceRefundWorklist(db, actor, { ...agingSelection, minimumPendingDays: '0' });
   assert.equal(todayAged.invoices[0].agedPendingRefundMinor, '145');
@@ -445,6 +452,14 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
     assert.equal(filtered.bankStatus, bankStatus);
     assert.deepEqual(filtered.invoices, bankBreakdown.invoices);
     assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, bankSelection), { schemaVersion: 1, ...filtered });
+  }
+  for (const [bankStatus, refundCount, amountMinor] of [
+    ['PENDING', '2', '95'], ['LINK_UNCONFIRMED', '1', '50'], ['RECONCILED', '0', '0'],
+  ]) {
+    const withEvidence = await listSalesInvoiceRefundWorklist(db, actor, { ...bankWindow, bankStatus, bankEvidence: '1' });
+    assert.deepEqual(withEvidence.invoices[0].bankAffected, { refundCount, amountMinor });
+    assert.deepEqual(withEvidence.bankAffectedSummary,
+      refundCount === '0' ? [] : [{ currency: 'BRL', invoiceCount: '1', refundCount, amountMinor }]);
   }
   const filteredLinks = await listSalesInvoiceRefundWorklist(db, actor, {
     ...filters, bankStatus: 'LINK_UNCONFIRMED',
@@ -609,6 +624,10 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   ]);
   assert.deepEqual(secondIssuePage.bankIssueSummary, firstIssuePage.bankIssueSummary);
   assert.deepEqual(lastIssuePage.bankIssueSummary, firstIssuePage.bankIssueSummary);
+  const expectedAffected = firstIssuePage.bankIssueSummary.map(({ code, ...row }) => row);
+  assert.deepEqual(firstIssuePage.bankAffectedSummary, expectedAffected);
+  assert.deepEqual(secondIssuePage.bankAffectedSummary, expectedAffected);
+  assert.deepEqual(lastIssuePage.bankAffectedSummary, expectedAffected);
   assert.equal(lastIssuePage.nextCursor, null);
   await assert.rejects(listSalesInvoiceRefundWorklist(db, actor,
     { ...branchIssueFilters, bankIssue: 'AMOUNT_MISMATCH', cursor: firstIssuePage.nextCursor }),

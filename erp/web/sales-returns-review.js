@@ -214,12 +214,16 @@ function renderSalesInvoiceRefundWorklist(context) {
           ...values(row), ...ageValues(row)])));
       if (report.bankIssueSummary.length) output.append(
         element('p', 'Ocorrências antes do filtro de diagnóstico. Um reembolso pode aparecer em mais de uma ocorrência.'),
+        makeTable(['Moeda', 'Faturas com ocorrências', 'Reembolsos distintos', 'Valor dos reembolsos distintos'],
+          report.bankAffectedSummary.map(row => [row.currency, row.invoiceCount, row.refundCount,
+            accountingMoney(row.amountMinor, row.currency)])),
         makeTable(['Moeda', 'Ocorrência', 'Faturas', 'Reembolsos', 'Valor'], report.bankIssueSummary.map(issue =>
           [issue.currency, issueLabels[issue.code], issue.invoiceCount, issue.refundCount, accountingMoney(issue.amountMinor, issue.currency)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
         'Parcela após priorização', 'Redução por prioridade', 'Sem vínculo bancário', 'Vínculo não confirmado', 'Conciliado', ...ageColumns,
-        'Ocorrências bancárias', 'Dossiê'], report.invoices.map(row => [
+        'Reembolsos com ocorrência', 'Valor com ocorrência', 'Ocorrências bancárias', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row), ...ageValues(row),
+        row.bankAffected.refundCount, accountingMoney(row.bankAffected.amountMinor, row.currency),
         row.bankIssues.map(issue => `${issueLabels[issue.code]} (${issue.refundCount})`).join(' · ') || '—',
         renderSalesInvoiceReturnsDossier(row, context, { from: report.from, to: report.to, bankIssue: report.bankIssue }),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));

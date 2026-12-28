@@ -456,6 +456,32 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual((await listBranchIncomingNfeInternalTests(db, other)).entries, []);
     await assert.rejects(listBranchIncomingNfeInternalTests(db, actor, { outcome: 'FAILED', cursor: retest.id }),
       { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
+    const historicalTestId = randomUUID();
+    const nextDayTestId = randomUUID();
+    await db.query(`INSERT INTO erp_incoming_nfe_internal_test
+      (id, document_id, reference, outcome, readiness, recorded_by, recorded_at)
+      SELECT fixture.id, document_id, fixture.reference, outcome, readiness, recorded_by, fixture.recorded_at
+      FROM erp_incoming_nfe_internal_test
+      CROSS JOIN (VALUES ($2::uuid, 'ENS-CORTE-01', '2001-01-01T23:59:59.999999Z'::timestamptz),
+        ($3::uuid, 'ENS-CORTE-02', '2001-01-02T00:00:00Z'::timestamptz)) AS fixture(id, reference, recorded_at)
+      WHERE erp_incoming_nfe_internal_test.id = $1`, [firstRun.id, historicalTestId, nextDayTestId]);
+    await db.query(`INSERT INTO erp_incoming_nfe_internal_test_review (test_id, decision, reason, reviewed_by, reviewed_at)
+      VALUES ($1, 'confirm', 'Teste de corte UTC', $2, '2001-01-02T00:00:00Z')`, [historicalTestId, reviewer.id]);
+    const beforeMidnight = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-01', limit: 1 });
+    assert.equal(beforeMidnight.filters.reviewStatus, 'ALL');
+    assert.equal(beforeMidnight.filters.asOf, '2001-01-01');
+    assert.deepEqual(beforeMidnight.summary, { passed: '1', failed: '0' });
+    assert.deepEqual(beforeMidnight.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '0' });
+    assert.deepEqual(beforeMidnight.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]), [[historicalTestId, 'UNREVIEWED', null]]);
+    assert.equal(beforeMidnight.nextCursor, null);
+    const afterMidnight = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-02', limit: 1 });
+    assert.equal(afterMidnight.nextCursor, nextDayTestId);
+    const historicalTail = await listBranchIncomingNfeInternalTests(db, actor, {
+      asOf: '2001-01-02', limit: 1, cursor: afterMidnight.nextCursor });
+    assert.deepEqual(historicalTail.entries.map(row => [row.id, row.reviewStatus]), [[historicalTestId, 'CONFIRMED']]);
+    assert.deepEqual(historicalTail.reviewSummary, { unreviewed: '1', confirmed: '1', rejected: '0' });
+    await assert.rejects(listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-01', cursor: nextDayTestId }),
+      { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
       { code: 'FISCAL_ACCESS_DENIED' });

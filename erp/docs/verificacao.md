@@ -140,3 +140,15 @@ Em 26 de dezembro de 2026, um ensaio com duração mínima de 60 segundos, 96 re
 ### Ensaio misto de dois minutos
 
 Em 26 de dezembro de 2026, `node scripts/bench-purchases.mjs 600 24 mixed --duration-seconds=120` completou 44 rodadas e 26.400 requisições em 122,19 segundos após a preparação, com PostgreSQL local. As rodadas tiveram p99 entre 42,00 e 348,80 ms. Todas passaram nas verificações funcionais, com 6.600 pares idempotentes e 2.201 compras e ações de criação auditadas em cada filial, incluindo a preparação. A execução compartilhou a máquina com verificações de desenvolvimento. Os dados e a carga foram sintéticos.
+
+### Ensaio misto com compras acumuladas
+
+Use `--seed-per-branch` para criar entre 1 e 10.000 compras por filial antes da primeira rodada do modo misto. A preparação usa a mesma API autenticada de compras e o limite de concorrência do ensaio. As consultas das rodadas variam os pedidos iniciais de cada filial. Cada rodada confere as compras iniciais e as novas contra as ações de criação auditadas e verifica a idempotência e o isolamento de escopos.
+
+```powershell
+node scripts/bench-purchases.mjs 120 12 mixed 3 --seed-per-branch=1000
+```
+
+O JSON inclui as métricas da preparação em `seed` e a quantidade inicial total em `seededPurchases`. A duração das rodadas e os limites por percentil usam somente as medições após a preparação.
+
+Em 27 de dezembro de 2026, o comando acima preparou 3.000 compras em 8,33 segundos e completou as três rodadas com 360 requisições e p99 entre 36,07 e 41,57 ms. Cada filial terminou com 1.030 compras e 1.030 ações de criação auditadas. Os 90 pares idempotentes e as 90 leituras entre escopos passaram. A consulta após os ensaios confirmou a remoção dos esquemas descartáveis.

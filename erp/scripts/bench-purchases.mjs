@@ -21,6 +21,7 @@ function integer(value, option, maximum) {
 const positional = [];
 const limits = {};
 let durationSeconds;
+let seedPerBranch;
 for (const arg of process.argv.slice(2)) {
   if (!arg.startsWith('--')) {
     positional.push(arg);
@@ -31,8 +32,13 @@ for (const arg of process.argv.slice(2)) {
     durationSeconds = integer(arg.slice('--duration-seconds='.length), 'Duração em segundos', 3600);
     continue;
   }
+  if (arg.startsWith('--seed-per-branch=')) {
+    if (seedPerBranch !== undefined) throw new Error('Informe a quantidade inicial por filial apenas uma vez.');
+    seedPerBranch = integer(arg.slice('--seed-per-branch='.length), 'Compras iniciais por filial', 10000);
+    continue;
+  }
   const option = /^--max-(p95|p99)-ms=([0-9]+(?:\.[0-9]{1,2})?)$/.exec(arg);
-  if (!option) throw new Error('Use --duration-seconds=SEGUNDOS, --max-p95-ms=VALOR ou --max-p99-ms=VALOR.');
+  if (!option) throw new Error('Use --duration-seconds=SEGUNDOS, --seed-per-branch=QUANTIDADE, --max-p95-ms=VALOR ou --max-p99-ms=VALOR.');
   const metric = `${option[1]}Ms`;
   const value = Number(option[2]);
   if (!Number.isFinite(value) || value <= 0 || Object.hasOwn(limits, metric)) {
@@ -56,6 +62,9 @@ if (scenario === 'reference' && Object.keys(limits).length) {
 }
 if (durationSeconds !== undefined && (scenario !== 'mixed' || positional.length === 4)) {
   throw new Error('A duração requer o modo mixed e substitui a quantidade de rodadas.');
+}
+if (seedPerBranch !== undefined && scenario !== 'mixed') {
+  throw new Error('A quantidade inicial por filial requer o modo mixed.');
 }
 const poolSize = 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
@@ -125,11 +134,13 @@ async function mixedRound(branches, createdIds, round) {
     const group = Math.floor(index / groupSize);
     const branchIndex = group % branches.length;
     const branch = branches[branchIndex];
+    const groupWithinBranch = Math.floor(group / branches.length);
     const operation = operations[index % groupSize];
-    if (operation === 'create') return createPurchase(branch.cookie, `benchmark-mixed-${round}-${Math.floor(group / branches.length)}`);
-    if (operation === 'read') return readPurchase(branch.cookie, branch.seedId, 200);
-    const peerOffset = 1 + Math.floor(group / branches.length) % (branches.length - 1);
-    return readPurchase(branch.cookie, branches[(branchIndex + peerOffset) % branches.length].seedId, 404);
+    if (operation === 'create') return createPurchase(branch.cookie, `benchmark-mixed-${round}-${groupWithinBranch}`);
+    const seedIndex = (round - 1 + groupWithinBranch) % branch.seedIds.length;
+    if (operation === 'read') return readPurchase(branch.cookie, branch.seedIds[seedIndex], 200);
+    const peerOffset = 1 + groupWithinBranch % (branches.length - 1);
+    return readPurchase(branch.cookie, branches[(branchIndex + peerOffset) % branches.length].seedIds[seedIndex], 404);
   });
 
   const verificationStart = performance.now();
@@ -146,11 +157,11 @@ async function mixedRound(branches, createdIds, round) {
   }
 
   const { rows } = await pool.query(`SELECT purchase.company_id AS "companyId", purchase.branch_id AS "branchId",
-      count(*)::int AS purchases, sum(audit.entries)::int AS "auditCreateActions",
-      count(*) FILTER (WHERE audit.entries <> 1)::int AS "ordersWithIncorrectAudit"
-    FROM erp_purchase purchase CROSS JOIN LATERAL (
-      SELECT count(*) AS entries FROM erp_purchase_action WHERE purchase_id = purchase.id AND action = 'create'
-    ) audit GROUP BY purchase.company_id, purchase.branch_id`);
+      count(*)::int AS purchases, coalesce(sum(audit.entries), 0)::int AS "auditCreateActions",
+      count(*) FILTER (WHERE audit.entries IS DISTINCT FROM 1)::int AS "ordersWithIncorrectAudit"
+    FROM erp_purchase purchase LEFT JOIN (
+      SELECT purchase_id, count(*) AS entries FROM erp_purchase_action WHERE action = 'create' GROUP BY purchase_id
+    ) audit ON audit.purchase_id = purchase.id GROUP BY purchase.company_id, purchase.branch_id`);
   const branchResults = branches.map(({ companyId, branchId, expectedPurchases }) => ({
     expectedPurchases,
     ...rows.find(row => row.companyId === companyId && row.branchId === branchId),
@@ -171,13 +182,18 @@ async function mixedRound(branches, createdIds, round) {
 async function mixedScenario(environment) {
   const branches = await Promise.all([
     ['horizonte', 'horizonte-sp'], ['horizonte', 'horizonte-mg'], ['vertice', 'vertice-pr'],
-  ].map(async ([companyId, branchId]) => {
-    const cookie = await requesterCookie(`${branchId}-requester`);
-    const seed = await createPurchase(cookie, 'benchmark-seed');
-    if (!seed.id) throw new Error(`Massa inicial indisponível para ${branchId} (${seed.error}).`);
-    return { companyId, branchId, cookie, seedId: seed.id, expectedPurchases: 1 };
-  }));
-  const createdIds = new Set(branches.map(branch => branch.seedId));
+  ].map(async ([companyId, branchId]) => ({ companyId, branchId,
+    cookie: await requesterCookie(`${branchId}-requester`), seedIds: [], expectedPurchases: seedPerBranch ?? 1 })));
+  const seededPurchases = (seedPerBranch ?? 1) * branches.length;
+  const seed = await phase(seededPurchases, index => createPurchase(branches[index % branches.length].cookie,
+    `benchmark-seed-${Math.floor(index / branches.length)}`));
+  const createdIds = new Set();
+  for (const [index, { id, error }] of seed.results.entries()) {
+    const branch = branches[index % branches.length];
+    if (!id || createdIds.has(id)) throw new Error(`Falha na carga inicial de ${branch.branchId} (${error ?? 'identificador ausente ou repetido'}).`);
+    branch.seedIds.push(id);
+    createdIds.add(id);
+  }
   const elapsedStart = performance.now();
   const deadline = durationSeconds === undefined ? null : elapsedStart + durationSeconds * 1000;
   const history = [];
@@ -192,7 +208,6 @@ async function mixedScenario(environment) {
     targetReached = deadline === null ? round === rounds : performance.now() >= deadline;
     if (targetReached) break;
   }
-  const seededPurchases = branches.length;
   const { mixed, byOperation, idempotency, branches: branchResults } = history[0];
   const report = deadline === null && rounds === 1 ? { scenario, environment, mixed, byOperation, seededPurchases, idempotency, branches: branchResults } : {
     scenario, environment, seededPurchases,
@@ -205,6 +220,7 @@ async function mixedScenario(environment) {
     verified: targetReached,
     rounds: history,
   };
+  if (seedPerBranch !== undefined) report.seed = { purchasesPerBranch: seedPerBranch, ...metrics(seed) };
   if (Object.keys(limits).length) {
     const violations = history.flatMap(({ round, mixed }) => Object.entries(limits)
       .filter(([metric, limitMs]) => mixed[metric] > limitMs)

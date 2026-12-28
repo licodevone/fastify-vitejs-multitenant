@@ -404,6 +404,8 @@ async function incomeStatementMovements(db, actor, { from, to, currency, account
   const dimensions = {
     period: { column: ", to_char(entry.period, 'YYYY-MM') AS period", grouping: ', ROLLUP(entry.period)' },
     module: { column: ', entry.module', grouping: ', ROLLUP(entry.module)' },
+    periodAndModule: { column: ", to_char(entry.period, 'YYYY-MM') AS period, entry.module",
+      grouping: ', GROUPING SETS ((), (entry.period), (entry.module))' },
   };
   const { column = '', grouping = '' } = dimensions[breakdown] ?? {};
   const { rows: movements } = await db.query(`SELECT entry.currency, line.account, chart.type,
@@ -443,26 +445,17 @@ function summarizeIncomeStatement(movements) {
   }));
 }
 
-export async function readMonthlyIncomeStatement(db, actor, { period, currency, account, originBreakdown } = {}) {
-  requireRead(actor);
-  const date = periodDate(period);
-  const filters = incomeStatementFilters(currency, account);
+function validateIncomeOriginBreakdown(originBreakdown) {
   if (originBreakdown !== undefined && originBreakdown !== '1') {
     fail(400, 'Use originBreakdown=1 para detalhar o resultado por origem.', 'INVALID_INCOME_STATEMENT_ORIGIN_BREAKDOWN');
   }
-  const movements = await incomeStatementMovements(db, actor, {
-    from: date, to: date, ...filters, breakdown: originBreakdown ? 'module' : undefined,
-  });
-  if (!originBreakdown) return { schemaVersion: 1, period, ...filters, currencies: summarizeIncomeStatement(movements) };
+}
 
-  const totals = [];
+function summarizeIncomeStatementOrigins(totals, origins) {
   const byModule = new Map();
-  for (const movement of movements) {
-    if (movement.module === null) totals.push(movement);
-    else {
-      if (!byModule.has(movement.module)) byModule.set(movement.module, []);
-      byModule.get(movement.module).push(movement);
-    }
+  for (const movement of origins) {
+    if (!byModule.has(movement.module)) byModule.set(movement.module, []);
+    byModule.get(movement.module).push(movement);
   }
   const currencies = new Map(summarizeIncomeStatement(totals).map(group => [group.currency, { ...group, origins: [] }]));
   for (const module of [...byModule.keys()].sort()) {
@@ -470,10 +463,25 @@ export async function readMonthlyIncomeStatement(db, actor, { period, currency, 
       if (summary.accounts.length || summary.unclassifiedAccounts.length) currencies.get(code).origins.push({ module, ...summary });
     }
   }
-  return { schemaVersion: 1, period, ...filters, originBreakdown, currencies: [...currencies.values()] };
+  return [...currencies.values()];
 }
 
-export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account } = {}) {
+export async function readMonthlyIncomeStatement(db, actor, { period, currency, account, originBreakdown } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const filters = incomeStatementFilters(currency, account);
+  validateIncomeOriginBreakdown(originBreakdown);
+  const movements = await incomeStatementMovements(db, actor, {
+    from: date, to: date, ...filters, breakdown: originBreakdown ? 'module' : undefined,
+  });
+  if (!originBreakdown) return { schemaVersion: 1, period, ...filters, currencies: summarizeIncomeStatement(movements) };
+  const currencies = summarizeIncomeStatementOrigins(
+    movements.filter(row => row.module === null), movements.filter(row => row.module !== null),
+  );
+  return { schemaVersion: 1, period, ...filters, originBreakdown, currencies };
+}
+
+export async function readAccumulatedIncomeStatement(db, actor, { from, to, currency, account, originBreakdown } = {}) {
   requireRead(actor);
   const start = periodDate(from);
   const end = periodDate(to);
@@ -484,8 +492,12 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
     fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_INCOME_STATEMENT_RANGE');
   }
   const filters = incomeStatementFilters(currency, account);
-  const movements = await incomeStatementMovements(db, actor, { from: start, to: end, ...filters, breakdown: 'period' });
+  validateIncomeOriginBreakdown(originBreakdown);
+  const movements = await incomeStatementMovements(db, actor, {
+    from: start, to: end, ...filters, breakdown: originBreakdown ? 'periodAndModule' : 'period',
+  });
   const totals = [];
+  const origins = [];
   const monthly = new Map();
   for (let month = firstMonth; month <= lastMonth; month += 1) {
     const year = String(Math.floor(month / 12)).padStart(4, '0');
@@ -493,10 +505,12 @@ export async function readAccumulatedIncomeStatement(db, actor, { from, to, curr
     monthly.set(period, []);
   }
   for (const movement of movements) {
-    const scope = movement.period === null ? totals : monthly.get(movement.period);
-    scope.push(movement);
+    if (movement.period !== null) monthly.get(movement.period).push(movement);
+    else if (movement.module != null) origins.push(movement);
+    else totals.push(movement);
   }
-  return { schemaVersion: 1, from, to, ...filters, currencies: summarizeIncomeStatement(totals),
+  return { schemaVersion: 1, from, to, ...filters, ...(originBreakdown ? { originBreakdown } : {}),
+    currencies: originBreakdown ? summarizeIncomeStatementOrigins(totals, origins) : summarizeIncomeStatement(totals),
     months: [...monthly].map(([period, rows]) => ({ period, currencies: summarizeIncomeStatement(rows) })) };
 }
 

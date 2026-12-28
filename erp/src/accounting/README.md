@@ -124,6 +124,8 @@ O filtro opcional `account` seleciona o código completo de uma conta de receita
 
 `GET /api/accounting/accumulated-income-statement?from=AAAA-MM&to=AAAA-MM` apresenta o resultado acumulado entre competências inclusivas, com até 120 meses. Controle e gestão contábil podem consultar a filial autenticada e restringir o cálculo por `currency` e `account`. O cálculo usa a mesma classificação e exclusões do resultado mensal. `currencies` reúne os totais e as contas por moeda no intervalo. `months` detalha cada competência, inclusive meses sem movimentos, que trazem uma lista de moedas vazia. O painel mostra o acumulado, a composição mensal e as ocorrências sem classificação. Use `download=1` para baixar o relatório completo com valores exatos em unidades monetárias mínimas.
 
+Com `originBreakdown=1`, o painel e o JSON incluem `currencies[].origins` para o intervalo inteiro. Cada origem corresponde ao módulo do razão e traz receitas, despesas, resultado, contas e ocorrências de classificação para a moeda. Os totais do intervalo, as competências e as origens usam a mesma leitura do razão e do plano de contas.
+
 ## Posição patrimonial interna
 
 `GET /api/accounting/financial-position?period=AAAA-MM` apresenta os saldos acumulados da filial por moeda. Controle e gestão contábil podem usar o filtro opcional `currency` e baixar o mesmo JSON pelo sufixo `/export`.

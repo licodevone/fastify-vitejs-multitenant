@@ -53,6 +53,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. A série patrimonial detalha débitos, créditos e movimento líquido por origem, conta, competência e moeda. Os lançamentos de abertura compõem o saldo inicial.
 - Estoque. A fila de minutas de ajustes mostra e filtra os campos que mudaram desde o registro, com contagens por página examinada e acesso à comparação no dossiê.
 - Vendas. A fila de reembolsos por fatura filtra ocorrências de evidência bancária e totaliza faturas, reembolsos e valores por ocorrência e moeda antes da paginação.
+- Fiscal. O corte UTC da trilha de NF-e recompõe os ensaios e os pareceres já registrados na data, com os mesmos filtros no painel e no JSON.
+- Contabilidade. A DRE acumulada detalha a origem dos movimentos e conserva os totais por moeda no painel e na exportação.
+- Vendas. A fila de reembolsos também consolida o valor com ocorrências bancárias por fatura e moeda, contando cada reembolso uma vez.
+- Operação. O ensaio de compras aceita carga inicial por filial e mede as rodadas sobre o volume acumulado. A conciliação verifica compras, ações auditadas, idempotência e isolamento.
 
 ## Próximas frentes independentes
 
