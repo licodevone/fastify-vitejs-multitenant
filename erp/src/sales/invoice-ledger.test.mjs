@@ -96,7 +96,7 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   const splitEntry = journalEntry('J-20', 'INVOICE', 'FAT-1', 100);
   const splitOrder = { ...order, id: randomUUID(), journal: [splitEntry] };
   await transaction(db, client => postJournalDelta(client, actor, { module: 'sales', documentId: splitOrder.id,
-    entries: [{ ...splitEntry, occurredAt: '2026-05-01T04:00:00.000Z',
+    entries: [{ ...splitEntry, occurredAt: '2026-05-02T00:00:00.000Z',
       lines: [{ ...splitEntry.lines[0], account: 'CLEARING' }, splitEntry.lines[1]] }] }));
   for (const [period, account, count] of [['2026-04', 'AR', 1], ['2026-05', 'CLEARING', 1], ['2026-04', 'CLEARING', 0]]) {
     const selection = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { period, account, detail: '1' });
@@ -104,6 +104,30 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
     assert.equal(selection.summary.mismatched, 1);
     if (count) assert.deepEqual(selection.entries[0].mismatchFields, ['period', 'occurredAt', 'lines']);
   }
+  const expectedDate = { occurredFrom: '2026-05-01', occurredTo: '2026-05-01', evidenceSide: 'EXPECTED' };
+  const ledgerDate = { occurredFrom: '2026-05-02', occurredTo: '2026-05-02', evidenceSide: 'LEDGER' };
+  const expectedSide = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { ...expectedDate, period: '2026-04', account: 'ar' });
+  assert.equal(expectedSide.filteredCount, 1);
+  assert.equal(expectedSide.filters.evidenceSide, 'EXPECTED');
+  assert.equal(expectedSide.filters.occurredTo, '2026-05-01');
+  const ledgerSide = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', { ...ledgerDate, period: '2026-05', account: 'CLEARING' });
+  assert.deepEqual(ledgerSide.entries, expectedSide.entries);
+  for (const filters of [{ ...expectedDate, evidenceSide: 'LEDGER' }, { ...ledgerDate, account: 'AR' },
+    { occurredTo: '2026-05-01', account: 'CLEARING' }]) {
+    const selection = await inspectSalesInvoiceLedger(db, actor, splitOrder, 'FAT-1', filters);
+    assert.equal(selection.filteredCount, 0);
+    assert.deepEqual(selection.summary, expectedSide.summary);
+  }
+  const expectedOnly = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { evidenceSide: 'EXPECTED', limit: '2' });
+  assert.equal(expectedOnly.filteredCount, 3);
+  const expectedNext = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { evidenceSide: 'EXPECTED', cursor: expectedOnly.nextCursor });
+  assert.deepEqual(expectedNext.entries, [report.entries[2]]);
+  const ledgerOnly = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { evidenceSide: 'LEDGER', entryStatus: 'MISSING' });
+  assert.equal(ledgerOnly.filteredCount, 0);
+  await assert.rejects(inspectSalesInvoiceLedger(null, actor, order, 'FAT-1', { occurredFrom: '2026-02-30' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_OCCURRENCE_RANGE' });
+  await assert.rejects(inspectSalesInvoiceLedger(null, actor, order, 'FAT-1', { evidenceSide: 'BOTH' }),
+    { code: 'INVALID_SALES_INVOICE_LEDGER_EVIDENCE_SIDE' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { period: '2026-13' }),
     { code: 'INVALID_SALES_INVOICE_LEDGER_PERIOD' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { account: 'AR\0' }),

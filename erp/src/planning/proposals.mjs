@@ -242,6 +242,9 @@ export async function createSelectedReplenishmentProposal(client, actor, payload
       || (Object.hasOwn(selection, 'grid') && Object.hasOwn(selection, 'candidates'))) {
     invalid('Informe a seleção e o identificador do cenário vencedor.');
   }
+  if (selection.bomAsOf !== undefined) {
+    invalid('Para registrar uma proposta, avalie a seleção com as estruturas vigentes.');
+  }
   requiredText(reference, 'a referência', 100);
   requiredText(reason, 'a justificativa', 400);
   const evaluate = Object.hasOwn(selection, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;

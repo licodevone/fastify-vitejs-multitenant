@@ -116,6 +116,32 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
 const draftChangeFields = ['basis', 'blockers', 'ledgerAmount', 'officialValuation', 'pendingWithdrawalId', 'period',
   'periodStatus', 'postingDraft', 'quantityDelta', 'reconciliation', 'rule', 'status', 'traceStatus'];
 
+const reviewRestrictions = {
+  INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED: [403, 'Perfil sem acesso ao parecer documental.'],
+  INVENTORY_POSTING_EVIDENCE_SEGREGATION: [403, 'O parecer exige revisão independente.'],
+  INVENTORY_POSTING_EVIDENCE_REVIEWED: [409, 'O registro já recebeu um parecer.'],
+  INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED: [409, 'O parecer exige um registro com minuta de partidas.'],
+  INVENTORY_POSTING_EVIDENCE_OUTDATED: [409, 'A documentação mudou desde o registro. Confira a minuta vigente.'],
+};
+
+function reviewBlocker(actor, record) {
+  if (actor?.role !== 'accounting_manager') return 'INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED';
+  if (record.recordedBy === actor.id) return 'INVENTORY_POSTING_EVIDENCE_SEGREGATION';
+  if (record.review) return 'INVENTORY_POSTING_EVIDENCE_REVIEWED';
+  if (!record.report.postingDraft) return 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED';
+  return null;
+}
+
+function approvalBlocker(current, changes) {
+  return current.status !== 'DOCUMENTARY_READY' || changes.length ? 'INVENTORY_POSTING_EVIDENCE_OUTDATED' : null;
+}
+
+function requireReviewAllowed(blocker) {
+  if (!blocker) return;
+  const [status, message] = reviewRestrictions[blocker];
+  fail(status, message, blocker);
+}
+
 export async function listInventoryPostingDrafts(db, actor, {
   decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, amountSummary, limit,
   currency, minAmountMinor, maxAmountMinor, reviewedFrom, reviewedTo,
@@ -297,27 +323,19 @@ export async function listInventoryPostingDrafts(db, actor, {
 
 export async function reviewInventoryAdjustmentPostingEvidence(client, actor, countId, evidenceId, { decision, reason } = {}) {
   if (actor?.role !== 'accounting_manager') {
-    fail(403, 'Perfil sem acesso ao parecer documental.', 'INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED');
+    requireReviewAllowed('INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED');
   }
   if (!['approve', 'reject'].includes(decision)) {
     fail(400, 'Informe aprovação ou rejeição.', 'INVALID_INVENTORY_POSTING_EVIDENCE_DECISION');
   }
   const justification = requiredReason(reason);
   const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId);
-  if (record.recordedBy === actor.id) {
-    fail(403, 'O parecer exige revisão independente.', 'INVENTORY_POSTING_EVIDENCE_SEGREGATION');
-  }
-  if (record.review) fail(409, 'O registro já recebeu um parecer.', 'INVENTORY_POSTING_EVIDENCE_REVIEWED');
-  if (!record.report.postingDraft) {
-    fail(409, 'O parecer exige um registro com minuta de partidas.', 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED');
-  }
+  requireReviewAllowed(reviewBlocker(actor, record));
   if (decision === 'approve') {
     await client.query('SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2 FOR SHARE',
       [actor.companyId, `${record.report.postingDraft.period}-01`]);
     const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
-    if (current.status !== 'DOCUMENTARY_READY' || changedEvidenceFields(record.report, JSON.parse(JSON.stringify(current))).length) {
-      fail(409, 'A documentação mudou desde o registro. Confira a minuta vigente.', 'INVENTORY_POSTING_EVIDENCE_OUTDATED');
-    }
+    requireReviewAllowed(approvalBlocker(current, changedEvidenceFields(record.report, JSON.parse(JSON.stringify(current)))));
   }
   const { rowCount } = await client.query(`INSERT INTO erp_inventory_posting_evidence_review
     (evidence_id, decision, reason, reviewed_by) VALUES ($1,$2,$3,$4)
@@ -327,7 +345,10 @@ export async function reviewInventoryAdjustmentPostingEvidence(client, actor, co
   return readInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId);
 }
 
-export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId) {
+export async function compareInventoryAdjustmentPostingEvidenceRecord(client, actor, countId, evidenceId, { reviewReadiness } = {}) {
+  if (reviewReadiness !== undefined && reviewReadiness !== '1') {
+    fail(400, 'Use reviewReadiness=1 para verificar as decisões disponíveis.', 'INVALID_INVENTORY_POSTING_EVIDENCE_REVIEW_READINESS');
+  }
   const current = await inspectInventoryAdjustmentPostingEvidence(client, actor, countId);
   const record = await readInventoryAdjustmentPostingEvidenceRecord(client, actor, current.countId, evidenceId);
   const before = record.report;
@@ -347,8 +368,12 @@ export async function compareInventoryAdjustmentPostingEvidenceRecord(client, ac
     recordedAvailable: recordedDraft !== null, currentAvailable: currentDraft !== null,
     ...(recordedDraft && currentDraft ? comparePostingDraftValues(recordedDraft, currentDraft) : { amountDeltaMinor: null, accountChanges: [] }),
   };
+  const decisionBlocker = reviewReadiness === '1' ? reviewBlocker(actor, record) : null;
   return { schemaVersion: 1, status: changedFields.length ? 'OUTDATED' : 'CURRENT', changedFields,
-    documentChanges, blockerChanges, draftComparison, recorded: record, current };
+    documentChanges, blockerChanges, draftComparison, recorded: record, current,
+    ...(reviewReadiness === '1' ? { reviewReadiness: {
+      approveBlockedBy: decisionBlocker ?? approvalBlocker(current, changedFields), rejectBlockedBy: decisionBlocker,
+    } } : {}) };
 }
 
 export async function compareInventoryPostingDraftRecords(db, actor, countId, { from, to } = {}) {

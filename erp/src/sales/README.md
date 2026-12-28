@@ -44,6 +44,8 @@ A controladoria e a gerência contábil podem conferir os lançamentos da fatura
 
 `entryStatus` filtra a situação no razão e `kind` filtra por fatura, recebimento, devolução ou reembolso (`INVOICE`, `COLLECTION`, `RETURN`, `REFUND`). Use `limit` de 1 a 100 e `nextCursor` como `cursor` para avançar. O painel e o JSON mostram a contagem do recorte em `filteredCount`, o resumo integral da fatura e os registros sem vínculo no diário em todas as páginas.
 
+Use `occurredFrom` e `occurredTo` para filtrar por datas inclusivas de ocorrência em UTC. `evidenceSide=EXPECTED|LEDGER` restringe a competência, a conta e a data ao diário esperado ou ao razão. Sem `evidenceSide`, basta que um dos lados disponíveis satisfaça todos esses filtros. A conferência mantém as partidas dos dois lados e os totais integrais da fatura.
+
 `detail=1` inclui os campos divergentes entre o diário e o razão em `mismatchFields`. `mismatchField` restringe a fila e a exportação a lançamentos que divergem no campo selecionado: `period`, `occurredAt`, `currency`, `sourceType`, `sourceReference`, `reversalOf` ou `lines`. O filtro preserva o resumo integral e os dois registros de cada lançamento selecionado.
 
 `period=AAAA-MM` e `account` filtram pela competência e pelo código completo da conta contábil. O diário ou o razão pode corresponder ao recorte. Ao combinar os dois filtros, ambos precisam corresponder ao mesmo lado da conferência. O painel e o JSON mantêm o resumo integral e os dois registros do lançamento selecionado, com contagem do recorte antes da paginação.

@@ -720,6 +720,31 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual((await listLedger(pool, { ...actor, branchId: 'mg' }, scope)).entries, []);
     await assert.rejects(listLedger(null, actor, { ...scope, documentId: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_DOCUMENT' });
     await assert.rejects(listLedger(null, actor, { ...scope, entryKind: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_ENTRY_KIND' });
+    const amounts = { ...filters, currency: 'BRL', account: 'INVENTORY', minPostingMinor: '15', maxPostingMinor: '15' };
+    const firstPage = await listLedger(pool, actor, amounts);
+    assert.deepEqual(firstPage.entries.map(row => row.sourceEntryId), ['CANCEL']);
+    assert.equal(firstPage.total, '2');
+    assert.equal(firstPage.entries[0].lines.length, 2);
+    const nextAmounts = { ...amounts, cursor: firstPage.nextCursor };
+    const lastPage = await listLedger(pool, actor, nextAmounts);
+    assert.deepEqual(lastPage.entries.map(row => row.sourceEntryId), ['CANCEL-REV']);
+    assert.equal(lastPage.total, '2');
+    assert.deepEqual(lastPage.balances, firstPage.balances);
+    assert.deepEqual(await exportLedger(pool, actor, nextAmounts), { schemaVersion: 1, ...lastPage,
+      filters: { ...nextAmounts, module: null, sourceReference: null } });
+    const largePosting = { ...original, id: 'SPLIT-POSTING', lines: [
+      ...post('SPLIT-A', 'BRL', Number.MAX_SAFE_INTEGER).lines,
+      { account: 'OTHER', debitMinor: 2, creditMinor: 0 }, { account: 'OTHER_CLEARING', debitMinor: 0, creditMinor: 2 },
+    ] };
+    await withTransaction(pool, client => postJournalDelta(client, actor, { module: 'purchase', documentId, entries: [largePosting] }));
+    const largeRange = { ...amounts, minPostingMinor: '9007199254740993', maxPostingMinor: '9007199254740993' };
+    const largeResult = await listLedger(pool, actor, largeRange);
+    assert.deepEqual(largeResult.entries.map(row => row.sourceEntryId), [largePosting.id]);
+    assert.equal(largeResult.entries[0].lines.length, 4);
+    assert.deepEqual((await listLedger(pool, actor, { ...largeRange, minPostingMinor: '9007199254740992', maxPostingMinor: '9007199254740992' })).entries, []);
+    for (const invalid of [{ currency: undefined }, { minPostingMinor: ' 15' }, { minPostingMinor: '16' }]) {
+      await assert.rejects(listLedger(null, actor, { ...amounts, ...invalid }), { code: 'INVALID_ACCOUNTING_LEDGER_POSTING_RANGE' });
+    }
   });
 
   await t.test('separa fluxos de caixa, abertura e transferências internas com valores exatos', async () => {

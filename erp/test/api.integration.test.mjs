@@ -1208,6 +1208,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/accounting/ledger/export?period=${date}&${ledgerSourceQuery}`, controller), {
     schemaVersion: 1, ...exactLedgerPage, filters: { period: date, sourceReference: null, ...ledgerSourceFilters },
   });
+  const postingTotal = String(exactLedgerSource.lines.reduce((sum, line) => sum + BigInt(line.debitMinor), 0n));
+  const postingFilters = { ...ledgerSourceFilters, currency: exactLedgerSource.currency, minPostingMinor: postingTotal, maxPostingMinor: postingTotal };
+  const postingQuery = new URLSearchParams(postingFilters);
+  assert.deepEqual(await get(`${ledgerUrl}&${postingQuery}`, controller), exactLedgerPage);
+  assert.deepEqual(await get(`/api/accounting/ledger/export?period=${date}&${postingQuery}`, controller), {
+    schemaVersion: 1, ...exactLedgerPage, filters: { period: date, sourceReference: null, ...postingFilters },
+  });
   const filteredLedgerExportPath = `/api/accounting/ledger/export?period=${date}&${ledgerReferenceQuery}`;
   await get(filteredLedgerExportPath, warehouse, 403);
   const ledgerDownload = await app.inject({ url: filteredLedgerExportPath, headers: { cookie: controller } });
@@ -1809,6 +1816,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(materialComparison.json().preferred, 'BASE');
   assert.deepEqual(materialComparison.json().base.suggestions, suggestions);
   assert.ok(materialComparison.json().alternative.metrics.lateSuggestions > materialComparison.json().base.metrics.lateSuggestions);
+  const historicalComparison = await post(planner, comparisonPath, { ...comparisonInput, bomAsOf: '2000-01-01' });
+  assert.equal(historicalComparison.statusCode, 200, historicalComparison.payload);
+  assert.deepEqual(historicalComparison.json().scenario.bomBasis, { asOf: '2000-01-01', revisions: [] });
+  assert.deepEqual(historicalComparison.json().base.suggestions.map(row => [row.sku, row.action]), [['KIT', 'PURCHASE']]);
   const materialSelectionPath = '/api/planning/materials/select';
   const selectedMaterial = await post(planner, materialSelectionPath, { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
     maxLateSuggestions: 0, candidates: [{ id: 'LONG', policies: comparisonInput.alternativePolicies }] });
@@ -1819,6 +1830,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const selectedProposalInput = { reference: 'REPOSICAO-CENARIO-01', reason: 'Aplicar cenário vencedor', expectedSelectedId: 'BASE',
     selection: { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
       candidates: [{ id: 'LONG', policies: comparisonInput.alternativePolicies }] } };
+  const historicalSelection = { ...selectedProposalInput.selection, bomAsOf: billCutoff };
+  const historicalSelectionResult = await post(planner, materialSelectionPath, historicalSelection);
+  assert.equal(historicalSelectionResult.statusCode, 200, historicalSelectionResult.payload);
+  assert.deepEqual(historicalSelectionResult.json().scenario.bomBasis, bomBasis);
+  const historicalProposal = await post(planner, selectedProposalPath, { ...selectedProposalInput, selection: historicalSelection });
+  assert.equal(historicalProposal.statusCode, 400, historicalProposal.payload);
+  assert.equal(historicalProposal.json().code, 'INVALID_REPLENISHMENT_PROPOSAL');
   assert.equal((await post(planner, selectedProposalPath, { ...selectedProposalInput, expectedSelectedId: 'LONG' })).statusCode, 409);
   const selectedProposalKey = randomUUID();
   const selectionProposal = await post(planner, selectedProposalPath, selectedProposalInput, selectedProposalKey);
@@ -1848,6 +1866,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(generatedMaterials.statusCode, 200, generatedMaterials.payload);
   assert.deepEqual(generatedMaterials.json().grid.leadTimeDays, [0, 10]);
   assert.deepEqual(generatedMaterials.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['G1', true], ['G2', false]]);
+  const historicalGrid = await post(planner, generatedMaterialsPath, { ...materialGrid, bomAsOf: billCutoff });
+  assert.equal(historicalGrid.statusCode, 200, historicalGrid.payload);
+  assert.deepEqual(historicalGrid.json().scenario.bomBasis, bomBasis);
+  assert.deepEqual(historicalGrid.json().candidates, generatedMaterials.json().candidates);
   const generatedWithTieBreak = await post(planner, generatedMaterialsPath, {
     ...materialGrid, secondaryObjective: 'FEWEST_PURCHASE_SUGGESTIONS',
   });
@@ -3095,6 +3117,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     recordedAvailable: true, currentAvailable: true, amountDeltaMinor: '0', accountChanges: [],
   });
   assert.deepEqual(await get(`${evidenceRecordComparisonPath}?download=1`, controller), evidenceRecordComparison);
+  const evidenceReadinessPath = `${evidenceRecordComparisonPath}?reviewReadiness=1`;
+  const availableEvidenceReview = await get(evidenceReadinessPath, localAccountingManager);
+  assert.deepEqual(availableEvidenceReview.reviewReadiness, { approveBlockedBy: null, rejectBlockedBy: null });
+  assert.deepEqual(await get(`${evidenceReadinessPath}&download=1`, localAccountingManager), availableEvidenceReview);
+  assert.deepEqual((await get(evidenceReadinessPath, controller)).reviewReadiness, {
+    approveBlockedBy: 'INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED',
+    rejectBlockedBy: 'INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED',
+  });
   await get(evidenceRecordComparisonPath, remoteController, 404);
   const historicalEvidenceId = randomUUID();
   await pool.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by)
@@ -3102,6 +3132,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     FROM erp_inventory_posting_evidence_record WHERE id = $2`, [historicalEvidenceId, postingEvidenceRecord.id]);
   const historicalEvidencePath = `${postingEvidenceRecordsPath}/${historicalEvidenceId}/comparison`;
   const historicalEvidence = await get(historicalEvidencePath, controller);
+  assert.deepEqual((await get(`${historicalEvidencePath}?reviewReadiness=1`, localAccountingManager)).reviewReadiness, {
+    approveBlockedBy: 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED', rejectBlockedBy: 'INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED',
+  });
   assert.equal(historicalEvidence.status, 'CURRENT');
   assert.equal(historicalEvidence.recorded.report.postingDraft, undefined);
   assert.deepEqual(historicalEvidence.current.postingDraft, documentedPostingEvidence.postingDraft);
@@ -3157,6 +3190,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await pool.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = $1 AND period = $2", evidencePeriod);
   try {
     const outdated = await get(evidenceRecordComparisonPath, controller);
+    assert.deepEqual((await get(evidenceReadinessPath, localAccountingManager)).reviewReadiness,
+      { approveBlockedBy: 'INVENTORY_POSTING_EVIDENCE_OUTDATED', rejectBlockedBy: null });
     assert.equal(outdated.status, 'OUTDATED');
     assert.equal(outdated.current.periodStatus, 'CLOSED');
     assert.ok(outdated.changedFields.includes('periodStatus'));
@@ -6109,6 +6144,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(commercialInvoiceReview.summary, { matched: 4, missing: 0, extra: 0, mismatched: 0 });
   assert.deepEqual(commercialInvoiceReview.entries.map(row => row.kind), ['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
   assert.deepEqual(await get(`${commercialInvoiceLedger}?download=1`, controller), commercialInvoiceReview);
+  const salesPostingDate = commercialInvoiceReview.entries[0].expected.occurredAt.slice(0, 10);
+  const salesPostingFilters = { kind: 'INVOICE', occurredFrom: salesPostingDate, occurredTo: salesPostingDate, evidenceSide: 'EXPECTED' };
+  const salesPostingQuery = new URLSearchParams(salesPostingFilters);
+  const salesPostingReview = await get(`${commercialInvoiceLedger}?${salesPostingQuery}`, controller);
+  assert.deepEqual(salesPostingReview.entries, [commercialInvoiceReview.entries[0]]);
+  assert.equal(salesPostingReview.filteredCount, 1);
+  assert.deepEqual(salesPostingReview.summary, commercialInvoiceReview.summary);
+  assert.deepEqual(await get(`${commercialInvoiceLedger}?${salesPostingQuery}&download=1`, controller), salesPostingReview);
   const matchedLedgerQuery = '?entryStatus=MATCHED&limit=1';
   const firstInvoiceLedgerPage = await get(`${commercialInvoiceLedger}${matchedLedgerQuery}`, controller);
   assert.equal(firstInvoiceLedgerPage.filteredCount, 4);

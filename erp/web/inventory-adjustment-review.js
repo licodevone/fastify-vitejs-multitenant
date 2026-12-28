@@ -81,6 +81,14 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const postingLinesTable = lines => makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
     lines.map(line => [line.account, line.debitMinor, line.creditMinor]));
 
+  const reviewBlockerLabels = {
+    INVENTORY_POSTING_EVIDENCE_OUTDATED: 'A documentação mudou. Registre uma minuta atual antes de aprovar.',
+    INVENTORY_POSTING_EVIDENCE_REVIEWED: 'A minuta já recebeu parecer.',
+    INVENTORY_POSTING_EVIDENCE_DRAFT_REQUIRED: 'O registro não contém uma minuta de partidas.',
+    INVENTORY_POSTING_EVIDENCE_SEGREGATION: 'O parecer exige revisão independente.',
+    INVENTORY_POSTING_EVIDENCE_REVIEW_ACCESS_DENIED: 'O parecer exige acesso de gestão contábil.',
+  };
+
   function reviewPanel(record, recordEndpoint, allowActions = true) {
     const panel = element('div');
     if (record.review) {
@@ -90,12 +98,25 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     } else if (record.hasPostingDraft) {
       panel.append(element('p', 'Aguardando parecer'));
       if (allowActions && actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
-        const choices = [['reject', 'Rejeitar']];
-        if (record.validity === 'CURRENT') choices.unshift(['approve', 'Aprovar']);
-        panel.append(button('Emitir parecer', () => openOperationalForm('Emitir parecer sobre a minuta',
-          `${recordEndpoint}/review`, [{ name: 'decision', label: 'Decisão', options: { choices } },
-            { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
-          'O parecer registra a conferência interna da minuta.')));
+        const notice = element('p');
+        notice.setAttribute('role', 'status');
+        const review = button('Conferir e emitir parecer', async () => {
+          review.disabled = true;
+          notice.textContent = 'Verificando decisões disponíveis…';
+          try {
+            const { reviewReadiness } = await api(`${recordEndpoint}/comparison?reviewReadiness=1`);
+            const choices = [];
+            if (!reviewReadiness.approveBlockedBy) choices.push(['approve', 'Aprovar']);
+            if (!reviewReadiness.rejectBlockedBy) choices.push(['reject', 'Rejeitar']);
+            notice.textContent = reviewBlockerLabels[reviewReadiness.approveBlockedBy] ?? '';
+            if (choices.length) openOperationalForm('Emitir parecer sobre a minuta',
+              `${recordEndpoint}/review`, [{ name: 'decision', label: 'Decisão', options: { choices } },
+                { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
+              'O parecer registra a conferência interna da minuta.');
+          } catch (error) { notice.textContent = error.message; }
+          finally { review.disabled = false; }
+        });
+        panel.append(review, notice);
       }
     } else panel.textContent = '—';
     return panel;
@@ -343,7 +364,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         comparisonButtons.clear();
         const rows = report.records.map(record => {
           const recordEndpoint = `${url}/records/${encodeURIComponent(record.id)}`;
-          const endpoint = `${recordEndpoint}/comparison`;
+          const endpoint = `${recordEndpoint}/comparison?reviewReadiness=1`;
           const recordDownload = element('a', 'Baixar registro documental em JSON', 'secondary');
           recordDownload.href = `${recordEndpoint}?download=1`;
           const details = element('details');
@@ -357,9 +378,11 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             try {
               const comparison = await api(endpoint);
               const download = element('a', 'Baixar comparação em JSON', 'secondary');
-              download.href = `${endpoint}?download=1`;
+              download.href = `${endpoint}&download=1`;
               output.replaceChildren(element('p', comparison.status === 'CURRENT' ? 'A documentação permanece igual ao registro.'
                 : `Mudanças detectadas em ${comparison.changedFields.map(key => evidenceLabels[key] ?? key).join(', ')}.`));
+              const blocker = reviewBlockerLabels[comparison.reviewReadiness.approveBlockedBy];
+              if (blocker) output.append(element('p', blocker));
               if (comparison.documentChanges.length) output.append(makeTable(['Evidência alterada', 'Registrada', 'Atual'],
                 comparison.documentChanges.map(({ field, recorded, current }) =>
                   [evidenceLabels[field] ?? field, evidenceValue(recorded), evidenceValue(current)])));

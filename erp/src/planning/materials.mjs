@@ -206,7 +206,7 @@ function readAlternativePolicies(alternativePolicies, errorCode) {
 }
 
 async function loadMaterialComparison(client, actor, scenario, candidates, errorCode) {
-  const { skus, ...inputs } = await loadMaterialInputs(client, actor, scenario);
+  const { skus, ...inputs } = await loadMaterialInputs(client, actor, scenario, scenario.bomAsOf);
   const relevant = new Set(skus);
   if (candidates.some(policies => [...policies.keys()].some(sku => !relevant.has(sku)))) {
     fail(400, 'As políticas alternativas devem usar SKUs do cenário base.', errorCode);
@@ -235,6 +235,7 @@ function comparisonScenario(inputs) {
   return {
     demands: datedRows(inputs.demands), scheduledReceipts: datedRows(inputs.scheduledReceipts ?? []),
     stock: inputs.stock, boms: inputs.boms,
+    ...(inputs.bomBasis === undefined ? {} : { bomBasis: inputs.bomBasis }),
   };
 }
 

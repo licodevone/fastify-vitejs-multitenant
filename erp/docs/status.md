@@ -220,6 +220,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Manutenção. O histórico de indisponibilidade filtra por situação na apuração e duração mínima efetiva dentro do período.
 - Transporte. A consulta de transportes individuais e o dossiê reconstituem situação e ocorrências até a data de corte em UTC.
 
+- Planejamento. Comparação, seleção e geração de políticas preservam a data de corte e as revisões das estruturas usadas. As propostas de reposição são registradas a partir das estruturas vigentes.
+- Vendas. A conferência da fatura combina data, competência e conta no mesmo lado da comparação, diário esperado ou razão.
+- Estoque. A comparação de minutas de inventário explicita os bloqueios de aprovação e rejeição antes do parecer.
+- Contabilidade. O razão filtra lançamentos pelo valor integral na moeda selecionada e mantém todas as partidas no resultado.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

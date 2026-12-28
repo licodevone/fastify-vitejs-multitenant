@@ -1024,7 +1024,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const { id, recordId } = request.params;
     const report = await transaction(pool,
-      client => compareInventoryAdjustmentPostingEvidenceRecord(client, actor, id, recordId), { consistentSnapshot: true });
+      client => compareInventoryAdjustmentPostingEvidenceRecord(client, actor, id, recordId, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-documental-ajuste.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

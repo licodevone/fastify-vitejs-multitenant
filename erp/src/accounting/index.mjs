@@ -183,6 +183,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
 
 async function readLedger(pool, actor, {
   period, module, sourceReference, sourceEntryId, account, currency, documentId, entryKind, occurredFrom, occurredTo, cursor, limit,
+  minPostingMinor, maxPostingMinor,
 } = {}) {
   requireRead(actor);
   const date = periodDate(period);
@@ -207,6 +208,12 @@ async function readLedger(pool, actor, {
   }
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe uma moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_LEDGER_CURRENCY');
+  }
+  const hasPostingRange = minPostingMinor !== undefined || maxPostingMinor !== undefined;
+  const validBound = value => value === undefined || (typeof value === 'string' && value === value.trim() && /^(0|[1-9][0-9]{0,29})$/.test(value));
+  if ((hasPostingRange && currency === undefined) || !validBound(minPostingMinor) || !validBound(maxPostingMinor)
+    || (minPostingMinor !== undefined && maxPostingMinor !== undefined && BigInt(minPostingMinor) > BigInt(maxPostingMinor))) {
+    fail(400, 'Informe a moeda e limites inteiros de até 30 dígitos em ordem crescente.', 'INVALID_ACCOUNTING_LEDGER_POSTING_RANGE');
   }
   if (documentId !== undefined && (typeof documentId !== 'string' || documentId.length !== 36 || !documentIdFormat.test(documentId))) {
     fail(400, 'Informe o UUID completo do documento.', 'INVALID_ACCOUNTING_LEDGER_DOCUMENT');
@@ -236,6 +243,11 @@ async function readLedger(pool, actor, {
          AND ($12::text IS NULL OR entry.source_entry_id COLLATE "C" = $12)
          AND ($13::date IS NULL OR entry.occurred_at >= ($13::date::timestamp AT TIME ZONE 'UTC'))
          AND ($14::date IS NULL OR entry.occurred_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         AND (($15::numeric IS NULL AND $16::numeric IS NULL) OR EXISTS (
+           SELECT 1 FROM erp_ledger_line posting WHERE posting.entry_id = entry.id
+           HAVING ($15::numeric IS NULL OR sum(posting.debit_minor) >= $15)
+              AND ($16::numeric IS NULL OR sum(posting.debit_minor) <= $16)
+         ))
          AND CASE WHEN $11::text IS NULL THEN true WHEN $11 = 'REVERSAL' THEN entry.reversal_of IS NOT NULL
            ELSE entry.reversal_of IS NULL AND (($11 = 'REVERSED') = EXISTS (
              SELECT 1 FROM erp_ledger_entry reversal
@@ -275,7 +287,7 @@ async function readLedger(pool, actor, {
               WHERE EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)) END AS total`,
     [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null,
       cursor ?? null, paged ? size + 1 : null, documentId ?? null, entryKind ?? null,
-      sourceId || null, occurredFrom ?? null, occurredTo ?? null],
+      sourceId || null, occurredFrom ?? null, occurredTo ?? null, minPostingMinor ?? null, maxPostingMinor ?? null],
   );
   if (!result.cursorFound) fail(400, 'Informe um cursor da filial e competência consultadas.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
   const entries = paged ? result.entries.slice(0, size) : result.entries;
@@ -285,6 +297,7 @@ async function readLedger(pool, actor, {
     ...(occurredFrom === undefined ? {} : { occurredFrom }), ...(occurredTo === undefined ? {} : { occurredTo }),
     ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }),
     ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }), ...(entryKind === undefined ? {} : { entryKind }),
+    ...(minPostingMinor === undefined ? {} : { minPostingMinor }), ...(maxPostingMinor === undefined ? {} : { maxPostingMinor }),
     ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit: size }) };
   return { result: { entries, balances: result.balances, ...pagination }, filters };
 }

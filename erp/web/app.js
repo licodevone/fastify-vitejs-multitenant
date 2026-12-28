@@ -763,7 +763,7 @@ function renderMaterialsPlanning() {
       result.append(download);
       const [{ sku, dueDate, quantity }] = scenario.demands;
       if (dueDate >= scenario.asOf) result.append(renderMaterialPurchaseReceipts(sku, scenario.asOf, dueDate, quantity));
-      if (!bomAsOf) result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
+      result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
       if (!bomAsOf && plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
           [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
@@ -948,7 +948,7 @@ function showMaterialPolicySelection(output, report, labels, selection) {
       [labels[id] ?? id, feasible ? "Dentro dos limites" : violations.map(code => restrictions[code] ?? code).join(" · "), metrics.lateSuggestions,
         metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
     button("Baixar seleção em JSON", () => downloadJson(element, report, "selecao-politica-reposicao.json")));
-  if (state.actor.role === "manufacturing_planner" && report.status === "SELECTED"
+  if (!selection.bomAsOf && state.actor.role === "manufacturing_planner" && report.status === "SELECTED"
     && report.candidates.some(row => row.id === report.selectedId && row.metrics.suggestions > 0)) {
     output.append(button("Criar proposta para revisão", () => openOperationalForm("Propor reposição do cenário selecionado",
       "/api/planning/proposals/from-selection", [
@@ -4675,7 +4675,9 @@ function renderLedgerEntries(month, initialLedger) {
       ["REVERSED", "Originais estornados até a competência"], ["REVERSAL", "Estornos registrados na competência"],
     ] }),
     field("account", "Código completo da conta", { optional: true, maxLength: 120 }),
-    field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("minPostingMinor", "Débito total mínimo em unidades monetárias mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }),
+    field("maxPostingMinor", "Débito total máximo em unidades monetárias mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   function renderEntries(rows) {
@@ -4690,7 +4692,8 @@ function renderLedgerEntries(month, initialLedger) {
     download.href = `${path}/export?${query}`;
     download.download = "razao-contabil.json";
     output.replaceChildren(element("p", `${ledger.total} lançamentos no recorte.`), renderEntries(ledger.entries));
-    if (["module", "sourceReference", "sourceEntryId", "account", "currency", "documentId", "entryKind", "occurredFrom", "occurredTo"]
+    if (["module", "sourceReference", "sourceEntryId", "account", "currency", "documentId", "entryKind", "occurredFrom", "occurredTo",
+      "minPostingMinor", "maxPostingMinor"]
       .some(filter => query.has(filter)) && ledger.balances.length) {
       output.append(element("h4", "Totais dos lançamentos filtrados"),
         makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
@@ -6558,6 +6561,10 @@ function renderInvoiceLedgerReview(path) {
       ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }),
     field("period", "Competência contábil", { optional: true, type: "month" }),
     field("account", "Código completo da conta contábil", { optional: true, maxLength: 120 }),
+    field("occurredFrom", "Data inicial da ocorrência em UTC", { optional: true, type: "date" }),
+    field("occurredTo", "Data final da ocorrência em UTC", { optional: true, type: "date" }),
+    field("evidenceSide", "Origem para os filtros de competência, conta e data", { optional: true, choices:
+      [["", "Qualquer lado"], ["EXPECTED", "Diário esperado"], ["LEDGER", "Razão"]] }),
     field("mismatchField", "Campo divergente", { optional: true, choices: [["", "Todos"], ...Object.entries(mismatchLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");

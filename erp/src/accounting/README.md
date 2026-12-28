@@ -12,6 +12,8 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
 
   Use `sourceEntryId` para localizar o identificador completo do lançamento de origem, com distinção entre maiúsculas e minúsculas. `occurredFrom` e `occurredTo` delimitam a data UTC do lançamento de forma inclusiva, dentro da competência contábil consultada. Os filtros podem ser combinados, preservam todas as partidas encontradas e se aplicam antes da paginação.
 
+  Com `currency`, use `minPostingMinor` ou `maxPostingMinor` para filtrar pela soma dos débitos do lançamento inteiro. Os limites inclusivos aceitam até 30 dígitos em unidades monetárias mínimas. O filtro por conta seleciona os lançamentos que incluem a conta. O cálculo do valor e a exportação consideram todas as partidas de cada lançamento selecionado.
+
   `documentId` filtra pelo UUID completo do documento. `entryKind` aceita `UNREVERSED` para originais sem estorno até a competência consultada, `REVERSED` para originais estornados até essa competência e `REVERSAL` para os próprios estornos registrados no mês. Os filtros se aplicam às partidas completas dos lançamentos e aos totais do recorte no painel e no JSON.
   `account` seleciona lançamentos que contêm a conta exata, mantendo as contrapartidas e os totais de todas as contas dos lançamentos encontrados. `currency` seleciona a moeda exata com três letras maiúsculas. Ambos se combinam com os demais filtros e constam no JSON quando informados.
 
