@@ -49,7 +49,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
     matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals,
     linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays, datePosition: query.datePosition,
-    pendingAge: query.pendingAge, minimumPendingHours: query.minimumPendingHours, ledgerStatus: query.ledgerStatus });
+    pendingAge: query.pendingAge, minimumPendingHours: query.minimumPendingHours, pendingOrigin: query.pendingOrigin,
+    ledgerStatus: query.ledgerStatus });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/balance-check', async (request, reply) => {
     const report = await readBankStatementBalance(pool, requireActor(request), request.query);
