@@ -131,6 +131,18 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual(resolvedModules, { ...later, ledgerModuleComparison: [
     { module: 'purchase', from: missingModuleCounts, to: zeroModuleCounts, delta: { ...zeroModuleCounts, branches: -1, missing: -1 } },
   ] });
+  const compareFiltered = selection => transaction(db, client => compareCompanyPeriodClosing(client, manager,
+    { from: '2035-01', to: period, ...selection }), { consistentSnapshot: true });
+  const addedFilter = { change: 'ADDED', blocker };
+  assert.deepEqual(await compareFiltered({ ...addedFilter, ledgerModuleCoverage: '1' }),
+    { ...addedModules, branches: [added.branches[0]], filteredCount: 1, totalBranches: 2, filters: addedFilter });
+  const clearFilter = { change: 'CLEAR' };
+  assert.deepEqual(await compareFiltered(clearFilter),
+    { ...added, branches: [added.branches[1]], filteredCount: 1, totalBranches: 2, filters: clearFilter });
+  for (const filters of [{ change: 'CLEAR', blocker }, { change: 'RESOLVED', blocker }, { change: 'RETAINED', blocker }]) {
+    assert.deepEqual(await compareFiltered(filters), { ...added, branches: [], filteredCount: 0, totalBranches: 2, filters });
+  }
+  assert.deepEqual((await compareFiltered({ blocker })).branches, [added.branches[0]]);
 
   await db.query("INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES ($1, 'B', 'Receita sintética', 'REVENUE', true)", [manager.companyId]);
   await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));

@@ -487,14 +487,19 @@ export async function readIncomingNfeInternalTestValidityPage(db, actor, { purch
     filters, filteredCount, nextCursor, pageSummary, blockersByCheck: Object.fromEntries(blockersByCheck), entries };
 }
 
-export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, outcome, cursor, limit } = {}) {
+export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, outcome, reviewStatus, cursor, limit } = {}) {
   requireRole(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_NFE_INTERNAL_TEST_CUTOFF');
   }
+  if (reviewStatus !== undefined && !['ALL', 'NO_TEST', 'UNREVIEWED', 'CONFIRMED', 'REJECTED'].includes(reviewStatus)) {
+    fail(400, 'Selecione um status de parecer válido.', 'INVALID_NFE_INTERNAL_TEST_REVIEW_FILTER');
+  }
+  const reviewSelection = reviewStatus !== undefined && reviewStatus !== 'ALL';
+  const showDetail = outcome !== undefined || reviewSelection;
   if ((outcome !== undefined && !['NO_TEST', 'PASSED', 'FAILED'].includes(outcome))
-    || (outcome === undefined && (cursor !== undefined || limit !== undefined))) {
-    fail(400, 'Selecione um resultado histórico para consultar as pré-entradas.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_OUTCOME');
+    || (!showDetail && (cursor !== undefined || limit !== undefined))) {
+    fail(400, 'Selecione um resultado ou parecer para consultar as pré-entradas.', 'INVALID_NFE_INTERNAL_TEST_COVERAGE_OUTCOME');
   }
   if (cursor !== undefined) checkId(cursor);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit ?? 25;
@@ -505,38 +510,55 @@ export async function readIncomingNfeInternalTestCoverage(db, actor, { asOf, out
       SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
     ), coverage AS (
       SELECT document.id AS "documentId", document.purchase_id AS "purchaseId", document.imported_at AS "importedAt",
-        coalesce(latest.outcome, 'NO_TEST') AS outcome, latest.recorded_at AS "recordedAt"
+        coalesce(latest.outcome, 'NO_TEST') AS outcome, latest.recorded_at AS "recordedAt",
+        CASE WHEN latest.id IS NULL THEN 'NO_TEST'
+          WHEN review.decision = 'confirm' THEN 'CONFIRMED'
+          WHEN review.decision = 'reject' THEN 'REJECTED' ELSE 'UNREVIEWED' END AS "reviewStatus",
+        review.reviewed_at AS "reviewedAt"
       FROM erp_incoming_nfe AS document CROSS JOIN bounds
       LEFT JOIN LATERAL (
-        SELECT outcome, recorded_at FROM erp_incoming_nfe_internal_test
+        SELECT id, outcome, recorded_at FROM erp_incoming_nfe_internal_test
         WHERE document_id = document.id AND (ends_at IS NULL OR recorded_at < ends_at)
         ORDER BY recorded_at DESC, id DESC LIMIT 1
       ) AS latest ON true
+      LEFT JOIN erp_incoming_nfe_internal_test_review review ON $7::text IS NOT NULL AND review.test_id = latest.id
+        AND (ends_at IS NULL OR review.reviewed_at < ends_at)
       WHERE document.company_id = $1 AND document.branch_id = $2
         AND (ends_at IS NULL OR document.imported_at < ends_at)
+    ), selected AS (
+      SELECT * FROM coverage WHERE ($4::text IS NOT NULL OR $7::text <> 'ALL')
+        AND ($4::text IS NULL OR outcome = $4)
+        AND ($7::text IS NULL OR $7 = 'ALL' OR "reviewStatus" = $7)
     ), anchor AS (
-      SELECT "importedAt", "documentId" FROM coverage WHERE outcome = $4 AND "documentId" = $5::uuid
+      SELECT "importedAt", "documentId" FROM selected WHERE "documentId" = $5::uuid
     ), page AS (
-      SELECT * FROM coverage WHERE outcome = $4
-        AND ($5::uuid IS NULL OR ("importedAt", "documentId") < (SELECT "importedAt", "documentId" FROM anchor))
+      SELECT * FROM selected WHERE ($5::uuid IS NULL OR ("importedAt", "documentId") < (SELECT "importedAt", "documentId" FROM anchor))
       ORDER BY "importedAt" DESC, "documentId" DESC LIMIT $6
     )
     SELECT count(*)::text AS "documentCount", count(*) FILTER (WHERE outcome = 'NO_TEST')::text AS "noTestCount",
       count(*) FILTER (WHERE outcome = 'PASSED')::text AS "passedCount",
       count(*) FILTER (WHERE outcome = 'FAILED')::text AS "failedCount", max("recordedAt") AS "latestRecordedAt",
+      jsonb_build_object(
+        'noTest', count(*) FILTER (WHERE "reviewStatus" = 'NO_TEST')::text,
+        'unreviewed', count(*) FILTER (WHERE "reviewStatus" = 'UNREVIEWED')::text,
+        'confirmed', count(*) FILTER (WHERE "reviewStatus" = 'CONFIRMED')::text,
+        'rejected', count(*) FILTER (WHERE "reviewStatus" = 'REJECTED')::text
+      ) AS "reviewSummary",
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       (SELECT coalesce(jsonb_agg(page ORDER BY "importedAt" DESC, "documentId" DESC), '[]'::jsonb) FROM page) AS entries
-    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1]);
-  const { cursorFound, entries, ...counts } = row;
+    FROM coverage`, [actor.companyId, actor.branchId, asOf ?? null, outcome ?? null, cursor ?? null, size + 1, reviewStatus ?? null]);
+  const { cursorFound, entries, reviewSummary, ...counts } = row;
   if (!cursorFound) fail(404, 'A pré-entrada do cursor não pertence a este recorte.', 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND');
-  const page = entries.slice(0, size).map(entry => ({
+  const page = entries.slice(0, size).map(({ reviewStatus: status, reviewedAt, ...entry }) => ({
     ...entry, importedAt: new Date(entry.importedAt),
     recordedAt: entry.recordedAt === null ? null : new Date(entry.recordedAt),
+    ...(reviewStatus === undefined ? {} : { reviewStatus: status, reviewedAt: reviewedAt === null ? null : new Date(reviewedAt) }),
   }));
   return {
     schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, asOf: asOf ?? null,
     basis: 'LATEST_RECORDED_INTERNAL_TEST', verification: 'unverified', ...counts,
-    ...(outcome ? { detail: { outcome, entries: page, nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
+    ...(reviewStatus === undefined ? {} : { reviewStatus, reviewSummary }),
+    ...(showDetail ? { detail: { outcome: outcome ?? null, entries: page, nextCursor: entries.length > size ? page.at(-1).documentId : null } } : {}),
   };
 }
 

@@ -33,10 +33,12 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar aceites', 'secondary');
   submit.type = 'submit';
+  const acceptanceChoices = Object.entries(labels).filter(([code]) => code !== 'SUPERSEDED');
   form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatuses)] }),
     field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }),
     field('createdFrom', 'Criação a partir de (UTC)', { type: 'date', optional: true }),
     field('createdTo', 'Criação até (UTC)', { type: 'date', optional: true }),
+    field('acceptanceStatus', 'Situação atual do aceite', { optional: true, choices: [['', 'Todas'], ...acceptanceChoices] }),
     field('blocker', 'Impedimento atual do aceite', { optional: true, choices: [['', 'Todos'], ...Object.entries(acceptanceBlockers)] }),
     field('minimumPendingDays', 'Dias completos após a conclusão sem primeiro aceite',
       { type: 'number', min: 0, max: 3650, optional: true }),
@@ -53,7 +55,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
       const download = element('a', 'Baixar página de aceites em JSON', 'secondary');
       download.href = `${path}/export?${query}`;
       const count = report.scannedCount === undefined ? `${report.filteredCount} onda(s) no filtro.`
-        : `${report.filteredCount} onda(s) no recorte inicial. Nesta página, ${report.entries.length} de ${report.scannedCount} onda(s) examinada(s) apresentam o impedimento.`;
+        : `${report.filteredCount} onda(s) no recorte inicial. Nesta página, ${report.entries.length} de ${report.scannedCount} onda(s) examinada(s) correspondem aos filtros do aceite.`;
       output.replaceChildren(element('p', count));
       if (report.entries.length) {
         const showPendingAge = report.filters.minimumPendingDays !== undefined;

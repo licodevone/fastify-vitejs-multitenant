@@ -57,6 +57,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. A DRE acumulada detalha a origem dos movimentos e conserva os totais por moeda no painel e na exportação.
 - Vendas. A fila de reembolsos também consolida o valor com ocorrências bancárias por fatura e moeda, contando cada reembolso uma vez.
 - Operação. O ensaio de compras aceita carga inicial por filial e mede as rodadas sobre o volume acumulado. A conciliação verifica compras, ações auditadas, idempotência e isolamento.
+- Fiscal. A cobertura de NF-e classifica cada pré-entrada pelo parecer do último ensaio até o corte. O filtro de parecer pode ser combinado com o resultado, com totais da filial e exportação.
+- Contabilidade. A comparação de fechamento filtra as filiais por impedimentos novos, resolvidos ou mantidos, ou pela ausência de impedimentos nos dois períodos. O motivo pode ser combinado com a transição.
+- Estoque. A fila de minutas documentais consolida os valores por moeda e situação do parecer antes da paginação, com corte histórico e seleção opcional da última minuta por contagem.
+- Implantação. A fila de aceites filtra a situação atual em conjunto com os impedimentos e conserva o cursor das ondas examinadas quando a página fica vazia.
 
 ## Próximas frentes independentes
 

@@ -193,11 +193,17 @@ export async function exportCompanyPeriodClosing(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerModuleCoverage } = {}) {
+export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerModuleCoverage, change, blocker } = {}) {
   requireCompanyClosingPeriod(actor, from);
   requireCompanyClosingPeriod(actor, to);
   if (from >= to) {
     fail(400, 'Selecione duas competências distintas em ordem cronológica.', 'INVALID_ACCOUNTING_CLOSING_COMPARISON_RANGE');
+  }
+  if (change !== undefined && !['ALL', 'ADDED', 'RESOLVED', 'RETAINED', 'CLEAR'].includes(change)) {
+    fail(400, 'Selecione uma transição válida para a comparação.', 'INVALID_ACCOUNTING_CLOSING_COMPARISON_CHANGE');
+  }
+  if (blocker !== undefined && !closingBlockers.includes(blocker)) {
+    fail(400, 'Selecione um motivo de bloqueio do fechamento.', 'INVALID_ACCOUNTING_CLOSING_BLOCKER');
   }
   const previous = await inspectCompanyPeriodClosing(db, actor, { period: from, ledgerModuleCoverage });
   const current = await inspectCompanyPeriodClosing(db, actor, { period: to, ledgerModuleCoverage });
@@ -226,6 +232,17 @@ export async function compareCompanyPeriodClosing(db, actor, { from, to, ledgerM
       const delta = Object.fromEntries(Object.keys(zero).map(key => [key, to[key] - from[key]]));
       return { module, from, to, delta };
     });
+  }
+  if (change !== undefined || blocker !== undefined) {
+    const groups = change !== undefined && change !== 'ALL' && change !== 'CLEAR'
+      ? [change.toLowerCase()] : ['added', 'resolved', 'retained'];
+    const selected = branches.filter(branch => {
+      if (change === 'CLEAR') return blocker === undefined && groups.every(group => branch[group].length === 0);
+      if (blocker !== undefined) return groups.some(group => branch[group].includes(blocker));
+      return change === 'ALL' || groups.some(group => branch[group].length > 0);
+    });
+    return { ...report, branches: selected, filteredCount: selected.length, totalBranches: branches.length,
+      filters: { ...(change === undefined ? {} : { change }), ...(blocker === undefined ? {} : { blocker }) } };
   }
   return report;
 }

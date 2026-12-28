@@ -117,7 +117,7 @@ const draftChangeFields = ['basis', 'blockers', 'ledgerAmount', 'officialValuati
   'periodStatus', 'postingDraft', 'quantityDelta', 'reconciliation', 'rule', 'status', 'traceStatus'];
 
 export async function listInventoryPostingDrafts(db, actor, {
-  decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, limit,
+  decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, amountSummary, limit,
 } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
@@ -150,6 +150,9 @@ export async function listInventoryPostingDrafts(db, actor, {
   }
   if (changedField !== undefined && (validity !== '1' || !draftChangeFields.includes(changedField))) {
     fail(400, 'Informe um campo documental válido com validity=1.', 'INVALID_INVENTORY_POSTING_DRAFT_CHANGED_FIELD');
+  }
+  if (amountSummary !== undefined && amountSummary !== '1') {
+    fail(400, 'Use amountSummary=1 para totalizar os valores documentais.', 'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_SUMMARY');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para a fila de minutas.', 'INVALID_INVENTORY_POSTING_EVIDENCE_CURSOR');
@@ -189,17 +192,25 @@ export async function listInventoryPostingDrafts(db, actor, {
         count(*) FILTER (WHERE decision = 'REJECTED')::text AS rejected,
         count(*) FILTER (WHERE decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours')::text AS "pendingAtMinimumAge"
       FROM scoped
+    ), amounts AS (
+      SELECT evidence.report->'postingDraft'->>'currency' AS currency, scoped.decision,
+        count(*)::text AS "draftCount", sum((evidence.report->'postingDraft'->>'amountMinor')::numeric)::text AS "amountMinor"
+      FROM scoped JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = scoped.id
+      WHERE $11::boolean
+      GROUP BY 1, 2
     )
     SELECT page.id, page.count_id AS "countId", page.sku, page.decision, page.recorded_at AS "recordedAt",
       evidence.recorded_by AS "recordedBy", evidence.report->'postingDraft' AS draft,
       CASE WHEN page.decision <> 'PENDING' THEN ${reviewSelection} END AS review,
       CASE WHEN $9::integer IS NOT NULL THEN floor(extract(epoch FROM page.observed_at - page.recorded_at) / 86400)::integer END AS "pendingDays",
       CASE WHEN $7::boolean THEN evidence.report END AS report, to_jsonb(summary) AS summary,
+      CASE WHEN $11::boolean THEN (SELECT coalesce(jsonb_agg(amounts ORDER BY currency, decision), '[]') FROM amounts)
+        END AS "draftAmountTotals",
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
   [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null,
-    pendingDays ?? null, asOf ?? null]);
+    pendingDays ?? null, asOf ?? null, amountSummary === '1']);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const page = rows.slice(0, size).filter(row => row.id);
   const records = [];
@@ -208,7 +219,7 @@ export async function listInventoryPostingDrafts(db, actor, {
   const changesByField = new Map();
   const summarizeApproved = latest === '1' && validity === '1';
   const approvedByCurrency = new Map();
-  for (const { cursorFound, summary, report, pendingDays: age, ...record } of page) {
+  for (const { cursorFound, summary, draftAmountTotals, report, pendingDays: age, ...record } of page) {
     if (age !== null) record.pendingDays = age;
     if (validity) {
       if (!snapshots.has(record.countId)) {
@@ -243,10 +254,12 @@ export async function listInventoryPostingDrafts(db, actor, {
     filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
       ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
       ...(asOf === undefined ? {} : { asOf }),
+      ...(amountSummary === undefined ? {} : { amountSummary }),
       ...(includeChanges ? { validityDetails: true } : {}),
       ...(changedField === undefined ? {} : { changedField }),
       ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },
     summary: { ...summary, ...(pendingDays === undefined ? {} : { pendingAtMinimumAge }) },
+    ...(amountSummary === undefined ? {} : { draftAmountTotals: rows[0].draftAmountTotals }),
     ...(summarizeApproved ? { approvedDraftTotals } : {}),
     ...(includeChanges ? { changeSummary: { examined: page.length, matched: records.length,
       byField: [...changesByField.keys()].sort().map(field => ({ field, count: changesByField.get(field) })) } } : {}),

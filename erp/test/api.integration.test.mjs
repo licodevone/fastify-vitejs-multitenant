@@ -3011,6 +3011,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const foreignDraft = await get(`${historicalDraftPath}?from=${postingEvidenceRecord.id}&to=${foreignDraftId}`, controller);
   assert.equal(foreignDraft.amountDeltaMinor, null);
   assert.ok(foreignDraft.accountChanges.every(row => row.debitDeltaMinor === null && row.creditDeltaMinor === null));
+  const amountDraftPath = `${inventoryPostingDraftQueue}?sku=CAIXA&period=${originalDraft.period}&amountSummary=1&limit=1`;
+  const currencyDraftTotals = [
+    { currency: originalDraft.currency, decision: 'APPROVED', draftCount: '1', amountMinor: originalDraft.amountMinor },
+    { currency: originalDraft.currency, decision: 'PENDING', draftCount: '1', amountMinor: adjustedAmount },
+    { currency: originalDraft.currency, decision: 'REJECTED', draftCount: '1', amountMinor: originalDraft.amountMinor },
+    { currency: 'USD', decision: 'PENDING', draftCount: '1', amountMinor: adjustedAmount },
+  ];
+  const firstAmountDraftPage = await get(amountDraftPath, controller);
+  assert.equal(firstAmountDraftPage.filters.amountSummary, '1');
+  assert.deepEqual(firstAmountDraftPage.draftAmountTotals, currencyDraftTotals);
+  assert.deepEqual((await get(`${amountDraftPath}&cursor=${firstAmountDraftPage.nextCursor}`, controller)).draftAmountTotals,
+    currencyDraftTotals);
+  assert.deepEqual((await get(`${amountDraftPath}&decision=PENDING&minPendingDays=3650`, controller)).draftAmountTotals, currencyDraftTotals);
+  const latestAmountDrafts = await get(`${amountDraftPath}&latest=1`, controller);
+  assert.deepEqual(latestAmountDrafts.draftAmountTotals, [currencyDraftTotals.at(-1)]);
+  assert.deepEqual(await get(`${amountDraftPath}&latest=1&download=1`, controller), latestAmountDrafts);
+  assert.deepEqual((await get(amountDraftPath, remoteController)).draftAmountTotals, []);
+  assert.equal((await get(`${inventoryPostingDraftQueue}?amountSummary=0`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_AMOUNT_SUMMARY');
   const pastDraftId = randomUUID();
   const pastDraftReport = { ...postingEvidenceRecord.report, postingDraft: { ...originalDraft, period: '2004-01' } };
   await pool.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by, recorded_at)
@@ -3026,6 +3045,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const afterPastReview = await get(pastDraftPath.replace('2004-01-02', '2004-01-03'), controller);
   assert.equal(afterPastReview.records[0].review.decision, 'APPROVED');
   assert.deepEqual(afterPastReview.summary, { pending: '0', approved: '1', rejected: '0' });
+  const historicalAmountDrafts = await get(`${pastDraftPath}&amountSummary=1`, controller);
+  assert.deepEqual(historicalAmountDrafts.draftAmountTotals, [{ currency: originalDraft.currency,
+    decision: 'PENDING', draftCount: '1', amountMinor: originalDraft.amountMinor }]);
   assert.equal((await get(`${inventoryPostingDraftQueue}?asOf=2004-02-30`, controller, 400)).code,
     'INVALID_INVENTORY_POSTING_DRAFT_CUTOFF');
   assert.equal(await evidenceJournalTotal(), beforeEvidenceReview);
@@ -6434,6 +6456,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(noMatchingAcceptance.pageBlockers, {});
   assert.equal((await get(`${branchAcceptancesPath}?blocker=UNKNOWN`, rolloutPlanner, 400)).code,
     'INVALID_PILOT_ACCEPTANCE_BLOCKER');
+  const acceptanceStatusQuery = `${blockedAcceptanceQuery}&acceptanceStatus=BLOCKED`;
+  assert.deepEqual(await get(`${branchAcceptancesPath}/export${acceptanceStatusQuery}`, rolloutPlanner),
+    { ...filteredBlockedAcceptances, filters: { ...filteredBlockedAcceptances.filters, acceptanceStatus: 'BLOCKED' } });
+  assert.equal((await get(`${branchAcceptancesPath}?acceptanceStatus=SUPERSEDED`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_STATUS');
   const rolloutWaveCreatedOn = branchAcceptances.entries[0].createdAt.slice(0, 10);
   const branchAcceptanceDateQuery = `${branchAcceptancesQuery}&createdFrom=${rolloutWaveCreatedOn}&createdTo=${rolloutWaveCreatedOn}`;
   assert.deepEqual(await get(`${branchAcceptancesPath}/export${branchAcceptanceDateQuery}`, rolloutPlanner),
@@ -7838,6 +7865,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const periodModuleComparison = await get(periodModuleComparisonPath, localAccountingManager);
   assert.deepEqual(periodModuleComparison, { ...periodComparison, ledgerModuleComparison: [] });
   assert.deepEqual(await get(`${periodModuleComparisonPath}&download=1`, localAccountingManager), periodModuleComparison);
+  const comparisonBlocker = 'RESULT_CLOSING_POSTING_REQUIRED';
+  const resolvedComparisonPath = `${periodModuleComparisonPath}&change=RESOLVED&blocker=${comparisonBlocker}`;
+  const resolvedComparison = await get(resolvedComparisonPath, localAccountingManager);
+  assert.deepEqual(resolvedComparison, { ...periodModuleComparison,
+    branches: periodComparison.branches.filter(row => row.resolved.includes(comparisonBlocker)),
+    filteredCount: 1, totalBranches: periodComparison.branches.length, filters: { change: 'RESOLVED', blocker: comparisonBlocker } });
+  assert.deepEqual(await get(`${resolvedComparisonPath}&download=1`, localAccountingManager), resolvedComparison);
+  assert.equal((await get(`${periodComparisonPath}&change=INVALID`, localAccountingManager, 400)).code,
+    'INVALID_ACCOUNTING_CLOSING_COMPARISON_CHANGE');
+  assert.equal((await get(`${periodComparisonPath}&blocker=INVALID`, localAccountingManager, 400)).code,
+    'INVALID_ACCOUNTING_CLOSING_BLOCKER');
   assert.equal((await get(`${periodComparisonPath}&ledgerModuleCoverage=0`, localAccountingManager, 400)).code,
     'INVALID_ACCOUNTING_CLOSING_LEDGER_COVERAGE');
   const unpostedCoverageQuery = 'period=2027-01&resultCoverage=1';
@@ -10101,6 +10139,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(nfeReviewTrail.entries.map(row => [row.id, row.reviewStatus]), [[passedInternalNfe.id, 'REJECTED']]);
   assert.ok(nfeReviewTrail.entries[0].reviewedAt);
   assert.doesNotMatch(JSON.stringify(nfeReviewTrail), /Retrato do ensaio exige nova conferência|reviewedBy|accessKey/);
+  const nfeReviewedCoveragePath = `${internalNfeCoveragePath}?reviewStatus=REJECTED`;
+  const nfeReviewedCoverage = await get(nfeReviewedCoveragePath, accounts);
+  assert.equal(nfeReviewedCoverage.reviewSummary.rejected, '1');
+  assert.deepEqual(nfeReviewedCoverage.detail.entries.map(entry => [entry.documentId, entry.outcome, entry.reviewStatus]),
+    [[incoming.id, 'PASSED', 'REJECTED']]);
+  assert.deepEqual(await get(`${nfeReviewedCoveragePath}&download=1`, controller), nfeReviewedCoverage);
+  assert.deepEqual((await get(`${nfeReviewedCoveragePath}&outcome=FAILED`, accounts)).detail.entries, []);
   assert.deepEqual(await get(`${nfeReviewTrailPath}&download=1`, controller), nfeReviewTrail);
   assert.deepEqual((await get(nfeReviewTrailPath, remoteController)).reviewSummary, { unreviewed: '0', confirmed: '0', rejected: '0' });
   assert.equal((await get(`${nfeReviewTrailPath}&cursor=${failedInternalNfe.id}`, accounts, 400)).code,

@@ -4405,12 +4405,16 @@ function renderCompanyPeriodClosingReadiness(month) {
   const compare = element("button", "Comparar competências", "secondary");
   compare.type = "submit";
   comparisonForm.append(field("from", "Competência de referência", { type: "month" }),
-    field("to", "Competência comparada", { type: "month", value: month }), compare);
+    field("to", "Competência comparada", { type: "month", value: month }),
+    field("change", "Evolução dos impedimentos", { choices: [["ALL", "Todas as filiais"], ["ADDED", "Novos"],
+      ["RESOLVED", "Resolvidos"], ["RETAINED", "Mantidos"], ["CLEAR", "Sem impedimentos nas duas competências"]] }),
+    field("blocker", "Motivo do impedimento", { choices: [["", "Todos"], ...Object.entries(blockerLabels)], optional: true }),
+    compare);
   comparisonForm.addEventListener("submit", async event => {
     event.preventDefault();
     compare.disabled = true;
     comparisonOutput.textContent = "Comparando as competências…";
-    const query = new URLSearchParams(new FormData(comparisonForm));
+    const query = new URLSearchParams([...new FormData(comparisonForm)].filter(([, value]) => value));
     query.set("ledgerModuleCoverage", "1");
     const endpoint = `${path}/comparison?${query}`;
     try {
@@ -4423,8 +4427,10 @@ function renderCompanyPeriodClosingReadiness(month) {
         [report.from, report.to].map(row => [row.period, periodLabels[row.periodStatus], row.blockedBranches])),
       makeTable(["Impedimento", "Novos", "Resolvidos", "Mantidos"],
         Object.entries(report.byBlocker).map(([code, row]) => [blockerLabels[code], row.added, row.resolved, row.retained])),
-      makeTable(["Filial", "Novos", "Resolvidos", "Mantidos"], report.branches.map(row =>
-        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)])));
+      element("p", `${report.filteredCount} de ${report.totalBranches} filial(is) na seleção.`),
+      report.branches.length ? makeTable(["Filial", "Novos", "Resolvidos", "Mantidos"], report.branches.map(row =>
+        [row.branchName, describe(row.added), describe(row.resolved), describe(row.retained)]))
+        : element("p", "Nenhuma filial corresponde aos filtros."));
       if (report.ledgerModuleComparison.length) {
         const change = (row, field) => {
           const delta = row.delta[field];
@@ -6780,9 +6786,11 @@ function incomingNfeInternalTestCoverage() {
   const submit = element("button", "Consultar cobertura", "secondary");
   submit.type = "submit";
   const outcomes = { NO_TEST: "Sem ensaio", PASSED: "Aprovado", FAILED: "Reprovado" };
+  const reviews = { NO_TEST: "Sem ensaio", UNREVIEWED: "Ensaio sem parecer", CONFIRMED: "Confirmado", REJECTED: "Rejeitado" };
   form.append(field("asOf", "Data de corte (UTC)", { type: "date", optional: true }),
     field("outcome", "Detalhar pré-entradas por resultado", { optional: true,
-      choices: [["", "Somente totais"], ...Object.entries(outcomes)] }), submit);
+      choices: [["", "Todos"], ...Object.entries(outcomes)] }),
+    field("reviewStatus", "Parecer do último ensaio", { choices: [["ALL", "Todos"], ...Object.entries(reviews)] }), submit);
   let request = 0;
   const load = async (filters = [...new FormData(form)].filter(([, value]) => value), cursor) => {
     const serial = ++request;
@@ -6801,14 +6809,19 @@ function incomingNfeInternalTestCoverage() {
         makeTable(["Último resultado registrado", "Pré-entradas"], [
           ["Sem ensaio", report.noTestCount], ["Aprovado", report.passedCount], ["Reprovado", report.failedCount],
         ]));
+      const { noTest, unreviewed, confirmed, rejected } = report.reviewSummary;
+      output.append(makeTable(["Parecer do último ensaio", "Pré-entradas"], [
+        [reviews.NO_TEST, noTest], [reviews.UNREVIEWED, unreviewed], [reviews.CONFIRMED, confirmed], [reviews.REJECTED, rejected],
+      ]));
       if (report.detail) {
         output.append(report.detail.entries.length
-          ? makeTable(["Pré-entrada", "Importação", "Último resultado", "Registro do ensaio"], report.detail.entries.map(row => {
+          ? makeTable(["Pré-entrada", "Importação", "Último resultado", "Registro do ensaio", "Parecer", "Data do parecer"], report.detail.entries.map(row => {
             const link = element("a", row.documentId);
             link.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(row.documentId)}/internal-tests/validity?download=1`;
             link.setAttribute("aria-label", `Baixar vigência atual da pré-entrada ${row.documentId}`);
-            return [link, activityDate(row.importedAt), outcomes[row.outcome], row.recordedAt ? activityDate(row.recordedAt) : "—"];
-          })) : element("p", "Nenhuma pré-entrada corresponde ao resultado selecionado."));
+            return [link, activityDate(row.importedAt), outcomes[row.outcome], row.recordedAt ? activityDate(row.recordedAt) : "—",
+              reviews[row.reviewStatus], row.reviewedAt ? activityDate(row.reviewedAt) : "—"];
+          })) : element("p", "Nenhuma pré-entrada corresponde aos filtros."));
         if (cursor) output.append(button("Primeira página", () => void load(filters)));
         if (report.detail.nextCursor) output.append(button("Próxima página", () => void load(filters, report.detail.nextCursor)));
       }

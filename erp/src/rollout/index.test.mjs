@@ -954,6 +954,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         status: 'OUTDATED', latestConfirmedId: candidate.id, blockers: outdated.blockers,
       });
       assert.deepEqual((await branchOverview()).entries.map(row => [row.status, row.blockers]), [['OUTDATED', outdated.blockers]]);
+      const outdatedSelection = { waveId: id, acceptanceStatus: 'OUTDATED', blocker: 'SEVERE_ISSUES_OPEN' };
+      const outdatedQueue = await listBranchPilotAcceptances(client, planner, outdatedSelection);
+      assert.deepEqual(outdatedQueue.filters, outdatedSelection);
+      assert.deepEqual(outdatedQueue.entries.map(row => row.waveId), [id]);
+      assert.equal(outdatedQueue.scannedCount, 1);
+      const wrongStatus = await listBranchPilotAcceptances(client, planner, { ...outdatedSelection, acceptanceStatus: 'BLOCKED' });
+      assert.deepEqual(wrongStatus.entries, []);
+      assert.equal(wrongStatus.filteredCount, '1');
+      assert.deepEqual(wrongStatus.pageBlockers, {});
       assert.deepEqual(await listPilotAcceptances(client, planner, id), { schemaVersion: 1, acceptances: [accepted], truncated: false });
       for (const action of ['start', 'resolve', 'close']) {
         await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, afterAcceptance.id, {
@@ -1007,6 +1016,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       });
       assert.deepEqual(scannedNextPage.entries, []);
       assert.equal(scannedNextPage.scannedCount, branchNextPage.entries.length);
+      const currentOnly = { waveStatus: 'DRAFT', acceptanceStatus: 'CURRENT' };
+      const emptyCurrentPage = await listBranchPilotAcceptances(client, planner, currentOnly);
+      assert.deepEqual(emptyCurrentPage.entries, []);
+      assert.equal(emptyCurrentPage.scannedCount, 10);
+      assert.equal(emptyCurrentPage.nextCursor, branchFirstPage.nextCursor);
+      const emptyCurrentTail = await listBranchPilotAcceptances(client, planner, { ...currentOnly, cursor: emptyCurrentPage.nextCursor });
+      assert.deepEqual(emptyCurrentTail.entries, []);
+      assert.equal(emptyCurrentTail.scannedCount, branchNextPage.entries.length);
+      assert.equal(emptyCurrentTail.nextCursor, branchNextPage.nextCursor);
       const blockedPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT', blocker: 'WAVE_NOT_CONCLUDED' });
       assert.deepEqual(blockedPage.entries, branchFirstPage.entries);
       assert.deepEqual(blockedPage.pageBlockers, branchFirstPage.pageBlockers);

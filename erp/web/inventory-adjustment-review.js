@@ -125,6 +125,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       const query = new URLSearchParams(params);
       query.set('validity', '1');
       query.set('validityDetails', '1');
+      query.set('amountSummary', '1');
       if (cursor) query.set('cursor', cursor);
       results.textContent = 'Conferindo minutas…';
       try {
@@ -138,6 +139,12 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
           `Registros e pareceres até ${report.filters.asOf} (UTC). A vigência e os dossiês refletem a consulta atual.`));
         if (showPendingDays) results.append(element('p',
           `${pendingAtMinimumAge} minuta(s) aguardam parecer há pelo menos ${report.filters.minPendingDays} dia(s).`));
+        if (report.draftAmountTotals.length) {
+          const decisions = { PENDING: 'Pendente', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+          results.append(element('h4', 'Valores documentais antes dos filtros de parecer, idade e vigência'),
+            makeTable(['Moeda', 'Situação do parecer', 'Minutas no recorte', 'Valor em unidades mínimas'],
+              report.draftAmountTotals.map(row => [row.currency, decisions[row.decision], row.draftCount, row.amountMinor])));
+        }
         const { examined, matched, byField } = report.changeSummary;
         if (report.filters.changedField) results.append(element('p',
           `${matched} de ${examined} minuta(s) examinada(s) nesta página têm alteração na evidência selecionada.`));

@@ -273,10 +273,14 @@ export async function listPilotAcceptances(client, actor, waveId, { validity } =
 
 // The caller reads the page and the current evidence in the same repeatable-read transaction.
 export async function listBranchPilotAcceptances(client, actor, {
-  cursor, waveStatus, waveId, createdFrom, createdTo, minimumPendingDays, minimumReacceptanceDays, blocker,
+  cursor, waveStatus, waveId, createdFrom, createdTo, minimumPendingDays, minimumReacceptanceDays, blocker, acceptanceStatus,
 } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
+  const pageSummary = { CURRENT: 0, REACCEPTANCE_REQUIRED: 0, OUTDATED: 0, INDETERMINATE: 0, READY_FOR_ACCEPTANCE: 0, BLOCKED: 0 };
+  if (acceptanceStatus !== undefined && (typeof acceptanceStatus !== 'string' || !Object.hasOwn(pageSummary, acceptanceStatus))) {
+    fail(400, 'Selecione uma situação válida do aceite do piloto.', 'INVALID_PILOT_ACCEPTANCE_STATUS');
+  }
   if (blocker !== undefined && !pilotAcceptanceBlockers.has(blocker)) {
     fail(400, 'Selecione um impedimento válido para o aceite do piloto.', 'INVALID_PILOT_ACCEPTANCE_BLOCKER');
   }
@@ -359,7 +363,6 @@ export async function listBranchPilotAcceptances(client, actor, {
     createdFrom ?? null, createdTo ?? null, ...(byPendingAge || byReacceptanceAge ? [pendingDays ?? reacceptanceDays] : [])]);
   if (!rows[0].cursorFound) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 
-  const pageSummary = { CURRENT: 0, REACCEPTANCE_REQUIRED: 0, OUTDATED: 0, INDETERMINATE: 0, READY_FOR_ACCEPTANCE: 0, BLOCKED: 0 };
   const blockerCounts = new Map();
   const entries = [];
   const scanned = rows[0].waveId ? rows.slice(0, worklistPageSize) : [];
@@ -369,15 +372,16 @@ export async function listBranchPilotAcceptances(client, actor, {
     const status = wave.acceptanceId
       ? latestAcceptanceValidity({ attestationId }, readiness).status
       : readiness.status === 'READY' ? 'READY_FOR_ACCEPTANCE' : 'BLOCKED';
+    if (acceptanceStatus !== undefined && status !== acceptanceStatus) continue;
     pageSummary[status]++;
     for (const code of new Set(readiness.blockers)) blockerCounts.set(code, (blockerCounts.get(code) ?? 0) + 1);
     entries.push({ ...wave, attestationId, status, blockers: readiness.blockers, latestConfirmedId: readiness.latestConfirmedId });
   }
   return { schemaVersion: 1,
     filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave, createdFrom, createdTo,
-      minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays, blocker }).filter(([, value]) => value !== undefined)),
+      minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays, blocker, acceptanceStatus }).filter(([, value]) => value !== undefined)),
     entries, filteredCount: rows[0].filteredCount, pageSummary, pageBlockers: Object.fromEntries(blockerCounts),
-    ...(blocker === undefined ? {} : { scannedCount: scanned.length }),
+    ...(blocker === undefined && acceptanceStatus === undefined ? {} : { scannedCount: scanned.length }),
     nextCursor: rows.length > worklistPageSize ? scanned.at(-1).waveId : null };
 }
 

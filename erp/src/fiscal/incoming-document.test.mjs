@@ -458,12 +458,13 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
       { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
     const historicalTestId = randomUUID();
     const nextDayTestId = randomUUID();
+    await db.query("UPDATE erp_incoming_nfe SET imported_at = '2001-01-01T00:00:00Z' WHERE id = $1", [declared.id]);
     await db.query(`INSERT INTO erp_incoming_nfe_internal_test
       (id, document_id, reference, outcome, readiness, recorded_by, recorded_at)
       SELECT fixture.id, document_id, fixture.reference, outcome, readiness, recorded_by, fixture.recorded_at
       FROM erp_incoming_nfe_internal_test
       CROSS JOIN (VALUES ($2::uuid, 'ENS-CORTE-01', '2001-01-01T23:59:59.999999Z'::timestamptz),
-        ($3::uuid, 'ENS-CORTE-02', '2001-01-02T00:00:00Z'::timestamptz)) AS fixture(id, reference, recorded_at)
+        ($3::uuid, 'ENS-CORTE-02', '2001-01-03T00:00:00Z'::timestamptz)) AS fixture(id, reference, recorded_at)
       WHERE erp_incoming_nfe_internal_test.id = $1`, [firstRun.id, historicalTestId, nextDayTestId]);
     await db.query(`INSERT INTO erp_incoming_nfe_internal_test_review (test_id, decision, reason, reviewed_by, reviewed_at)
       VALUES ($1, 'confirm', 'Teste de corte UTC', $2, '2001-01-02T00:00:00Z')`, [historicalTestId, reviewer.id]);
@@ -474,14 +475,27 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual(beforeMidnight.reviewSummary, { unreviewed: '1', confirmed: '0', rejected: '0' });
     assert.deepEqual(beforeMidnight.entries.map(row => [row.id, row.reviewStatus, row.reviewedAt]), [[historicalTestId, 'UNREVIEWED', null]]);
     assert.equal(beforeMidnight.nextCursor, null);
-    const afterMidnight = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-02', limit: 1 });
+    const afterMidnight = await listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-03', limit: 1 });
     assert.equal(afterMidnight.nextCursor, nextDayTestId);
     const historicalTail = await listBranchIncomingNfeInternalTests(db, actor, {
-      asOf: '2001-01-02', limit: 1, cursor: afterMidnight.nextCursor });
+      asOf: '2001-01-03', limit: 1, cursor: afterMidnight.nextCursor });
     assert.deepEqual(historicalTail.entries.map(row => [row.id, row.reviewStatus]), [[historicalTestId, 'CONFIRMED']]);
     assert.deepEqual(historicalTail.reviewSummary, { unreviewed: '1', confirmed: '1', rejected: '0' });
     await assert.rejects(listBranchIncomingNfeInternalTests(db, actor, { asOf: '2001-01-01', cursor: nextDayTestId }),
       { code: 'INVALID_NFE_INTERNAL_TEST_CURSOR' });
+    const beforeReview = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2001-01-01', reviewStatus: 'UNREVIEWED' });
+    assert.deepEqual(beforeReview.reviewSummary, { noTest: '0', unreviewed: '1', confirmed: '0', rejected: '0' });
+    assert.deepEqual(beforeReview.detail.entries.map(entry => [entry.documentId, entry.reviewStatus, entry.reviewedAt]),
+      [[declared.id, 'UNREVIEWED', null]]);
+    const afterReview = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2001-01-02', reviewStatus: 'CONFIRMED', outcome: 'PASSED' });
+    assert.deepEqual(afterReview.reviewSummary, { noTest: '0', unreviewed: '0', confirmed: '1', rejected: '0' });
+    assert.deepEqual(afterReview.detail.entries.map(entry => [entry.documentId, entry.reviewStatus, entry.reviewedAt.toISOString()]),
+      [[declared.id, 'CONFIRMED', '2001-01-02T00:00:00.000Z']]);
+    const replaced = await readIncomingNfeInternalTestCoverage(db, actor, { asOf: '2001-01-03', reviewStatus: 'CONFIRMED' });
+    assert.equal(replaced.reviewSummary.unreviewed, '1');
+    assert.deepEqual(replaced.detail.entries, []);
+    await assert.rejects(readIncomingNfeInternalTestCoverage(db, actor, {
+      asOf: '2001-01-03', reviewStatus: 'CONFIRMED', cursor: declared.id }), { code: 'NFE_INTERNAL_TEST_COVERAGE_CURSOR_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, other, declared.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(readIncomingNfeHomologationReadiness(db, { ...actor, role: 'warehouse' }, declared.id),
       { code: 'FISCAL_ACCESS_DENIED' });
