@@ -245,6 +245,26 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.deepEqual(otherBranchWorklist.orders, []);
   assert.deepEqual(otherBranchWorklist.summary, []);
 
+  const activity = await listSupplierDeliveryWorklist(db, actor, { receiptActivity: '1', limit: 2 });
+  assert.deepEqual(activity.orders.map(order => [order.id, order.receiptActivitySource, order.receiptActivityOn, order.receiptIdleDays]),
+    [[incomplete, 'LAST_RECEIPT', '2026-01-01', daysLate], [today, 'APPROVAL', '2025-12-31', daysLate + 1]]);
+  assert.deepEqual(activity.summary, worklist.summary);
+  const nextActivity = await listSupplierDeliveryWorklist(db, actor, { receiptActivity: '1', limit: 2, cursor: activity.nextCursor });
+  assert.deepEqual(nextActivity.orders.map(order => [order.id, order.receiptActivitySource, order.receiptActivityOn, order.receiptIdleDays]),
+    [[tomorrow, 'LAST_RECEIPT', '2025-12-31', daysLate + 1], [undated, 'APPROVAL', '2025-12-31', daysLate + 1]]);
+  const idleSelection = { sku: 'A', minReceiptIdleDays: daysLate + 1, limit: 2 };
+  const idle = await listSupplierDeliveryWorklist(db, actor, idleSelection);
+  assert.deepEqual(idle.orders.map(order => order.id), [today, tomorrow]);
+  assert.deepEqual(idle.skuSummary, { sku: 'A', pendingQuantity: '7', overdueQuantity: '0' });
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, idleSelection), {
+    schemaVersion: 1, ...idle, filters: { supplierId: null, status: null, ...idleSelection },
+  });
+  const unknownActivity = await insert({ status: 'PARTIALLY_RECEIVED', receipts: [receipt(undefined, [item('A', 1)])] });
+  const unknown = (await listSupplierDeliveryWorklist(db, actor, { orderId: unknownActivity, receiptActivity: '1' })).orders[0];
+  assert.deepEqual([unknown.receiptActivitySource, unknown.receiptActivityOn, unknown.receiptIdleDays], [null, null, null]);
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { orderId: unknownActivity, minReceiptIdleDays: 0 })).orders, []);
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { minReceiptIdleDays: '-1' }), { code: 'INVALID_SUPPLIER_RECEIPT_IDLE_DAYS' });
+
   const capacitySupplier = randomUUID();
   const received = 2 ** 52;
   await Promise.all(Array.from({ length: 101 }, () => insert({

@@ -73,6 +73,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Projetos. A execução financeira detalha os custos aprovados e preparos de cobrança por competência e moeda, com os mesmos totais acumulados.
 - Suprimentos. A fila de reposição combina SKU, ação e prazo da mesma sugestão da proposta, com contagens antes da paginação.
 - RH. A consulta de movimentações agrupa transferências por equipe de origem e destino e conta cada transferência uma vez, inclusive dentro da mesma equipe.
+- Acessos. O acompanhamento de retiradas recomendadas detalha pendências, evidências e conferências por papel, incluindo os prazos solicitados.
+- CRM. A fila de escalonamentos mede minutos completos até a ciência e filtra ocorrências pendentes por tempo mínimo de espera.
+- Migração. A fila de evidências de manifesto recompõe os pareceres até uma data de corte UTC, com filtro, totais, paginação e JSON.
+- Compras. A fila de fornecedores mostra os dias sem recebimento vigente, usando a aprovação como referência quando não há recebimento vigente, e filtra pelo mínimo informado.
 
 ## Próximas frentes independentes
 

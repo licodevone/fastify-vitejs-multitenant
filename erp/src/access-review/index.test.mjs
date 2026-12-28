@@ -416,6 +416,19 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const secondRemovalPage = await readAccessReviewFollowUp(db, reviewer,
     { ...latestRemovals, limit: '1', cursor: firstRemovalPage.nextCursor });
   assert.deepEqual(secondRemovalPage.summary, allRemovalEvidence.summary);
+  const removalByRole = { ...latestRemovals, removalByRole: '1', limit: '1' };
+  const firstRolePage = await readAccessReviewFollowUp(db, reviewer, removalByRole);
+  const secondRolePage = await readAccessReviewFollowUp(db, reviewer, { ...removalByRole, cursor: firstRolePage.nextCursor });
+  assert.deepEqual(firstRolePage.summary.removalByRole, secondRolePage.summary.removalByRole);
+  for (const [field, total] of Object.entries(firstRolePage.summary.removalSummary)) {
+    assert.equal(firstRolePage.summary.removalByRole.reduce((sum, row) => sum + row[field], 0), total);
+  }
+  const roleFiltered = await readAccessReviewFollowUp(db, reviewer,
+    { ...removalByRole, latestRemovalEvidence: 'OVERDUE', grantRole: requester.role });
+  assert.deepEqual(roleFiltered.summary.removalByRole, [{ role: requester.role, ...roleFiltered.summary.removalSummary }]);
+  assert.deepEqual((await readAccessReviewFollowUp(db, remote, removalByRole)).summary.removalByRole, []);
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { removalByRole: '0' }),
+    { code: 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_ROLE_BREAKDOWN' });
   const overdueRemoval = await readAccessReviewFollowUp(db, reviewer,
     { ...latestRemovals, latestRemovalEvidence: 'OVERDUE', grantRole: requester.role });
   assert.deepEqual(overdueRemoval.entries.map(row => row.grant.personaId), [requester.id]);

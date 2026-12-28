@@ -52,7 +52,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   SELECT zone, to_char(statement_timestamp() AT TIME ZONE zone, 'YYYY-MM-DD') AS day FROM scope
 ), candidates AS (
   SELECT purchase.id, purchase.snapshot, purchase.snapshot->'supplierPartner'->>'id' AS "supplierId",
-    purchase.snapshot->>'supplier' AS "supplierName", due.day AS "deliveryDueDate",
+    purchase.snapshot->>'supplier' AS "supplierName", due.day AS "deliveryDueDate", local_clock.day, local_clock.zone,
     CASE WHEN due.day < local_clock.day THEN local_clock.day::date - due.day::date
          WHEN due.day IS NOT NULL THEN 0 END AS "daysOverdue",
     CASE WHEN due.day IS NULL THEN 'NO_TARGET' WHEN due.day < local_clock.day THEN 'OVERDUE'
@@ -66,7 +66,9 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
 ), filtered AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
     order_row."deliveryStatus", order_row."daysOverdue", progress."receiptProgress", details."activeReceiptCount",
-    details."reversedReceiptCount", details."lastReceiptAt", details.items, details.selected_sku_pending
+    details."reversedReceiptCount", details."lastReceiptAt", details.items, details.selected_sku_pending,
+    to_char(activity.day, 'YYYY-MM-DD') AS "receiptActivityOn", activity.source AS "receiptActivitySource",
+    elapsed.days AS "receiptIdleDays"
   FROM candidates order_row
   CROSS JOIN LATERAL (
     WITH receipts AS (
@@ -84,6 +86,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
       LEFT JOIN received ON received.sku = item->>'sku'
     ), receipt_stats AS (
       SELECT count(*) FILTER (WHERE status = 'RECORDED')::text AS "activeReceiptCount",
+        count(*) FILTER (WHERE status = 'RECORDED' AND occurred_at IS NULL) AS undated,
         count(*) FILTER (WHERE status = 'REVERSED')::text AS "reversedReceiptCount",
         max(occurred_at) FILTER (WHERE status = 'RECORDED') AS "lastReceiptAt"
       FROM receipts
@@ -97,11 +100,25 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   ) details
   CROSS JOIN LATERAL (SELECT CASE WHEN details."activeReceiptCount" = '0' THEN 'AWAITING_FIRST_RECEIPT'
     ELSE 'PARTIALLY_RECEIVED' END AS "receiptProgress") progress
+  LEFT JOIN LATERAL (
+    SELECT (entry->>'occurredAt')::timestamptz AS at
+    FROM jsonb_array_elements(order_row.snapshot->'timeline') WITH ORDINALITY AS history(entry, ordinal)
+    WHERE $16::boolean AND details."activeReceiptCount" = '0' AND entry->>'action' = 'approve'
+    ORDER BY ordinal DESC LIMIT 1
+  ) approval ON true
+  CROSS JOIN LATERAL (SELECT
+    CASE WHEN $16::boolean AND details.undated = 0 THEN
+      (coalesce(details."lastReceiptAt", approval.at) AT TIME ZONE order_row.zone)::date END AS day,
+    CASE WHEN $16::boolean AND details.undated = 0 AND details."lastReceiptAt" IS NOT NULL THEN 'LAST_RECEIPT'
+      WHEN approval.at IS NOT NULL THEN 'APPROVAL' END AS source
+  ) activity
+  CROSS JOIN LATERAL (SELECT CASE WHEN activity.day <= order_row.day::date THEN order_row.day::date - activity.day END AS days) elapsed
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
     AND ($7::text IS NULL OR details.selected_sku_pending IS NOT NULL) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
     AND ($11::int IS NULL OR order_row."daysOverdue" >= $11)
     AND ($14::int IS NULL OR order_row."daysOverdue" BETWEEN 1 AND $14)
     AND ($15::boolean IS NULL OR (details."reversedReceiptCount" <> '0') = $15)
+    AND ($17::int IS NULL OR elapsed.days >= $17)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -112,7 +129,9 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   ORDER BY "deliveryDueDate" NULLS LAST, id LIMIT $5
 )
 SELECT zone AS "timeZone", day AS "asOf",
-  coalesce((SELECT jsonb_agg(to_jsonb(page) - 'selected_sku_pending' ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders,
+  coalesce((SELECT jsonb_agg(to_jsonb(page) - CASE WHEN $16::boolean THEN ARRAY['selected_sku_pending']
+    ELSE ARRAY['selected_sku_pending', 'receiptActivityOn', 'receiptActivitySource', 'receiptIdleDays'] END
+    ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY array_position(
     ARRAY['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET'], "deliveryStatus")) FROM summary), '[]') AS summary,
   CASE WHEN $7::text IS NOT NULL THEN (SELECT jsonb_build_object('sku', $7,
@@ -210,7 +229,8 @@ function overdueDays(value) {
 }
 
 async function readSupplierDeliveryWorklist(db, actor, {
-  supplierId, status, orderId, sku, receiptProgress, receiptReversal, minOverdueDays, maxOverdueDays, dueFrom, dueTo, limit = pageSize, cursor,
+  supplierId, status, orderId, sku, receiptProgress, receiptReversal, minOverdueDays, maxOverdueDays, dueFrom, dueTo,
+  receiptActivity, minReceiptIdleDays, limit = pageSize, cursor,
 } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
@@ -225,6 +245,14 @@ async function readSupplierDeliveryWorklist(db, actor, {
   }
   if (receiptReversal !== undefined && !receiptReversalStates.has(receiptReversal)) {
     fail(400, 'Informe uma situação de estorno válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_REVERSAL');
+  }
+  if (receiptActivity !== undefined && receiptActivity !== '1') {
+    fail(400, 'Use receiptActivity=1 para detalhar a última atividade de recebimento.', 'INVALID_SUPPLIER_RECEIPT_ACTIVITY');
+  }
+  const minimumIdle = typeof minReceiptIdleDays === 'string' && /^(0|[1-9]\d{0,6})$/.test(minReceiptIdleDays)
+    ? Number(minReceiptIdleDays) : minReceiptIdleDays;
+  if (minimumIdle !== undefined && (!Number.isInteger(minimumIdle) || minimumIdle < 0 || minimumIdle > overdueDaysLimit)) {
+    fail(400, 'Informe um número inteiro válido de dias sem recebimento.', 'INVALID_SUPPLIER_RECEIPT_IDLE_DAYS');
   }
   if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
       || (dueFrom && dueTo && dueFrom > dueTo)) {
@@ -249,13 +277,16 @@ async function readSupplierDeliveryWorklist(db, actor, {
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
       product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null,
-      dueFrom ?? null, dueTo ?? null, maximumDays ?? null, receiptReversalStates.get(receiptReversal) ?? null]);
+      dueFrom ?? null, dueTo ?? null, maximumDays ?? null, receiptReversalStates.get(receiptReversal) ?? null,
+      receiptActivity === '1' || minimumIdle !== undefined, minimumIdle ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
     ...(receiptProgress === undefined ? {} : { receiptProgress }),
     ...(receiptReversal === undefined ? {} : { receiptReversal }),
+    ...(receiptActivity === undefined ? {} : { receiptActivity }),
+    ...(minimumIdle === undefined ? {} : { minReceiptIdleDays: minimumIdle }),
     ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
     ...(maximumDays === undefined ? {} : { maxOverdueDays: maximumDays }),
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),

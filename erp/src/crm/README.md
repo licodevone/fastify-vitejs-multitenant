@@ -98,6 +98,8 @@ A fila, o resumo e a exportação aceitam `ticketId` com o UUID exato do chamado
 
 Lista, resumo e JSON aceitam `cycleStatus=CURRENT|PREVIOUS`. Um escalonamento passa a pertencer a um ciclo anterior quando o chamado é reaberto, mesmo que o ciclo anterior ainda aguarde ciência. O painel identifica o ciclo em cada linha.
 
+Use `timing=1` para incluir `waitingMinutes`, em minutos corridos completos desde o escalonamento até a ciência ou até a consulta. O filtro `minPendingMinutes` aceita de 0 a 525600 minutos e seleciona apenas escalonamentos ainda pendentes que atingiram a espera informada, inclusive em chamados encerrados ou ciclos anteriores. O filtro é aplicado antes do limite da lista e dos totais por autor e também inclui o tempo de espera na exportação.
+
 ### Portal de acompanhamento
 
 O portal usa a identidade sintética dedicada de cada filial. A gerência comercial vincula a identidade a um cliente ativo do cadastro da empresa e pode remover o vínculo. A versão esperada e a justificativa são registradas em uma trilha de alterações imutável. O portal resolve a concessão no servidor a cada consulta, inclusive em sessões já abertas.

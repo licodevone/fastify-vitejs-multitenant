@@ -165,7 +165,7 @@ function ageFilter(value, message, code) {
 
 export async function readAccessReviewFollowUp(db, actor, {
   minimumAge = '90', minimumPendingAge, reason, grantRole, latestDecision, changedField,
-  latestRemovalEvidence, removalDeadlineDays, removalTimeliness, verificationDeadlineDays, asOf, limit, cursor,
+  latestRemovalEvidence, removalDeadlineDays, removalTimeliness, verificationDeadlineDays, removalByRole, asOf, limit, cursor,
 } = {}) {
   authorize(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
@@ -178,8 +178,11 @@ export async function readAccessReviewFollowUp(db, actor, {
     'Informe um prazo para a evidência de retirada entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_DEADLINE');
   const verificationDeadline = verificationDeadlineDays === undefined ? null : ageFilter(verificationDeadlineDays,
     'Informe um prazo de conferência entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_VERIFICATION_DEADLINE');
+  if (removalByRole !== undefined && removalByRole !== '1') {
+    fail(400, 'Use removalByRole=1 para detalhar retiradas recomendadas por papel.', 'INVALID_ACCESS_FOLLOW_UP_REMOVAL_ROLE_BREAKDOWN');
+  }
   const removalFilter = latestRemovalEvidence === undefined
-    ? (removalDeadline === null && verificationDeadline === null ? undefined : 'ALL') : latestRemovalEvidence;
+    ? (removalDeadline === null && verificationDeadline === null && removalByRole === undefined ? undefined : 'ALL') : latestRemovalEvidence;
   const includeRemovalTimeliness = removalTimeliness === '1' || evidenceTimelinessFilters.includes(removalFilter);
   if ((removalTimeliness !== undefined && removalTimeliness !== '1') || (includeRemovalTimeliness && removalDeadline === null)) {
     fail(400, 'Use removalTimeliness=1 e informe o prazo da evidência para consultar a pontualidade da entrega.',
@@ -264,21 +267,29 @@ export async function readAccessReviewFollowUp(db, actor, {
     && (latestDecision === undefined || (row.latestDecision?.decision ?? 'NONE') === latestDecision)
     && (changedField === undefined || row.changedFields.includes(changedField))
     && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit)));
-  const removalSummary = { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0 };
-  if (includeRemovalTimeliness) Object.assign(removalSummary, { recordedOnTime: 0, recordedLate: 0 });
-  if (verificationDeadline !== null) Object.assign(removalSummary, { verificationOverdue: 0, verifiedOnTime: 0, verifiedLate: 0 });
-  const matching = removalFilter === undefined ? baseMatches : baseMatches.filter(({ removalFollowUp }) => {
+  const emptyRemovalSummary = { pending: 0, recorded: 0, overdue: 0, awaitingVerification: 0, verified: 0,
+    ...(includeRemovalTimeliness ? { recordedOnTime: 0, recordedLate: 0 } : {}),
+    ...(verificationDeadline === null ? {} : { verificationOverdue: 0, verifiedOnTime: 0, verifiedLate: 0 }) };
+  const removalSummary = { ...emptyRemovalSummary };
+  const removalRoles = new Map();
+  const countRemoval = (counts, followUp) => {
+    counts[followUp.status === 'RECORDED' ? 'recorded' : 'pending'] += 1;
+    if (followUp.overdue) counts.overdue += 1;
+    if (followUp.removalTimeliness === 'RECORDED_ON_TIME') counts.recordedOnTime += 1;
+    if (followUp.removalTimeliness === 'RECORDED_LATE') counts.recordedLate += 1;
+    if (followUp.verificationStatus === 'AWAITING_VERIFICATION') counts.awaitingVerification += 1;
+    if (followUp.verificationStatus === 'VERIFIED') counts.verified += 1;
+    if (followUp.verificationOverdue) counts.verificationOverdue += 1;
+    if (followUp.verificationTimeliness === 'VERIFIED_ON_TIME') counts.verifiedOnTime += 1;
+    if (followUp.verificationTimeliness === 'VERIFIED_LATE') counts.verifiedLate += 1;
+  };
+  const matching = removalFilter === undefined ? baseMatches : baseMatches.filter(({ grant, removalFollowUp }) => {
     if (!removalFollowUp) return false;
-    if (removalFollowUp.status === 'RECORDED') removalSummary.recorded += 1;
-    else removalSummary.pending += 1;
-    if (removalFollowUp.overdue) removalSummary.overdue += 1;
-    if (removalFollowUp.removalTimeliness === 'RECORDED_ON_TIME') removalSummary.recordedOnTime += 1;
-    if (removalFollowUp.removalTimeliness === 'RECORDED_LATE') removalSummary.recordedLate += 1;
-    if (removalFollowUp.verificationStatus === 'AWAITING_VERIFICATION') removalSummary.awaitingVerification += 1;
-    if (removalFollowUp.verificationStatus === 'VERIFIED') removalSummary.verified += 1;
-    if (removalFollowUp.verificationOverdue) removalSummary.verificationOverdue += 1;
-    if (removalFollowUp.verificationTimeliness === 'VERIFIED_ON_TIME') removalSummary.verifiedOnTime += 1;
-    if (removalFollowUp.verificationTimeliness === 'VERIFIED_LATE') removalSummary.verifiedLate += 1;
+    countRemoval(removalSummary, removalFollowUp);
+    if (removalByRole === '1') {
+      if (!removalRoles.has(grant.role)) removalRoles.set(grant.role, { ...emptyRemovalSummary });
+      countRemoval(removalRoles.get(grant.role), removalFollowUp);
+    }
     return removalFilter === 'ALL' || removalFilter === removalFollowUp.status
       || removalFilter === removalFollowUp.removalTimeliness
       || removalFilter === removalFollowUp.verificationStatus || (removalFilter === 'OVERDUE' && removalFollowUp.overdue)
@@ -301,11 +312,13 @@ export async function readAccessReviewFollowUp(db, actor, {
     ...(changedField === undefined ? {} : { changedField }),
     ...(removalFilter === undefined ? {} : { latestRemovalEvidence: removalFilter, removalDeadlineDays: removalDeadline }),
     ...(removalTimeliness === undefined ? {} : { removalTimeliness }),
+    ...(removalByRole === undefined ? {} : { removalByRole }),
     ...(verificationDeadline === null ? {} : { verificationDeadlineDays: verificationDeadline }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }) },
     summary: { grants: coverage.length, followUp: pending.length, matching: matching.length, byReason,
       ...(changedField === undefined ? {} : { byChangedField }),
-      ...(removalFilter === undefined ? {} : { removalSummary }) }, entries,
+      ...(removalFilter === undefined ? {} : { removalSummary }),
+      ...(removalByRole === undefined ? {} : { removalByRole: [...removalRoles.keys()].sort().map(role => ({ role, ...removalRoles.get(role) })) }) }, entries,
     ...(paged ? { nextCursor } : {}) };
 }
 

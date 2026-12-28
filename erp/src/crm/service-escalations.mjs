@@ -31,7 +31,9 @@ const queueSelection = `FROM ${recordTables}
     AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)
     AND ($6::uuid IS NULL OR escalation.ticket_id = $6)
     AND ($7::text IS NULL OR strpos(lower(escalation.evidence_reference), lower($7)) > 0)
-    AND ($8::text IS NULL OR cycle.status = $8)`;
+    AND ($8::text IS NULL OR cycle.status = $8)
+    AND ($9::int IS NULL OR (ack.escalation_id IS NULL
+      AND escalation.created_at <= transaction_timestamp() - $9 * interval '1 minute'))`;
 
 function identifier(value) {
   if (typeof value !== 'string' || !identifierPattern.test(value)) {
@@ -100,7 +102,7 @@ export async function exportServiceTicketDossier(client, actor, id) {
     history, historyTruncated, escalations, escalationsTruncated };
 }
 
-function queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus) {
+function queueParameters(actor, { status, ownership, ticketId, evidenceReference, cycleStatus, minPendingMinutes, timing }) {
   const branch = branchScope(actor);
   if (!queueStatuses.has(status) || !queueScopes.has(ownership)) {
     fail(400, 'Informe filtros válidos de ciência e responsabilidade.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
@@ -111,25 +113,36 @@ function queueParameters(actor, status, ownership, ticketId, evidenceReference, 
   if (cycleStatus !== undefined && !cycleStatuses.has(cycleStatus)) {
     fail(400, 'Selecione o ciclo atual ou os ciclos anteriores.', 'CRM_ESCALATION_INVALID_CYCLE_STATUS');
   }
+  const minutes = typeof minPendingMinutes === 'string' && /^(?:0|[1-9]\d{0,5})$/.test(minPendingMinutes)
+    ? Number(minPendingMinutes) : minPendingMinutes;
+  if (minutes !== undefined && (!Number.isSafeInteger(minutes) || minutes < 0 || minutes > 525600)) {
+    fail(400, 'Informe uma espera mínima de 0 a 525600 minutos.', 'CRM_ESCALATION_INVALID_PENDING_MINUTES');
+  }
+  if (timing !== undefined && timing !== '1') {
+    fail(400, 'Use timing=1 para incluir o tempo de espera.', 'CRM_ESCALATION_INVALID_TIMING');
+  }
   const id = ticketId?.toLowerCase();
   const reference = evidenceReference === undefined ? undefined : requiredText(evidenceReference, 'um trecho da referência da evidência', 160);
   const filters = { ...(id === undefined ? {} : { ticketId: id }), ...(reference === undefined ? {} : { evidenceReference: reference }),
-    ...(cycleStatus === undefined ? {} : { cycleStatus }) };
-  return { params: [...branch, status, ownership, actor.id, id ?? null, reference ?? null, cycleStatus ?? null],
-    applied: Object.keys(filters).length ? { filters } : {} };
+    ...(cycleStatus === undefined ? {} : { cycleStatus }),
+    ...(minutes === undefined ? {} : { minPendingMinutes: minutes }), ...(timing === undefined ? {} : { timing }) };
+  return { params: [...branch, status, ownership, actor.id, id ?? null, reference ?? null, cycleStatus ?? null, minutes ?? null],
+    applied: Object.keys(filters).length ? { filters } : {}, includeTiming: timing === '1' || minutes !== undefined };
 }
 
-export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH', ticketId, evidenceReference, cycleStatus } = {}) {
-  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus);
+export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH', ...selection } = {}) {
+  const { params, applied, includeTiming } = queueParameters(actor, { status, ownership, ...selection });
   const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus", cycle.status AS "cycleStatus"
+    ${includeTiming ? `, greatest(0, floor(extract(epoch FROM
+      (coalesce(ack.acknowledged_at, transaction_timestamp()) - escalation.created_at)) / 60))::text AS "waitingMinutes"` : ''}
     ${queueSelection}
-    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $9`,
+    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $10`,
   [...params, limit + 1]);
   return { status, ownership, ...applied, escalations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH', ticketId, evidenceReference, cycleStatus } = {}) {
-  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus);
+export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH', ...selection } = {}) {
+  const { params, applied } = queueParameters(actor, { status, ownership, ...selection });
   const { rows: [totalRow, ...owners] } = await db.query(`SELECT escalation.created_by AS "createdBy",
     (count(*) FILTER (WHERE ack.escalation_id IS NULL))::text AS pending,
     (count(ack.escalation_id))::text AS acknowledged,

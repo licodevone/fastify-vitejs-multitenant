@@ -326,8 +326,9 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       INSERT INTO erp_crm_service_ticket_event (company_id, branch_id, ticket_id, version, action, status, actor_id)
       SELECT 'co', 'main', id, 1, 'create', 'OPEN', $2 FROM tickets RETURNING ticket_id
     ) INSERT INTO erp_crm_service_escalation
-      (id, company_id, branch_id, ticket_id, cycle_version, ticket_version, due_at, reason, evidence_reference, created_by)
-    SELECT gen_random_uuid(), 'co', 'main', ticket_id, 1, 1, statement_timestamp() - interval '30 minutes', 'Atraso', 'EVID', $2 FROM events`,
+      (id, company_id, branch_id, ticket_id, cycle_version, ticket_version, due_at, reason, evidence_reference, created_by, created_at)
+    SELECT gen_random_uuid(), 'co', 'main', ticket_id, 1, 1, statement_timestamp() - interval '30 minutes',
+      'Atraso', 'EVID', $2, statement_timestamp() - interval '20 minutes' FROM events`,
     [partnerId, 'another-agent']);
     const emptyCustomerQueue = await listServiceSlaQueue(db, agent, { partnerId: otherPartner });
     assert.equal(emptyCustomerQueue.partnerId, otherPartner);
@@ -397,9 +398,23 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.deepEqual(await exportServiceEscalationQueue(db, manager, { status: 'ALL' }), {
       schemaVersion: 1, ...capped, owners: complete.owners, totals: complete.totals,
     });
+    const waitingSelection = { status: 'ALL', minPendingMinutes: '10', evidenceReference: 'EVID' };
+    const waitingReport = await transaction(db, client => exportServiceEscalationQueue(client, manager, waitingSelection), { consistentSnapshot: true });
+    assert.deepEqual(waitingReport.filters, { minPendingMinutes: 10, evidenceReference: 'EVID' });
+    assert.equal(waitingReport.escalations.length, 100);
+    assert.equal(waitingReport.truncated, true);
+    assert.ok(waitingReport.escalations.every(row => Number(row.waitingMinutes) >= 20 && row.status === 'PENDING'));
+    assert.deepEqual(waitingReport.totals, { pending: '101', acknowledged: '0', pendingClosed: '0' });
+    assert.deepEqual((await summarizeServiceEscalationQueue(db, manager, { ...waitingSelection, minPendingMinutes: 30 })).totals, emptySummary);
+    assert.deepEqual((await listServiceEscalationQueue(db, manager, { ...waitingSelection, status: 'ACKNOWLEDGED' })).escalations, []);
+    assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, branchId: 'other' }, waitingSelection)).escalations, []);
+    await assert.rejects(listServiceEscalationQueue(null, manager, { minPendingMinutes: '0.1' }), { code: 'CRM_ESCALATION_INVALID_PENDING_MINUTES' });
+    await assert.rejects(listServiceEscalationQueue(null, manager, { timing: '2' }), { code: 'CRM_ESCALATION_INVALID_TIMING' });
     const ownedFilters = { status: 'ACKNOWLEDGED', ownership: 'MINE' };
     const ownedAfterReopen = await listServiceEscalationQueue(db, manager, ownedFilters);
     assert.deepEqual(ownedAfterReopen.escalations.map(row => [row.id, row.ticketStatus]), [[firstEscalation.id, 'OPEN']]);
+    const acknowledgmentTiming = await listServiceEscalationQueue(db, manager, { ...ownedFilters, timing: '1' });
+    assert.match(acknowledgmentTiming.escalations[0].waitingMinutes, /^\d+$/);
     const ownedExport = await exportServiceEscalationQueue(db, manager, ownedFilters);
     assert.deepEqual(ownedExport, {
       schemaVersion: 1, ...ownedAfterReopen, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],

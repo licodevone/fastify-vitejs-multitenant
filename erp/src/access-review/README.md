@@ -22,6 +22,8 @@ Na consulta e no JSON, `includePrevious=1` acrescenta o parecer desta revisão e
 
 `GET /api/access-review/coverage/follow-up` destaca concessões vigentes com recomendação de retirada ou investigação, alteração desde a última decisão, ausência de decisão, idade mínima atingida ou revisão pendente. `minimumAge` aceita de 0 a 3650 dias completos desde a decisão, com padrão de 90. O filtro opcional `reason` recorta as linhas e conserva as contagens da filial. Uma concessão pode aparecer em vários motivos. O painel inclui links para os dossiês e baixa o mesmo recorte com `download=1`.
 
+Use `removalByRole=1` para agrupar retiradas recomendadas pelo papel da concessão. O detalhamento mostra pendências, evidências registradas, conferências e os indicadores de prazo quando solicitados. Os totais respeitam os filtros de concessão e a data de corte, antes do filtro de situação da evidência e da paginação. Sem filtro de situação, o detalhamento consulta todas as retiradas recomendadas.
+
 `minimumPendingAge` aceita de 0 a 3650 dias completos desde a abertura da revisão pendente. O filtro se combina com `reason` e mantém as contagens gerais da filial. A fila e o JSON incluem a data de abertura (`pendingOpenedAt`) e os dias completos em revisão (`pendingAgeDays`), que são nulos quando a concessão está sem revisão pendente.
 
 Use `limit` de 1 a 100 para paginar o acompanhamento e informe `nextCursor` como `cursor` com os mesmos filtros. O cursor identifica uma concessão do recorte vigente. O painel e o JSON mantêm as contagens integrais e mostram até 50 concessões por página no painel.

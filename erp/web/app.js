@@ -5996,44 +5996,71 @@ function masterImportManifestReport(report) {
 
 function renderMasterImportManifestEvidence(path) {
   const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar evidências", "secondary");
+  submit.type = "submit";
+  form.append(field("asOf", "Situação até (UTC)", { type: "date", optional: true }),
+    field("status", "Parecer", { optional: true, choices: [["", "Todos"], ["PENDING", "Pendente"],
+      ["APPROVED", "Aprovada"], ["REJECTED", "Rejeitada"]] }), submit);
   const output = element("div");
   const detail = element("div");
   output.setAttribute("aria-live", "polite");
   detail.setAttribute("aria-live", "polite");
-  const loadPage = async (cursor) => {
+  let pageRequest = 0;
+  let detailRequest = 0;
+  const loadPage = async (selection = new URLSearchParams([...new FormData(form)].filter(([, value]) => value)), cursor) => {
+    const request = ++pageRequest;
+    ++detailRequest;
+    const query = new URLSearchParams(selection);
+    if (cursor) query.set("cursor", cursor);
     output.textContent = "Consultando evidências…";
     detail.replaceChildren();
     try {
-      const { evidence, nextCursor } = await api(cursor ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      const { evidence, nextCursor, total } = await api(query.size ? `${path}?${query}` : path);
+      if (request !== pageRequest) return;
       output.replaceChildren(evidence.length ? makeTable(["Extração", "Corte", "Registro", "Parecer", "Conferência"], evidence.map(entry => [
         entry.sourceReference, entry.cutoffDate, activityDate(entry.createdAt),
         entry.decision === "approve" ? "Aprovada" : entry.decision === "reject" ? "Rejeitada" : "Pendente",
-        button("Ver conferência", () => showEvidence(entry.id)),
-      ])) : element("p", "Nenhuma evidência registrada na filial."));
-      if (cursor) output.append(button("Primeira página", () => loadPage()));
-      if (nextCursor) output.append(button("Próxima página", () => loadPage(nextCursor)));
-    } catch (error) { output.textContent = error.message; }
+        button("Ver conferência", () => showEvidence(entry.id, selection.get("asOf"))),
+      ])) : element("p", "Nenhuma evidência corresponde ao recorte da filial."));
+      if (total !== undefined) output.prepend(element("p", `${total} evidência(s) no recorte.`));
+      const download = element("a", "Baixar página de evidências em JSON", "secondary");
+      query.set("download", "1");
+      download.href = `${path}?${query}`;
+      output.append(download);
+      if (cursor) output.append(button("Primeira página", () => loadPage(selection)));
+      if (nextCursor) output.append(button("Próxima página", () => loadPage(selection, nextCursor)));
+    } catch (error) { if (request === pageRequest) output.textContent = error.message; }
   };
-  const showEvidence = async id => {
+  const showEvidence = async (id, asOf) => {
+    const request = ++detailRequest;
     detail.textContent = "Consultando conferência…";
     try {
       const entryPath = `${path}/${encodeURIComponent(id)}`;
-      const entry = await api(entryPath);
+      const query = new URLSearchParams(asOf ? { asOf } : {});
+      const entry = await api(query.size ? `${entryPath}?${query}` : entryPath);
+      if (request !== detailRequest) return;
       const download = element("a", "Baixar evidência em JSON", "secondary");
-      download.href = `${entryPath}?download=1`;
+      query.set("download", "1");
+      download.href = `${entryPath}?${query}`;
       detail.replaceChildren(element("h4", entry.sourceReference), ...masterImportManifestReport(entry.report), download);
+      if (asOf) detail.append(element("p", `Parecer até ${asOf} (UTC).`));
       if (entry.decision) detail.append(element("p", `Parecer de ${entry.reviewedBy} em ${activityDate(entry.reviewedAt)} · ${entry.reviewReason}`));
-      else if (state.actor.role === "controller" && state.actor.id !== entry.createdBy) {
+      else if (!asOf && state.actor.role === "controller" && state.actor.id !== entry.createdBy) {
         const choices = Object.values(entry.report.checks).every(Boolean) ? [["approve", "Aprovar"], ["reject", "Rejeitar"]] : [["reject", "Rejeitar"]];
         detail.append(button("Registrar parecer", () => openOperationalForm("Parecer da evidência do legado", `${entryPath}/review`, [
           { name: "decision", label: "Parecer", options: { choices } },
           { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
         ])));
       }
-    } catch (error) { detail.textContent = error.message; }
+    } catch (error) { if (request === detailRequest) detail.textContent = error.message; }
   };
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void loadPage();
+  });
   panel.addEventListener("toggle", () => { if (panel.open) void loadPage(); });
-  panel.append(element("summary", "Evidências de manifesto registradas"), output, detail);
+  panel.append(element("summary", "Evidências de manifesto registradas"), form, output, detail);
   return { panel, refresh: () => panel.open && loadPage() };
 }
 

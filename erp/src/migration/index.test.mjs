@@ -114,6 +114,34 @@ test('preserva a evidência de manifesto no corte e exige parecer independente',
   assert.deepEqual(registry.evidence.map(row => row.id), [evidence.id, before.id]);
   assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { cursor: evidence.id })).evidence.map(row => row.id), [before.id]);
   assert.equal((await listMasterImportManifestEvidence(db, { ...reviewer, branchId: 'mg' })).evidence.length, 0);
+  const historicalId = randomUUID();
+  await db.query(`INSERT INTO erp_master_import_manifest_evidence
+    (id, company_id, branch_id, source_reference, report, created_by, created_at)
+    VALUES ($1,$2,$3,'Extracao-UTC',$4,$5,'2001-01-01T23:59:59.999999Z')`,
+  [historicalId, actor.companyId, actor.branchId, approved.report, actor.id]);
+  await db.query(`INSERT INTO erp_master_import_manifest_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+    VALUES ($1,'approve','Parecer posterior ao corte',$2,'2001-01-02T00:00:00Z')`, [historicalId, reviewer.id]);
+  const asOf = '2001-01-01';
+  const historical = await listMasterImportManifestEvidence(db, reviewer, { asOf, status: 'PENDING' });
+  assert.equal(historical.total, '1');
+  assert.deepEqual(historical.filters, { asOf, status: 'PENDING' });
+  assert.deepEqual(historical.evidence.map(row => [row.id, row.decision, row.reviewedAt]), [[historicalId, null, null]]);
+  assert.doesNotMatch(JSON.stringify(historical), /Parecer posterior/);
+  const historicalDossier = await getMasterImportManifestEvidence(db, reviewer, historicalId, { asOf });
+  assert.equal(historicalDossier.asOf, asOf);
+  assert.deepEqual(historicalDossier.report, approved.report);
+  assert.equal(historicalDossier.decision, null);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, status: 'APPROVED' })).total, '0');
+  const after = await listMasterImportManifestEvidence(db, reviewer, { asOf: '2001-01-02', status: 'APPROVED' });
+  assert.deepEqual(after.evidence.map(row => [row.id, row.decision]), [[historicalId, 'approve']]);
+  assert.equal((await listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: historicalId })).total, '1');
+  assert.deepEqual((await listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: historicalId })).evidence, []);
+  await assert.rejects(listMasterImportManifestEvidence(db, reviewer, { asOf, cursor: evidence.id }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(getMasterImportManifestEvidence(db, reviewer, historicalId, { asOf: '2000-12-31' }),
+    { code: 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(listMasterImportManifestEvidence(null, reviewer, { asOf: '2001-02-29' }),
+    { code: 'INVALID_MASTER_IMPORT_MANIFEST_AS_OF' });
   await assert.rejects(db.query('UPDATE erp_master_import_manifest_evidence SET report = \'{}\' WHERE id = $1', [evidence.id]),
     /evidence is immutable/);
   await assert.rejects(db.query('DELETE FROM erp_master_import_manifest_review WHERE evidence_id = $1', [evidence.id]), /evidence is immutable/);

@@ -563,37 +563,67 @@ export async function readMasterImportSourceManifest(db, actor, { cutoffDate, ba
 const manifestEvidenceColumns = `evidence.id, evidence.source_reference AS "sourceReference", evidence.created_by AS "createdBy",
   evidence.created_at AS "createdAt", evidence.report->>'cutoffDate' AS "cutoffDate", review.decision, review.reason AS "reviewReason",
   review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"`;
-const manifestEvidenceScope = `FROM erp_master_import_manifest_evidence evidence
+const manifestEvidenceScope = `WHERE evidence.company_id = $1 AND evidence.branch_id = $2
+  AND (boundary.ends_at IS NULL OR evidence.created_at < boundary.ends_at)`;
+const manifestEvidenceSource = `FROM erp_master_import_manifest_evidence evidence CROSS JOIN boundary
   LEFT JOIN erp_master_import_manifest_review review ON review.evidence_id = evidence.id
-  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+    AND (boundary.ends_at IS NULL OR review.reviewed_at < boundary.ends_at)`;
+const manifestPageSize = 50;
 
-export async function listMasterImportManifestEvidence(db, actor, { cursor } = {}) {
-  const keys = scope(actor);
-  let anchor = null;
-  if (cursor !== undefined) {
-    if (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor)) {
-      fail(400, 'Informe um cursor válido para as evidências de manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_CURSOR');
-    }
-    const { rows } = await db.query(`SELECT evidence.created_at::text AS "createdAt" ${manifestEvidenceScope} AND evidence.id = $3`, [...keys, cursor]);
-    if (!rows.length) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
-    anchor = rows[0].createdAt;
+function validateManifestRegistryCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de referência válida em UTC.', 'INVALID_MASTER_IMPORT_MANIFEST_AS_OF');
   }
-  const { rows } = await db.query(`SELECT ${manifestEvidenceColumns} ${manifestEvidenceScope}
-    AND ($3::timestamptz IS NULL OR (evidence.created_at, evidence.id) < ($3, $4::uuid))
-    ORDER BY evidence.created_at DESC, evidence.id DESC LIMIT 51`, [...keys, anchor, cursor ?? null]);
-  const evidence = rows.slice(0, 50);
-  return { schemaVersion: 1, evidence, nextCursor: rows.length > 50 ? evidence.at(-1).id : null };
 }
 
-export async function getMasterImportManifestEvidence(db, actor, id) {
+export async function listMasterImportManifestEvidence(db, actor, { asOf, status, cursor } = {}) {
   const keys = scope(actor);
+  validateManifestRegistryCutoff(asOf);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação de parecer válida.', 'INVALID_MASTER_IMPORT_MANIFEST_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as evidências de manifesto.', 'INVALID_MASTER_IMPORT_MANIFEST_CURSOR');
+  }
+  const summarized = asOf !== undefined || status !== undefined;
+  const { rows } = await db.query(`WITH boundary AS (
+      SELECT (($3::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), anchor AS (
+      SELECT evidence.created_at, evidence.id
+      FROM erp_master_import_manifest_evidence evidence CROSS JOIN boundary
+      ${manifestEvidenceScope} AND evidence.id = $5::uuid
+    ), selected AS NOT MATERIALIZED (
+      SELECT ${manifestEvidenceColumns} ${manifestEvidenceSource}
+      ${manifestEvidenceScope} AND ($4::text IS NULL OR ${reviewStatus} = $4)
+    ), page AS (
+      SELECT * FROM selected
+      WHERE $5::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $6
+    ), metadata AS (
+      SELECT $5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound",
+        CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM selected) END AS total
+    )
+    SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
+  [...keys, asOf ?? null, status ?? null, cursor ?? null, manifestPageSize + 1, summarized]);
+  if (!rows[0].cursorFound) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
+  const evidence = rows[0].id ? rows.slice(0, manifestPageSize).map(({ cursorFound, total, ...entry }) => entry) : [];
+  return { schemaVersion: 1, evidence, nextCursor: rows.length > manifestPageSize ? evidence.at(-1).id : null,
+    ...(summarized ? { filters: { asOf: asOf ?? null, status: status ?? null }, total: rows[0].total } : {}) };
+}
+
+export async function getMasterImportManifestEvidence(db, actor, id, { asOf } = {}) {
+  const keys = scope(actor);
+  validateManifestRegistryCutoff(asOf);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
   }
-  const { rows: [evidence] } = await db.query(`SELECT ${manifestEvidenceColumns}, evidence.report
-    ${manifestEvidenceScope} AND evidence.id = $3`, [...keys, id]);
+  const { rows: [evidence] } = await db.query(`WITH boundary AS (
+      SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    )
+    SELECT ${manifestEvidenceColumns}, evidence.report ${manifestEvidenceSource}
+    ${manifestEvidenceScope} AND evidence.id = $3`, [...keys, id, asOf ?? null]);
   if (!evidence) fail(404, 'Evidência de manifesto não encontrada.', 'MASTER_IMPORT_MANIFEST_EVIDENCE_NOT_FOUND');
-  return evidence;
+  return asOf === undefined ? evidence : { ...evidence, asOf };
 }
 
 export async function createMasterImportManifestEvidence(client, actor, input = {}) {

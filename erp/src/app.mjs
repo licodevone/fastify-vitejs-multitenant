@@ -888,6 +888,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const manifestEvidencePath = `${masterImportBatchPath}/source-manifest/evidence`;
   app.get(manifestEvidencePath, async (request, reply) => {
     const registry = await listMasterImportManifestEvidence(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="registro-manifestos-legado.json"');
     return reply.header('Cache-Control', 'private, no-store').send(registry);
   });
   app.post(manifestEvidencePath, { bodyLimit: 128 * 1024 }, async (request, reply) => {
@@ -899,7 +900,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.code(201).header('Cache-Control', 'private, no-store').send(evidence);
   });
   app.get(`${manifestEvidencePath}/:id`, async (request, reply) => {
-    const evidence = await getMasterImportManifestEvidence(pool, requireActor(request), request.params.id);
+    const evidence = await getMasterImportManifestEvidence(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-manifesto-legado.json"');
     return reply.header('Cache-Control', 'private, no-store').send(evidence);
   });

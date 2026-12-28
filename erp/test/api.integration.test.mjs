@@ -98,10 +98,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pendingDelivery.activeReceiptCount, '1');
   assert.equal(pendingDelivery.reversedReceiptCount, '0');
   assert.ok(Date.parse(pendingDelivery.lastReceiptAt));
+  const receiptIdleQuery = `&orderId=${id}&minReceiptIdleDays=0`;
+  const receiptIdlePage = await get(`${supplierWorklistPath}${receiptIdleQuery}`, controller);
+  assert.equal(receiptIdlePage.orders[0].receiptActivitySource, 'LAST_RECEIPT');
+  assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(receiptIdlePage.orders[0].receiptActivityOn));
+  assert.ok(Number.isInteger(receiptIdlePage.orders[0].receiptIdleDays));
   const awaitingFirstReceipt = await get(`${supplierWorklistPath}&orderId=${id}&receiptProgress=AWAITING_FIRST_RECEIPT`, controller);
   assert.deepEqual(awaitingFirstReceipt.orders, []);
   const supplierDeliveryExportPath = '/api/procurement/supplier-delivery/worklist/export?status=UPCOMING';
   await get(supplierDeliveryExportPath, requester, 403);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}${receiptIdleQuery}`, controller), {
+    schemaVersion: 1, ...receiptIdlePage, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, minReceiptIdleDays: 0 },
+  });
   const supplierDeliveryDownload = await app.inject({ url: supplierDeliveryExportPath, headers: { cookie: controller } });
   assert.equal(supplierDeliveryDownload.statusCode, 200, supplierDeliveryDownload.payload);
   assert.equal(supplierDeliveryDownload.headers['content-disposition'], 'attachment; filename="fila-entregas-fornecedores.json"');
@@ -904,6 +912,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const manifestDownload = await app.inject({ url: `${manifestDossierPath}?download=1`, headers: { cookie: masterData } });
   assert.equal(manifestDownload.headers['content-disposition'], 'attachment; filename="evidencia-manifesto-legado.json"');
   assert.deepEqual(manifestDownload.json(), rejectedManifest.json());
+  const manifestReviewDate = rejectedManifest.json().reviewedAt.slice(0, 10);
+  const manifestReviewWindow = `${manifestEvidencePath}?asOf=${manifestReviewDate}&status=REJECTED`;
+  const filteredManifest = await get(manifestReviewWindow, controller);
+  assert.equal(filteredManifest.total, '1');
+  assert.deepEqual(filteredManifest.evidence.map(row => [row.id, row.decision]), [[manifestEvidence.id, 'reject']]);
+  const filteredManifestJson = await app.inject({ url: `${manifestReviewWindow}&download=1`, headers: { cookie: masterData } });
+  assert.equal(filteredManifestJson.headers['content-disposition'], 'attachment; filename="registro-manifestos-legado.json"');
+  assert.deepEqual(filteredManifestJson.json(), filteredManifest);
+  assert.equal((await get(manifestReviewWindow, remoteController)).total, '0');
+  await get(`${manifestDossierPath}?asOf=2000-01-01`, controller, 404);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -8837,6 +8855,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(verifiedDossier.removalVerification, removalVerification);
   const verifiedWithdrawal = await get(`${removalFollowUpPath}VERIFIED&download=1`, accessVerifier);
   assert.deepEqual(verifiedWithdrawal.summary.removalSummary, { pending: 0, recorded: 1, overdue: 0, awaitingVerification: 0, verified: 1 });
+  const removalRolesPath = `${removalFollowUpPath}VERIFIED&removalByRole=1`;
+  const withdrawalRoles = await get(removalRolesPath, accessVerifier);
+  assert.equal(withdrawalRoles.filters.removalByRole, '1');
+  assert.deepEqual(withdrawalRoles.summary.removalByRole,
+    [{ role: verifiedWithdrawal.entries[0].grant.role, ...verifiedWithdrawal.summary.removalSummary }]);
+  assert.deepEqual(await get(`${removalRolesPath}&download=1`, accessVerifier), withdrawalRoles);
   assert.deepEqual(verifiedWithdrawal.entries[0].removalFollowUp, { ...recordedWithdrawal.entries[0].removalFollowUp,
     verificationStatus: 'VERIFIED', verifiedAt: removalVerification.verifiedAt });
   assert.doesNotMatch(JSON.stringify(verifiedWithdrawal), /IAM-EXT|verifiedBy|recordedBy/);
@@ -9339,6 +9363,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ...escalationDownload.json(), filters: currentEscalationFilter,
   });
   assert.equal((await get(`${escalationQueuePath}?cycleStatus=INVALID`, crmManager, 400)).code, 'CRM_ESCALATION_INVALID_CYCLE_STATUS');
+  const escalationTiming = '&minPendingMinutes=0&timing=1';
+  const escalationTimingFilters = { minPendingMinutes: 0, timing: '1' };
+  assert.deepEqual(await get(`${escalationQueuePath}?ownership=MINE${escalationTiming}`, crmAgent),
+    { ...escalationQueue, filters: escalationTimingFilters });
+  assert.deepEqual(await get(`${escalationSummaryPath}${escalationTiming}`, crmAgent),
+    { ...escalationSummary, filters: escalationTimingFilters });
+  assert.deepEqual(await get(`${escalationExportPath}${escalationTiming}`, crmAgent),
+    { ...escalationDownload.json(), filters: escalationTimingFilters });
+  assert.equal((await get(`${escalationQueuePath}?minPendingMinutes=-1`, crmManager, 400)).code, 'CRM_ESCALATION_INVALID_PENDING_MINUTES');
   const escalationSearch = { ticketId: ticket.id, evidenceReference: 'atendimento-01' };
   const escalationSearchQuery = new URLSearchParams(escalationSearch);
   assert.deepEqual(await get(`${escalationQueuePath}?ownership=MINE&${escalationSearchQuery}`, crmAgent), {

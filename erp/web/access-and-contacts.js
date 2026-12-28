@@ -255,6 +255,7 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
         ["VERIFICATION_OVERDUE", "Conferência em atraso"], ["VERIFIED_ON_TIME", "Conferida no prazo"],
         ["VERIFIED_LATE", "Conferida fora do prazo"]] }),
     field("removalDeadlineDays", "Prazo da evidência em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
+    field("removalByRole", "Retiradas por papel", { optional: true, choices: [["", "Omitir"], ["1", "Mostrar"]] }),
     field("verificationDeadlineDays", "Prazo da conferência em dias completos", { type: "number", min: 0, max: 3650, optional: true }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
@@ -303,17 +304,18 @@ function renderAccessFollowUp({ api, element, button, field, makeTable, personLa
               { VERIFIED_ON_TIME: "No prazo", VERIFIED_LATE: "Fora do prazo" }[removalFollowUp.verificationTimeliness] ?? "—"] : [])] : []),
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
       if (summary.removalSummary) {
-        const { pending, recorded, overdue, awaitingVerification, verified } = summary.removalSummary;
         const deadline = filters.removalDeadlineDays;
-        output.prepend(makeTable(["Evidência pendente", "Evidência registrada", "Aguardando conferência", "Evidência conferida",
+        const removalCounts = row => [row.pending, row.recorded, row.awaitingVerification, row.verified, ...(deadline === null ? [] : [row.overdue]),
+          ...(showRemovalTimeliness ? [row.recordedOnTime, row.recordedLate] : []),
+          ...(showVerificationTime ? [row.verificationOverdue, row.verifiedOnTime, row.verifiedLate] : [])];
+        const roles = summary.removalByRole;
+        output.prepend(makeTable([...(roles ? ["Papel"] : []), "Evidência pendente", "Evidência registrada", "Aguardando conferência", "Evidência conferida",
           ...(deadline === null ? [] : [`Evidências pendentes há pelo menos ${deadline} dias`]),
           ...(showRemovalTimeliness ? ["Entregues no prazo", "Entregues fora do prazo"] : []),
           ...(showVerificationTime ? [`Conferências pendentes há pelo menos ${filters.verificationDeadlineDays} dias`,
             "Conferidas no prazo", "Conferidas fora do prazo"] : [])],
-          [[pending, recorded, awaitingVerification, verified, ...(deadline === null ? [] : [overdue]),
-            ...(showRemovalTimeliness ? [summary.removalSummary.recordedOnTime, summary.removalSummary.recordedLate] : []),
-            ...(showVerificationTime ? [summary.removalSummary.verificationOverdue, summary.removalSummary.verifiedOnTime,
-              summary.removalSummary.verifiedLate] : [])]]));
+          roles ? [["Total do recorte", ...removalCounts(summary.removalSummary)],
+            ...roles.map(row => [roleLabel(row.role), ...removalCounts(row)])] : [removalCounts(summary.removalSummary)]));
       }
       if (summary.byChangedField) {
         output.prepend(makeTable(["Campo alterado", "Concessões na filial"],
