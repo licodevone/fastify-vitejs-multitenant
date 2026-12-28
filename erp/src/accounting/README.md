@@ -246,6 +246,8 @@ A gestão contábil propõe uma conta de crédito de ativo, ativa e postável, p
 
 Use `asOf=AAAA-MM-DD` no painel e na exportação para consultar as regras de pagamento conhecidas ao fim do dia UTC, com a mesma semântica do cadastro de vendas.
 
+As listas de regras de vendas e pagamento de compras aceitam `reviewedFrom` e `reviewedTo`, inclusive, pela data UTC do parecer. Use o filtro em conjunto com a moeda, a situação e o corte. Pareceres posteriores ao corte ficam fora do recorte. A consulta define a regra vigente antes de aplicar a faixa de datas, e o JSON registra os limites usados.
+
 Os dois cadastros de regras aceitam `limit` de 1 a 100 e devolvem `filteredCount` como texto e `nextCursor` ao pedir uma página. Envie `nextCursor` como `cursor`, mantendo moeda, situação e data de corte. O cursor precisa identificar uma regra visível no recorte da filial. O cálculo da vigência considera todo o histórico visível até o corte, antes do filtro por situação e da paginação. Os painéis usam páginas de 50 regras, e `download=1` exporta a mesma página.
 
 A simulação de compras usa a regra vigente da moeda ou a conta padrão `BANK`. Pagamentos efetivos registram o identificador da regra no próprio documento, disponível no dossiê do pagamento. O estorno inverte as contas registradas no lançamento original, mesmo que a regra vigente tenha mudado. O plano de contas protege contas com regras de pagamento vigentes, e o resumo histórico de caixa inclui créditos do pagamento em contas configuradas.

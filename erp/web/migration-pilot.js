@@ -397,6 +397,46 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   return details;
 }
 
+function renderPayrollDossier(path, { api, element, field, makeTable, statuses }) {
+  const panel = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar histórico', 'secondary');
+  submit.type = 'submit';
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const download = element('a', 'Baixar dossiê atual em JSON', 'secondary');
+  download.href = `${path}/export`;
+  form.append(field('asOf', 'Data de corte (UTC)', { type: 'date', optional: true }), submit);
+  panel.append(element('summary', 'Dossiê do movimento'), download, form, output);
+  const dateTime = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const cutoff = new FormData(form).get('asOf');
+    const query = cutoff ? `?${new URLSearchParams({ asOf: cutoff })}` : '';
+    submit.disabled = true;
+    output.textContent = 'Consultando histórico…';
+    try {
+      const { input } = await api(path + query);
+      const exportLink = element('a', 'Baixar histórico consultado em JSON', 'secondary');
+      exportLink.href = `${path}/export${query}`;
+      const scope = input.asOf ? `Histórico até o fim de ${input.asOf} (UTC).` : 'Histórico atual.';
+      const assignment = input.assignmentValid ? 'Dentro da vigência' : 'Fora da vigência';
+      output.replaceChildren(element('p', `${scope} Vínculo pelo cadastro atual: ${assignment}.`),
+        makeTable(['Versão', 'Registro em UTC', 'Situação', 'Data do movimento', 'Quantidade', 'Justificativa'],
+          input.history.map(row => [row.version, dateTime.format(new Date(row.actedAt)), statuses[row.status],
+            row.eventDate, row.quantity, row.reviewReason ?? '—'])), exportLink);
+      if (input.historyTruncated) output.append(element('p', 'Exibindo as 100 revisões mais recentes do recorte.'));
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return panel;
+}
+
 export function renderPayroll(container, { actor, api, element, button, field, makeTable, openOperationalForm, initialMonth, periodChanged }) {
   const base = '/api/payroll';
   const title = element('h2', 'Movimentos internos de folha');
@@ -449,9 +489,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         const actions = element('div', undefined, 'filter');
         const inputPath = `${base}/inputs/${encodeURIComponent(input.id)}`;
         const url = `${inputPath}/actions`;
-        const dossier = element('a', 'Baixar dossiê do movimento em JSON', 'secondary');
-        dossier.href = `${inputPath}/export`;
-        actions.append(dossier);
+        actions.append(renderPayrollDossier(inputPath, { api, element, field, makeTable, statuses }));
         if (actor.role === 'payroll_preparer' && actor.id === input.ownerId && ['DRAFT', 'REJECTED'].includes(input.status)) {
           actions.append(button('Revisar dados', () => openOperationalForm('Revisar movimento', `${url}/revise`, [
             { name: 'eventDate', label: 'Data do movimento', options: { type: 'date', value: input.eventDate } },
@@ -645,9 +683,7 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
         : element('p', 'Nenhum movimento com pendência na competência.');
       const hasReviewTarget = report.filters.reviewTargetHours !== undefined;
       const rows = report.inputs.map(input => {
-        const dossier = element('a', 'Baixar dossiê');
-        dossier.href = `${base}/inputs/${encodeURIComponent(input.id)}/export`;
-        dossier.setAttribute('aria-label', `Baixar dossiê do movimento ${input.reference}`);
+        const dossier = renderPayrollDossier(`${base}/inputs/${encodeURIComponent(input.id)}`, { api, element, field, makeTable, statuses });
         return [input.reference, input.categoryName, input.eventDate, statuses[input.status],
           input.revisionAgeDays, ...(hasReviewTarget ? [reviewTimings[input.reviewTiming] ?? '—'] : []),
           input.blockers.map(code => labels[code]).join(', '), dossier];

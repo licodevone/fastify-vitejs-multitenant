@@ -199,20 +199,26 @@ export async function listPayrollInputs(db, actor, {
   return paginated(rows, 'inputs');
 }
 
-export async function getPayrollInput(db, actor, inputId) {
+export async function getPayrollInput(db, actor, inputId, { asOf } = {}) {
   requireRead(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC válida para o dossiê.', 'INVALID_PAYROLL_INPUT_CUTOFF');
+  }
   const { rows } = await db.query(
     `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables}
      JOIN erp_payroll_revision revision ON revision.input_id = entry.id
-     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3 ORDER BY revision.version DESC LIMIT $4`,
-    [actor.companyId, actor.branchId, id(inputId, 404, 'PAYROLL_INPUT_NOT_FOUND'), pageSize + 1],
+     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3
+       AND ($5::date IS NULL OR revision.acted_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ORDER BY revision.version DESC LIMIT $4`,
+    [actor.companyId, actor.branchId, id(inputId, 404, 'PAYROLL_INPUT_NOT_FOUND'), pageSize + 1, asOf ?? null],
   );
   if (!rows.length) fail(404, 'Apontamento não encontrado.', 'PAYROLL_INPUT_NOT_FOUND');
-  return { ...rows[0], history: rows.slice(0, pageSize), historyTruncated: rows.length > pageSize };
+  return { ...rows[0], history: rows.slice(0, pageSize), historyTruncated: rows.length > pageSize,
+    ...(asOf === undefined ? {} : { asOf, assignmentBasis: 'CURRENT_ASSIGNMENT' }) };
 }
 
-export async function exportPayrollInput(db, actor, inputId) {
-  return { schemaVersion: 1, input: await getPayrollInput(db, actor, inputId) };
+export async function exportPayrollInput(db, actor, inputId, selection) {
+  return { schemaVersion: 1, input: await getPayrollInput(db, actor, inputId, selection) };
 }
 
 async function insertRevision(client, actor, inputId, period, version, event, status, action, reviewReason = null) {

@@ -730,12 +730,26 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
         schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, orderId: order.id,
           minCompletedMinutes: 25, maxCompletedMinutes: 25, limit: 50 }, ...completed,
       });
+      const finishDay = completed.steps[0].finishedAt.slice(0, 10);
+      const previousDay = new Date(Date.parse(finishDay) - 86400000).toISOString().slice(0, 10);
+      const finishWindow = { finishedFrom: finishDay, finishedTo: finishDay };
+      const inclusiveFinish = { ...durationFilter, ...finishWindow };
+      assert.deepEqual(await listRouteExecutionWorklist(client, planner, { orderId: order.id, ...finishWindow }), completed);
+      assert.deepEqual(await listRouteExecutionWorklist(client, planner, { orderId: order.id, finishedTo: previousDay }), emptyTimingPage);
+      assert.deepEqual(await listRouteExecutionWorklist(client, other, inclusiveFinish), emptyTimingPage);
+      assert.deepEqual(await exportRouteExecutionWorklist(client, planner, inclusiveFinish), {
+        schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, orderId: order.id,
+          minCompletedMinutes: 25, maxCompletedMinutes: 25, limit: 50, ...finishWindow }, ...completed,
+      });
       throw rollbackReadyFixture;
     }), error => error === rollbackReadyFixture);
     await assert.rejects(worklist({ minReadyMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_READY_MINUTES' });
     await assert.rejects(worklist({ minRunningMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_RUNNING_MINUTES' });
     await assert.rejects(worklist({ minCompletedMinutes: '2', maxCompletedMinutes: '1' }),
       { code: 'INVALID_ROUTE_EXECUTION_COMPLETED_MINUTES' });
+    await assert.rejects(worklist({ finishedFrom: '2026-01-02', finishedTo: '2026-01-01' }),
+      { code: 'INVALID_ROUTE_EXECUTION_FINISH_WINDOW' });
+    await assert.rejects(worklist({ finishedTo: '2026-02-30' }), { code: 'INVALID_ROUTE_EXECUTION_FINISH_WINDOW' });
     assert.deepEqual(await worklist(waiting), waitingPage);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, waiting), {
       schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...waiting }, ...waitingPage,

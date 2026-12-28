@@ -16,6 +16,8 @@ O filtro `categoryCode` busca o código completo da categoria. `eventFrom` e `ev
 
 `GET /api/payroll/inputs/:id/export` baixa o dossiê JSON do apontamento com `schemaVersion: 1`, a revisão vigente, o histórico de até 100 revisões e o indicador de truncamento. O painel oferece o download com o mesmo escopo de filial e as mesmas permissões da consulta individual.
 
+A consulta individual e o download aceitam `asOf=AAAA-MM-DD` para mostrar as revisões registradas até o fim do dia em UTC. A revisão mais recente nesse recorte é a principal no dossiê. Uma data anterior à primeira revisão retorna 404. A validade do vínculo continua sendo calculada pelo cadastro atual para cada data do movimento e é identificada por `assignmentBasis: "CURRENT_ASSIGNMENT"` no recorte histórico.
+
 A prévia mensal apresenta a contagem completa por situação, até 100 registros de detalhe e o total de vínculos cuja data deixou de ser válida após mudanças no RH. O painel exibe as contagens por situação e o total da competência inteira junto à lista paginada. O resumo sempre considera a competência inteira. `readyForSubmission` é sempre falso. A prévia é de conferência interna e não contém remunerações calculadas, documentos pessoais, tributos, contabilidade ou transmissão.
 
 A conferência agrega os apontamentos por categoria e unidade. Informa o total da categoria, quantos ficaram fora da vigência do vínculo e quantos estão aprovados com vínculo válido. A soma decimal textual considera os aprovados com vínculo válido, com zero quando nenhum se enquadra. `GET /api/payroll/preview/export?period=AAAA-MM` baixa o resumo agregado da filial, com `schemaVersion: 1`, sem a lista de movimentos, identificadores de colaboradores ou observações individuais.

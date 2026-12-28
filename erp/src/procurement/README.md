@@ -22,6 +22,8 @@ Use `receiptActivity=1` para mostrar a data local do último recebimento vigente
 
 O campo `daysOverdue` conta os dias corridos de atraso na data local da filial. É zero para prazos de hoje ou futuros e `null` para pedidos sem prazo. Os limites opcionais `minOverdueDays` e `maxOverdueDays` aceitam inteiros positivos em ordem crescente. Qualquer limite seleciona somente pedidos vencidos, incluindo os dias informados. Com `sku`, o objeto `skuSummary` mostra as quantidades pendente e em atraso desse produto no recorte integral, em texto exato, no painel e no JSON.
 
+Com um `sku` exato, use `minPendingQuantity` e `maxPendingQuantity` para buscar pedidos pela quantidade ainda pendente daquele SKU em cada pedido. Os limites são inclusivos, em texto inteiro não negativo, com até 30 dígitos. O filtro considera apenas recebimentos vigentes e se aplica antes dos totais e da paginação. Cada pedido mantém o detalhe de todos os itens pendentes. O download preserva o intervalo e os totais do recorte.
+
 `dueFrom` e `dueTo` filtram pela data de entrega prevista, com limites inclusivos em `AAAA-MM-DD`. Qualquer limite exclui pedidos sem prazo. A fila e o download aplicam o recorte antes dos totais e da paginação.
 
 Quando há mais pedidos, `nextCursor` identifica o último pedido da página pela data prevista e UUID. Envie esse valor em `cursor` junto aos mesmos filtros para seguir a fila. Pedidos sem prazo permanecem no fim. O painel mantém o recorte ao navegar e baixar uma página e permite filtrar pelo UUID do fornecedor.

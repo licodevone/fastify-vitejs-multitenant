@@ -4980,7 +4980,9 @@ function renderSalesRevenueRules() {
   output.setAttribute("aria-live", "polite");
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("asOf", "Data de corte em UTC", { type: "date", optional: true }), submit);
+    field("asOf", "Data de corte em UTC", { type: "date", optional: true }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }), submit);
   if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
     openOperationalForm("Propor contas de vendas", path, [
       { name: "currency", label: "Moeda", options: { maxLength: 3, placeholder: "BRL" } },
@@ -5283,7 +5285,9 @@ function renderPurchasePaymentRules() {
   submit.type = "submit";
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
     field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("asOf", "Data de corte em UTC", { type: "date", optional: true }), submit);
+    field("asOf", "Data de corte em UTC", { type: "date", optional: true }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { type: "date", optional: true }),
+    field("reviewedTo", "Parecer até (UTC)", { type: "date", optional: true }), submit);
   const actor = state.actor;
   if (actor.role === "accounting_manager") form.append(button("Propor regra", () =>
     openOperationalForm("Propor conta de pagamento de compra", path, [

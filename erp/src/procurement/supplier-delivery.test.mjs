@@ -44,6 +44,10 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { receiptProgress: ['PARTIALLY_RECEIVED'] }),
     { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
+  for (const filters of [{ minPendingQuantity: '1' }, { sku: 'A', minPendingQuantity: '2', maxPendingQuantity: '1' },
+    { sku: 'A', maxPendingQuantity: '1.5' }, { sku: 'A', minPendingQuantity: '1'.repeat(31) }]) {
+    await assert.rejects(listSupplierDeliveryWorklist(null, actor, filters), { code: 'INVALID_SUPPLIER_DELIVERY_PENDING_QUANTITY_RANGE' });
+  }
   await assert.rejects(exportSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(exportSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
 });
@@ -173,6 +177,18 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.deepEqual(skuPage.skuSummary, { sku: 'A', pendingQuantity: '8', overdueQuantity: '1' });
   assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { sku: 'A', cursor: skuPage.nextCursor, limit: 1 })).skuSummary,
     skuPage.skuSummary);
+  const quantityRange = { sku: 'A', minPendingQuantity: '1', maxPendingQuantity: '1', limit: 1 };
+  const firstQuantityPage = await listSupplierDeliveryWorklist(db, actor, quantityRange);
+  assert.deepEqual(firstQuantityPage.orders.map(order => order.id), [incomplete]);
+  assert.deepEqual(firstQuantityPage.skuSummary, { sku: 'A', pendingQuantity: '2', overdueQuantity: '1' });
+  const lastQuantityFilters = { ...quantityRange, cursor: firstQuantityPage.nextCursor };
+  const lastQuantityPage = await listSupplierDeliveryWorklist(db, actor, lastQuantityFilters);
+  assert.deepEqual(lastQuantityPage.orders.map(order => order.id), [tomorrow]);
+  assert.deepEqual(lastQuantityPage.skuSummary, firstQuantityPage.skuSummary);
+  assert.deepEqual(lastQuantityPage.summary, firstQuantityPage.summary);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, lastQuantityFilters), {
+    schemaVersion: 1, ...lastQuantityPage, filters: { supplierId: null, status: null, ...lastQuantityFilters },
+  });
   assert.deepEqual(worklist.summary, [
     { deliveryStatus: 'OVERDUE', orderCount: '1', pendingLineCount: '2' },
     { deliveryStatus: 'DUE_TODAY', orderCount: '1', pendingLineCount: '2' },

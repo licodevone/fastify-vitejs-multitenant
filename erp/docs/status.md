@@ -369,6 +369,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Transporte. A fila de cargas mostra a quantidade de embarques pendentes em atraso, com filtro mínimo e totais antes da paginação.
 - Fiscal. O histórico de ensaios internos de NF-e por pré-entrada permite consultar a situação da revisão em uma data de corte UTC.
 
+- Contabilidade. Os cadastros de regras de vendas e pagamento de compras filtram pelo intervalo UTC do parecer, preservando a vigência na data consultada.
+- Compras. A fila de entregas filtra a quantidade pendente de um SKU por pedido, com limites inclusivos após descontar os recebimentos vigentes.
+- Produção. A fila de execução filtra etapas pelo intervalo UTC de encerramento e informa a duração no recorte.
+- Folha. O dossiê de apontamentos mostra a revisão e a trilha conhecidas até a data de corte UTC, com validade de vínculo baseada no cadastro atual.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

@@ -1674,9 +1674,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), request.query));
   app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), request.query));
-  app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));
+  app.get('/api/payroll/inputs/:id', async request => ({
+    input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id, request.query),
+  }));
   app.get('/api/payroll/inputs/:id/export', async (request, reply) => {
-    const report = await exportPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id);
+    const report = await exportPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-apontamento-folha.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_operator', 'warehouse', 'controller'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -94,7 +95,7 @@ export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) 
 
 async function readRouteExecutionWorklist(db, actor, {
   sku, orderId, stepSequence, status, lifecycleStatus, readiness, timingStatus, minReadyMinutes, minRunningMinutes, limit = pageSize, cursor,
-  minCompletedMinutes, maxCompletedMinutes,
+  minCompletedMinutes, maxCompletedMinutes, finishedFrom, finishedTo,
 } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
@@ -115,6 +116,10 @@ async function readRouteExecutionWorklist(db, actor, {
     && (!Number.isInteger(value) || value < 0 || value > 5256000))
       || (minimumCompleted !== undefined && maximumCompleted !== undefined && minimumCompleted > maximumCompleted)) {
     fail(400, 'Informe limites válidos de duração, em minutos completos, na ordem crescente.', 'INVALID_ROUTE_EXECUTION_COMPLETED_MINUTES');
+  }
+  if ((finishedFrom !== undefined && !isBusinessDate(finishedFrom))
+    || (finishedTo !== undefined && !isBusinessDate(finishedTo)) || (finishedFrom && finishedTo && finishedFrom > finishedTo)) {
+    fail(400, 'Informe um intervalo válido de encerramento em UTC.', 'INVALID_ROUTE_EXECUTION_FINISH_WINDOW');
   }
   const position = typeof cursor === 'string' && cursor.trim() === cursor ? cursor.split('/') : [];
   const [cursorOrder, cursorStep] = position;
@@ -173,7 +178,8 @@ async function readRouteExecutionWorklist(db, actor, {
           THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - "readySince") / 60)) END AS "readyMinutes",
         CASE WHEN $14::integer IS NOT NULL AND "lifecycleStatus" = 'IN_PROGRESS'
           THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - "startedAt") / 60)) END AS "runningMinutes",
-        CASE WHEN ($15::integer IS NOT NULL OR $16::integer IS NOT NULL) AND "finishedAt" >= "startedAt"
+        CASE WHEN ($15::integer IS NOT NULL OR $16::integer IS NOT NULL OR $17::date IS NOT NULL OR $18::date IS NOT NULL)
+          AND "finishedAt" >= "startedAt"
           THEN floor(extract(epoch FROM "finishedAt" - "startedAt") / 60) END AS "completedMinutes"
       FROM candidates WHERE ($5::int IS NULL OR "stepSequence" = $5)
         AND ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR "lifecycleStatus" = $7)
@@ -184,6 +190,8 @@ async function readRouteExecutionWorklist(db, actor, {
         AND ($14::integer IS NULL OR "runningMinutes" >= $14)
         AND ($15::integer IS NULL OR "completedMinutes" >= $15)
         AND ($16::integer IS NULL OR "completedMinutes" <= $16)
+        AND ($17::date IS NULL OR "finishedAt" >= ($17::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($18::date IS NULL OR "finishedAt" < (($18::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), anchor AS (
       SELECT id, released_at FROM erp_production_order
       WHERE company_id = $1 AND branch_id = $2 AND id = $11::uuid AND released_at IS NOT NULL
@@ -207,14 +215,16 @@ async function readRouteExecutionWorklist(db, actor, {
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) - (ARRAY['released_at']
       || CASE WHEN $13::integer IS NULL THEN ARRAY['readySince', 'readyMinutes'] ELSE ARRAY[]::text[] END
       || CASE WHEN $14::integer IS NULL THEN ARRAY['runningMinutes'] ELSE ARRAY[]::text[] END
-      || CASE WHEN $14 IS NULL AND $15 IS NULL AND $16 IS NULL THEN ARRAY['startedAt'] ELSE ARRAY[]::text[] END
-      || CASE WHEN $15 IS NULL AND $16 IS NULL THEN ARRAY['finishedAt', 'completedMinutes'] ELSE ARRAY[]::text[] END)
+      || CASE WHEN $14 IS NULL AND $15 IS NULL AND $16 IS NULL AND $17 IS NULL AND $18 IS NULL
+          THEN ARRAY['startedAt'] ELSE ARRAY[]::text[] END
+      || CASE WHEN $15 IS NULL AND $16 IS NULL AND $17 IS NULL AND $18 IS NULL
+          THEN ARRAY['finishedAt', 'completedMinutes'] ELSE ARRAY[]::text[] END)
       ORDER BY released_at, "orderId", "stepSequence") FROM page), '[]') AS steps,
       coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "timingStatus") FROM summary), '[]') AS "timingSummary",
       ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
   [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1,
     readiness === undefined ? null : readiness === 'READY_TO_START', timingStatus ?? null, cursorOrder ?? null, cursorStep ?? null,
-    minimumWait ?? null, minimumRun ?? null, minimumCompleted ?? null, maximumCompleted ?? null]);
+    minimumWait ?? null, minimumRun ?? null, minimumCompleted ?? null, maximumCompleted ?? null, finishedFrom ?? null, finishedTo ?? null]);
   if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_ROUTE_EXECUTION_WORKLIST_CURSOR');
   const truncated = steps.length > size;
   const last = steps[size - 1];
@@ -226,6 +236,7 @@ async function readRouteExecutionWorklist(db, actor, {
       ...(minimumRun === undefined ? {} : { minRunningMinutes: minimumRun }),
       ...(minimumCompleted === undefined ? {} : { minCompletedMinutes: minimumCompleted }),
       ...(maximumCompleted === undefined ? {} : { maxCompletedMinutes: maximumCompleted }),
+      ...(finishedFrom === undefined ? {} : { finishedFrom }), ...(finishedTo === undefined ? {} : { finishedTo }),
       ...(cursor === undefined ? {} : { cursor: `${cursorOrder.toLowerCase()}/${cursorStep}` }) },
     steps: steps.slice(0, size), truncated, timingSummary,
     ...(truncated || cursor !== undefined ? { nextCursor: truncated ? `${last.orderId}/${last.stepSequence}` : null } : {}),

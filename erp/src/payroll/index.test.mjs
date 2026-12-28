@@ -36,6 +36,9 @@ test('protege funções e rejeita valores monetários e competências inválidas
     preparer, { period: '2026-13' }), { code: 'INVALID_PAYROLL_PERIOD' });
   await assert.rejects(listPayrollAssignments(null, preparer, { period, collaboratorCode: 'FUNC%01' }),
     { code: 'INVALID_PAYROLL_SEARCH' });
+  for (const asOf of ['2026-02-30', '', ['2026-04-10'], null]) {
+    await assert.rejects(getPayrollInput(null, officer, randomUUID(), { asOf }), { code: 'INVALID_PAYROLL_INPUT_CUTOFF' });
+  }
   await assert.rejects(createPayrollInput(null, preparer, {
     period, collaboratorId: randomUUID(), assignmentId: randomUUID(), categoryCode: category.code, reference: 'A1',
     eventDate: '2026-04-10', quantity: '3', grossSalaryMinor: '90000',
@@ -342,6 +345,17 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal((await listPayrollReadiness(db, officer, { ...ageSelection, minRevisionDays: '5' })).filteredTotal, 0);
   assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, ageSelection)).filteredTotal, 0);
   await transaction(db, client => applyPayrollAction(client, preparer, older, 'submit', { version: 1 }));
+  const olderDossier = await getPayrollInput(db, officer, older);
+  const draftDay = new Date(olderDossier.history.at(-1).actedAt).toISOString().slice(0, 10);
+  const selectedDossier = await getPayrollInput(db, officer, older, { asOf: draftDay });
+  assert.deepEqual(selectedDossier, {
+    ...olderDossier.history.at(-1), asOf: draftDay, assignmentBasis: 'CURRENT_ASSIGNMENT',
+    history: [olderDossier.history.at(-1)], historyTruncated: false,
+  });
+  assert.deepEqual(await exportPayrollInput(db, officer, older, { asOf: draftDay }), { schemaVersion: 1, input: selectedDossier });
+  await assert.rejects(getPayrollInput(db, officer, older, { asOf: '2000-01-01' }), { code: 'PAYROLL_INPUT_NOT_FOUND' });
+  await assert.rejects(getPayrollInput(db, { ...officer, branchId: 'mg' }, older, { asOf: draftDay }),
+    { code: 'PAYROLL_INPUT_NOT_FOUND' });
   const submittedAge = await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS', revisionAge: '1', minRevisionDays: '0' });
   assert.deepEqual(submittedAge.inputs.map(({ id, revisionAgeDays }) => [id, revisionAgeDays]), [[older, 0]]);
   assert.equal((await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS' })).filteredTotal, 0);

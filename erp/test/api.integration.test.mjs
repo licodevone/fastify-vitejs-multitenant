@@ -360,6 +360,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const purchaseRulePage = await get(`${purchaseRuleHistoryPath}&limit=1`, controller);
   assert.deepEqual(purchaseRulePage, { ...purchaseRuleHistory, filteredCount: '1', nextCursor: null });
   assert.deepEqual(await get(`${purchaseRuleHistoryPath}&limit=1&download=1`, controller), purchaseRulePage);
+  const purchaseReviewWindow = `&reviewedFrom=${purchaseRuleCutoff}&reviewedTo=${purchaseRuleCutoff}`;
+  const purchaseRuleByReview = await get(`${purchaseRuleHistoryPath}&limit=1${purchaseReviewWindow}`, controller);
+  assert.deepEqual(purchaseRuleByReview, { ...purchaseRulePage,
+    filters: { ...purchaseRulePage.filters, reviewedFrom: purchaseRuleCutoff, reviewedTo: purchaseRuleCutoff } });
+  assert.deepEqual(await get(`${purchaseRuleHistoryPath}&limit=1${purchaseReviewWindow}&download=1`, controller), purchaseRuleByReview);
+  assert.equal((await get(`${purchaseRuleHistoryPath}&reviewedTo=2026-02-30`, controller, 400)).code, 'INVALID_POSTING_RULE_REVIEW_RANGE');
   assert.deepEqual((await get(`${purchaseRuleHistoryPath}&limit=1&cursor=${purchaseRuleId}`, controller)).rules, []);
   const purchaseDiagnosisAtCutoff = `${purchaseRulePath}/diagnosis?currency=USD&asOf=${purchaseRuleCutoff}`;
   const historicalPurchaseDiagnosis = await get(purchaseDiagnosisAtCutoff, controller);

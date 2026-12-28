@@ -20,7 +20,9 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
     field('minReadyMinutes', 'Espera mínima para iniciar (min)', { type: 'number', optional: true, min: 0, max: 5256000 }),
     field('minRunningMinutes', 'Tempo mínimo em execução (min)', { type: 'number', optional: true, min: 0, max: 5256000 }),
     field('minCompletedMinutes', 'Duração mínima de etapa encerrada (min)', { type: 'number', optional: true, min: 0, max: 5256000 }),
-    field('maxCompletedMinutes', 'Duração máxima de etapa encerrada (min)', { type: 'number', optional: true, min: 0, max: 5256000 }), submit);
+    field('maxCompletedMinutes', 'Duração máxima de etapa encerrada (min)', { type: 'number', optional: true, min: 0, max: 5256000 }),
+    field('finishedFrom', 'Encerramento a partir de (UTC)', { type: 'date', optional: true }),
+    field('finishedTo', 'Encerramento até (UTC)', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   output.tabIndex = -1;
@@ -57,7 +59,8 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
       const { steps, nextCursor, timingSummary } = await api(`${path}${query}`);
       const showWait = params.has('minReadyMinutes');
       const showRun = params.has('minRunningMinutes');
-      const showDuration = params.has('minCompletedMinutes') || params.has('maxCompletedMinutes');
+      const showDuration = params.has('minCompletedMinutes') || params.has('maxCompletedMinutes')
+        || params.has('finishedFrom') || params.has('finishedTo');
       output.replaceChildren();
       if (timingSummary.length) output.append(makeTable([
         'Desvio de tempo', 'Etapas no recorte', 'Minutos previstos', 'Minutos apontados', 'Minutos acima do previsto',
@@ -74,9 +77,10 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
           ? readinessLabels[step.canStart ? 'READY_TO_START' : 'WAITING_FOR_PREDECESSOR'] : lifecycleLabels[step.lifecycleStatus],
         step.varianceMinutes === null ? timingLabels[step.timingStatus] : `${timingLabels[step.timingStatus]} · ${step.varianceMinutes} min`,
         ...(showWait ? [new Date(step.readySince).toLocaleString('pt-BR', { timeZone: 'UTC' }), step.readyMinutes] : []),
-        ...(showRun || showDuration ? [new Date(step.startedAt).toLocaleString('pt-BR', { timeZone: 'UTC' })] : []),
+        ...(showRun || showDuration ? [step.startedAt ? new Date(step.startedAt).toLocaleString('pt-BR', { timeZone: 'UTC' }) : '—'] : []),
         ...(showRun ? [step.runningMinutes] : []),
-        ...(showDuration ? [new Date(step.finishedAt).toLocaleString('pt-BR', { timeZone: 'UTC' }), step.completedMinutes] : []),
+        ...(showDuration ? [step.finishedAt ? new Date(step.finishedAt).toLocaleString('pt-BR', { timeZone: 'UTC' }) : '—',
+          step.completedMinutes ?? '—'] : []),
         stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
       const controls = element('div', undefined, 'filter');

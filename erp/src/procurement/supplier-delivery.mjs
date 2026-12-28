@@ -133,6 +133,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
     AND ($14::int IS NULL OR order_row."daysOverdue" BETWEEN 1 AND $14)
     AND ($15::boolean IS NULL OR (details."reversedReceiptCount" <> '0') = $15)
     AND ($17::int IS NULL OR elapsed.days >= $17)
+    AND ($18::numeric IS NULL OR details.selected_sku_pending >= $18)
+    AND ($19::numeric IS NULL OR details.selected_sku_pending <= $19)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -266,7 +268,7 @@ function overdueDays(value) {
 
 async function readSupplierDeliveryWorklist(db, actor, {
   supplierId, status, orderId, sku, receiptProgress, receiptReversal, minOverdueDays, maxOverdueDays, dueFrom, dueTo,
-  receiptActivity, minReceiptIdleDays, limit = pageSize, cursor,
+  receiptActivity, minReceiptIdleDays, minPendingQuantity, maxPendingQuantity, limit = pageSize, cursor,
 } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
@@ -275,6 +277,15 @@ async function readSupplierDeliveryWorklist(db, actor, {
   }
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
     fail(400, 'Informe o SKU completo do item pendente.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_SKU');
+  }
+  if (minPendingQuantity !== undefined || maxPendingQuantity !== undefined) {
+    if (sku === undefined || [minPendingQuantity, maxPendingQuantity].some(bound => bound !== undefined
+      && (typeof bound !== 'string' || !/^(0|[1-9][0-9]{0,29})$/.test(bound)))
+      || (minPendingQuantity !== undefined && maxPendingQuantity !== undefined
+        && BigInt(minPendingQuantity) > BigInt(maxPendingQuantity))) {
+      fail(400, 'Informe o SKU e limites válidos de quantidade pendente, em inteiros de até 30 dígitos.',
+        'INVALID_SUPPLIER_DELIVERY_PENDING_QUANTITY_RANGE');
+    }
   }
   if (receiptProgress !== undefined && !receiptProgressStates.has(receiptProgress)) {
     fail(400, 'Informe uma etapa de recebimento válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS');
@@ -314,7 +325,8 @@ async function readSupplierDeliveryWorklist(db, actor, {
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
       product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null,
       dueFrom ?? null, dueTo ?? null, maximumDays ?? null, receiptReversalStates.get(receiptReversal) ?? null,
-      receiptActivity === '1' || minimumIdle !== undefined, minimumIdle ?? null]);
+      receiptActivity === '1' || minimumIdle !== undefined, minimumIdle ?? null,
+      minPendingQuantity ?? null, maxPendingQuantity ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
@@ -323,6 +335,8 @@ async function readSupplierDeliveryWorklist(db, actor, {
     ...(receiptReversal === undefined ? {} : { receiptReversal }),
     ...(receiptActivity === undefined ? {} : { receiptActivity }),
     ...(minimumIdle === undefined ? {} : { minReceiptIdleDays: minimumIdle }),
+    ...(minPendingQuantity === undefined ? {} : { minPendingQuantity }),
+    ...(maxPendingQuantity === undefined ? {} : { maxPendingQuantity }),
     ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
     ...(maximumDays === undefined ? {} : { maxOverdueDays: maximumDays }),
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }),

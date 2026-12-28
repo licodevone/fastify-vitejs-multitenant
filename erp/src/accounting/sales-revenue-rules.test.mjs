@@ -77,6 +77,16 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
         asOf: '2025-02-03', status: 'APPROVED', cursor: revised, limit: 1,
       });
       assert.deepEqual(superseded.rules.map(({ id, current }) => [id, current]), [[original, false]]);
+      const reviewWindow = { reviewedFrom: asOf, reviewedTo: asOf, status: 'APPROVED', limit: 1 };
+      const olderDecision = await listSalesRevenueRules(client, controller, reviewWindow);
+      assert.equal(olderDecision.filteredCount, '1');
+      assert.equal(olderDecision.reviewedFrom, asOf);
+      assert.deepEqual(olderDecision.rules.map(({ id, current }) => [id, current]), [[original, false]]);
+      const beforeRevision = await listSalesRevenueRules(client, controller, { ...reviewWindow, asOf });
+      assert.deepEqual(beforeRevision.rules.map(({ id, current }) => [id, current]), [[original, true]]);
+      assert.deepEqual((await listSalesRevenueRules(client, controller, { asOf, reviewedFrom: '2025-02-03' })).rules, []);
+      await assert.rejects(listSalesRevenueRules(client, controller, { ...reviewWindow, cursor: revised }),
+        { code: 'INVALID_POSTING_RULE_CURSOR' });
       assert.deepEqual((await listSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).rules, []);
       await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'SALES-LOCAL'");
       const diagnosis = await diagnoseSalesRevenueRules(client, controller, { asOf, currency: 'BRL' });

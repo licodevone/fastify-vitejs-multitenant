@@ -13,6 +13,8 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
       choices: [['', 'Todos os pedidos'], ['WITH_REVERSAL', 'Com estorno'], ['WITHOUT_REVERSAL', 'Sem estorno']] }),
     field('supplierId', 'UUID do fornecedor', { optional: true, maxLength: 36 }),
     field('orderId', 'UUID do pedido', { optional: true, maxLength: 36 }), field('sku', 'SKU pendente', { optional: true, maxLength: 120 }),
+    field('minPendingQuantity', 'Quantidade pendente mínima do SKU', { optional: true, inputMode: 'numeric', maxLength: 30 }),
+    field('maxPendingQuantity', 'Quantidade pendente máxima do SKU', { optional: true, inputMode: 'numeric', maxLength: 30 }),
     field('minOverdueDays', 'Mínimo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }),
     field('maxOverdueDays', 'Máximo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }),
     field('minReceiptIdleDays', 'Mínimo de dias sem receber', { optional: true, type: 'number', min: 0, max: 3652058 }),
