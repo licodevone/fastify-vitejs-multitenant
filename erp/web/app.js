@@ -3073,7 +3073,13 @@ function renderIntegrationAlertCoverage() {
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
     if (detail) {
       if (detail.filteredCount !== undefined) output.append(element("p", `${detail.filteredCount} evidência(s) no recorte.`));
-      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined;
+      if (detail.timingSummary?.length) {
+        output.append(makeTable(["Fonte", "Situação", "Menos de 1 h", "1 a 23 h", "24 a 71 h", "72 h ou mais"],
+          detail.timingSummary.map(row => [labels[row.source] ?? row.source,
+            row.status === "MATERIALIZED" ? "Alerta registrado" : "Aguardando alerta",
+            row.lessThan1, row.from1To23, row.from24To71, row.from72])));
+      }
+      const timing = detail.filters.timing === "1" || detail.filters.minHours !== undefined || detail.filters.timingSummary === "1";
       output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência",
         ...(timing ? ["Registro do alerta", "Horas decorridas"] : []), "Estado do alerta", "Alerta"], detail.entries.map(row => {
         const alert = row.alertId ? element("a", "Baixar dossiê do alerta em JSON") : "Aguardando registro";
@@ -3123,6 +3129,8 @@ function renderIntegrationAlertCoverage() {
     field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
       ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }),
     field("detailAlertStatus", "Estado do alerta registrado", { optional: true, choices: [["", "Todos"], ...Object.entries(alertStatuses)] }),
+    field("detailTimingSummary", "Distribuição por tempo de espera", { optional: true, choices: [["", "Ocultar distribuição"],
+      ["1", "Mostrar distribuição"]] }),
     field("detailMinHours", "Mínimo de horas desde a evidência até o alerta ou a consulta", { type: "number", min: 0, max: 876000, optional: true }),
     field("detailReference", "Referência interna completa", { optional: true, maxLength: 67 }), consult, download);
   const status = element("p");
@@ -6938,6 +6946,7 @@ function incomingNfeHomologationReadiness(id) {
   const details = element("details");
   const output = element("div");
   const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
+  const dossierPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-dossier`;
   const internalTestsPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/internal-tests`;
   const unitStates = { UNMAPPED_PRODUCT_CODE: "Código sem SKU no pedido", PRODUCT_UNAVAILABLE: "SKU sem cadastro",
     PRODUCT_INACTIVE: "SKU inativo", UNIT_MISMATCH: "Unidade divergente", MATCHES_CATALOG: "Unidade correspondente" };
@@ -6951,13 +6960,15 @@ function incomingNfeHomologationReadiness(id) {
       const report = await api(endpoint);
       const download = element("a", "Baixar prontidão em JSON", "secondary");
       download.href = `${endpoint}?download=1`;
+      const dossier = element("a", "Baixar dossiê do ensaio em JSON", "secondary");
+      dossier.href = `${dossierPath}?download=1`;
       output.replaceChildren(
         element("p", report.status === "READY_FOR_INTERNAL_TEST" ? "Pronto para o ensaio interno com a compra vigente."
           : "Há pendências antes do ensaio interno com a compra vigente."),
         makeTable(["Verificação interna", "Resultado"],
           report.checks.map(row => [incomingNfeReadinessChecks[row.code], row.passed ? "Conferido" : "Pendente"])),
         makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
-          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download);
+          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", unitStates[row.status]])), download, dossier);
       if (report.status === "READY_FOR_INTERNAL_TEST") {
         output.append(button("Registrar resultado do ensaio interno", () => openOperationalForm("Registrar ensaio da pré-entrada",
           internalTestsPath, [

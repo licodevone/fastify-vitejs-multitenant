@@ -42,9 +42,10 @@ async function inspectAdjustmentEvidence(client, actor, adjustment) {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const fields = `id, count_id AS "countId", reason, recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
 const reviewFields = `decision, reason, reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt"`;
-const reviewProjection = `(SELECT to_jsonb(review) FROM (
+const reviewSelection = `(SELECT to_jsonb(review) FROM (
   SELECT ${reviewFields} FROM erp_inventory_posting_evidence_review WHERE evidence_id = evidence.id
-) review) AS review`;
+) review)`;
+const reviewProjection = `${reviewSelection} AS review`;
 
 function requiredReason(reason) {
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || /[\u0000-\u001f\u007f]/.test(reason.trim())) {
@@ -112,7 +113,7 @@ export async function readInventoryAdjustmentPostingEvidenceRecord(db, actor, co
   return review ? { ...evidence, review } : evidence;
 }
 
-export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, minPendingDays, cursor, validity, limit } = {}) {
+export async function listInventoryPostingDrafts(db, actor, { decision, sku, period, latest, minPendingDays, asOf, cursor, validity, limit } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
     fail(400, 'Informe uma situação válida do parecer.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
@@ -126,6 +127,9 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   }
   if (latest !== undefined && latest !== '1') {
     fail(400, 'Use latest=1 para consultar somente a última minuta por contagem.', 'INVALID_INVENTORY_POSTING_DRAFT_LATEST');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_INVENTORY_POSTING_DRAFT_CUTOFF');
   }
   const pendingDays = typeof minPendingDays === 'string' && /^(?:0|[1-9][0-9]{0,3})$/.test(minPendingDays)
     ? Number(minPendingDays) : minPendingDays;
@@ -144,20 +148,24 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   if (!Number.isInteger(size) || size < 1 || size > maximum) {
     fail(400, `Informe um limite de 1 a ${maximum} registros.`, 'INVALID_INVENTORY_POSTING_DRAFT_LIMIT');
   }
-  const { rows } = await db.query(`WITH scoped AS (
+  const { rows } = await db.query(`WITH bounds AS (
+      SELECT least(now(), (($10::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond') AS observed_at
+    ), scoped AS (
       SELECT ${latest ? 'DISTINCT ON (evidence.count_id)' : ''} evidence.id, evidence.count_id, evidence.recorded_at,
-        count.sku, coalesce(review.decision, 'PENDING') AS decision
-      FROM erp_inventory_count count
+        count.sku, coalesce(review.decision, 'PENDING') AS decision, bounds.observed_at
+      FROM erp_inventory_count count CROSS JOIN bounds
       JOIN erp_inventory_posting_evidence_record evidence ON evidence.count_id = count.id
       LEFT JOIN erp_inventory_posting_evidence_review review ON review.evidence_id = evidence.id
+        AND ($10::date IS NULL OR review.reviewed_at <= bounds.observed_at)
       WHERE count.company_id = $1 AND count.branch_id = $2 AND count.status = 'APPROVED'
         AND ($3::text IS NULL OR count.sku = $3)
         AND jsonb_typeof(evidence.report->'postingDraft') = 'object'
         AND ($8::text IS NULL OR evidence.report->'postingDraft'->>'period' = $8)
+        AND ($10::date IS NULL OR evidence.recorded_at <= bounds.observed_at)
       ${latest ? 'ORDER BY evidence.count_id, evidence.recorded_at DESC, evidence.id DESC' : ''}
     ), eligible AS (
       SELECT * FROM scoped WHERE ($4::text IS NULL OR decision = $4)
-        AND ($9::integer IS NULL OR (decision = 'PENDING' AND recorded_at <= now() - $9 * interval '24 hours'))
+        AND ($9::integer IS NULL OR (decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours'))
     ), anchor AS (
       SELECT recorded_at, id FROM eligible WHERE id = $5::uuid
     ), page AS (
@@ -168,17 +176,19 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
       SELECT count(*) FILTER (WHERE decision = 'PENDING')::text AS pending,
         count(*) FILTER (WHERE decision = 'APPROVED')::text AS approved,
         count(*) FILTER (WHERE decision = 'REJECTED')::text AS rejected,
-        count(*) FILTER (WHERE decision = 'PENDING' AND recorded_at <= now() - $9 * interval '24 hours')::text AS "pendingAtMinimumAge"
+        count(*) FILTER (WHERE decision = 'PENDING' AND recorded_at <= observed_at - $9 * interval '24 hours')::text AS "pendingAtMinimumAge"
       FROM scoped
     )
     SELECT page.id, page.count_id AS "countId", page.sku, page.decision, page.recorded_at AS "recordedAt",
-      evidence.recorded_by AS "recordedBy", evidence.report->'postingDraft' AS draft, ${reviewProjection},
-      CASE WHEN $9::integer IS NOT NULL THEN floor(extract(epoch FROM now() - page.recorded_at) / 86400)::integer END AS "pendingDays",
+      evidence.recorded_by AS "recordedBy", evidence.report->'postingDraft' AS draft,
+      CASE WHEN page.decision <> 'PENDING' THEN ${reviewSelection} END AS review,
+      CASE WHEN $9::integer IS NOT NULL THEN floor(extract(epoch FROM page.observed_at - page.recorded_at) / 86400)::integer END AS "pendingDays",
       CASE WHEN $7::boolean THEN evidence.report END AS report, to_jsonb(summary) AS summary,
       ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM summary LEFT JOIN page ON true LEFT JOIN erp_inventory_posting_evidence_record evidence ON evidence.id = page.id
     ORDER BY page.recorded_at DESC, page.id DESC`,
-  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null, pendingDays ?? null]);
+  [actor.companyId, actor.branchId, code || null, decision ?? null, cursor ?? null, size + 1, Boolean(validity), period ?? null,
+    pendingDays ?? null, asOf ?? null]);
   if (!rows[0].cursorFound) fail(404, 'O cursor não pertence ao recorte da fila.', 'INVENTORY_POSTING_EVIDENCE_NOT_FOUND');
   const records = [];
   const snapshots = new Map();
@@ -198,6 +208,7 @@ export async function listInventoryPostingDrafts(db, actor, { decision, sku, per
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId,
     filters: { sku: code || null, decision: decision ?? null, validity: Boolean(validity), limit: size,
       ...(period === undefined ? {} : { period }), ...(latest === undefined ? {} : { latest }),
+      ...(asOf === undefined ? {} : { asOf }),
       ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },
     summary: { ...summary, ...(pendingDays === undefined ? {} : { pendingAtMinimumAge }) },
     records, nextCursor: rows.length > size ? records.at(-1).id : null };

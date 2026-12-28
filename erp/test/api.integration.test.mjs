@@ -985,6 +985,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(internalNfeValidity.status, 'NO_TEST');
   assert.equal(internalNfeValidity.latest, null);
   assert.deepEqual(internalNfeValidity.current, nfeHomologation);
+  const nfeHomologationDossierPath = `${fiscalUrl}/${incoming.id}/homologation-dossier`;
+  const nfeHomologationDossier = await get(nfeHomologationDossierPath, accounts);
+  assert.deepEqual(nfeHomologationDossier, { schemaVersion: 1, verification: 'unverified', documentId: incoming.id,
+    purchaseId: incoming.purchaseId, companyId: 'horizonte', branchId: 'horizonte-sp', provenance: incoming.provenance,
+    comparison: fiscalComparison, internalTest: internalNfeValidity });
+  assert.doesNotMatch(JSON.stringify(nfeHomologationDossier), /accessKey|<nfeProc|000000000000000/);
+  const nfeHomologationDossierFile = await app.inject({
+    url: `${nfeHomologationDossierPath}?download=1`, headers: { cookie: controller },
+  });
+  assert.equal(nfeHomologationDossierFile.headers['content-disposition'], 'attachment; filename="dossie-ensaio-nfe.json"');
+  assert.equal(nfeHomologationDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(nfeHomologationDossierFile.json(), nfeHomologationDossier);
+  await get(nfeHomologationDossierPath, remoteController, 404);
+  await get(nfeHomologationDossierPath, warehouse, 403);
   const internalNfeValidityDownload = await app.inject({ url: `${internalNfeValidityPath}?download=1`, headers: { cookie: controller } });
   assert.equal(internalNfeValidityDownload.headers['content-disposition'], 'attachment; filename="vigencia-ensaio-nfe.json"');
   assert.equal(internalNfeValidityDownload.headers['cache-control'], 'private, no-store');
@@ -2940,6 +2954,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const foreignDraft = await get(`${historicalDraftPath}?from=${postingEvidenceRecord.id}&to=${foreignDraftId}`, controller);
   assert.equal(foreignDraft.amountDeltaMinor, null);
   assert.ok(foreignDraft.accountChanges.every(row => row.debitDeltaMinor === null && row.creditDeltaMinor === null));
+  const pastDraftId = randomUUID();
+  const pastDraftReport = { ...postingEvidenceRecord.report, postingDraft: { ...originalDraft, period: '2004-01' } };
+  await pool.query(`INSERT INTO erp_inventory_posting_evidence_record (id, count_id, report, reason, recorded_by, recorded_at)
+    VALUES ($1, $2, $3, 'Minuta para verificar o corte histórico', $4, '2004-01-01T00:00:00Z')`,
+  [pastDraftId, count.id, pastDraftReport, postingEvidenceRecord.recordedBy]);
+  await pool.query(`INSERT INTO erp_inventory_posting_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+    VALUES ($1, 'APPROVED', 'Parecer para verificar o corte histórico', 'horizonte-sp-accounting_manager', '2004-01-03T00:00:00Z')`, [pastDraftId]);
+  const pastDraftPath = `${inventoryPostingDraftQueue}?period=2004-01&latest=1&asOf=2004-01-02`;
+  const pastDraft = await get(`${pastDraftPath}&minPendingDays=1`, controller);
+  assert.deepEqual(pastDraft.summary, { pending: '1', approved: '0', rejected: '0', pendingAtMinimumAge: '1' });
+  assert.deepEqual(pastDraft.records.map(row => [row.id, row.decision, row.review, row.pendingDays]), [[pastDraftId, 'PENDING', null, 1]]);
+  assert.deepEqual(await get(`${pastDraftPath}&minPendingDays=1&download=1`, controller), pastDraft);
+  const afterPastReview = await get(pastDraftPath.replace('2004-01-02', '2004-01-03'), controller);
+  assert.equal(afterPastReview.records[0].review.decision, 'APPROVED');
+  assert.deepEqual(afterPastReview.summary, { pending: '0', approved: '1', rejected: '0' });
+  assert.equal((await get(`${inventoryPostingDraftQueue}?asOf=2004-02-30`, controller, 400)).code,
+    'INVALID_INVENTORY_POSTING_DRAFT_CUTOFF');
   assert.equal(await evidenceJournalTotal(), beforeEvidenceReview);
   await assert.rejects(pool.query('DELETE FROM erp_inventory_posting_evidence_review WHERE evidence_id = $1',
     [postingEvidenceRecord.id]), { code: 'P0001' });
@@ -5031,6 +5062,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const overlapRow = overlap.lines.find(row => row.statementEntryId === correctEntry.id);
   assert.ok(['SHARED', 'EXCLUSIVE'].includes(overlapRow.candidateOverlap));
   assert.ok(BigInt(overlapRow.sharedCandidateCount) <= BigInt(overlapRow.candidateCount));
+  const competingCandidatePath = `${matchCandidatesPath(correctEntry)}?through=2027-01-31&competingLines=1`;
+  const competingCandidates = await get(competingCandidatePath, controller);
+  assert.equal(String(competingCandidates.candidates.filter(row => row.competingLineCount !== '0').length),
+    overlapRow.sharedCandidateCount);
+  await get(competingCandidatePath, remoteController, 404);
+  assert.equal((await get(`${matchCandidatesPath(correctEntry)}?competingLines=0`, controller, 400)).code,
+    'INVALID_BANK_MATCH_CANDIDATE_COMPETING_LINES');
+  const competingCandidateDownload = await app.inject({
+    url: `${competingCandidatePath}&download=1`, headers: { cookie: controller },
+  });
+  assert.equal(competingCandidateDownload.headers['content-disposition'], 'attachment; filename="candidatos-conciliacao-bancaria.json"');
+  assert.deepEqual(competingCandidateDownload.json(), competingCandidates);
   const overlapExport = await get(overlapPath.replace('worklist?', 'worklist/export?'), controller);
   assert.equal(overlapExport.filters.candidateOverlap, 'ALL');
   assert.deepEqual(overlapExport.candidateOverlapSummary, overlap.candidateOverlapSummary);
@@ -9806,6 +9849,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
           'declaredUnit', 'UN', 'catalogUnit', 'UN', 'status', 'MATCHES_CATALOG'))), 'accounts')
     RETURNING id`, [incoming.id]);
   const nfeRetestComparisonPath = `${internalNfeTestsPath}/comparison`;
+  const nfeDossierAfterRetest = await get(nfeHomologationDossierPath, accounts);
+  assert.equal(nfeDossierAfterRetest.internalTest.latest.id, passedInternalNfe.id);
+  assert.deepEqual(nfeDossierAfterRetest.internalTest, await get(internalNfeValidityPath, accounts));
+  assert.equal(nfeDossierAfterRetest.comparison.current.revision, nfeDossierAfterRetest.internalTest.current.purchaseRevision);
   const failedNfeHistoryPath = `${internalNfeTestsPath}?outcome=FAILED`;
   const failedNfeHistory = await get(failedNfeHistoryPath, accounts);
   assert.deepEqual(failedNfeHistory.records.map(row => row.id), [failedInternalNfe.id]);
@@ -9856,7 +9903,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const stockAlertSource = 'INVENTORY_POSTING_EVIDENCE';
   const stockAlertReference = `INVENTORY-POSTING-EVIDENCE:${secondEvidence.id}`;
   const stockAlertQuery = new URLSearchParams({
-    detailSource: stockAlertSource, detailReference: stockAlertReference.toLowerCase(), detailTiming: '1',
+    detailSource: stockAlertSource, detailReference: stockAlertReference.toLowerCase(), detailTiming: '1', detailTimingSummary: '1',
   });
   const stockAlertCoverage = await get(`${integrationCoveragePath}/export?${stockAlertQuery}`, controller);
   assert.deepEqual(stockAlertCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
@@ -9865,6 +9912,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { source: stockAlertSource, eligible: '1', materialized: '1', pending: '0' });
   const stockAlertDossier = await get(`${operationalAlertsPath}/${stockAlertCoverage.detail.entries[0].alertId}/export`, controller);
   assert.equal(stockAlertCoverage.detail.filteredCount, '1');
+  assert.equal(stockAlertCoverage.detail.filters.timingSummary, '1');
+  assert.deepEqual(stockAlertCoverage.detail.timingSummary,
+    [{ source: stockAlertSource, status: 'MATERIALIZED', lessThan1: '1', from1To23: '0', from24To71: '0', from72: '0' }]);
+  assert.deepEqual((await get(`${integrationCoveragePath}?${stockAlertQuery}`, controller)).detail, stockAlertCoverage.detail);
   assert.equal(stockAlertCoverage.detail.entries[0].elapsedHours, 0);
   assert.ok(Date.parse(stockAlertCoverage.detail.entries[0].alertCreatedAt)
     >= Date.parse(stockAlertCoverage.detail.entries[0].observedAt));

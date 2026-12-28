@@ -96,6 +96,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="candidatos-conciliacao-bancaria.json"');
+    }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id, request.query);

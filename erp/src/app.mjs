@@ -18,7 +18,7 @@ import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalyt
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfePage,
-  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
+  listIncomingNfeInternalTests, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness, readIncomingNfeInternalTestCoverage,
   readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage, recordIncomingNfeInternalTest, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCountPage, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -1294,6 +1294,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readIncomingNfeHomologationReadiness(client, actor, request.params.id),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-ensaio-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/:id/homologation-dossier', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => readIncomingNfeHomologationDossier(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="dossie-ensaio-nfe.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/nfe/incoming/:id/internal-tests', async (request, reply) => {

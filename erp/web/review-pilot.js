@@ -551,13 +551,15 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   async function load(query) {
     if (search.disabled) return;
     query.set("dateEvidence", "1");
+    query.set("competingLines", "1");
     if (through) query.set("through", through);
     search.disabled = true;
     if (targetSearch) targetSearch.disabled = true;
     status.textContent = "Consultando documentos…";
     results.replaceChildren();
     try {
-      const { matched, candidates, truncated, dateEvidence } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates?${query}`);
+      const endpoint = `/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates?${query}`;
+      const { matched, candidates, truncated, dateEvidence } = await api(endpoint);
       if (matched) {
         status.textContent = "Lançamento já conciliado.";
         return;
@@ -571,12 +573,25 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
           const select = button(label,
             () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, [[document, choice]], direction));
           select.setAttribute("aria-label", `${label} ${row.reference} do pedido ${shortId}`);
+          let competition = "—";
+          if (row.competingLines.length) {
+            competition = element("details");
+            competition.append(element("summary", `${row.competingLineCount} linha(s) concorrente(s)`),
+              makeTable(["Data", "Conta", "Referência", "Dossiê"], row.competingLines.map(line =>
+                [line.postedOn, line.accountCode, line.reference, bankEntryDossierLink(element, line.id, line.reference)])));
+            if (Number(row.competingLineCount) > row.competingLines.length) {
+              competition.append(element("p", `Exibindo as primeiras ${row.competingLines.length} linhas.`));
+            }
+          }
           rows.push([row.reference, row.counterparty ?? "—", row.documentId, row.documentOn ?? "—",
-            row.daysFromStatement ?? "—", select]);
+            row.daysFromStatement ?? "—", competition, select]);
         }
       }
       if (rows.length) results.append(makeTable(["Referência", "Contraparte", "Pedido", `Data no ERP (${dateEvidence.timeZone})`,
-        "Dias em relação ao extrato", "Ação"], rows));
+        "Dias em relação ao extrato", "Linhas concorrentes", "Ação"], rows));
+      const download = element("a", "Baixar candidatos em JSON", "secondary");
+      download.href = `${endpoint}&download=1`;
+      results.append(download);
       status.textContent = candidates.length
         ? `${candidates.length} de ${dateEvidence.candidateCount} candidato(s) por moeda e valor exatos.${truncated ? " O limite é de 100 por tipo." : ""}`
         : "Nenhum documento pendente no recorte consultado.";

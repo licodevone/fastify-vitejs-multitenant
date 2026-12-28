@@ -1063,6 +1063,14 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const details = await listBankStatementMatchCandidates(client, controller, firstPending.id, { through: asOf });
     assert.deepEqual(details.candidates.map(row => row.reference), ['P-MULTI']);
     assert.equal(details.dateEvidence.through, asOf);
+    assert.equal(details.candidates[0].competingLineCount, undefined);
+    const competing = await listBankStatementMatchCandidates(client, controller, firstPending.id,
+      { through: asOf, maxDays: '1', competingLines: '1' });
+    assert.deepEqual(competing.candidates.map(row => [row.reference, row.competingLineCount]), [['P-MULTI', '1']]);
+    const [line] = competing.candidates[0].competingLines;
+    assert.deepEqual(line, { id: nextOverlap.lines[0].statementEntryId, accountCode: 'B01', postedOn, reference: 'D-02' });
+    await assert.rejects(listBankStatementMatchCandidates(client, remote, firstPending.id, { competingLines: '1' }),
+      { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
     const oneDay = await listBankReconciliationWorklist(client, treasury,
       { ...statementSelection, asOf: '2026-12-20', reference: 'D-01', candidateMaxDays: '1' });
     const oneDayDetails = await listBankStatementMatchCandidates(client, controller, firstPending.id, { through: '2026-12-20', maxDays: '1' });

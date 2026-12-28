@@ -164,6 +164,7 @@ async function readIncomingNfePurchaseContext(db, actor, id) {
   requireRole(actor);
   checkId(id);
   const { rows: [row] } = await db.query(`SELECT incoming.id, incoming.purchase_id, incoming.preview, incoming.comparison,
+      incoming.source, incoming.xml_bytes, incoming.imported_by, incoming.imported_at,
       purchase.snapshot FROM erp_incoming_nfe incoming LEFT JOIN erp_purchase purchase
         ON (purchase.company_id, purchase.branch_id, purchase.id) = (incoming.company_id, incoming.branch_id, incoming.purchase_id)
       WHERE incoming.company_id = $1 AND incoming.branch_id = $2 AND incoming.id = $3`, [actor.companyId, actor.branchId, id]);
@@ -190,7 +191,10 @@ export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
 
 export async function readIncomingNfeHomologationReadiness(db, actor, id) {
   const row = await readIncomingNfePurchaseContext(db, actor, id);
-  const report = purchaseComparison(row);
+  return buildIncomingNfeHomologationReadiness(db, actor, row, purchaseComparison(row));
+}
+
+async function buildIncomingNfeHomologationReadiness(db, actor, row, report) {
   const { preview, comparison, snapshot } = row;
   const { rows: products } = await db.query(`SELECT sku, unit, active FROM erp_product
     WHERE company_id = $1 AND sku = ANY($2::text[])`, [actor.companyId, report.lines.map(line => line.purchaseSku).filter(Boolean)]);
@@ -290,6 +294,10 @@ export async function listIncomingNfeInternalTests(db, actor, id, { cursor, outc
 
 export async function readIncomingNfeInternalTestValidity(db, actor, id) {
   const current = await readIncomingNfeHomologationReadiness(db, actor, id);
+  return summarizeIncomingNfeInternalTestValidity(db, current);
+}
+
+async function summarizeIncomingNfeInternalTestValidity(db, current) {
   const { rows: [latest] } = await db.query(`SELECT ${internalTestColumns} FROM erp_incoming_nfe_internal_test
     WHERE document_id = $1 ORDER BY recorded_at DESC, id DESC LIMIT 1`, [current.documentId]);
   const report = { schemaVersion: 1, documentId: current.documentId, verification: 'unverified', current };
@@ -299,6 +307,16 @@ export async function readIncomingNfeInternalTestValidity(db, actor, id) {
   const status = changedFields.length > 0 || current.status !== 'READY_FOR_INTERNAL_TEST' ? 'OUTDATED'
     : latest.outcome === 'PASSED' ? 'CURRENT_PASSED' : 'CURRENT_FAILED';
   return { ...report, status, latest, changedFields };
+}
+
+export async function readIncomingNfeHomologationDossier(db, actor, id) {
+  const row = await readIncomingNfePurchaseContext(db, actor, id);
+  const comparison = purchaseComparison(row);
+  const current = await buildIncomingNfeHomologationReadiness(db, actor, row, comparison);
+  const internalTest = await summarizeIncomingNfeInternalTestValidity(db, current);
+  const provenance = { source: row.source, xmlBytes: row.xml_bytes, importedBy: row.imported_by, importedAt: row.imported_at };
+  return { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
+    companyId: actor.companyId, branchId: actor.branchId, provenance, comparison, internalTest };
 }
 
 function compareReadinessRows(before, after, key) {

@@ -123,7 +123,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
 
 export async function getIntegrationAlertCoverage(db, actor, {
   from, to, detailSource, detailStatus, detailReference, detailCursor, limit, detailAlertStatus, detailLifecycle,
-  detailTiming, detailMinHours,
+  detailTiming, detailMinHours, detailTimingSummary,
 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
@@ -144,6 +144,9 @@ export async function getIntegrationAlertCoverage(db, actor, {
   if (detailTiming !== undefined && detailTiming !== '1') {
     fail(400, 'Use detailTiming=1 para consultar o tempo até o registro do alerta.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING');
   }
+  if (detailTimingSummary !== undefined && detailTimingSummary !== '1') {
+    fail(400, 'Use detailTimingSummary=1 para consultar a distribuição das horas.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING_SUMMARY');
+  }
   const minimumHours = typeof detailMinHours === 'string' && /^(?:0|[1-9]\d{0,5})$/.test(detailMinHours)
     ? Number(detailMinHours) : detailMinHours;
   if (minimumHours !== undefined && (!Number.isInteger(minimumHours) || minimumHours < 0 || minimumHours > 876000)) {
@@ -163,7 +166,8 @@ export async function getIntegrationAlertCoverage(db, actor, {
   }
   const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
   const lifecycle = detailLifecycle === '1' || detailAlertStatus !== undefined;
-  const timing = detailTiming === '1' || minimumHours !== undefined;
+  const timingSummary = detailTimingSummary === '1';
+  const timing = detailTiming === '1' || minimumHours !== undefined || timingSummary;
   const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined || lifecycle || timing;
   const sourceParameter = params.length + 1;
   const detailQuery = detailed ? `,
@@ -197,7 +201,15 @@ export async function getIntegrationAlertCoverage(db, actor, {
     ${timing ? ", 'alertCreatedAt', page.alert_created_at, 'elapsedHours', page.hours" : ''}
   ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details,
     ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
-    ${lifecycle || timing ? ', (SELECT count(*)::text FROM filtered_details) AS "filteredCount"' : ''}` : '';
+    ${lifecycle || timing ? ', (SELECT count(*)::text FROM filtered_details) AS "filteredCount"' : ''}
+    ${timingSummary ? `, ARRAY(
+      SELECT jsonb_build_object('source', source, 'status', CASE WHEN materialized THEN 'MATERIALIZED' ELSE 'PENDING' END,
+        'lessThan1', (count(*) FILTER (WHERE hours = 0))::text,
+        'from1To23', (count(*) FILTER (WHERE hours BETWEEN 1 AND 23))::text,
+        'from24To71', (count(*) FILTER (WHERE hours BETWEEN 24 AND 71))::text,
+        'from72', (count(*) FILTER (WHERE hours >= 72))::text)
+      FROM filtered_details GROUP BY source, materialized ORDER BY source, materialized DESC
+    ) AS "timingSummary"` : ''}` : '';
   if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1,
     detailAlertStatus ?? null);
   if (timing) params.push(minimumHours ?? null);
@@ -222,10 +234,12 @@ export async function getIntegrationAlertCoverage(db, actor, {
     ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}),
       ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }),
       ...(detailAlertStatus === undefined ? {} : { alertStatus: detailAlertStatus }), ...(detailLifecycle === undefined ? {} : { lifecycle: detailLifecycle }),
-      ...(detailTiming === undefined ? {} : { timing: detailTiming }), ...(minimumHours === undefined ? {} : { minHours: minimumHours }) },
+      ...(detailTiming === undefined ? {} : { timing: detailTiming }), ...(minimumHours === undefined ? {} : { minHours: minimumHours }),
+      ...(timingSummary ? { timingSummary: detailTimingSummary } : {}) },
       entries: report.details.slice(0, size).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString(),
         ...(timing ? { alertCreatedAt: row.alertCreatedAt ? new Date(row.alertCreatedAt).toISOString() : null } : {}) })),
       truncated, ...(lifecycle || timing ? { filteredCount: report.filteredCount } : {}),
+      ...(timingSummary ? { timingSummary: report.timingSummary } : {}),
       ...(truncated ? { nextCursor: report.details[size - 1].evidenceReference } : {}) } } : {}),
   };
 }

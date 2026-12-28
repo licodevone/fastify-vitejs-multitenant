@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { compareIncomingNfe, compareIncomingNfeInternalTests, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe,
-  listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationReadiness,
+  listIncomingNfe, listIncomingNfeInternalTests, listIncomingNfePage, readIncomingNfeCoverage, readIncomingNfeHomologationDossier, readIncomingNfeHomologationReadiness,
   readIncomingNfeInternalTestCoverage, readIncomingNfeInternalTestValidity, readIncomingNfeInternalTestValidityPage,
   recordIncomingNfeInternalTest, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
@@ -351,6 +351,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(changed.units[0].status, 'UNIT_MISMATCH');
     const changedValidity = await readIncomingNfeInternalTestValidity(db, actor, declared.id);
     assert.equal(changedValidity.status, 'OUTDATED');
+    const homologationDossier = await readIncomingNfeHomologationDossier(db, actor, declared.id);
+    assert.deepEqual(homologationDossier.provenance, declared.provenance);
+    assert.deepEqual(homologationDossier.internalTest, changedValidity);
+    assert.deepEqual(homologationDossier.comparison, await compareIncomingNfeWithCurrentPurchase(db, actor, declared.id));
+    assert.equal(homologationDossier.comparison.current.revision, homologationDossier.internalTest.current.purchaseRevision);
+    assert.equal(homologationDossier.internalTest.latest.id, failedRun.id);
     assert.deepEqual(await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonSelection), runComparison);
     const historicalCoverage = await readIncomingNfeInternalTestCoverage(db, actor);
     const failures = await readIncomingNfeInternalTestCoverage(db, actor, { outcome: 'FAILED' });

@@ -144,6 +144,24 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const tooRecent = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailMinHours: '145' });
   assert.deepEqual(tooRecent.detail.entries, []);
   assert.equal(tooRecent.detail.filteredCount, '0');
+  const timingSummarySelection = { detailTimingSummary: '1', limit: '1' };
+  const firstTimingPage = await getIntegrationAlertCoverage(db, actor, timingSummarySelection);
+  assert.equal(firstTimingPage.detail.filters.timingSummary, '1');
+  assert.equal(firstTimingPage.detail.filteredCount, '2');
+  assert.equal(firstTimingPage.detail.entries.length, 1);
+  assert.deepEqual(firstTimingPage.detail.timingSummary, [
+    { source: 'NFE_PREVIEW', status: 'PENDING', lessThan1: '0', from1To23: '0', from24To71: '0', from72: '1' },
+    { source: 'OPENING_STOCK_RECONCILIATION', status: 'PENDING', lessThan1: '0', from1To23: '0', from24To71: '1', from72: '0' },
+  ]);
+  const nextTimingPage = await getIntegrationAlertCoverage(db, actor,
+    { ...timingSummarySelection, detailCursor: firstTimingPage.detail.nextCursor });
+  assert.deepEqual(nextTimingPage.detail.timingSummary, firstTimingPage.detail.timingSummary);
+  assert.equal(nextTimingPage.detail.entries.length, 1);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, {
+    ...timingSummarySelection, detailSource: 'NFE_PREVIEW', detailMinHours: '145',
+  })).detail.timingSummary, []);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailTimingSummary: '0' }),
+    { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING_SUMMARY' });
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailTiming: '0' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_TIMING' });
   await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailMinHours: '876001' }),
     { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_MIN_HOURS' });
@@ -181,6 +199,11 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const recordedTiming = await getIntegrationAlertCoverage(db, actor, { detailTiming: '1', detailReference: recordedAlert.evidenceReference });
   assert.equal(recordedTiming.detail.entries[0].alertCreatedAt, recordedAlert.createdAt.toISOString());
   assert.equal(recordedTiming.detail.entries[0].elapsedHours, 144);
+  const recordedTimingSummary = await getIntegrationAlertCoverage(db, actor,
+    { detailTimingSummary: '1', detailReference: recordedAlert.evidenceReference });
+  assert.deepEqual(recordedTimingSummary.detail.timingSummary, [
+    { source: 'NFE_PREVIEW', status: 'MATERIALIZED', lessThan1: '0', from1To23: '0', from24To71: '0', from72: '1' },
+  ]);
   const openLifecycle = await getIntegrationAlertCoverage(db, actor, { detailAlertStatus: 'OPEN', limit: 1 });
   assert.equal(openLifecycle.detail.filteredCount, '2');
   assert.equal(openLifecycle.detail.entries[0].alertStatus, 'OPEN');

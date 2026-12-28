@@ -1162,7 +1162,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
 }
 
 export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
-  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through,
+  reference, documentId, source, referenceMode = 'CONTAINS', dateEvidence, maxDays, through, competingLines,
 } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
@@ -1187,7 +1187,10 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (through !== undefined && !isBusinessDate(through)) {
     fail(400, 'Informe uma data final válida para os candidatos.', 'INVALID_BANK_MATCH_CANDIDATE_CUTOFF');
   }
-  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined;
+  if (competingLines !== undefined && competingLines !== '1') {
+    fail(400, 'Use competingLines=1 para consultar linhas concorrentes.', 'INVALID_BANK_MATCH_CANDIDATE_COMPETING_LINES');
+  }
+  const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || competingLines === '1';
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -1236,9 +1239,33 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
         ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position
       FROM ${includeDates ? `dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
         AND ($9::date IS NULL OR "documentOn"::date <= $9)` : 'selected'}
+    ), page AS (
+      SELECT numbered.*${competingLines ? `, coalesce(competing.lines, '[]') AS "competingLines",
+        coalesce(competing.total, '0') AS "competingLineCount"` : ''}
+      FROM numbered
+      ${competingLines ? `CROSS JOIN target
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(to_jsonb(line) - 'total' ORDER BY line."postedOn", line.id) AS lines,
+          max(line.total)::text AS total
+        FROM (
+          SELECT other.id, account.code AS "accountCode", other.reference,
+            to_char(other.posted_on, 'YYYY-MM-DD') AS "postedOn",
+            count(*) OVER () AS total
+          FROM erp_bank_statement_entry other
+          JOIN erp_bank_statement_account account ON account.company_id = other.company_id AND account.branch_id = other.branch_id
+            AND account.id = other.account_id
+          WHERE other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
+            AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
+            AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
+            AND ($8::integer IS NULL OR abs(numbered."documentOn"::date - other.posted_on) <= $8)
+            AND ($9::date IS NULL OR other.posted_on <= $9)
+          ORDER BY other.posted_on, other.id LIMIT 10
+        ) line
+      ) competing ON true` : ''}
+      WHERE numbered.position <= 100
     )
     SELECT id AS "statementEntryId", matched, coalesce((
-      SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
+      SELECT jsonb_agg(to_jsonb(page) - 'position' ORDER BY source, position) FROM page
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
     ${includeDates ? `, jsonb_build_object('statementOn', to_char(posted_on, 'YYYY-MM-DD'), 'timeZone', zone,
       'maxDays', $8::integer, 'candidateCount', (SELECT count(*)::text FROM numbered)

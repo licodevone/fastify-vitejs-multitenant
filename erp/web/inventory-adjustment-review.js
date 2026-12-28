@@ -77,7 +77,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const postingLinesTable = lines => makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
     lines.map(line => [line.account, line.debitMinor, line.creditMinor]));
 
-  function reviewPanel(record, recordEndpoint) {
+  function reviewPanel(record, recordEndpoint, allowActions = true) {
     const panel = element('div');
     if (record.review) {
       const { decision, reason, reviewedBy, reviewedAt } = record.review;
@@ -85,7 +85,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         element('p', `${reviewedBy} · ${activityDate(reviewedAt)} · ${reason}`));
     } else if (record.hasPostingDraft) {
       panel.append(element('p', 'Aguardando parecer'));
-      if (actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
+      if (allowActions && actor.role === 'accounting_manager' && actor.id !== record.recordedBy) {
         const choices = [['reject', 'Rejeitar']];
         if (record.validity === 'CURRENT') choices.unshift(['approve', 'Aprovar']);
         panel.append(button('Emitir parecer', () => openOperationalForm('Emitir parecer sobre a minuta',
@@ -107,6 +107,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     search.type = 'submit';
     form.append(field('sku', 'SKU', { maxLength: 120, optional: true }),
       field('period', 'Competência da minuta', { type: 'month', optional: true }),
+      field('asOf', 'Data de corte dos pareceres (UTC)', { type: 'date', optional: true }),
       field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
       field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
@@ -125,6 +126,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         const file = element('a', 'Baixar página em JSON', 'secondary');
         file.href = `${endpoint}?${query}&download=1`;
         results.replaceChildren(element('p', `${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) no recorte.`));
+        if (report.filters.asOf) results.append(element('p',
+          `Registros e pareceres até ${report.filters.asOf} (UTC). A vigência e os dossiês refletem a consulta atual.`));
         if (showPendingDays) results.append(element('p',
           `${pendingAtMinimumAge} minuta(s) aguardam parecer há pelo menos ${report.filters.minPendingDays} dia(s).`));
         if (report.records.length) {
@@ -136,7 +139,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               link.href = `${recordEndpoint}?download=1`;
               return [record.sku, record.draft.period, `${record.draft.amountMinor} ${record.draft.currency}`,
                 activityDate(record.recordedAt), record.validity === 'CURRENT' ? 'Vigente' : 'Desatualizada',
-                reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint),
+                reviewPanel({ ...record, hasPostingDraft: true }, recordEndpoint, !report.filters.asOf),
                 ...(showPendingDays ? [record.pendingDays] : []), link];
             })));
         } else results.append(element('p', 'Nenhuma minuta corresponde aos filtros.'));

@@ -197,3 +197,5 @@ A fila de minutas e pareceres da filial, em `GET /api/stock/inventory-adjustment
 Use `period=AAAA-MM` para selecionar a competência gravada na minuta. Com `latest=1`, a fila seleciona apenas a última minuta de cada contagem no recorte de SKU e competência. Em seguida, aplica o filtro de parecer. Os totais também usam apenas essas últimas minutas, calculados antes do filtro de parecer e da paginação.
 
 Use `minPendingDays` de 0 a 3650 para localizar minutas sem parecer que atingiram a idade informada. O cálculo usa períodos completos de 24 horas desde o registro. O filtro pode ser usado com `decision=PENDING` ou sem situação explícita. A resposta inclui `pendingDays` em cada registro e `pendingAtMinimumAge` no resumo do recorte antes da paginação.
+
+Use `asOf=AAAA-MM-DD` para consultar minutas e pareceres registrados até o fim do dia em UTC. O corte de uma data futura é limitado ao instante da consulta. O tempo pendente e a seleção da última minuta por contagem também respeitam esse corte. Quando pedida, a vigência é comparada com a documentação atual, assim como o dossiê individual aberto a partir da fila.
