@@ -1630,4 +1630,49 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { kind: 'UNEXPECTED', observationId: observations[25].id, businessDate: '2025-11-26', occurrences: '2' },
     ]);
   });
+  await t.test('histórico recorta a data do parecer em UTC e preserva o diagnóstico de toda a onda', async () => {
+    const { id } = await create(planner, { name: 'Onda com pareceres em dias distintos' });
+    const bundle = await bundleFor(id);
+    await transaction(db, async client => {
+      await client.query("SET LOCAL TIME ZONE 'America/Sao_Paulo'");
+      async function capture(capturedAt, decision, reviewedAt) {
+        const attestationId = randomUUID();
+        await client.query(`INSERT INTO erp_rollout_evidence_attestation (id, company_id, branch_id, wave_id, bundle, reason, created_by, created_at)
+          VALUES ($1, $2, $3, $4, $5, 'Retrato para o histórico', $6, $7)`,
+        [attestationId, planner.companyId, planner.branchId, id, bundle, planner.id, capturedAt]);
+        if (decision) await client.query(`UPDATE erp_rollout_evidence_attestation
+          SET status = $2, reviewed_at = $3, reviewed_by = $4, review_reason = 'Parecer registrado' WHERE id = $1`,
+        [attestationId, decision, reviewedAt, approver.id]);
+        return attestationId;
+      }
+      await capture('2026-08-20T20:00:00Z', 'RETURNED', '2026-08-21T00:00:00Z');
+      const firstReview = await capture('2026-08-21T21:00:00Z', 'CONFIRMED', '2026-08-22T00:00:00Z');
+      const lastReview = await capture('2026-08-22T22:00:00Z', 'RETURNED', '2026-08-22T23:59:59.999999Z');
+      const latestConfirmedId = await capture('2026-08-22T23:00:00Z', 'CONFIRMED', '2026-08-23T00:00:00Z');
+      await capture('2026-08-22T23:30:00Z');
+      const dates = { reviewedFrom: '2026-08-22', reviewedTo: '2026-08-22' };
+      const page = options => listEvidenceAttestations(client, approver, id, { ...dates, ...options });
+      const first = await page({ limit: 1 });
+      assert.deepEqual(first.attestations.map(row => row.id), [lastReview]);
+      assert.equal(first.nextCursor, lastReview);
+      assert.equal(first.filteredCount, '2');
+      assert.equal(first.hasPending, true);
+      assert.equal(first.latestConfirmedId, latestConfirmedId);
+      const second = await page({ limit: 1, cursor: first.nextCursor });
+      assert.deepEqual(second.attestations.map(row => row.id), [firstReview]);
+      assert.equal(second.filteredCount, '2');
+      assert.equal(second.nextCursor, null);
+      const confirmed = await page({ status: 'CONFIRMED' });
+      assert.equal(confirmed.filteredCount, '1');
+      assert.deepEqual(confirmed.attestations.map(row => row.id), [firstReview]);
+      assert.equal((await page({ status: 'PENDING' })).filteredCount, '0');
+      assert.equal((await page({ reviewedTo: undefined })).filteredCount, '3');
+      assert.equal((await page({ reviewedFrom: undefined })).filteredCount, '3');
+      assert.deepEqual(await exportEvidenceAttestations(client, approver, id, { ...dates, limit: 1, cursor: lastReview }), {
+        schemaVersion: 1, waveId: id, filters: { ...dates, status: null, cursor: lastReview, limit: 1 }, ...second,
+      });
+      await assert.rejects(page({ reviewedTo: '2026-08-21' }), { code: 'INVALID_EVIDENCE_ATTESTATION_REVIEW_WINDOW' });
+      await assert.rejects(page({ reviewedFrom: '2026-02-30' }), { code: 'INVALID_EVIDENCE_ATTESTATION_REVIEW_WINDOW' });
+    });
+  });
 });

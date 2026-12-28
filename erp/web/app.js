@@ -1634,7 +1634,7 @@ function renderQuality(container) {
     panel.append(element("summary", "Comparar critérios da inspeção"), output);
     return panel;
   }
-  const inspectionRow = (inspection, showExcess, showResolution, showResolutionTarget) => {
+  const inspectionRow = (inspection, { showExcess, showResolution, showResolutionTarget, asOf }) => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
     const identifiers = element("details");
@@ -1648,15 +1648,16 @@ function renderQuality(container) {
     const path = `${inspectionPath}/actions`;
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export`;
-    actions.append(identifiers, dossier, specificationComparison(inspectionPath));
-    if (treatment) actions.append(treatmentHistory(inspectionPath));
-    if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
+    actions.append(identifiers);
+    if (!asOf) actions.append(dossier, specificationComparison(inspectionPath));
+    if (!asOf && treatment) actions.append(treatmentHistory(inspectionPath));
+    if (!asOf && state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
         { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
         { name: "actionPlan", label: "Ação corretiva", options: { maxLength: 400 } },
       ])));
     }
-    if (treatment?.status === "ASSIGNED" && treatment.ownerId === state.actor.id) {
+    if (!asOf && treatment?.status === "ASSIGNED" && treatment.ownerId === state.actor.id) {
       actions.append(button("Registrar resolução", () => openOperationalForm("Registrar resolução", `${path}/resolve`, [
         { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
       ])));
@@ -1676,7 +1677,7 @@ function renderQuality(container) {
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
   function renderInspections(records, summary, assignmentSummary, {
-    showExcess = false, showResolution = false, resolutionTargetSummary,
+    showExcess = false, showResolution = false, resolutionTargetSummary, asOf,
   } = {}) {
     results.replaceChildren();
     if (assignmentSummary) results.append(makeTable(["Histórico de atribuições no recorte", "Tratamentos"], [
@@ -1702,7 +1703,7 @@ function renderQuality(container) {
         ...(showExcess ? ["Acima da tolerância"] : []), "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual",
         ...(showResolution ? ["Tempo até resolução (h)"] : []),
         ...(resolutionTargetSummary ? ["Situação na meta de resolução"] : []), "Atribuições", "Responsável", "Registros", "Ações"],
-        records.map(row => inspectionRow(row, showExcess, showResolution, Boolean(resolutionTargetSummary))))
+        records.map(row => inspectionRow(row, { showExcess, showResolution, showResolutionTarget: Boolean(resolutionTargetSummary), asOf })))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
   const form = element("form", undefined, "filter");
@@ -1742,6 +1743,7 @@ function renderQuality(container) {
   field("maxDefectRateBps", "Taxa máxima de defeitos em pontos-base (100 = 1%)", { optional: true, type: "number", min: 0, max: 10000 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
+  field("asOf", "Situação no fim da data de corte (UTC)", { type: "date", optional: true }),
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
   field("resolvedTo", "Tratamentos resolvidos até (UTC)", { type: "date", optional: true }),
   field("minResolutionHours", "Mínimo de horas até resolução", { optional: true, type: "number", min: 0, max: 87600 }),
@@ -1768,10 +1770,13 @@ function renderQuality(container) {
       const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary, resolutionTargetSummary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
+      const asOf = params.get("asOf");
       renderInspections(records, summary, assignmentSummary, {
-        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"), resolutionTargetSummary,
+        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"), resolutionTargetSummary, asOf,
       });
-      status.textContent = `Inspeções exibidas: ${records.length}.`;
+      status.textContent = asOf
+        ? `Inspeções exibidas no fim de ${asOf} (UTC): ${records.length}.`
+        : `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
     } finally {

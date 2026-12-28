@@ -9,15 +9,15 @@ const inspectionLimit = 100;
 const resolutionTargetStatuses = ['PENDING_ON_TIME', 'PENDING_OVERDUE', 'RESOLVED_ON_TIME', 'RESOLVED_LATE'];
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const cursorTimePattern = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
-const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
+const inspectionColumns = (referenceAt = 'statement_timestamp()') => `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
   i.produced_quantity, i.inspected_quantity, i.defective_quantity, i.result, i.observations, i.inspector_id, i.inspected_at,
   i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
   t.status AS treatment_status, t.owner_id, t.action_plan, t.assigned_by, t.assigned_at,
   t.resolution, t.resolved_by, t.resolved_at,
   CASE WHEN t.status IN ('OPEN', 'ASSIGNED')
-    THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - i.inspected_at) / 86400))::int END AS pending_days,
+    THEN greatest(0, floor(extract(epoch FROM ${referenceAt} - i.inspected_at) / 86400))::int END AS pending_days,
   CASE WHEN t.status = 'ASSIGNED'
-    THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - t.assigned_at) / 86400))::int END AS assigned_days`;
+    THEN greatest(0, floor(extract(epoch FROM ${referenceAt} - t.assigned_at) / 86400))::int END AS assigned_days`;
 
 function authorize(actor, roles = readRoles) {
   if (!roles.has(actor?.role) || !actor?.id || !actor?.companyId || !actor?.branchId) {
@@ -70,15 +70,18 @@ function specificationSnapshot(row) {
 
 async function treatmentEvent(client, id, action, actorId, ownerId = null, note = null) {
   await client.query(
-    `INSERT INTO erp_quality_treatment_event (inspection_id, action, actor_id, owner_id, note)
-     VALUES ($1, $2, $3, $4, $5)`, [id, action, actorId, ownerId, note],
+    `INSERT INTO erp_quality_treatment_event (inspection_id, action, actor_id, owner_id, note, occurred_at)
+     SELECT i.id, $2, $3, $4, $5, CASE $2
+       WHEN 'OPEN' THEN i.inspected_at WHEN 'ASSIGN' THEN t.assigned_at WHEN 'RESOLVE' THEN t.resolved_at END
+     FROM erp_quality_inspection i JOIN erp_quality_treatment t ON t.inspection_id = i.id
+     WHERE i.id = $1`, [id, action, actorId, ownerId, note],
   );
 }
 
 export async function getInspection(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(
-    `SELECT ${inspectionColumns},
+    `SELECT ${inspectionColumns()},
        coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id, 'ownerId', e.owner_id,
          'note', e.note, 'occurredAt', e.occurred_at) ORDER BY e.id)
        FROM erp_quality_treatment_event e WHERE e.inspection_id = i.id), '[]'::jsonb) AS treatment_history
@@ -256,10 +259,13 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
-  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus, minDefectRateBps, maxDefectRateBps,
+  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus, minDefectRateBps, maxDefectRateBps, asOf,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_QUALITY_INSPECTION_CUTOFF');
+  }
   if (sampleCoverage !== undefined && !['AT_MINIMUM', 'ABOVE_MINIMUM'].includes(sampleCoverage)) {
     fail(400, 'Selecione um recorte válido de tamanho da amostra.', 'INVALID_QUALITY_SAMPLE_COVERAGE');
   }
@@ -357,6 +363,7 @@ async function readInspectionList(db, actor, {
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
     ...(inspectedTo === undefined ? {} : { inspectedTo }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(resolvedFrom === undefined ? {} : { resolvedFrom }),
     ...(resolvedTo === undefined ? {} : { resolvedTo }),
     ...(minimumResolution === null ? {} : { minResolutionHours: minimumResolution }),
@@ -371,17 +378,40 @@ async function readInspectionList(db, actor, {
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
   const { rows } = await db.query(
-    `WITH scoped AS (
+    `WITH reporting_clock AS (
+      SELECT (($30::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff,
+        coalesce((($30::date + 1)::timestamp AT TIME ZONE 'UTC') - interval '1 microsecond', statement_timestamp()) AS reference_at
+    ), scoped AS (
      SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status,
+       t.owner_id, t.action_plan, t.assigned_by, t.assigned_at, t.resolution, t.resolved_by, t.resolved_at,
        CASE WHEN $24::bigint IS NOT NULL THEN i.defective_quantity - coalesce(i.max_defective_quantity, 0) END AS excess_defects,
        timing.resolution_hours,
        CASE WHEN $26::int IS NOT NULL THEN CASE
          WHEN t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at THEN
            CASE WHEN t.resolved_at <= deadline.expires_at THEN 'RESOLVED_ON_TIME' ELSE 'RESOLVED_LATE' END
          WHEN t.status IN ('OPEN', 'ASSIGNED') THEN
-           CASE WHEN statement_timestamp() <= deadline.expires_at THEN 'PENDING_ON_TIME' ELSE 'PENDING_OVERDUE' END
+           CASE WHEN clock.reference_at <= deadline.expires_at THEN 'PENDING_ON_TIME' ELSE 'PENDING_OVERDUE' END
        END END AS resolution_target_status
-     FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+     FROM erp_quality_inspection i CROSS JOIN reporting_clock clock
+     LEFT JOIN LATERAL (
+       SELECT status, owner_id, action_plan, assigned_by, assigned_at, resolution, resolved_by, resolved_at
+       FROM erp_quality_treatment WHERE clock.cutoff IS NULL AND inspection_id = i.id
+       UNION ALL
+       SELECT CASE latest.action WHEN 'OPEN' THEN 'OPEN' WHEN 'ASSIGN' THEN 'ASSIGNED' WHEN 'RESOLVE' THEN 'RESOLVED' END,
+         assignment.owner_id, assignment.note, assignment.actor_id, assignment.occurred_at,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.note END,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.actor_id END,
+         CASE WHEN latest.action = 'RESOLVE' THEN latest.occurred_at END
+       FROM (
+         SELECT id, action, note, actor_id, occurred_at FROM erp_quality_treatment_event
+         WHERE inspection_id = i.id AND occurred_at < clock.cutoff
+         ORDER BY occurred_at DESC, id DESC LIMIT 1
+       ) latest LEFT JOIN LATERAL (
+         SELECT owner_id, note, actor_id, occurred_at FROM erp_quality_treatment_event
+         WHERE inspection_id = i.id AND action = 'ASSIGN' AND (occurred_at, id) <= (latest.occurred_at, latest.id)
+         ORDER BY occurred_at DESC, id DESC LIMIT 1
+       ) assignment ON latest.action IN ('ASSIGN', 'RESOLVE')
+     ) t ON true
      CROSS JOIN LATERAL (SELECT CASE WHEN $25::int IS NOT NULL AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
        THEN floor(extract(epoch FROM t.resolved_at - i.inspected_at) / 3600)::bigint END AS resolution_hours) timing
      CROSS JOIN LATERAL (SELECT i.inspected_at + $26::int * interval '1 hour' AS expires_at) deadline
@@ -391,13 +421,14 @@ async function readInspectionList(db, actor, {
        AND ($8::text IS NULL OR t.owner_id = $8)
        AND ($9::date IS NULL OR i.inspected_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
        AND ($10::date IS NULL OR i.inspected_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND (clock.cutoff IS NULL OR i.inspected_at < clock.cutoff)
        AND ($11::uuid IS NULL OR i.id = $11)
        AND ($14::int IS NULL OR (t.status IN ('OPEN', 'ASSIGNED')
-         AND ($14 = 0 OR i.inspected_at <= statement_timestamp() - $14 * interval '24 hours')))
+         AND ($14 = 0 OR i.inspected_at <= clock.reference_at - $14 * interval '24 hours')))
        AND (NOT $15::boolean OR i.specification_id IS NULL)
        AND ($16::uuid IS NULL OR i.specification_id = $16)
        AND ($17::int IS NULL OR (t.status = 'ASSIGNED'
-         AND ($17 = 0 OR t.assigned_at <= statement_timestamp() - $17 * interval '24 hours')))
+         AND ($17 = 0 OR t.assigned_at <= clock.reference_at - $17 * interval '24 hours')))
        AND ($18::date IS NULL OR t.resolved_at >= ($18::date::timestamp AT TIME ZONE 'UTC'))
        AND ($19::date IS NULL OR t.resolved_at < (($19::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($20::date IS NULL OR t.assigned_at >= ($20::date::timestamp AT TIME ZONE 'UTC'))
@@ -414,7 +445,9 @@ async function readInspectionList(db, actor, {
     ), assignment_counts AS (
       SELECT e.inspection_id, count(*) AS assignments
       FROM erp_quality_treatment_event e JOIN target_filtered ON target_filtered.id = e.inspection_id
-      WHERE $23::text IS NOT NULL AND e.action = 'ASSIGN' GROUP BY e.inspection_id
+      CROSS JOIN reporting_clock clock
+      WHERE $23::text IS NOT NULL AND e.action = 'ASSIGN' AND (clock.cutoff IS NULL OR e.occurred_at < clock.cutoff)
+      GROUP BY e.inspection_id
     ), classified AS (
       SELECT target_filtered.*, CASE WHEN $23::text IS NOT NULL AND treatment_status IS NOT NULL
         THEN coalesce(assignments, 0) END AS assignment_count
@@ -426,7 +459,9 @@ async function readInspectionList(db, actor, {
         OR ($23 = 'ASSIGNED_ONCE' AND assignment_count = 1)
         OR ($23 = 'REASSIGNED' AND assignment_count > 1)
     ), page AS (
-      SELECT id, assignment_count::text, excess_defects::text, resolution_hours::text, resolution_target_status FROM selected
+      SELECT id, assignment_count::text, excess_defects::text, resolution_hours::text, resolution_target_status,
+        treatment_status AS status, owner_id, action_plan, assigned_by, assigned_at, resolution, resolved_by, resolved_at
+      FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
       ORDER BY inspected_at DESC, id DESC LIMIT $5
     ), totals AS (
@@ -437,8 +472,8 @@ async function readInspectionList(db, actor, {
         to_char(min(inspected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestInspectedAt"
       FROM selected GROUP BY result, treatment_status
     )
-    SELECT ${inspectionColumns}, report.summary, page.assignment_count, page.excess_defects, page.resolution_hours,
-       page.resolution_target_status,
+    SELECT ${inspectionColumns('clock.reference_at')}, report.summary, t.assignment_count, t.excess_defects, t.resolution_hours,
+       t.resolution_target_status,
        CASE WHEN $26::int IS NOT NULL THEN (SELECT jsonb_build_object(
          'pendingOnTimeCount', count(*) FILTER (WHERE resolution_target_status = 'PENDING_ON_TIME')::text,
          'pendingOverdueCount', count(*) FILTER (WHERE resolution_target_status = 'PENDING_OVERDUE')::text,
@@ -455,14 +490,15 @@ async function readInspectionList(db, actor, {
       - ARRAY_REMOVE(ARRAY[CASE WHEN $24::bigint IS NULL THEN 'excessDefects' END,
                            CASE WHEN $25::int IS NULL THEN 'maxResolutionHours' END], NULL)
       ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
-    LEFT JOIN page ON true LEFT JOIN erp_quality_inspection i ON i.id = page.id
-    LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id ORDER BY i.inspected_at DESC, i.id DESC`,
+    CROSS JOIN reporting_clock clock
+    LEFT JOIN page t ON true LEFT JOIN erp_quality_inspection i ON i.id = t.id
+    ORDER BY i.inspected_at DESC, i.id DESC`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
       assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution,
-      resolutionHoursTarget, resolutionTargetStatus ?? null, minimumRate, maximumRate],
+      resolutionHoursTarget, resolutionTargetStatus ?? null, minimumRate, maximumRate, asOf ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

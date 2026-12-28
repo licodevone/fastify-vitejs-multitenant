@@ -1,3 +1,6 @@
+const utcFormatter = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
+const utc = timestamp => `${utcFormatter.format(new Date(timestamp))} UTC`;
+
 export function renderEvidenceAttestations(wavePath, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/evidence-attestations`;
   const panel = element('details');
@@ -8,7 +11,9 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, fiel
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar conferências', 'secondary');
   submit.type = 'submit';
-  form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+  form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('reviewedFrom', 'Parecer a partir de (UTC)', { type: 'date', optional: true }),
+    field('reviewedTo', 'Parecer até (UTC)', { type: 'date', optional: true }), submit);
   panel.append(element('summary', 'Conferências do dossiê'), form, output);
   let loading = false;
   let loaded = false;
@@ -19,7 +24,7 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, fiel
     output.textContent = 'Consultando conferências…';
     try {
       const query = params.size ? `?${params}` : '';
-      const { attestations, nextCursor, hasPending, latestConfirmedId } = await api(path + query);
+      const { attestations, nextCursor, hasPending, latestConfirmedId, filteredCount } = await api(path + query);
       const toolbar = element('div', undefined, 'filter');
       if (actor.role === 'rollout_planner' && !hasPending) {
         toolbar.append(button('Enviar dossiê para conferência', () => openOperationalForm('Enviar dossiê para conferência', path, [reason],
@@ -33,10 +38,12 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, fiel
         actions.append(download, renderEvidenceComparison(itemPath, item, item.id === latestConfirmedId, { api, element }));
         actions.append(...evidenceAttestationReviewActions(itemPath, item, { actor, button, openOperationalForm }));
         return [activityDate(item.createdAt), item.createdBy, item.reason, item.gaps.length,
-          labels[item.status], item.reviewedBy ?? '—', item.reviewReason ?? '—', actions];
+          labels[item.status], item.reviewedAt ? utc(item.reviewedAt) : '—', item.reviewedBy ?? '—', item.reviewReason ?? '—', actions];
       });
-      output.replaceChildren(toolbar, rows.length ? makeTable(['Data', 'Solicitante', 'Justificativa', 'Lacunas no retrato', 'Estado',
-        'Revisor', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma conferência neste recorte.'));
+      output.replaceChildren(toolbar);
+      if (filteredCount !== undefined) output.append(element('p', `Total de conferências no período: ${filteredCount}`));
+      output.append(rows.length ? makeTable(['Data do envio', 'Solicitante', 'Justificativa', 'Lacunas no retrato', 'Estado',
+        'Data do parecer', 'Revisor', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma conferência neste recorte.'));
       const navigation = element('div', undefined, 'filter');
       if (params.has('cursor')) {
         const first = new URLSearchParams(params);
@@ -160,8 +167,6 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
       output.replaceChildren(element('p', label));
       if (comparison.provenance) {
         const { capturedBy, capturedAt, reviewedBy, reviewedAt, comparisonStartedAt } = comparison.provenance;
-        const formatter = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
-        const utc = timestamp => `${formatter.format(new Date(timestamp))} UTC`;
         output.append(element('p', `Retrato capturado por ${capturedBy} em ${utc(capturedAt)}.`));
         if (reviewedAt) output.append(element('p', `Revisão registrada por ${reviewedBy} em ${utc(reviewedAt)}.`));
         output.append(element('p', `Leitura da comparação iniciada em ${utc(comparisonStartedAt)}.`));

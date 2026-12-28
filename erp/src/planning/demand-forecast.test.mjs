@@ -167,6 +167,15 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     assert.deepEqual(comparison.rows.map(row => [row.month, row.comparable]), [['2025-02', false], ['2025-03', false], ['2025-04', true]]);
     assert.deepEqual(comparison.summary, { comparedMonths: 1, excludedMonths: 2, decision: 'PREFERRED',
       preferredMethod: 'MEAN_MONTHLY_SHIPMENTS', rollingAbsoluteErrorQuantity: '99', seasonalAbsoluteErrorQuantity: '9007199254740893' });
+    const minimum = await compareDemandForecastBacktests(db, planner, { ...compare, minComparableMonths: '2' });
+    assert.deepEqual(minimum, { ...comparison, summary: { ...comparison.summary,
+      minComparableMonths: 2, decision: 'INSUFFICIENT_COMMON_MONTHS', preferredMethod: null } });
+    const exactMinimum = await compareDemandForecastBacktests(db, planner, { ...compare, minComparableMonths: 1 });
+    assert.deepEqual(exactMinimum.summary, { ...comparison.summary, minComparableMonths: 1 });
+    for (const minComparableMonths of ['0', '02', '4', '1.5', null]) {
+      await assert.rejects(compareDemandForecastBacktests(null, planner, { ...compare, minComparableMonths }),
+        { code: 'INVALID_DEMAND_COMPARISON_MINIMUM' });
+    }
     const metricsSelection = { ...compare, metrics: '1' };
     const relative = await compareDemandForecastBacktests(db, planner, metricsSelection);
     assert.deepEqual(relative, { ...comparison, relativeErrors: { actualVolume: '100',

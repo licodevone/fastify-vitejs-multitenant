@@ -1092,6 +1092,37 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     const noCompatible = await listBankReconciliationWorklist(client, treasury, { ...gapSelection, candidateGap: 'NO_COMPATIBLE_DOCUMENT' });
     assert.deepEqual(noCompatible.lines, []);
     assert.deepEqual(noCompatible.candidateGapSummary, gapPage.candidateGapSummary);
+    const afterSelection = { ...statementSelection, candidateDatePosition: 'AFTER', candidateOverlap: 'SHARED' };
+    const afterStatement = await exportBankReconciliationWorklist(client, treasury, afterSelection);
+    assert.equal(afterStatement.filters.candidateDatePosition, 'AFTER');
+    assert.deepEqual(afterStatement.candidateSummary, { none: '1', unique: '2', multiple: '0' });
+    assert.deepEqual(afterStatement.candidateOverlapSummary, { none: '1', shared: '2', exclusive: '0' });
+    assert.deepEqual(afterStatement.lines.map(row => [row.reference, row.sharedCandidateCount]), [['D-01', '1']]);
+    const afterPageTwo = await listBankReconciliationWorklist(client, treasury, { ...afterSelection, cursor: afterStatement.nextCursor });
+    assert.deepEqual(afterPageTwo.lines.map(row => row.reference), ['D-02']);
+    assert.deepEqual(afterPageTwo.candidateSummary, afterStatement.candidateSummary);
+    const beforeGap = await listBankReconciliationWorklist(client, treasury,
+      { ...statementSelection, candidateDatePosition: 'BEFORE', candidateGap: 'OUTSIDE_WINDOW' });
+    assert.deepEqual(beforeGap.candidateGapSummary, { outsideWindow: '3', noCompatibleDocument: '0' });
+    const afterDocuments = await listBankReconciliationWorklist(client, treasury,
+      { asOf: '2026-12-22', documentId: purchase.id, candidateDatePosition: 'AFTER', candidateMaxDays: '1' });
+    assert.deepEqual(afterDocuments.lines.map(row => [row.reference, row.candidateCount]), [['P-01', '0'], ['P-MULTI', '2']]);
+    const matchingSelection = {
+      nearDate: '2026-12-19', datePosition: 'AFTER', maxDays: '1', status: 'UNMATCHED',
+      currency: 'BRL', direction: 'DEBIT', amountMinor: String(amountMinor), limit: '1',
+    };
+    const matchingStatements = await exportBankStatementRegistry(client, controller, matchingSelection);
+    assert.equal(matchingStatements.filters.datePosition, 'AFTER');
+    assert.equal(matchingStatements.summary[0].count, '2');
+    assert.ok(matchingStatements.nextCursor);
+    const nextMatchingStatements = await exportBankStatementRegistry(client, controller,
+      { ...matchingSelection, cursor: matchingStatements.nextCursor });
+    assert.deepEqual(nextMatchingStatements.summary, matchingStatements.summary);
+    assert.deepEqual([...matchingStatements.entries, ...nextMatchingStatements.entries].map(row => row.reference).sort(),
+      ['D-01', 'D-02']);
+    const beforeDocuments = await listBankReconciliationWorklist(client, treasury,
+      { asOf: '2026-12-22', documentId: purchase.id, candidateDatePosition: 'BEFORE' });
+    assert.deepEqual(beforeDocuments.lines.map(row => [row.reference, row.candidateCount]), [['P-01', '0'], ['P-MULTI', '1']]);
     report.payments.push({ ...purchase.payments[0], id: 'P-FUTURO', amountMinor, occurredAt: '2026-12-20T03:00:00Z' });
     await client.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, report]);
     const followingDay = await listBankReconciliationWorklist(client, treasury, { ...statementSelection, asOf: '2026-12-20', candidateState: 'MULTIPLE' });
@@ -1141,6 +1172,10 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateState: 'INVALID' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_COVERAGE' });
+  await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateDatePosition: 'ALL' }),
+    { code: 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_POSITION' });
+  await assert.rejects(readBankStatementRegistry(null, treasury, { datePosition: 'BEFORE' }),
+    { code: 'INVALID_BANK_STATEMENT_DATE_POSITION' });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateOverlap: 'SHARED' }),
     { code: 'INVALID_BANK_WORKLIST_CANDIDATE_OVERLAP' });
   await assert.rejects(listBankReconciliationWorklist(null, treasury, { asOf, candidateGap: 'ALL', candidatePerspective: 'STATEMENT' }),

@@ -46,7 +46,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
     currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
     matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType, accountTotals: query.accountTotals,
-    linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays,
+    linkStatus: query.linkStatus, nearDate: query.nearDate, maxDays: query.maxDays, datePosition: query.datePosition,
     pendingAge: query.pendingAge, minimumPendingHours: query.minimumPendingHours, ledgerStatus: query.ledgerStatus });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/balance-check', async (request, reply) => {
@@ -141,10 +141,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   const bankWorklistFilters =
     ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
       minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
-      candidateMaxDays, candidateOverlap, candidateAmounts, candidateGap } }) =>
+      candidateMaxDays, candidateDatePosition, candidateOverlap, candidateAmounts, candidateGap } }) =>
       ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, invoiceId, ageBucket,
         minAmountMinor, maxAmountMinor, sort, cursor, limit, currencyTotals, candidateCoverage, candidateState, candidatePerspective,
-        candidateMaxDays, candidateOverlap, candidateAmounts, candidateGap });
+        candidateMaxDays, candidateDatePosition, candidateOverlap, candidateAmounts, candidateGap });
   app.get('/api/bank/reconciliation-events', async (request, reply) => {
     const report = await listBankReconciliationEvents(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="trilha-conciliacao-bancaria.json"');

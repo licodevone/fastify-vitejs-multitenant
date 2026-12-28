@@ -123,6 +123,8 @@ Em ondas com corte autorizado, o aprovador só pode concluir o acompanhamento qu
 
 O histórico aceita `status` (`PENDING`, `CONFIRMED` ou `RETURNED`), `limit` (1 a 50) e `cursor` (UUID da última conferência da página anterior). A fila ordena por data da captura e UUID, mantém o cursor na mesma onda e informa a pendência e a última confirmação sobre todo o histórico. A rota `/export` baixa a página de metadados com os mesmos filtros. O retrato completo continua no dossiê individual.
 
+`reviewedFrom` e `reviewedTo` selecionam os pareceres pela data em UTC, com limites inclusivos e opcionais no formato `AAAA-MM-DD`. O recorte contém conferências com decisão, e `filteredCount` informa o total antes da paginação. O painel e a exportação acompanham o mesmo recorte, com `hasPending` e `latestConfirmedId` calculados sobre toda a onda.
+
 O revisor independente registra confirmação ou devolução em `POST .../:attestationId/review`, mesmo quando o retrato inclui lacunas. A decisão registra a conferência da cópia e conserva o retrato e seu histórico. A situação da onda, a autorização e a execução do corte seguem seus fluxos próprios.
 
 `GET .../:attestationId/comparison` compara o retrato preservado com a versão atual em uma leitura consistente. A consulta apresenta as seções alteradas e as lacunas novas e resolvidas. `OUTDATED` indica diferença observada. `CURRENT` indica igualdade entre históricos completos. `INDETERMINATE` indica igualdade nas páginas consultadas com histórico parcial em pelo menos uma seção. A interface abre a comparação da conferência confirmada mais recente ao consultar a lista.

@@ -1739,7 +1739,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     minExcessDefects: query.minExcessDefects,
     minDefectRateBps: query.minDefectRateBps, maxDefectRateBps: query.maxDefectRateBps,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
-    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays,
+    inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo, pendingDays: query.pendingDays, asOf: query.asOf,
     resolvedFrom: query.resolvedFrom, resolvedTo: query.resolvedTo, minResolutionHours: query.minResolutionHours,
     targetResolutionHours: query.targetResolutionHours, resolutionTargetStatus: query.resolutionTargetStatus,
     assignedDays: query.assignedDays, assignedFrom: query.assignedFrom, assignedTo: query.assignedTo, assignmentScope: query.assignmentScope,

@@ -93,6 +93,7 @@ export async function migrate(pool) {
     '../accounting/137-result-closing-reversals.sql',
     '../production/138-production-output-reversals.sql',
     '../accounting/139-result-closing-reapplications.sql',
+    '../quality/140-quality-treatment-event-cutoff.sql',
     '../projects/177-project-contract-customer.sql',
     '../projects/178-project-contract-customer-amendments.sql',
     '../inventory/179-inventory-adjustment-posting-rules.sql',

@@ -1,5 +1,10 @@
 import { downloadJson } from './migration-pilot.js';
 
+const bankCandidateDateChoices = [
+  ["", "Qualquer data"], ["BEFORE", "Antes da data do extrato"],
+  ["SAME_DAY", "Na data do extrato"], ["AFTER", "Depois da data do extrato"],
+];
+
 function bankEntryDossierLink(element, id, reference) {
   const dossier = element("a", "Baixar dossiê JSON", "secondary");
   dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export?auditLink=1&auditDocument=1`;
@@ -12,7 +17,7 @@ export function renderBank(container, context) {
   const base = "/api/bank/statements";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Extratos da filial"));
-  const entryRow = (entry, targetDocument) => {
+  const entryRow = (entry, targetDocument, candidateDates) => {
     const matched = entry.matchedPurchaseId || entry.matchedSaleId;
     let control = matched ? "Conciliado" : "—";
     if (actor.role === "controller" && entry.matchedPurchaseId) {
@@ -39,7 +44,7 @@ export function renderBank(container, context) {
       }
     }
     if (actor.role === "controller" && !matched) {
-      control = renderBankMatchCandidates(entry, context, targetDocument);
+      control = renderBankMatchCandidates(entry, context, targetDocument, candidateDates);
     }
     const dossier = element("div");
     const history = element("details");
@@ -119,6 +124,7 @@ export function renderBank(container, context) {
     field("to", "Lançamentos até", { type: "date", optional: true }),
     field("nearDate", "Data para priorização", { type: "date", optional: true }),
     field("maxDays", "Distância máxima da data em dias", { type: "number", min: 0, max: 366, optional: true }),
+    field("datePosition", "Posição da data de referência em relação ao extrato", { optional: true, choices: bankCandidateDateChoices }),
     field("minimumPendingHours", "Mínimo de horas sem conciliação", { type: "number", min: 0, max: 87600, optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
@@ -179,7 +185,9 @@ export function renderBank(container, context) {
     }
     output.append(entries.length
       ? makeTable(columns, entries.map(entry => {
-        const row = entryRow(entry, targetDocument);
+        const row = entryRow(entry, targetDocument, targetDocument ? {
+          through: params.get("to"), maxDays: params.get("maxDays"), datePosition: params.get("datePosition"),
+        } : undefined);
         if (nearDate) row.splice(2, 0, entry.daysFromReference);
         if (showingPendingAge) row.push(entry.pendingSince ? context.activityDate(entry.pendingSince) : "—",
           entry.pendingHours ?? "—");
@@ -222,12 +230,13 @@ export function renderBank(container, context) {
     void loadPage(params);
   });
   show(data.statementRegistry);
-  const worklist = renderBankWorklist({ ...context, openMatchingStatements(row, asOf, candidateMaxDays) {
+  const worklist = renderBankWorklist({ ...context, openMatchingStatements(row, { through, maxDays, datePosition }) {
     form.reset();
     const params = new URLSearchParams({ currency: row.currency, direction: row.direction, amountMinor: row.amountMinor,
       status: "UNMATCHED", nearDate: row.recordedOn });
-    if (asOf) params.set("to", asOf);
-    if (candidateMaxDays !== null) params.set("maxDays", candidateMaxDays);
+    if (through) params.set("to", through);
+    if (maxDays !== null) params.set("maxDays", maxDays);
+    if (datePosition) params.set("datePosition", datePosition);
     for (const [name, value] of params) form.elements.namedItem(name).value = value;
     form.elements.namedItem("amountMinor").focus();
     void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });
@@ -532,7 +541,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
 }
 
 function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, accountingMoney, openBankMatch }, targetDocument,
-  through, candidateMaxDays) {
+  { through, maxDays, datePosition } = {}) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -548,10 +557,9 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }),
     field("maxDays", "Distância máxima em dias da data do extrato",
-      { optional: true, type: "number", min: 0, max: 366, value: candidateMaxDays ?? "" }),
-    field("datePosition", "Data do documento em relação ao extrato", { optional: true, choices: [
-      ["", "Qualquer data"], ["BEFORE", "Antes da data do extrato"], ["SAME_DAY", "Na data do extrato"], ["AFTER", "Depois da data do extrato"],
-    ] }),
+      { optional: true, type: "number", min: 0, max: 366, value: maxDays ?? "" }),
+    field("datePosition", "Data do documento em relação ao extrato",
+      { optional: true, choices: bankCandidateDateChoices, value: datePosition ?? "" }),
     field("competition", "Disputa por linhas do extrato", { optional: true, choices: [
       ["", "Todos os candidatos"], ["EXCLUSIVE", "Exclusivos deste lançamento"], ["SHARED", "Com linhas concorrentes"],
     ] }), search);
@@ -560,8 +568,14 @@ function renderBankMatchCandidates(entry, { api, button, element, field, makeTab
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     void load(query);
   });
-  const targetSearch = targetDocument && button(`Buscar documento ${targetDocument.reference}`, () =>
-    load(new URLSearchParams({ ...targetDocument, referenceMode: "EXACT" })));
+  const targetSearch = targetDocument && button(`Buscar documento ${targetDocument.reference}`, () => {
+    const query = new URLSearchParams({ ...targetDocument, referenceMode: "EXACT" });
+    const filters = new FormData(form);
+    for (const key of ["maxDays", "datePosition", "competition"]) {
+      if (filters.get(key)) query.set(key, filters.get(key));
+    }
+    return load(query);
+  });
   async function load(query) {
     if (search.disabled) return;
     query.set("dateEvidence", "1");
@@ -853,6 +867,7 @@ function renderBankWorklist(context) {
       choices: [["", "—"], ["ALL", "Conferir todos"], ...Object.entries(candidateLabels)] }),
     field("candidateMaxDays", "Distância máxima entre as datas dos candidatos",
       { optional: true, type: "number", min: 0, max: 366 }),
+    field("candidateDatePosition", "Data do documento em relação ao extrato", { optional: true, choices: bankCandidateDateChoices }),
     field("candidateOverlap", "Candidatos compartilhados entre linhas de extrato", { optional: true,
       choices: [["", "—"], ["ALL", "Conferir compartilhamento"], ["SHARED", "Com candidatos compartilhados"],
         ["EXCLUSIVE", "Com candidatos exclusivos"]] }),
@@ -867,7 +882,7 @@ function renderBankWorklist(context) {
   const canMatch = actor.role === "controller";
   const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Nota ou fatura", "Data", "Dias", "Direção", "Valor", "Dossiê do lançamento"];
   if (canMatch) columns.push("Conciliação");
-  function worklistRow(row, candidateCutoff, statementPerspective, candidateMaxDays) {
+  function worklistRow(row, candidateCutoff, statementPerspective, candidateDates) {
     const dossier = row.statementEntryId ? bankEntryDossierLink(element, row.statementEntryId, row.reference) : "—";
     const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.invoiceId ?? "—", row.recordedOn, row.ageDays,
       direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
@@ -876,10 +891,10 @@ function renderBankWorklist(context) {
     if (row.candidateGap !== undefined) cells.splice(row.sharedCandidateCount === undefined ? 10 : 11, 0, candidateGapLabels[row.candidateGap]);
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato",
-      () => openMatchingStatements(row, candidateCutoff, candidateMaxDays))];
+      () => openMatchingStatements(row, candidateDates))];
     return [...cells, renderBankMatchCandidates({
       id: row.statementEntryId, reference: row.reference, postedOn: row.recordedOn, amountMinor: row.amountMinor, currency: row.currency,
-    }, context, undefined, statementPerspective ? candidateCutoff : null, statementPerspective ? candidateMaxDays : null)];
+    }, context, undefined, statementPerspective ? candidateDates : undefined)];
   }
   let queryVersion = 0;
   function worklistParams() {
@@ -906,6 +921,7 @@ function renderBankWorklist(context) {
     const candidateState = fields.get("candidateState");
     if (fields.get("candidatePerspective")) params.set("candidatePerspective", fields.get("candidatePerspective"));
     if (fields.get("candidateMaxDays")) params.set("candidateMaxDays", fields.get("candidateMaxDays"));
+    if (fields.get("candidateDatePosition")) params.set("candidateDatePosition", fields.get("candidateDatePosition"));
     if (fields.get("candidateOverlap")) {
       params.set("candidatePerspective", "STATEMENT");
       params.set("candidateOverlap", fields.get("candidateOverlap"));
@@ -993,7 +1009,9 @@ function renderBankWorklist(context) {
         const candidateCutoff = data.candidateSummary ? data.asOf : null;
         output.append(element("h4", "Pendências da página"),
           makeTable(shownColumns, data.lines.map(row =>
-            worklistRow(row, candidateCutoff, statementPerspective, params.get("candidateMaxDays")))));
+            worklistRow(row, candidateCutoff, statementPerspective, {
+              through: candidateCutoff, maxDays: params.get("candidateMaxDays"), datePosition: params.get("candidateDatePosition"),
+            }))));
       } else {
         output.append(element("p", "Nenhuma pendência nesta página."));
       }

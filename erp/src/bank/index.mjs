@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { candidateDatePositions, matchesCandidateDatePosition } from './candidate-dates.mjs';
 
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -63,7 +64,7 @@ function statementReferenceTerm(reference) {
 
 async function statementRegistry(db, actor, {
   accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit, accountTotals,
-  linkStatus, nearDate, maxDays, pendingAge, minimumPendingHours, ledgerStatus,
+  linkStatus, nearDate, maxDays, datePosition, pendingAge, minimumPendingHours, ledgerStatus,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -103,6 +104,9 @@ async function statementRegistry(db, actor, {
       || !/^(0|[1-9][0-9]{0,2})$/.test(maxDays) || Number(maxDays) > 366))) {
     fail(400, 'Informe uma data de referência e uma distância opcional de 0 a 366 dias.', 'INVALID_BANK_STATEMENT_DATE_WINDOW');
   }
+  if (datePosition !== undefined && (nearDate === undefined || !candidateDatePositions.has(datePosition))) {
+    fail(400, 'Informe a data de referência e sua posição em relação ao extrato.', 'INVALID_BANK_STATEMENT_DATE_POSITION');
+  }
   const minimumHours = typeof minimumPendingHours === 'string' && /^(0|[1-9][0-9]{0,4})$/.test(minimumPendingHours)
     ? Number(minimumPendingHours) : minimumPendingHours;
   if ((pendingAge !== undefined && pendingAge !== '1')
@@ -126,6 +130,7 @@ async function statementRegistry(db, actor, {
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
          AND ($6::date IS NULL OR entry.posted_on >= $6) AND ($7::date IS NULL OR entry.posted_on <= $7)
          AND ($19::integer IS NULL OR entry.posted_on BETWEEN ($18::date - $19) AND ($18::date + $19))
+         AND (${matchesCandidateDatePosition('$18::date - entry.posted_on', '$22')})
          AND ($11::text IS NULL OR entry.currency = $11) AND ($12::text IS NULL OR entry.direction = $12)
          AND ($13::bigint IS NULL OR entry.amount_minor = $13)
          AND ($14::uuid IS NULL OR entry.matched_purchase_id = $14 OR entry.matched_sale_id = $14)
@@ -174,7 +179,7 @@ async function statementRegistry(db, actor, {
        WHERE $21::integer IS NULL OR pending_hours >= $21
      ), filtered AS (
        SELECT * FROM ledger_scope WHERE ($17::text IS NULL OR $17 = 'ALL' OR link_status = $17)
-         ${includeLedger ? "AND ($22::text = 'ALL' OR ledger_status = $22)" : ''}
+         ${includeLedger ? "AND ($23::text = 'ALL' OR ledger_status = $23)" : ''}
      ), totals AS (
        SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
@@ -203,7 +208,7 @@ async function statementRegistry(db, actor, {
          'consistent', count(*) FILTER (WHERE link_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE link_status = 'DIVERGENT')::text,
          'noHistory', count(*) FILTER (WHERE link_status = 'NO_HISTORY')::text
-       ) FROM ledger_scope ${includeLedger ? "WHERE $22::text = 'ALL' OR ledger_status = $22" : ''}) END AS "linkAuditSummary"
+       ) FROM ledger_scope ${includeLedger ? "WHERE $23::text = 'ALL' OR ledger_status = $23" : ''}) END AS "linkAuditSummary"
        ${includeLedger ? `, (SELECT jsonb_build_object(
          'consistent', count(*) FILTER (WHERE ledger_status = 'CONSISTENT')::text,
          'divergent', count(*) FILTER (WHERE ledger_status = 'DIVERGENT')::text,
@@ -214,7 +219,7 @@ async function statementRegistry(db, actor, {
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null,
       matchedDocumentType ?? null, accountTotals === '1', linkStatus ?? null, nearDate ?? null, maxDays ?? null,
-      includePendingAge, minimumHours ?? null, ...(includeLedger ? [ledgerStatus] : [])],
+      includePendingAge, minimumHours ?? null, datePosition ?? null, ...(includeLedger ? [ledgerStatus] : [])],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -230,6 +235,7 @@ async function statementRegistry(db, actor, {
       ...(linkStatus === undefined ? {} : { linkStatus }),
       ...(includeLedger ? { ledgerStatus } : {}),
       ...(nearDate === undefined ? {} : { nearDate }), ...(maxDays === undefined ? {} : { maxDays: Number(maxDays) }),
+      ...(datePosition === undefined ? {} : { datePosition }),
       ...(pendingAge === undefined ? {} : { pendingAge }),
       ...(minimumHours === undefined ? {} : { minimumPendingHours: minimumHours }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
@@ -1220,19 +1226,17 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (competition !== undefined && !['EXCLUSIVE', 'SHARED'].includes(competition)) {
     fail(400, 'Selecione candidatos exclusivos ou compartilhados.', 'INVALID_BANK_MATCH_CANDIDATE_COMPETITION');
   }
-  if (datePosition !== undefined && !['BEFORE', 'SAME_DAY', 'AFTER'].includes(datePosition)) {
+  if (datePosition !== undefined && !candidateDatePositions.has(datePosition)) {
     fail(400, 'Selecione uma posição válida da data do documento em relação ao extrato.', 'INVALID_BANK_MATCH_CANDIDATE_DATE_POSITION');
   }
   const includeCompetition = competingLines === '1' || competition !== undefined;
   const includeDates = dateEvidence === '1' || maxDays !== undefined || through !== undefined || datePosition !== undefined || includeCompetition;
-  const matchesDatePosition = days => `CASE $10::text WHEN 'BEFORE' THEN (${days}) < 0
-    WHEN 'SAME_DAY' THEN (${days}) = 0 WHEN 'AFTER' THEN (${days}) > 0 ELSE true END`;
   const competingPredicate = `other.company_id = $1 AND other.branch_id = $2 AND other.id <> target.id
     AND (other.currency, other.direction, other.amount_minor) = (target.currency, target.direction, target.amount_minor)
     AND other.matched_purchase_id IS NULL AND other.matched_sale_id IS NULL
     AND ($8::integer IS NULL OR abs(candidate."documentOn"::date - other.posted_on) <= $8)
     AND ($9::date IS NULL OR other.posted_on <= $9)
-    AND (${matchesDatePosition('candidate."documentOn"::date - other.posted_on')})`;
+    AND (${matchesCandidateDatePosition('candidate."documentOn"::date - other.posted_on', '$10')})`;
   const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -1279,7 +1283,7 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
     ), eligible AS (
       SELECT * FROM dated WHERE ($8::integer IS NULL OR abs("daysFromStatement") <= $8)
         AND ($9::date IS NULL OR "documentOn"::date <= $9)
-        AND (${matchesDatePosition('"daysFromStatement"')})
+        AND (${matchesCandidateDatePosition('"daysFromStatement"', '$10')})
     )` : ''}, numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY
         ${includeDates ? 'abs("daysFromStatement") NULLS LAST, ' : ''}"occurredAt" DESC NULLS LAST, "documentId", reference) AS position

@@ -240,6 +240,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Migração. A fila de evidências de manifesto filtra pela conclusão da comparação original e preserva a paginação.
 - Tesouraria. A projeção de liquidez pode adiar o primeiro aporte e mostra insuficiências até a data da disponibilidade.
 
+- Planejamento. A comparação de previsões aceita um mínimo de meses em comum para recomendar um método ou declarar empate, com o mesmo critério no painel e no JSON.
+- Banco. A fila de conciliação e o detalhamento de candidatos distinguem documentos anteriores, da mesma data ou posteriores à data local do extrato.
+- Qualidade. A fila de inspeções e o JSON reconstituem o tratamento, a atribuição e o cumprimento do prazo até a data de corte em UTC.
+- Implantação. O histórico de conferências aceita intervalo UTC da data do parecer e informa o total do recorte antes da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

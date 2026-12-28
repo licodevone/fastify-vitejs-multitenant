@@ -13,20 +13,27 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
   const method = field("method", "Método avaliado", { choices: [...Object.entries(methodLabels), ["COMPARE", "Comparar os dois métodos"]] });
   const months = field("months", "Meses do histórico", { type: "number", min: 1, max: 12, value: 3 });
   const years = field("years", "Anos do histórico", { type: "number", min: 2, max: 5, value: 3 });
+  const horizon = field("evaluationMonths", "Quantidade de meses avaliados", { type: "number", min: 1, max: 12, value: 6 });
+  const minimum = field("minComparableMonths", "Mínimo de meses comparáveis para decidir", { type: "number", min: 1, max: 6, value: 1 });
+  const horizonInput = horizon.querySelector("input");
+  const minimumInput = minimum.querySelector("input");
+  horizonInput.addEventListener("input", () => { minimumInput.max = horizonInput.value || "12"; });
   function selectMethod() {
     const selected = method.querySelector("select").value;
     years.hidden = years.querySelector("input").disabled = selected === "MEAN_MONTHLY_SHIPMENTS";
     months.hidden = months.querySelector("input").disabled = selected === "SEASONAL_MONTHLY_SHIPMENTS";
+    minimum.hidden = minimumInput.disabled = selected !== "COMPARE";
   }
   method.addEventListener("change", selectMethod);
   selectMethod();
   form.append(field("sku", "SKU avaliado", { maxLength: 80 }), field("throughMonth", "Último mês avaliado", { type: "month", value: lastMonth }),
-    field("evaluationMonths", "Quantidade de meses avaliados", { type: "number", min: 1, max: 12, value: 6 }), method, months, years, submit);
+    horizon, method, months, years, minimum, submit);
   const statuses = { COMPARED: "Comparado", NO_ACTUAL: "Sem expedição registrada no mês",
     NO_DATA: "Sem expedições no histórico", INSUFFICIENT_HISTORY: "Histórico sazonal insuficiente" };
   function showComparison({ sku, unit, summary, relativeErrors, rows, evaluationMonths }) {
     const decisions = {
       NO_COMMON_MONTHS: "Nenhum mês permite comparar os dois métodos.",
+      INSUFFICIENT_COMMON_MONTHS: `A decisão exige pelo menos ${summary.minComparableMonths} meses comparáveis.`,
       TIE: "Os dois métodos tiveram a mesma soma de erros absolutos.",
       PREFERRED: `Menor erro absoluto no recorte comum · ${methodLabels[summary.preferredMethod]}.`,
     };

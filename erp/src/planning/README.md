@@ -200,6 +200,8 @@ Com `includeTraining=true`, cada linha inclui `training` com as competências an
 
 A opção **Comparar os dois métodos** consulta `GET /api/planning/demand-forecast/backtest/comparison` com `sku`, `throughMonth`, `evaluationMonths`, `months` e `years`. As duas avaliações usam a mesma fotografia das expedições. A soma dos erros absolutos considera somente os meses com expedição observada e previsão pelos dois métodos. O relatório indica menor erro, empate ou ausência de meses comparáveis e lista as competências incluídas. A rota `/comparison/export` baixa o mesmo cálculo em JSON versionado.
 
+O parâmetro opcional `minComparableMonths` exige um mínimo de competências em comum para emitir uma preferência ou declarar empate. Aceita de 1 até `evaluationMonths`. Quando há competências comparáveis abaixo do mínimo, o resumo retorna `INSUFFICIENT_COMMON_MONTHS`, preservando os cálculos e as linhas da comparação.
+
 `metrics=1` inclui `relativeErrors`. O erro absoluto ponderado divide a soma dos erros absolutos pelo volume expedido nos meses comparáveis. O viés divide a soma das diferenças com sinal pelo mesmo volume, com valores negativos para subestimação. Os percentuais usam texto com duas casas decimais e ficam nulos quando não há volume no recorte comum. O painel e o JSON registram o volume usado no cálculo.
 
 `GET /api/planning/demand-forecast/backtest/export` recalcula a avaliação com os mesmos parâmetros e permissões da consulta e baixa o JSON com `schemaVersion` e `backtest`. A tela usa os parâmetros da última avaliação concluída. As quantidades, as lacunas e os totais preservam os formatos da consulta.

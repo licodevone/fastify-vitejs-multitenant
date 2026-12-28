@@ -61,7 +61,7 @@ async function findAttestation(db, keys, id, lock = false) {
   return record;
 }
 
-async function readEvidenceAttestations(db, actor, waveId, { status, cursor, limit = pageSize } = {}) {
+async function readEvidenceAttestations(db, actor, waveId, { status, cursor, limit = pageSize, reviewedFrom, reviewedTo } = {}) {
   const keys = scope(actor, waveId);
   if (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida de conferência.', 'INVALID_EVIDENCE_ATTESTATION_STATUS');
@@ -73,29 +73,41 @@ async function readEvidenceAttestations(db, actor, waveId, { status, cursor, lim
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite entre 1 e 50 conferências.', 'INVALID_EVIDENCE_ATTESTATION_LIMIT');
   }
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido para a data do parecer em UTC.', 'INVALID_EVIDENCE_ATTESTATION_REVIEW_WINDOW');
+  }
+  const byReviewDate = reviewedFrom !== undefined || reviewedTo !== undefined;
   const { rows: [report] } = await db.query(`WITH anchor AS (
       SELECT id, created_at FROM erp_rollout_evidence_attestation WHERE ${scoped} AND id = $5
-    ), page AS (
-      SELECT ${columns} FROM erp_rollout_evidence_attestation WHERE ${scoped}
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_rollout_evidence_attestation WHERE ${scoped}
         AND ($4::text IS NULL OR status = $4)
-        AND ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+        ${byReviewDate ? `AND ($7::date IS NULL OR reviewed_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($8::date IS NULL OR reviewed_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
+    ), page AS (
+      SELECT ${columns} FROM filtered
+      WHERE ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
       ORDER BY created_at DESC, id DESC LIMIT $6
     )
     SELECT ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      ${byReviewDate ? '(SELECT count(*)::text FROM filtered) AS "filteredCount",' : ''}
       (SELECT id FROM erp_rollout_evidence_attestation WHERE ${scoped} AND status = 'CONFIRMED'
         ORDER BY created_at DESC, id DESC LIMIT 1) AS "latestConfirmedId",
       EXISTS (SELECT 1 FROM erp_rollout_evidence_attestation WHERE ${scoped} AND status = 'PENDING') AS "hasPending",
       ARRAY(SELECT row_to_json(page) FROM page ORDER BY "createdAt" DESC, id DESC) AS attestations
     FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
-  [...keys, status ?? null, cursor ?? null, size + 1]);
+  [...keys, status ?? null, cursor ?? null, size + 1, ...(byReviewDate ? [reviewedFrom ?? null, reviewedTo ?? null] : [])]);
   if (!report) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!report.cursorFound) fail(400, 'Informe um cursor de conferência desta onda.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
   const attestations = report.attestations.slice(0, size).map(row => ({ ...row, createdAt: new Date(row.createdAt),
     reviewedAt: row.reviewedAt === null ? null : new Date(row.reviewedAt) }));
   const truncated = report.attestations.length > size;
-  return { filters: { status: status ?? null, cursor: cursor?.toLowerCase() ?? null, limit: size },
+  return { filters: { status: status ?? null, cursor: cursor?.toLowerCase() ?? null, limit: size,
+    ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) },
     history: { attestations, truncated, nextCursor: truncated ? attestations.at(-1).id : null,
-      hasPending: report.hasPending, latestConfirmedId: report.latestConfirmedId } };
+      hasPending: report.hasPending, latestConfirmedId: report.latestConfirmedId,
+      ...(byReviewDate ? { filteredCount: report.filteredCount } : {}) } };
 }
 
 export async function listEvidenceAttestations(db, actor, waveId, selection) {

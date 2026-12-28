@@ -108,14 +108,19 @@ export async function previewDemandForecast(db, actor, input = {}) {
     ...(showCoverage ? { stockCoverage: stockCoverage(report, calculation.forecastQuantity) } : {}) };
 }
 
-export async function backtestDemandForecast(db, actor, input = {}) {
-  const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
-  const { evaluationMonths: requestedEvaluation = 6, includeTraining = false } = input;
+function parseEvaluationMonths(requestedEvaluation = 6) {
   const evaluationMonths = typeof requestedEvaluation === 'string' && /^(?:[1-9]|1[0-2])$/.test(requestedEvaluation)
     ? Number(requestedEvaluation) : requestedEvaluation;
   if (!Number.isInteger(evaluationMonths) || evaluationMonths < 1 || evaluationMonths > 12) {
     fail(400, 'Informe de 1 a 12 meses para a avaliação.', 'INVALID_DEMAND_BACKTEST_HORIZON');
   }
+  return evaluationMonths;
+}
+
+export async function backtestDemandForecast(db, actor, input = {}) {
+  const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
+  const evaluationMonths = parseEvaluationMonths(input.evaluationMonths);
+  const { includeTraining = false } = input;
   if (![true, false, 'true', 'false'].includes(includeTraining)) {
     fail(400, 'Informe true ou false para incluir as amostras de treinamento.', 'INVALID_DEMAND_BACKTEST_TRAINING');
   }
@@ -201,9 +206,17 @@ function percentage(quantity, volume) {
   return `${sign}${rounded / 100n}.${String(rounded % 100n).padStart(2, '0')}`;
 }
 
-export async function compareDemandForecastBacktests(db, actor, { sku, throughMonth, evaluationMonths, months, years, metrics } = {}) {
-  const selection = { sku, throughMonth, evaluationMonths };
+export async function compareDemandForecastBacktests(db, actor, {
+  sku, throughMonth, evaluationMonths, months, years, metrics, minComparableMonths,
+} = {}) {
   forecastSelection(actor, { sku, throughMonth, months });
+  const horizon = parseEvaluationMonths(evaluationMonths);
+  const minimum = typeof minComparableMonths === 'string' && /^(?:[1-9]|1[0-2])$/.test(minComparableMonths)
+    ? Number(minComparableMonths) : minComparableMonths;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 1 || minimum > horizon)) {
+    fail(400, 'Informe um mínimo de meses comparáveis entre 1 e o total de meses avaliados.', 'INVALID_DEMAND_COMPARISON_MINIMUM');
+  }
+  const selection = { sku, throughMonth, evaluationMonths: horizon };
   if (metrics !== undefined && metrics !== '1') {
     fail(400, 'Use metrics=1 para incluir os erros percentuais.', 'INVALID_DEMAND_COMPARISON_METRICS');
   }
@@ -233,11 +246,14 @@ export async function compareDemandForecastBacktests(db, actor, { sku, throughMo
     }
     return { month, actualQuantity, comparable, rolling: recent, seasonal: historical };
   });
-  const decision = comparedMonths === 0 ? 'NO_COMMON_MONTHS' : rollingError === seasonalError ? 'TIE' : 'PREFERRED';
+  let decision = rollingError === seasonalError ? 'TIE' : 'PREFERRED';
+  if (comparedMonths === 0) decision = 'NO_COMMON_MONTHS';
+  else if (comparedMonths < (minimum ?? 1)) decision = 'INSUFFICIENT_COMMON_MONTHS';
   const preferredMethod = decision === 'PREFERRED' ? (rollingError < seasonalError ? rollingMethod : seasonalMethod) : null;
   return { sku: rolling.sku, unit: rolling.unit, timeZone: rolling.timeZone, throughMonth: rolling.throughMonth,
     evaluationMonths: rolling.evaluationMonths, months: rolling.months, years: seasonal.years,
-    rows, summary: { comparedMonths, excludedMonths: rolling.evaluationMonths - comparedMonths, decision, preferredMethod,
+    rows, summary: { comparedMonths, excludedMonths: horizon - comparedMonths, decision, preferredMethod,
+      ...(minimum === undefined ? {} : { minComparableMonths: minimum }),
       rollingAbsoluteErrorQuantity: comparedMonths ? rollingError.toString() : null,
       seasonalAbsoluteErrorQuantity: comparedMonths ? seasonalError.toString() : null },
     ...(metrics === '1' ? { relativeErrors: {

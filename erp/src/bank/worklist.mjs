@@ -1,5 +1,6 @@
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { candidateDatePositions, matchesCandidateDatePosition } from './candidate-dates.mjs';
 
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
@@ -109,7 +110,8 @@ WITH receipt_scope AS (
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
 ), candidate_targets AS (
-  SELECT DISTINCT currency, direction, amount, CASE WHEN $28::integer IS NOT NULL THEN recorded_on END AS match_date
+  SELECT DISTINCT currency, direction, amount,
+    CASE WHEN $28::integer IS NOT NULL OR $32::text IS NOT NULL THEN recorded_on END AS match_date
   FROM pending
   WHERE $24::boolean AND (source = 'STATEMENT') = $27::boolean
 ), candidate_counts AS (
@@ -117,7 +119,8 @@ WITH receipt_scope AS (
   FROM erp_bank_statement_entry entry
   JOIN candidate_targets target
     ON (target.currency, target.direction, target.amount) = (entry.currency, entry.direction, entry.amount_minor)
-    AND (target.match_date IS NULL OR entry.posted_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
+    AND ($28::integer IS NULL OR entry.posted_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
+    AND (${matchesCandidateDatePosition('target.match_date - entry.posted_on', '$32')})
   WHERE $24::boolean AND NOT $27::boolean AND entry.company_id = $1 AND entry.branch_id = $2 AND entry.posted_on <= $3::date
     AND entry.matched_purchase_id IS NULL AND entry.matched_sale_id IS NULL
   GROUP BY target.currency, target.direction, target.amount, target.match_date
@@ -129,12 +132,14 @@ WITH receipt_scope AS (
         AND competing.matched_purchase_id IS NULL AND competing.matched_sale_id IS NULL
         AND (competing.currency, competing.direction, competing.amount_minor) = (document.currency, document.direction, document.amount)
         AND ($28::integer IS NULL OR competing.posted_on BETWEEN document.recorded_on - $28::integer AND document.recorded_on + $28::integer)
+        AND (${matchesCandidateDatePosition('document.recorded_on - competing.posted_on', '$32')})
       OFFSET 1
     ) ELSE false END)
   FROM source_rows document
   JOIN candidate_targets target
     ON (target.currency, target.direction, target.amount) = (document.currency, document.direction, document.amount)
-    AND (target.match_date IS NULL OR document.recorded_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
+    AND ($28::integer IS NULL OR document.recorded_on BETWEEN target.match_date - $28::integer AND target.match_date + $28::integer)
+    AND (${matchesCandidateDatePosition('document.recorded_on - target.match_date', '$32')})
   WHERE $27::boolean AND document.source <> 'STATEMENT' AND document.recorded_on <= $3::date
   GROUP BY target.currency, target.direction, target.amount, target.match_date
 ), assessed AS (
@@ -236,7 +241,7 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 async function readBankReconciliationWorklist(db, actor, {
   asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, invoiceId,
   minAmountMinor, maxAmountMinor, sort, cursor, limit = defaultLimit, currencyTotals, candidateCoverage, candidateState,
-  candidatePerspective, candidateMaxDays, candidateOverlap, candidateAmounts, candidateGap,
+  candidatePerspective, candidateMaxDays, candidateDatePosition, candidateOverlap, candidateAmounts, candidateGap,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -287,14 +292,17 @@ async function readBankReconciliationWorklist(db, actor, {
     && (typeof candidateMaxDays !== 'string' || !/^(0|[1-9][0-9]{0,2})$/.test(candidateMaxDays) || Number(candidateMaxDays) > 366)) {
     fail(400, 'Informe uma distância de 0 a 366 dias entre os candidatos.', 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_WINDOW');
   }
+  if (candidateDatePosition !== undefined && !candidateDatePositions.has(candidateDatePosition)) {
+    fail(400, 'Selecione uma posição válida da data do documento em relação ao extrato.', 'INVALID_BANK_WORKLIST_CANDIDATE_DATE_POSITION');
+  }
   if (candidateGap !== undefined && (!candidateGapFilters.has(candidateGap) || !statementPerspective
-    || candidateMaxDays === undefined || (candidateState !== undefined && candidateState !== 'NONE')
+    || (candidateMaxDays === undefined && candidateDatePosition === undefined) || (candidateState !== undefined && candidateState !== 'NONE')
     || (candidateOverlap !== undefined && candidateOverlap !== 'ALL'))) {
-    fail(400, 'Selecione linhas de extrato e uma distância em dias para diagnosticar a ausência de candidatos.',
+    fail(400, 'Selecione linhas de extrato e um critério de data para diagnosticar a ausência de candidatos.',
       'INVALID_BANK_WORKLIST_CANDIDATE_GAP');
   }
   const includeCandidates = candidateCoverage === '1' || candidateState !== undefined || statementPerspective
-    || candidateMaxDays !== undefined || candidateAmounts === '1';
+    || candidateMaxDays !== undefined || candidateDatePosition !== undefined || candidateAmounts === '1';
   const pageSize = Number(limitText);
   const position = readCursor(cursor, sort ? currency : null);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
@@ -310,7 +318,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
       ...(position?.slice(0, 4) ?? [null, null, null, null]), minimumAmount, maximumAmount, Boolean(sort), position?.[4] ?? '0',
       currencyTotals === '1', includeCandidates, candidateState ?? null, invoiceTerm || null, statementPerspective,
-      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1', candidateGap ?? null]);
+      candidateMaxDays ?? null, candidateOverlap ?? null, candidateAmounts === '1', candidateGap ?? null, candidateDatePosition ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -343,6 +351,7 @@ async function readBankReconciliationWorklist(db, actor, {
       ...(candidateState === undefined ? {} : { candidateState }),
       ...(candidatePerspective === undefined ? {} : { candidatePerspective }),
       ...(candidateMaxDays === undefined ? {} : { candidateMaxDays: Number(candidateMaxDays) }),
+      ...(candidateDatePosition === undefined ? {} : { candidateDatePosition }),
       ...(candidateOverlap === undefined ? {} : { candidateOverlap }),
       ...(candidateAmounts === undefined ? {} : { candidateAmounts }),
       ...(candidateGap === undefined ? {} : { candidateGap }),

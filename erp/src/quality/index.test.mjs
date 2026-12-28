@@ -32,7 +32,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     '../manufacturing/050-manufacturing-routings.sql', '../production/061-production-output-lots.sql',
     '../production/062-production-lot-stock.sql', '../production/065-sales-production-lots.sql', '../production/068-sales-lot-returns.sql',
     '../inventory/073-stock-transfers.sql', '../inventory/076-stock-transfer-receipts.sql', '../inventory/082-transferred-lot-custody.sql',
-    '../production/138-production-output-reversals.sql']) {
+    '../production/138-production-output-reversals.sql', './140-quality-treatment-event-cutoff.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -194,6 +194,13 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(listInspections(null, inspector, { assignedFrom: lastAssignmentDay, assignedTo: oldAssignmentDay }),
     { code: 'INVALID_QUALITY_ASSIGNMENT_WINDOW' });
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
+  const { rows: [transitionClock] } = await db.query(`SELECT
+    (SELECT occurred_at FROM erp_quality_treatment_event WHERE inspection_id = i.id AND action = 'OPEN') = i.inspected_at AS opened,
+    (SELECT occurred_at FROM erp_quality_treatment_event WHERE inspection_id = i.id AND action = 'ASSIGN' ORDER BY id DESC LIMIT 1)
+      = t.assigned_at AS assigned,
+    (SELECT occurred_at FROM erp_quality_treatment_event WHERE inspection_id = i.id AND action = 'RESOLVE') = t.resolved_at AS resolved
+    FROM erp_quality_inspection i JOIN erp_quality_treatment t ON t.inspection_id = i.id WHERE i.id = $1`, [tested.id]);
+  assert.deepEqual(transitionClock, { opened: true, assigned: true, resolved: true });
   const reassignmentSelection = { assignmentScope: 'REASSIGNED', treatmentStatus: 'RESOLVED', limit: '1' };
   const reassignmentPage = await listInspectionPage(db, inspector, reassignmentSelection);
   assert.deepEqual(reassignmentPage.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '2']]);
@@ -270,6 +277,53 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(passed.treatment, null);
   assert.deepEqual(passed.treatmentHistory, []);
   assert.deepEqual(await listStock(db, planner), stockBefore);
+
+  await t.test('reconstrói a fila no fim da data UTC e mantém paginação e exportação no corte', async () => {
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT historical_quality_fixture');
+      await client.query('ALTER TABLE erp_quality_inspection DISABLE TRIGGER erp_quality_inspection_append_only');
+      await client.query(`UPDATE erp_quality_inspection SET inspected_at =
+        CASE WHEN id = $1 THEN '2024-04-01 12:00Z'::timestamptz ELSE '2024-04-03 12:00Z'::timestamptz END
+        WHERE id IN ($1, $2)`, [tested.id, passed.id]);
+      await client.query('ALTER TABLE erp_quality_inspection ENABLE TRIGGER erp_quality_inspection_append_only');
+      await client.query(`WITH ordered AS (
+        SELECT id, row_number() OVER (ORDER BY id) AS position FROM erp_quality_treatment_event WHERE inspection_id = $1
+      )
+      UPDATE erp_quality_treatment_event e SET occurred_at = CASE position
+        WHEN 1 THEN '2024-04-01 12:00Z'::timestamptz
+        WHEN 2 THEN '2024-04-02 23:59:59.999999Z'::timestamptz
+        WHEN 3 THEN '2024-04-03 00:00Z'::timestamptz
+        ELSE '2024-04-04 00:00Z'::timestamptz END
+      FROM ordered WHERE e.id = ordered.id`, [tested.id]);
+      const opening = await listInspectionPage(client, inspector, { asOf: '2024-04-01', targetResolutionHours: '12' });
+      assert.deepEqual(opening.inspections.map(row => [row.id, row.treatment.status, row.treatment.pendingDays,
+        row.treatment.ownerId, row.treatment.resolution, row.treatment.resolutionTargetStatus]),
+      [[tested.id, 'OPEN', 0, null, null, 'PENDING_ON_TIME']]);
+      const firstAssignment = await listInspectionPage(client, inspector, { asOf: '2024-04-02', treatmentOwnerId: owner.id,
+        assignedFrom: '2024-04-02', assignedTo: '2024-04-02', assignmentScope: 'ASSIGNED_ONCE', targetResolutionHours: '12' });
+      assert.deepEqual(firstAssignment.inspections.map(row => [row.id, row.treatment.status, row.treatment.ownerId,
+        row.treatment.assignedDays, row.treatment.assignmentCount, row.treatment.resolutionTargetStatus]),
+      [[tested.id, 'ASSIGNED', owner.id, 0, '1', 'PENDING_OVERDUE']]);
+      const selection = { asOf: '2024-04-03', assignmentScope: 'ALL', limit: '1' };
+      const firstPage = await listInspectionPage(client, inspector, selection);
+      const next = await listInspectionPage(client, inspector, { ...selection, cursor: firstPage.nextCursor });
+      assert.deepEqual(firstPage.inspections.map(row => row.id), [passed.id]);
+      assert.deepEqual(next.inspections.map(row => [row.id, row.treatment.ownerId, row.treatment.assignmentCount]),
+        [[tested.id, alternate.id, '2']]);
+      assert.deepEqual(next.summary, firstPage.summary);
+      assert.deepEqual(await exportQualityInspections(client, inspector, selection), {
+        schemaVersion: 1, filters: { productionOrderId: null, result: null, ...selection, limit: 1 }, ...firstPage,
+      });
+      assert.deepEqual(await listInspections(client, inspector, { asOf: '2024-04-03', treatmentStatus: 'RESOLVED' }), []);
+      const resolvedAtCutoff = await listInspections(client, inspector, { asOf: '2024-04-04', treatmentStatus: 'RESOLVED',
+        resolvedFrom: '2024-04-04', minResolutionHours: '60' });
+      assert.deepEqual(resolvedAtCutoff.map(row => [row.id, row.treatment.resolvedBy, row.treatment.resolutionHours]),
+        [[tested.id, alternate.id, '60']]);
+      assert.deepEqual(await listInspections(client, other, selection), []);
+      await client.query('ROLLBACK TO SAVEPOINT historical_quality_fixture');
+    });
+    await assert.rejects(listInspectionPage(null, inspector, { asOf: '2024-02-30' }), { code: 'INVALID_QUALITY_INSPECTION_CUTOFF' });
+  });
 
   await t.test('filtra inspeções por resultado e ordem dentro da filial', async () => {
     assert.deepEqual((await listInspections(db, inspector)).map(row => row.id), [passed.id, tested.id]);

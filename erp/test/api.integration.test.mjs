@@ -2492,6 +2492,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(forecastMetrics.summary, forecastComparison.summary);
   assert.equal(forecastMetrics.relativeErrors.actualVolume, '0');
   assert.equal(forecastMetrics.relativeErrors.rolling.weightedAbsoluteErrorPercent, null);
+  const forecastMinimumQuery = `${forecastMetricsQuery}&minComparableMonths=1`;
+  const { comparison: forecastMinimum } = await get(`${forecastComparisonPath}${forecastMinimumQuery}`, planner);
+  assert.deepEqual(forecastMinimum.summary, { ...forecastMetrics.summary, minComparableMonths: 1 });
+  assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastMinimumQuery}`, planner),
+    { schemaVersion: 1, comparison: forecastMinimum });
+  await get(`${forecastComparisonPath}${forecastComparisonQuery}&minComparableMonths=0`, planner, 400);
   assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastMetricsQuery}`, planner), { schemaVersion: 1, comparison: forecastMetrics });
   assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastComparisonQuery}`, planner), {
     schemaVersion: 1, comparison: forecastComparison,
@@ -2803,6 +2809,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     filters: { ...Object.fromEntries(exactQualityDocument), result: null, assignmentScope: 'ASSIGNED_ONCE', limit: 1 },
   });
   const resolutionDay = resolved.json().inspection.treatment.resolvedAt.slice(0, 10);
+  const historicalInspection = new URLSearchParams({
+    inspectionId: inspected.id, asOf: resolutionDay, treatmentStatus: 'RESOLVED', limit: '1',
+  });
+  const historicalPage = await get(`${qualityUrl}?${historicalInspection}`, inspector);
+  assert.deepEqual(historicalPage.inspections.map(row => [row.id, row.treatment.status]), [[inspected.id, 'RESOLVED']]);
+  assert.deepEqual(await get(`${qualityUrl}/export?${historicalInspection}`, inspector), {
+    schemaVersion: 1, filters: { ...Object.fromEntries(historicalInspection), productionOrderId: null, result: null, limit: 1 },
+    ...historicalPage,
+  });
   const resolutionQuery = new URLSearchParams({ inspectionId: inspected.id, resolvedFrom: resolutionDay, resolvedTo: resolutionDay });
   const resolutionList = await get(`${qualityUrl}?${resolutionQuery}`, inspector);
   assert.deepEqual(resolutionList.inspections.map(row => row.id), [inspected.id]);
@@ -5777,6 +5792,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(dateCandidate.dateEvidence.datePosition, datePosition);
   assert.deepEqual(dateCandidate.candidates, [linkedCandidate]);
   assert.deepEqual(await get(`${dateCandidatePath}&download=1`, controller), dateCandidate);
+  const dateWorklistQuery = new URLSearchParams(statementCoverageQuery);
+  dateWorklistQuery.set('candidateDatePosition', datePosition);
+  const dateWorklist = await get(`/api/bank/reconciliation-worklist?${dateWorklistQuery}`, treasury);
+  const dateWorklistExport = await get(`/api/bank/reconciliation-worklist/export?${dateWorklistQuery}`, controller);
+  const dateScopedDocuments = await get(`${matchCandidatesPath(correctEntry)}?through=2027-01-31&datePosition=${datePosition}`, controller);
+  assert.equal(dateWorklist.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
+    dateScopedDocuments.dateEvidence.candidateCount);
+  assert.equal(dateWorklistExport.filters.candidateDatePosition, datePosition);
+  assert.deepEqual(dateWorklistExport.lines, dateWorklist.lines);
+  const dateStatementQuery = new URLSearchParams({ nearDate: linkedCandidate.documentOn, datePosition, reference: correctEntry.reference });
+  const dateStatementPath = `/api/bank/statements?${dateStatementQuery}`;
+  const dateStatementReport = await get(dateStatementPath, treasury);
+  const dateStatementExport = await get(`/api/bank/statements/export?${dateStatementQuery}`, controller);
+  assert.ok(dateStatementReport.entries.some(row => row.id === correctEntry.id));
+  assert.equal(dateStatementExport.filters.datePosition, datePosition);
+  assert.deepEqual(dateStatementExport.entries, dateStatementReport.entries);
   assert.equal(statementCoverageReport.lines.find(row => row.statementEntryId === correctEntry.id).candidateCount,
     coveredDocuments.dateEvidence.candidateCount);
   const overlapPath = `/api/bank/reconciliation-worklist?${statementCoverageQuery}&candidateOverlap=ALL`;
@@ -7793,6 +7824,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'confirm', reason: 'O retrato registra corretamente as pendências à época da conferência',
   });
   assert.equal(reviewedAttestation.statusCode, 200, reviewedAttestation.payload);
+  const reviewedDay = reviewedAttestation.json().attestation.reviewedAt.slice(0, 10);
+  const attestationReviewDates = { reviewedFrom: reviewedDay, reviewedTo: reviewedDay };
+  const reviewedAttestationQuery = new URLSearchParams(attestationReviewDates);
+  const reviewedAttestationPage = await get(`${attestationPath}?${reviewedAttestationQuery}`, rolloutApprover);
+  assert.equal(reviewedAttestationPage.filteredCount, '1');
+  assert.deepEqual(reviewedAttestationPage.attestations.map(row => row.id), [attestationId]);
+  assert.deepEqual(await get(`${attestationPath}/export?${reviewedAttestationQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id,
+    filters: { status: null, cursor: null, limit: 50, ...attestationReviewDates }, ...reviewedAttestationPage,
+  });
+  assert.equal((await get(`${attestationPath}?reviewedFrom=2026-02-30`, rolloutPlanner, 400)).code,
+    'INVALID_EVIDENCE_ATTESTATION_REVIEW_WINDOW');
   const { attestation: frozenAttestation } = await get(`${attestationPath}/${attestationId}`, rolloutPlanner);
   assert.equal(frozenAttestation.status, 'CONFIRMED');
   assert.ok(frozenAttestation.bundle.gaps.includes('INTERRUPTION_IN_EFFECT'));
