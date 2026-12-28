@@ -138,7 +138,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     }
     const approved = await draft(trace, '2004-01-02T00:00:00Z', '2004-01-03T00:00:00Z', 'APPROVED');
     const rejected = await draft(surplusTrace, '2004-01-02T01:00:00Z', '2004-01-03T23:59:59.999999Z', 'REJECTED');
-    await draft(trace, '2004-01-03T12:00:00Z', '2004-01-04T00:00:00Z', 'APPROVED');
+    const nextApproved = await draft(trace, '2004-01-03T12:00:00Z', '2004-01-04T00:00:00Z', 'APPROVED');
     const window = { reviewedFrom: '2004-01-03', reviewedTo: '2004-01-03', amountSummary: '1', limit: 1 };
     const first = await listInventoryPostingDrafts(db, actor, window);
     assert.deepEqual(first.records.map(row => row.id), [rejected]);
@@ -152,6 +152,24 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.deepEqual(latest.records.map(row => row.id), [rejected]);
     assert.deepEqual(latest.summary, { pending: '0', approved: '0', rejected: '1' });
     assert.deepEqual((await listInventoryPostingDrafts(db, actor, { ...window, asOf: '2004-01-02' })).records, []);
+    const approvalCutoff = await listInventoryPostingDrafts(db, actor, { ...window, latest: 'APPROVED', asOf: '2004-01-03' });
+    assert.deepEqual(approvalCutoff.records.map(row => row.id), [approved]);
+    assert.deepEqual(approvalCutoff.draftAmountTotals, [{ currency: 'BRL', decision: 'APPROVED', draftCount: '1', amountMinor: '100' }]);
+    const currentApproval = await listInventoryPostingDrafts(db, actor, {
+      latest: 'APPROVED', period: '2004-01', validity: '1', draftValidity: 'OUTDATED',
+    });
+    assert.deepEqual(currentApproval.records.map(row => row.id), [nextApproved]);
+    assert.deepEqual(currentApproval.validitySummary, { current: 0, outdated: 1, matched: 1 });
+    const filteredPage = await listInventoryPostingDrafts(db, actor, { ...window, validity: '1', draftValidity: 'CURRENT' });
+    assert.deepEqual(filteredPage.records, []);
+    assert.deepEqual(filteredPage.validitySummary, { current: 0, outdated: 1, matched: 0 });
+    assert.equal(filteredPage.nextCursor, rejected);
+    assert.deepEqual((await listInventoryPostingDrafts(db, actor, { ...window, validity: '1', draftValidity: 'CURRENT',
+      cursor: filteredPage.nextCursor })).validitySummary, filteredPage.validitySummary);
+    await assert.rejects(listInventoryPostingDrafts(db, actor, { latest: 'APPROVED', decision: 'REJECTED' }),
+      { code: 'INVALID_INVENTORY_POSTING_DRAFT_DECISION' });
+    await assert.rejects(listInventoryPostingDrafts(db, actor, { draftValidity: 'CURRENT' }),
+      { code: 'INVALID_INVENTORY_POSTING_DRAFT_VALIDITY_FILTER' });
   });
   await t.test('referências de custo conferem recebimento e razão no corte da contagem', async () => {
     const purchaseId = randomUUID();

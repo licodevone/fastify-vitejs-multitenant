@@ -4834,9 +4834,10 @@ function renderSalesRevenueRules() {
     const historical = query.has("asOf");
     simulation.panel.hidden = historical;
     const diagnosisQuery = new URLSearchParams(query.has("currency") ? { currency: query.get("currency") } : {});
+    if (historical) diagnosisQuery.set("asOf", query.get("asOf"));
     try {
       const [{ rules, truncated }, { operations }] = await Promise.all([
-        api(`${path}?${query}`), historical ? {} : api(`${path}/diagnosis?${diagnosisQuery}`),
+        api(`${path}?${query}`), api(`${path}/diagnosis?${diagnosisQuery}`),
       ]);
       const rows = rules.map(rule => {
         const actions = element("div", undefined, "filter");
@@ -4861,7 +4862,7 @@ function renderSalesRevenueRules() {
       download.href = `${path}?${query}`;
       output.append(download);
       loaded = true;
-      if (historical) return;
+      if (historical) output.append(element("p", "As contas das regras vigentes no corte são avaliadas pelo plano de contas atual."));
       diagnosisQuery.set("download", "1");
       const diagnosisDownload = element("a", "Baixar diagnóstico em JSON", "secondary");
       diagnosisDownload.href = `${path}/diagnosis?${diagnosisQuery}`;
@@ -5048,28 +5049,34 @@ function renderPurchasePaymentDiagnosis() {
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Consultar diagnóstico", "secondary");
   submit.type = "submit";
-  form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }), submit);
+  form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
+    field("asOf", "Data de corte das regras em UTC", { type: "date", optional: true }), submit);
   const issues = { MISSING: "Ausente", INACTIVE: "Inativa", NOT_POSTABLE: "Bloqueada para lançamentos", WRONG_TYPE: "Tipo incompatível" };
   const account = ({ code, issues: codes }) => codes.length ? `${code} · ${codes.map(item => issues[item]).join(", ")}` : code;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
     output.textContent = "Consultando diagnóstico…";
-    const currency = new FormData(form).get("currency").trim().toUpperCase();
+    const fields = new FormData(form);
+    const currency = fields.get("currency").trim().toUpperCase();
     const query = currency ? new URLSearchParams({ currency }) : new URLSearchParams();
+    if (fields.get("asOf")) query.set("asOf", fields.get("asOf"));
     try {
       const report = await api(`${path}?${query}`);
       output.replaceChildren(makeTable(["Moeda", "Regra", "Contas a pagar", "Conta de crédito", "Contas disponíveis"],
         report.current.map(row => [row.currency ?? "Padrão", row.ruleId ?? "Padrão", account(row.payable), account(row.credit), row.ready ? "Sim" : "Não"])));
-      output.append(element("h4", "Pagamentos passíveis de estorno"));
-      if (report.reversalExposure.length) output.append(makeTable(["Moeda", "Pagamentos", "Bloqueados por conta", "Valor bloqueado", "Sem partida verificável"],
-        report.reversalExposure.map(row => [row.currency, row.paymentCount, row.blockedCount,
-          accountingMoney(row.blockedMinor, row.currency), row.unverifiedCount])));
-      else output.append(element("p", "Nenhum pagamento passível de estorno nesta seleção."));
-      if (report.payments.length) output.append(makeTable(["Pedido", "Nota", "Pagamento", "Valor", "Conferência", "Contas indisponíveis"],
-        report.payments.map(row => [row.orderId, row.invoiceId, row.paymentId, accountingMoney(row.amountMinor, row.currency),
-          row.status === "BLOCKED" ? "Bloqueado por conta" : "Partida original indisponível", row.unavailableAccounts.join(", ") || "—"])));
-      if (report.truncated) output.append(element("p", "A lista apresenta até 25 pagamentos. O resumo considera toda a seleção."));
+      if (report.asOf) output.append(element("p", "As contas das regras vigentes no corte são avaliadas pelo plano de contas atual."));
+      else {
+        output.append(element("h4", "Pagamentos passíveis de estorno"));
+        if (report.reversalExposure.length) output.append(makeTable(["Moeda", "Pagamentos", "Bloqueados por conta", "Valor bloqueado", "Sem partida verificável"],
+          report.reversalExposure.map(row => [row.currency, row.paymentCount, row.blockedCount,
+            accountingMoney(row.blockedMinor, row.currency), row.unverifiedCount])));
+        else output.append(element("p", "Nenhum pagamento passível de estorno nesta seleção."));
+        if (report.payments.length) output.append(makeTable(["Pedido", "Nota", "Pagamento", "Valor", "Conferência", "Contas indisponíveis"],
+          report.payments.map(row => [row.orderId, row.invoiceId, row.paymentId, accountingMoney(row.amountMinor, row.currency),
+            row.status === "BLOCKED" ? "Bloqueado por conta" : "Partida original indisponível", row.unavailableAccounts.join(", ") || "—"])));
+        if (report.truncated) output.append(element("p", "A lista apresenta até 25 pagamentos. O resumo considera toda a seleção."));
+      }
       query.set("download", "1");
       const download = element("a", "Baixar diagnóstico em JSON", "secondary");
       download.href = `${path}?${query}`;

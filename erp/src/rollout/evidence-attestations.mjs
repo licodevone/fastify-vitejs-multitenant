@@ -264,23 +264,59 @@ function latestAcceptanceValidity(acceptance, readiness) {
   return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
 }
 
-export async function listPilotAcceptances(client, actor, waveId, { validity } = {}) {
+export async function listPilotAcceptances(client, actor, waveId, { validity, acceptedFrom, acceptedTo, limit, cursor } = {}) {
   const keys = scope(actor, waveId);
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para consultar a vigência dos aceites.', 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
   }
-  await getRolloutWave(client, actor, waveId);
-  const { rows } = await client.query(`SELECT ${acceptanceColumns} FROM erp_rollout_pilot_acceptance WHERE ${scoped}
-    ORDER BY accepted_at DESC, id DESC LIMIT 51`, keys);
-  const acceptances = rows.slice(0, 50);
-  if (validity === '1' && acceptances.length) {
-    const readiness = await readPilotAcceptanceReadiness(client, actor, waveId);
-    const [latest, ...superseded] = acceptances;
-    return { schemaVersion: 1, truncated: rows.length > 50,
-      acceptances: [{ ...latest, validity: latestAcceptanceValidity(latest, readiness) },
-        ...superseded.map(acceptance => ({ ...acceptance, validity: { status: 'SUPERSEDED', supersededById: latest.id } }))] };
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para o histórico de aceites.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR');
   }
-  return { schemaVersion: 1, acceptances, truncated: rows.length > 50 };
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 50 aceites.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_LIMIT');
+  }
+  if ((acceptedFrom !== undefined && !isBusinessDate(acceptedFrom)) || (acceptedTo !== undefined && !isBusinessDate(acceptedTo))
+      || (acceptedFrom && acceptedTo && acceptedFrom > acceptedTo)) {
+    fail(400, 'Informe um intervalo válido para a data de aceite em UTC.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_DATES');
+  }
+  const paged = cursor !== undefined || limit !== undefined || acceptedFrom !== undefined || acceptedTo !== undefined;
+  await getRolloutWave(client, actor, waveId);
+  const { rows } = await client.query(`WITH filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_rollout_pilot_acceptance WHERE ${scoped}
+        AND ($4::date IS NULL OR accepted_at >= ($4::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($5::date IS NULL OR accepted_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), anchor AS (
+      SELECT accepted_at, id FROM filtered WHERE id = $6
+    ), page AS (
+      SELECT ${acceptanceColumns} FROM filtered
+      WHERE $6::uuid IS NULL OR (accepted_at, id) < (SELECT accepted_at, id FROM anchor)
+      ORDER BY accepted_at DESC, id DESC LIMIT $7
+    ), metadata AS (
+      SELECT ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+        CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+        CASE WHEN $9::boolean THEN (SELECT id FROM erp_rollout_pilot_acceptance WHERE ${scoped}
+          ORDER BY accepted_at DESC, id DESC LIMIT 1) END AS "latestId"
+    )
+    SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true ORDER BY page."acceptedAt" DESC, page.id DESC`,
+  [...keys, acceptedFrom ?? null, acceptedTo ?? null, cursor ?? null, size + 1, paged, validity === '1']);
+  const { cursorFound, filteredCount, latestId } = rows[0];
+  if (!cursorFound) {
+    fail(400, 'Informe um cursor de aceite desta onda e do período consultado.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR');
+  }
+  const truncated = rows.length > size;
+  const acceptances = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, latestId, ...item }) => item) : [];
+  if (validity === '1' && acceptances.length) {
+    const latest = acceptances.find(item => item.id === latestId);
+    const readiness = latest && await readPilotAcceptanceReadiness(client, actor, waveId);
+    for (const item of acceptances) {
+      item.validity = item === latest ? latestAcceptanceValidity(item, readiness) : { status: 'SUPERSEDED', supersededById: latestId };
+    }
+  }
+  return { schemaVersion: 1, acceptances, truncated,
+    ...(paged ? { filters: { acceptedFrom: acceptedFrom ?? null, acceptedTo: acceptedTo ?? null, limit: size,
+      cursor: cursor?.toLowerCase() ?? null }, filteredCount } : {}),
+    ...(paged || truncated ? { nextCursor: truncated ? acceptances.at(-1).id : null } : {}) };
 }
 
 // The caller reads the page and the current evidence in the same repeatable-read transaction.

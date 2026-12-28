@@ -96,23 +96,30 @@ function postingReadiness(row) {
     collection, collectionReady, refund, refundReady };
 }
 
-export async function diagnoseSalesRevenueRules(db, actor, { currency } = {}) {
+export async function diagnoseSalesRevenueRules(db, actor, { currency, asOf } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (currency !== undefined && !validCurrency(currency)) {
     fail(400, 'Informe uma moeda válida.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
   }
   const { rows } = await db.query(`WITH current_rules AS (
     SELECT DISTINCT ON (currency) currency, id, revenue_account, return_account, collection_account, refund_account
     FROM erp_sales_revenue_rule
     WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
-      AND ($3::text IS NULL OR currency = $3) ORDER BY currency, sequence DESC
+      AND ($3::text IS NULL OR currency = $3)
+      AND ($4::date IS NULL OR reviewed_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ORDER BY currency, sequence DESC
   ), effective_rules AS (
     SELECT * FROM current_rules
     UNION ALL
     SELECT $3::text, NULL::uuid, 'SALES', NULL, NULL, NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
   ) SELECT ${postingAccountColumns} FROM effective_rules rule ${postingAccountJoins}
-  ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null]);
-  return { schemaVersion: 1, currency: currency ?? null, operations: rows.map(postingReadiness) };
+  ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null, asOf ?? null]);
+  return { schemaVersion: 1, currency: currency ?? null,
+    ...(asOf === undefined ? {} : { asOf, accountBasis: 'CURRENT_CHART' }),
+    operations: rows.map(postingReadiness) };
 }
 
 export async function simulateSalesRevenueRule(db, actor, id, { amountMinor } = {}) {

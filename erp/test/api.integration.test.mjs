@@ -346,6 +346,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const purchaseRuleHistory = await get(purchaseRuleHistoryPath, controller);
   assert.deepEqual(purchaseRuleHistory, { ...currentPurchaseRules, filters: { ...currentPurchaseRules.filters, asOf: purchaseRuleCutoff } });
   assert.deepEqual(await get(`${purchaseRuleHistoryPath}&download=1`, controller), purchaseRuleHistory);
+  const purchaseDiagnosisAtCutoff = `${purchaseRulePath}/diagnosis?currency=USD&asOf=${purchaseRuleCutoff}`;
+  const historicalPurchaseDiagnosis = await get(purchaseDiagnosisAtCutoff, controller);
+  assert.equal(historicalPurchaseDiagnosis.accountBasis, 'CURRENT_CHART');
+  assert.equal(historicalPurchaseDiagnosis.current[0].ruleId, purchaseRuleId);
+  assert.equal('reversalExposure' in historicalPurchaseDiagnosis, false);
+  assert.deepEqual(await get(`${purchaseDiagnosisAtCutoff}&download=1`, controller), historicalPurchaseDiagnosis);
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
   assert.equal(paid.invoices[0].status, 'PAID');
   assert.deepEqual(paymentSimulation.current.paymentLines, paid.journal.at(-1).lines.map(line => ({
@@ -3377,6 +3383,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${latestDraftPath}&download=1`, controller), latestDraft);
   assert.deepEqual((await get(`${latestDraftPath}&decision=APPROVED`, controller)).records, []);
   await get(`${latestDraftPath}&cursor=${postingEvidenceRecord.id}`, controller, 404);
+  const latestApprovedDraftPath = `${inventoryPostingDraftQueue}?sku=CAIXA&latest=APPROVED&validity=1&draftValidity=CURRENT`;
+  const latestApprovedDraft = await get(latestApprovedDraftPath, controller);
+  assert.deepEqual(latestApprovedDraft.records.map(row => row.id), [postingEvidenceRecord.id]);
+  assert.deepEqual(latestApprovedDraft.approvedDraftTotals, [draftTotalsRow]);
+  assert.deepEqual(latestApprovedDraft.validitySummary, { current: 1, outdated: 0, matched: 1 });
+  assert.deepEqual(await get(`${latestApprovedDraftPath}&download=1`, controller), latestApprovedDraft);
   assert.deepEqual((await get(`${inventoryPostingDraftQueue}?period=2000-01&latest=1`, controller)).records, []);
   assert.equal((await get(`${inventoryPostingDraftQueue}?period=2026-13`, controller, 400)).code,
     'INVALID_INVENTORY_POSTING_DRAFT_PERIOD');
@@ -7353,6 +7365,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${pilotAcceptancesPath}?validity=1`, requester, 403);
   assert.equal((await get(`${pilotAcceptancesPath}?validity=0`, rolloutPlanner, 400)).code, 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
   assert.deepEqual(await get(`${pilotAcceptancesPath}?validity=1&download=1`, rolloutPlanner), pilotAcceptancesFile.json());
+  const pilotHistoryQuery = 'validity=1&limit=1&acceptedFrom=2026-01-01&acceptedTo=2026-12-31';
+  const pilotHistoryPage = await get(`${pilotAcceptancesPath}?${pilotHistoryQuery}`, rolloutPlanner);
+  assert.deepEqual(pilotHistoryPage, { schemaVersion: 1, acceptances: [], truncated: false, nextCursor: null, filteredCount: '0',
+    filters: { acceptedFrom: '2026-01-01', acceptedTo: '2026-12-31', limit: 1, cursor: null } });
+  assert.deepEqual(await get(`${pilotAcceptancesPath}?${pilotHistoryQuery}&download=1`, rolloutApprover), pilotHistoryPage);
+  assert.equal((await get(`${pilotAcceptancesPath}?acceptedFrom=2026-02-30`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_HISTORY_DATES');
+  assert.equal((await get(`${pilotAcceptancesPath}?cursor=${randomUUID()}`, rolloutPlanner, 400)).code,
+    'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR');
   const blockedAcceptance = await post(rolloutApprover, pilotAcceptancesPath,
     { attestationId: randomUUID(), reason: 'Tentativa antes do aceite' });
   assert.equal(blockedAcceptance.statusCode, 409, blockedAcceptance.payload);
@@ -8456,6 +8477,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(salesPostingDiagnosis.operations.map(row => [row.currency, row.ruleId, row.invoiceReady, row.returnReady]),
     [['BRL', null, true, true]]);
   assert.deepEqual(await get(`${salesPostingDiagnosisPath}&download=1`, controller), salesPostingDiagnosis);
+  const salesDiagnosisBeforePilot = `${salesPostingDiagnosisPath}&asOf=2000-01-01`;
+  const historicalSalesDiagnosis = await get(salesDiagnosisBeforePilot, controller);
+  assert.equal(historicalSalesDiagnosis.accountBasis, 'CURRENT_CHART');
+  assert.equal(historicalSalesDiagnosis.operations[0].ruleId, null);
+  assert.deepEqual(await get(`${salesDiagnosisBeforePilot}&download=1`, controller), historicalSalesDiagnosis);
   const salesSimulationRulesPath = '/api/accounting/sales-revenue-rules';
   const simulationRule = await post(localAccountingManager, salesSimulationRulesPath, {
     currency: 'USD', revenueAccount: 'SALES', returnAccount: 'SALES_RETURNS', collectionAccount: 'BANK',

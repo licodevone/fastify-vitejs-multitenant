@@ -52,9 +52,26 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
         [[id, 'PENDING', false, null, null]]);
       assert.deepEqual((await listPurchasePaymentRules(client, controller, { asOf: '2025-03-01' })).rules
         .map(rule => [rule.id, rule.status, rule.current, rule.reviewReason]), [[id, 'REJECTED', false, 'Rejeição']]);
+      const approvedId = randomUUID();
+      await client.query(`INSERT INTO erp_purchase_payment_rule
+        (id, company_id, branch_id, currency, credit_account, reason, created_by, created_at)
+        VALUES ($1, 'co', 'main', 'BRL', 'BANK-LOCAL', 'Nova proposta', 'manager', '2025-03-01T00:00:00Z')`, [approvedId]);
+      await client.query(`UPDATE erp_purchase_payment_rule SET status = 'APPROVED', reviewed_by = 'controller',
+        reviewed_at = '2025-03-02T00:00:00Z', review_reason = 'Aprovação' WHERE id = $1`, [approvedId]);
+      const beforeApproval = await diagnosePurchasePaymentRules(client, controller, { asOf: '2025-03-01', currency: 'BRL' });
+      assert.deepEqual(beforeApproval, { schemaVersion: 1, currency: 'BRL', asOf: '2025-03-01', accountBasis: 'CURRENT_CHART',
+        current: [{ ruleId: null, currency: 'BRL', credit: { code: 'BANK', issues: [] },
+          payable: { code: 'ACCOUNTS_PAYABLE', issues: [] }, ready: true }] });
+      await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'co' AND code = 'BANK-LOCAL'");
+      const afterApproval = await diagnosePurchasePaymentRules(client, controller, { asOf: '2025-03-02', currency: 'BRL' });
+      assert.deepEqual(afterApproval.current[0], { ...beforeApproval.current[0], ruleId: approvedId,
+        credit: { code: 'BANK-LOCAL', issues: ['INACTIVE'] }, ready: false });
+      assert.equal((await diagnosePurchasePaymentRules(client, { ...controller, branchId: 'other' }, { asOf: '2025-03-02' })).current[0].ruleId, null);
       await client.query('ROLLBACK TO historical_purchase_payment_rule');
     });
   });
+  await assert.rejects(diagnosePurchasePaymentRules(null, { companyId: 'co', branchId: 'main', id: 'controller', role: 'controller' },
+    { asOf: '2025-02-30' }), { code: 'INVALID_POSTING_RULE_CUTOFF' });
   const orderId = randomUUID();
   const snapshot = { id: orderId, companyId: 'co', branchId: 'main', status: 'APPROVED', currency: 'BRL',
     invoices: [{ id: 'N1', status: 'PARTIALLY_PAID', totalMinor: 4000, paidMinor: 750 }],

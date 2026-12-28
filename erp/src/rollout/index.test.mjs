@@ -1073,6 +1073,29 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         { ...renewed, validity: { status: 'CURRENT', latestConfirmedId: replacement.id, blockers: [] } },
         { ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } },
       ]);
+      const acceptedFrom = accepted.acceptedAt.toISOString().slice(0, 10);
+      const acceptedTo = renewed.acceptedAt.toISOString().slice(0, 10);
+      const historySelection = { validity: '1', acceptedFrom, acceptedTo, limit: '1' };
+      const firstAcceptancePage = await listPilotAcceptances(client, planner, id, historySelection);
+      assert.deepEqual(firstAcceptancePage.filters, { acceptedFrom, acceptedTo, limit: 1, cursor: null });
+      assert.equal(firstAcceptancePage.filteredCount, '2');
+      assert.equal(firstAcceptancePage.truncated, true);
+      assert.equal(firstAcceptancePage.nextCursor, renewed.id);
+      assert.equal(firstAcceptancePage.acceptances[0].validity.status, 'CURRENT');
+      const secondAcceptancePage = await listPilotAcceptances(client, planner, id,
+        { ...historySelection, cursor: firstAcceptancePage.nextCursor });
+      assert.equal(secondAcceptancePage.filteredCount, '2');
+      assert.equal(secondAcceptancePage.nextCursor, null);
+      assert.deepEqual(secondAcceptancePage.acceptances,
+        [{ ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } }]);
+      const dayBefore = new Date(Date.parse(acceptedFrom) - 86_400_000).toISOString().slice(0, 10);
+      const olderAcceptances = await listPilotAcceptances(client, planner, id, { acceptedTo: dayBefore });
+      assert.equal(olderAcceptances.filteredCount, '0');
+      assert.deepEqual(olderAcceptances.acceptances, []);
+      await assert.rejects(listPilotAcceptances(client, planner, id, { acceptedTo: dayBefore, cursor: firstAcceptancePage.nextCursor }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR' });
+      await assert.rejects(listPilotAcceptances(client, planner, id, { acceptedFrom, acceptedTo: dayBefore }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_DATES' });
       assert.deepEqual((await branchOverview()).entries.map(row => [row.status, row.acceptanceId]), [['CURRENT', renewed.id]]);
       assert.deepEqual((await reacceptanceBranch('0')).entries, []);
       for (let index = 0; index < 11; index++) {

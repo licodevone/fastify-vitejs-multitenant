@@ -102,20 +102,71 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
   return panel;
 }
 
-export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, makeTable, openOperationalForm, activityDate }) {
+export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, field, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;
   const panel = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
-  panel.append(element('summary', 'Prontidão das evidências para o aceite'), result);
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar histórico', 'secondary');
+  submit.type = 'submit';
+  form.append(field('acceptedFrom', 'Aceite a partir de (UTC)', { type: 'date', optional: true }),
+    field('acceptedTo', 'Aceite até (UTC)', { type: 'date', optional: true }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const historySection = element('div');
+  historySection.hidden = true;
+  historySection.append(element('h4', 'Histórico de aceites internos'), form, output);
+  panel.append(element('summary', 'Prontidão das evidências para o aceite'), result, historySection);
+  const utc = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
+  const baseQuery = () => new URLSearchParams({ validity: '1', limit: '50' });
+  function showHistory(history, query) {
+    output.replaceChildren(element('p', `${history.filteredCount} aceite(s) no período consultado.`));
+    if (history.acceptances.length) {
+      output.append(makeTable(['Data do aceite (UTC)', 'Responsável pelo aceite', 'Conferência', 'Justificativa', 'Vigência'],
+        history.acceptances.map(row => [utc.format(new Date(row.acceptedAt)), row.acceptedBy, row.attestationId, row.reason,
+          acceptanceValidityLabels[row.validity.status]])));
+    }
+    const navigation = element('div', undefined, 'filter');
+    const download = element('a', 'Baixar página de aceites em JSON', 'secondary');
+    download.href = `${acceptancePath}?${query}&download=1`;
+    navigation.append(download);
+    if (query.has('cursor')) navigation.append(button('Primeira página', () => {
+      const first = new URLSearchParams(query);
+      first.delete('cursor');
+      void loadHistory(first);
+    }));
+    if (history.nextCursor) navigation.append(button('Próximos aceites', () => {
+      const next = new URLSearchParams(query);
+      next.set('cursor', history.nextCursor);
+      void loadHistory(next);
+    }));
+    output.append(navigation);
+  }
+  async function loadHistory(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando aceites internos…';
+    try { showHistory(await api(`${acceptancePath}?${query}`), query); }
+    catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const query = baseQuery();
+    for (const [key, value] of new FormData(form)) if (value) query.set(key, value);
+    void loadHistory(query);
+  });
   let loading = false;
   panel.addEventListener('toggle', async () => {
     if (!panel.open || loading) return;
     loading = true;
+    historySection.hidden = true;
     result.textContent = 'Conferindo evidências para o aceite do piloto…';
     try {
-      const [report, history] = await Promise.all([api(path), api(`${acceptancePath}?validity=1`)]);
+      const query = baseQuery();
+      const [report, history] = await Promise.all([api(path), api(`${acceptancePath}?${query}`)]);
       const file = element('a', 'Baixar prontidão do aceite em JSON');
       file.href = `${path}?download=1`;
       result.replaceChildren(element('p', report.status === 'READY'
@@ -137,14 +188,9 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
           acceptancePath, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
           'O parecer registra a prontidão das evidências internas.', { attestationId: report.latestConfirmedId })));
       }
-      if (history.acceptances.length) {
-        const download = element('a', 'Baixar aceites internos em JSON');
-        download.href = `${acceptancePath}?validity=1&download=1`;
-        result.append(makeTable(['Data do aceite', 'Responsável pelo aceite', 'Conferência', 'Justificativa', 'Vigência'],
-          history.acceptances.map(row => [activityDate(row.acceptedAt), row.acceptedBy, row.attestationId, row.reason,
-            acceptanceValidityLabels[row.validity.status]])), download);
-        if (history.truncated) result.append(element('p', 'Exibindo os 50 aceites internos mais recentes.'));
-      }
+      form.reset();
+      showHistory(history, query);
+      historySection.hidden = false;
     } catch (error) { result.textContent = error.message; }
     finally { loading = false; }
   });

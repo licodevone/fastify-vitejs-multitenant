@@ -144,7 +144,7 @@ function requireReviewAllowed(blocker) {
 
 export async function listInventoryPostingDrafts(db, actor, {
   decision, sku, period, latest, minPendingDays, asOf, cursor, validity, validityDetails, changedField, amountSummary, limit,
-  currency, minAmountMinor, maxAmountMinor, reviewedFrom, reviewedTo,
+  currency, minAmountMinor, maxAmountMinor, reviewedFrom, reviewedTo, draftValidity,
 } = {}) {
   requireAdjustmentAccess(actor);
   if (decision !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(decision)) {
@@ -157,8 +157,12 @@ export async function listInventoryPostingDrafts(db, actor, {
   if (period !== undefined && (typeof period !== 'string' || !isBusinessDate(`${period}-01`))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_INVENTORY_POSTING_DRAFT_PERIOD');
   }
-  if (latest !== undefined && latest !== '1') {
-    fail(400, 'Use latest=1 para consultar somente a última minuta por contagem.', 'INVALID_INVENTORY_POSTING_DRAFT_LATEST');
+  if (latest !== undefined && !['1', 'APPROVED'].includes(latest)) {
+    fail(400, 'Selecione a última minuta ou a última minuta aprovada por contagem.', 'INVALID_INVENTORY_POSTING_DRAFT_LATEST');
+  }
+  const latestApproved = latest === 'APPROVED';
+  if (latestApproved && ((decision !== undefined && decision !== 'APPROVED') || minPendingDays !== undefined)) {
+    fail(400, 'A última minuta aprovada exige parecer aprovado.', 'INVALID_INVENTORY_POSTING_DRAFT_DECISION');
   }
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_INVENTORY_POSTING_DRAFT_CUTOFF');
@@ -177,6 +181,9 @@ export async function listInventoryPostingDrafts(db, actor, {
   }
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos registros.', 'INVALID_INVENTORY_POSTING_EVIDENCE_VALIDITY');
+  }
+  if (draftValidity !== undefined && (validity !== '1' || !['CURRENT', 'OUTDATED'].includes(draftValidity))) {
+    fail(400, 'Selecione a vigência da minuta com validity=1.', 'INVALID_INVENTORY_POSTING_DRAFT_VALIDITY_FILTER');
   }
   if (validityDetails !== undefined && (validityDetails !== '1' || validity !== '1')) {
     fail(400, 'Use validity=1 e validityDetails=1 para consultar alterações.', 'INVALID_INVENTORY_POSTING_DRAFT_VALIDITY_DETAILS');
@@ -220,6 +227,7 @@ export async function listInventoryPostingDrafts(db, actor, {
         AND jsonb_typeof(evidence.report->'postingDraft') = 'object'
         AND ($8::text IS NULL OR evidence.report->'postingDraft'->>'period' = $8)
         AND ($10::date IS NULL OR evidence.recorded_at <= bounds.observed_at)
+        ${latestApproved ? "AND review.decision = 'APPROVED'" : ''}
       ${latest ? 'ORDER BY evidence.count_id, evidence.recorded_at DESC, evidence.id DESC' : ''}
     ), scoped AS (
       SELECT * FROM candidates WHERE ($12::text IS NULL OR draft->>'currency' = $12)
@@ -268,8 +276,9 @@ export async function listInventoryPostingDrafts(db, actor, {
   const snapshots = new Map();
   const includeChanges = Boolean(validityDetails || changedField);
   const changesByField = new Map();
-  const summarizeApproved = latest === '1' && validity === '1';
+  const summarizeApproved = Boolean(latest) && validity === '1';
   const approvedByCurrency = new Map();
+  const validitySummary = { current: 0, outdated: 0 };
   for (const { cursorFound, summary, draftAmountTotals, report, pendingDays: age, ...record } of page) {
     if (age !== null) record.pendingDays = age;
     if (validity) {
@@ -279,6 +288,7 @@ export async function listInventoryPostingDrafts(db, actor, {
       }
       const changedFields = changedEvidenceFields(report, snapshots.get(record.countId));
       record.validity = changedFields.length ? 'OUTDATED' : 'CURRENT';
+      validitySummary[record.validity === 'CURRENT' ? 'current' : 'outdated'] += 1;
       if (includeChanges) {
         record.changedFields = changedFields;
         for (const field of changedFields) changesByField.set(field, (changesByField.get(field) ?? 0) + 1);
@@ -296,7 +306,8 @@ export async function listInventoryPostingDrafts(db, actor, {
       }
       approvedByCurrency.set(currency, totals);
     }
-    if (changedField === undefined || record.changedFields.includes(changedField)) records.push(record);
+    if ((draftValidity === undefined || record.validity === draftValidity)
+      && (changedField === undefined || record.changedFields.includes(changedField))) records.push(record);
   }
   const { pendingAtMinimumAge, ...summary } = rows[0].summary;
   const approvedDraftTotals = [...approvedByCurrency.values()].sort((left, right) => left.currency.localeCompare(right.currency))
@@ -310,12 +321,14 @@ export async function listInventoryPostingDrafts(db, actor, {
       ...(currency === undefined ? {} : { currency }),
       ...(minAmountMinor === undefined ? {} : { minAmountMinor }),
       ...(maxAmountMinor === undefined ? {} : { maxAmountMinor }),
+      ...(draftValidity === undefined ? {} : { draftValidity }),
       ...(includeChanges ? { validityDetails: true } : {}),
       ...(changedField === undefined ? {} : { changedField }),
       ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }) },
     summary: { ...summary, ...(pendingDays === undefined ? {} : { pendingAtMinimumAge }) },
     ...(amountSummary === undefined ? {} : { draftAmountTotals: rows[0].draftAmountTotals }),
     ...(summarizeApproved ? { approvedDraftTotals } : {}),
+    ...(draftValidity === undefined ? {} : { validitySummary: { ...validitySummary, matched: records.length } }),
     ...(includeChanges ? { changeSummary: { examined: page.length, matched: records.length,
       byField: [...changesByField.keys()].sort().map(field => ({ field, count: changesByField.get(field) })) } } : {}),
     records, nextCursor: rows.length > size ? page.at(-1).id : null };

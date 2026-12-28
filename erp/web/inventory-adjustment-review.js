@@ -138,10 +138,13 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       field('asOf', 'Data de corte dos pareceres (UTC)', { type: 'date', optional: true }),
       field('reviewedFrom', 'Data inicial do parecer (UTC)', { type: 'date', optional: true }),
       field('reviewedTo', 'Data final do parecer (UTC)', { type: 'date', optional: true }),
-      field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta']], optional: true }),
+      field('latest', 'Registros por contagem', { choices: [['', 'Todas as minutas'], ['1', 'Última minuta'],
+        ['APPROVED', 'Última minuta aprovada']], optional: true }),
       field('minPendingDays', 'Dias completos aguardando parecer', { type: 'number', min: 0, max: 3650, optional: true }),
       field('decision', 'Situação do parecer', { choices: [['', 'Todas'], ['PENDING', 'Pendente'],
         ['APPROVED', 'Aprovado'], ['REJECTED', 'Rejeitado']], optional: true }),
+      field('draftValidity', 'Vigência atual', { choices: [['', 'Todas'], ['CURRENT', 'Vigentes'],
+        ['OUTDATED', 'Desatualizadas']], optional: true }),
       field('changedField', 'Evidência alterada', {
         choices: [['', 'Qualquer vigência'], ...Object.entries(evidenceLabels)], optional: true,
       }), search);
@@ -172,6 +175,10 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               report.draftAmountTotals.map(row => [row.currency, decisions[row.decision], row.draftCount, row.amountMinor])));
         }
         const { examined, matched, byField } = report.changeSummary;
+        if (report.validitySummary) {
+          const { current, outdated, matched } = report.validitySummary;
+          results.append(element('p', `${current} vigente(s) e ${outdated} desatualizada(s) na página examinada. ${matched} atende(m) à seleção.`));
+        }
         if (report.filters.changedField) results.append(element('p',
           `${matched} de ${examined} minuta(s) examinada(s) nesta página têm alteração na evidência selecionada.`));
         if (byField.length) results.append(makeTable(['Evidência alterada', 'Minutas afetadas na página examinada'],

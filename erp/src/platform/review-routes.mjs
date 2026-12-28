@@ -479,9 +479,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get(pilotAcceptancesPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
-    const { validity } = request.query;
-    const report = validity === undefined ? await listPilotAcceptances(pool, actor, id)
-      : await transaction(pool, client => listPilotAcceptances(client, actor, id, { validity }), { consistentSnapshot: true });
+    const report = request.query.validity === undefined ? await listPilotAcceptances(pool, actor, id, request.query)
+      : await transaction(pool, client => listPilotAcceptances(client, actor, id, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="aceites-internos-piloto.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

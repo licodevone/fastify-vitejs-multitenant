@@ -62,9 +62,20 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
         .map(({ id, status, current }) => [id, status, current]),
       [[future, 'REJECTED', false], [revised, 'APPROVED', true], [original, 'APPROVED', false]]);
       assert.deepEqual((await listSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).rules, []);
+      await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'SALES-LOCAL'");
+      const diagnosis = await diagnoseSalesRevenueRules(client, controller, { asOf, currency: 'BRL' });
+      assert.equal(diagnosis.accountBasis, 'CURRENT_CHART');
+      assert.equal(diagnosis.asOf, asOf);
+      const [configured] = diagnosis.operations;
+      assert.equal(configured.ruleId, original);
+      assert.equal(configured.invoiceReady, false);
+      assert.deepEqual(configured.revenue, { code: 'SALES-LOCAL', issues: ['INACTIVE'] });
+      assert.equal((await diagnoseSalesRevenueRules(client, controller, { asOf: '2025-02-03', currency: 'BRL' })).operations[0].ruleId, revised);
+      assert.equal((await diagnoseSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).operations[0].ruleId, null);
       await client.query('ROLLBACK TO historical_sales_rule_register');
     });
   });
+  await assert.rejects(diagnoseSalesRevenueRules(null, controller, { asOf: '2025-02-30' }), { code: 'INVALID_POSTING_RULE_CUTOFF' });
   const propose = (revenueAccount, returnAccount, collectionAccount, refundAccount) => transaction(db, client => createSalesRevenueRule(client, manager,
     { currency: 'BRL', revenueAccount, returnAccount, collectionAccount, refundAccount, reason: 'Configurar faturamento' }));
   const review = (id, decision, actor = controller) => transaction(db, client =>

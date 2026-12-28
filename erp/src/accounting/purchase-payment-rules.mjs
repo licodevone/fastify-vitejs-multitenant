@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { readPostingRuleRegister } from './posting-rule-register.mjs';
 
@@ -44,16 +45,21 @@ export async function listPurchasePaymentRules(db, actor, { currency, status, as
     ...(asOf === undefined ? {} : { asOf }) }, ...register };
 }
 
-export async function diagnosePurchasePaymentRules(db, actor, { currency } = {}) {
+export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (currency !== undefined && !validCurrency(currency)) {
     fail(400, 'Informe uma moeda válida.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
+  }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
   }
   const sampleSize = 25;
   const { rows: [report] } = await db.query(`WITH current_rules AS (
     SELECT DISTINCT ON (currency) id, currency, credit_account FROM erp_purchase_payment_rule
     WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
-      AND ($3::text IS NULL OR currency = $3) ORDER BY currency, sequence DESC
+      AND ($3::text IS NULL OR currency = $3)
+      AND ($5::date IS NULL OR reviewed_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ORDER BY currency, sequence DESC
   ), effective_rules AS (
     SELECT * FROM current_rules
     UNION ALL SELECT NULL::uuid, $3::text, 'BANK' WHERE $3 IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
@@ -75,7 +81,7 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency } = {})
       WHERE entry->>'id' = payment->>'journalId' AND entry->>'sourceType' = 'payment'
         AND entry->>'sourceId' = payment->>'id' AND entry->>'reversalOf' IS NULL LIMIT 1
     ) journal ON true
-    WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' IN ('RECORDED', 'RECONCILED')
+    WHERE $5::date IS NULL AND purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' IN ('RECORDED', 'RECONCILED')
       AND ($3::text IS NULL OR purchase.snapshot->>'currency' = $3)
   ), classified AS (
     SELECT payments.*, check_accounts.unavailable AS "unavailableAccounts",
@@ -101,7 +107,7 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency } = {})
   SELECT ARRAY(SELECT to_jsonb(current_status) FROM current_status ORDER BY currency NULLS LAST) AS current,
     ARRAY(SELECT to_jsonb(totals) FROM totals ORDER BY currency) AS totals,
     ARRAY(SELECT to_jsonb(sample) - 'occurred_at' FROM sample ORDER BY occurred_at DESC NULLS LAST, "orderId", "paymentId") AS payments`,
-  [...keys, currency ?? null, sampleSize + 1]);
+  [...keys, currency ?? null, sampleSize + 1, asOf ?? null]);
   const inspect = (code, account, requiredAsset) => ({
     code, issues: !account ? ['MISSING'] : [
       ...(!account.active ? ['INACTIVE'] : []), ...(!account.postable ? ['NOT_POSTABLE'] : []),
@@ -113,6 +119,7 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency } = {})
     const payableCheck = inspect('ACCOUNTS_PAYABLE', payable, false);
     return { ruleId, currency, credit: creditCheck, payable: payableCheck, ready: !creditCheck.issues.length && !payableCheck.issues.length };
   });
+  if (asOf !== undefined) return { schemaVersion: 1, currency: currency ?? null, asOf, accountBasis: 'CURRENT_CHART', current };
   return { schemaVersion: 1, currency: currency ?? null, current, reversalExposure: report.totals,
     payments: report.payments.slice(0, sampleSize), truncated: report.payments.length > sampleSize };
 }
