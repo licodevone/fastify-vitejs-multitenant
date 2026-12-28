@@ -1580,6 +1580,28 @@ test('evidência de saldo preserva a conferência e exige autorização e revali
   const historic = await listBankBalanceEvidence(db, controller, { recordedFrom: '2020-03-29', recordedTo: '2020-03-29' });
   assert.deepEqual(historic.evidence.map(row => row.sourceReference), ['NO-CORTE']);
   assert.deepEqual(historic.reviewSummary, { pending: '1', approved: '0', rejected: '0' });
+  await db.query(`INSERT INTO erp_bank_balance_evidence_review (evidence_id, decision, reason, reviewed_by, reviewed_at)
+    SELECT evidence.id, fixture.decision, fixture.reason, 'historical-reviewer', fixture.reviewed_at
+    FROM erp_bank_balance_evidence evidence
+    JOIN (VALUES ('ANTES', 'reject', 'Parecer no corte', '2020-03-29T23:59:59.999999Z'::timestamptz),
+      ('NO-CORTE', 'approve', 'Parecer posterior', '2020-03-30T00:00:00Z'::timestamptz))
+      AS fixture(reference, decision, reason, reviewed_at) ON evidence.source_reference = fixture.reference
+    WHERE evidence.company_id = $1 AND evidence.branch_id = $2`, [controller.companyId, controller.branchId]);
+  const atCutoff = await listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', limit: '1' });
+  assert.deepEqual(atCutoff.reviewSummary, { pending: '1', approved: '0', rejected: '1' });
+  assert.equal(atCutoff.filters.asOf, '2020-03-29');
+  assert.equal(atCutoff.evidence[0].sourceReference, 'NO-CORTE');
+  for (const key of ['decision', 'reviewReason', 'reviewedBy', 'reviewedAt']) assert.equal(atCutoff.evidence[0][key], null);
+  const cutoffNext = await listBankBalanceEvidence(db, controller, { ...atCutoff.filters, cursor: atCutoff.nextCursor });
+  assert.equal(cutoffNext.evidence[0].decision, 'reject');
+  assert.equal(cutoffNext.evidence[0].reviewReason, 'Parecer no corte');
+  assert.deepEqual(cutoffNext.reviewSummary, atCutoff.reviewSummary);
+  assert.equal((await listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', reviewStatus: 'APPROVED' })).filteredCount, '0');
+  const afterCutoff = await listBankBalanceEvidence(db, controller, { asOf: '2020-03-30', reviewStatus: 'APPROVED' });
+  assert.equal(afterCutoff.evidence[0].reviewReason, 'Parecer posterior');
+  await assert.rejects(listBankBalanceEvidence(db, controller, { asOf: '2020-03-29', reviewStatus: 'APPROVED', cursor: afterCutoff.evidence[0].id }),
+    { code: 'BANK_BALANCE_EVIDENCE_NOT_FOUND' });
+  await assert.rejects(listBankBalanceEvidence(null, controller, { asOf: '2020-02-30' }), { code: 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF' });
   await assert.rejects(listBankBalanceEvidence(null, controller, { recordedTo: '2020-02-30' }),
     { code: 'INVALID_BANK_BALANCE_EVIDENCE_FILTER' });
 });

@@ -53,6 +53,7 @@ function inspection(row) {
       status: row.treatment_status, ownerId: row.owner_id, actionPlan: row.action_plan, assignedBy: row.assigned_by,
       assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
       pendingDays: row.pending_days, assignedDays: row.assigned_days,
+      ...(row.assignment_count == null ? {} : { assignmentCount: row.assignment_count }),
     },
   };
 }
@@ -250,7 +251,7 @@ function inspectionCriterion(specification) {
 
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
-  pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage,
+  pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
@@ -259,6 +260,9 @@ async function readInspectionList(db, actor, {
   }
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
+  }
+  if (assignmentScope !== undefined && !['ALL', 'UNASSIGNED', 'ASSIGNED_ONCE', 'REASSIGNED'].includes(assignmentScope)) {
+    fail(400, 'Selecione um histórico de atribuições válido.', 'INVALID_QUALITY_ASSIGNMENT_SCOPE');
   }
   const selectedSku = inspectionSku(sku);
   const criterion = inspectionCriterion(specification);
@@ -320,13 +324,14 @@ async function readInspectionList(db, actor, {
     ...(resolvedTo === undefined ? {} : { resolvedTo }),
     ...(assignedFrom === undefined ? {} : { assignedFrom }),
     ...(assignedTo === undefined ? {} : { assignedTo }),
+    ...(assignmentScope === undefined ? {} : { assignmentScope }),
     ...(minimumPendingDays === null ? {} : { pendingDays: minimumPendingDays }),
     ...(minimumAssignedDays === null ? {} : { assignedDays: minimumAssignedDays }),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
   const { rows } = await db.query(
-    `WITH selected AS (
+    `WITH scoped AS (
      SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
@@ -349,8 +354,22 @@ async function readInspectionList(db, actor, {
        AND ($22::text IS NULL
          OR ($22 = 'AT_MINIMUM' AND i.inspected_quantity = coalesce(i.min_sample_quantity, 1))
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
+    ), assignment_counts AS (
+      SELECT e.inspection_id, count(*) AS assignments
+      FROM erp_quality_treatment_event e JOIN scoped ON scoped.id = e.inspection_id
+      WHERE $23::text IS NOT NULL AND e.action = 'ASSIGN' GROUP BY e.inspection_id
+    ), classified AS (
+      SELECT scoped.*, CASE WHEN $23::text IS NOT NULL AND treatment_status IS NOT NULL
+        THEN coalesce(assignments, 0) END AS assignment_count
+      FROM scoped LEFT JOIN assignment_counts ON assignment_counts.inspection_id = scoped.id
+    ), selected AS (
+      SELECT * FROM classified
+      WHERE $23::text IS NULL OR $23 = 'ALL'
+        OR ($23 = 'UNASSIGNED' AND assignment_count = 0)
+        OR ($23 = 'ASSIGNED_ONCE' AND assignment_count = 1)
+        OR ($23 = 'REASSIGNED' AND assignment_count > 1)
     ), page AS (
-      SELECT id FROM selected
+      SELECT id, assignment_count::text FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
       ORDER BY inspected_at DESC, id DESC LIMIT $5
     ), totals AS (
@@ -359,7 +378,12 @@ async function readInspectionList(db, actor, {
         to_char(min(inspected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestInspectedAt"
       FROM selected GROUP BY result, treatment_status
     )
-    SELECT ${inspectionColumns}, report.summary,
+    SELECT ${inspectionColumns}, report.summary, page.assignment_count,
+       CASE WHEN $23::text IS NOT NULL THEN (SELECT jsonb_build_object(
+         'unassignedCount', count(*) FILTER (WHERE assignment_count = 0)::text,
+         'assignedOnceCount', count(*) FILTER (WHERE assignment_count = 1)::text,
+         'reassignedCount', count(*) FILTER (WHERE assignment_count > 1)::text
+       ) FROM classified) END AS "assignmentSummary",
        to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
     FROM (SELECT coalesce(jsonb_agg(to_jsonb(totals) ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
     LEFT JOIN page ON true LEFT JOIN erp_quality_inspection i ON i.id = page.id
@@ -368,11 +392,12 @@ async function readInspectionList(db, actor, {
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
-      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null],
+      assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
   return { filters, inspections: rows[0].id ? rows.slice(0, pageSize).map(inspection) : [], truncated, summary: rows[0].summary,
+    ...(assignmentScope === undefined ? {} : { assignmentSummary: rows[0].assignmentSummary }),
     ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) };
 }
 
@@ -382,8 +407,9 @@ export async function listInspections(db, actor, selection) {
 }
 
 export async function listInspectionPage(db, actor, selection) {
-  const { inspections, truncated, nextCursor, summary } = await readInspectionList(db, actor, selection);
-  return { inspections, summary, ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
+  const { inspections, truncated, nextCursor, summary, assignmentSummary } = await readInspectionList(db, actor, selection);
+  return { inspections, summary, ...(assignmentSummary === undefined ? {} : { assignmentSummary }),
+    ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
 }
 
 export async function exportQualityInspections(db, actor, selection) {

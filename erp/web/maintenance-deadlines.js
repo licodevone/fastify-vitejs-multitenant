@@ -9,6 +9,7 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
   form.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 90, value: 30 }),
     field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
     field('deadlineStatus', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('minOverdueDays', 'Atraso mínimo em dias', { type: 'number', min: 1, max: 36500, optional: true }),
     field('orderStatus', 'Situação da ordem', { optional: true, choices: [['', 'Todas'], ['TO_GENERATE', 'A gerar'],
       ['REQUESTED', orderLabels.REQUESTED], ['IN_PROGRESS', orderLabels.IN_PROGRESS]] }), submit);
   const output = element('div');
@@ -48,7 +49,8 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
           order = button('Gerar ordem', () => openOperationalForm('Gerar ordem preventiva', `${base}/${encodeURIComponent(row.planId)}/actions/generate`,
             [{ name: 'reason', label: 'Justificativa' }], '', { version: row.planVersion }));
         }
-        return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, labels[row.deadlineStatus],
+        const deadline = row.deadlineStatus === 'OVERDUE' ? `Vencida há ${-row.daysUntilDue} dia(s)` : labels[row.deadlineStatus];
+        return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, deadline,
           row.orderId ? '—' : row.dueToGenerate, row.orderId ? '—' : row.toGenerateThrough, order];
       });
       output.replaceChildren(makeTable(['A gerar até hoje', 'A gerar até o horizonte', 'Ordens solicitadas', 'Ordens em execução'],

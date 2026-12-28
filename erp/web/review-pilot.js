@@ -337,6 +337,7 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("recordedFrom", "Registro a partir de (UTC)", { optional: true, type: "date" }),
     field("recordedTo", "Registro até (UTC)", { optional: true, type: "date" }),
+    field("asOf", "Situação do registro até (UTC)", { optional: true, type: "date" }),
     field("reviewStatus", "Situação do parecer", { choices: [
       ["ALL", "Todas"], ["PENDING", "Pendentes"], ["APPROVED", "Aprovadas"], ["REJECTED", "Rejeitadas"],
     ] }),
@@ -356,13 +357,14 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
       const page = await api(`${path}?${params}`);
       activeFilters = filters;
       const consultValidity = Boolean(page.validitySummary);
+      const cutoff = page.filters?.asOf;
       const columns = ["Extrato", "Conta e moeda", "Período", "Registrado em", "Parecer",
-        ...(consultValidity ? ["Vigência"] : []), "Ações"];
+        ...(consultValidity ? ["Vigência atual"] : []), "Ações"];
       output.replaceChildren(page.evidence.length ? makeTable(columns,
         page.evidence.map(row => {
           const controls = element("div", undefined, "filter");
           const endpoint = `${path}/${encodeURIComponent(row.id)}`;
-          const download = element("a", "Baixar dossiê em JSON", "secondary");
+          const download = element("a", cutoff ? "Baixar dossiê atual em JSON" : "Baixar dossiê em JSON", "secondary");
           download.href = `${endpoint}?download=1`;
           const comparison = element("details");
           const comparisonOutput = element("div");
@@ -391,7 +393,7 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
             finally { delete comparison.dataset.loading; }
           });
           controls.append(download, comparison);
-          if (!row.decision && actor.role === "controller") {
+          if (!cutoff && !row.decision && actor.role === "controller") {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
               controls.append(button(label, () => openOperationalForm(`${label} a evidência de saldo`, `${endpoint}/review`,
                 [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
@@ -407,8 +409,9 @@ function renderBankBalanceEvidence(path, { actor, api, element, field, button, m
       output.prepend(element("p", `${page.filteredCount} evidência(s) no recorte. ${pending} pendente(s), ${approved} aprovada(s) e ${rejected} rejeitada(s) antes do filtro de situação.`));
       if (consultValidity) {
         const { current, outdated } = page.validitySummary;
-        output.prepend(element("p", `Nesta página, ${current} evidência(s) aprovada(s) vigente(s) e ${outdated} desatualizada(s).`));
+        output.prepend(element("p", `A conferência desta página com o extrato atual encontrou ${current} evidência(s) vigente(s) e ${outdated} desatualizada(s).`));
       }
+      if (cutoff) output.prepend(element("p", `Registros e pareceres até ${cutoff} (UTC).`));
       const registryDownload = element("a", "Baixar página do registro em JSON", "secondary");
       registryDownload.href = `${path}?${params}&download=1`;
       output.append(registryDownload);

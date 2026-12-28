@@ -397,9 +397,9 @@ const evidenceColumns = `evidence.id, evidence.source_reference AS "sourceRefere
   evidence.created_at AS "createdAt", evidence.report->>'accountCode' AS "accountCode",
   evidence.report->>'currency' AS currency, evidence.report->>'from' AS "from", evidence.report->>'to' AS "to",
   review.decision, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"`;
-const evidenceScope = `FROM erp_bank_balance_evidence evidence
-  LEFT JOIN erp_bank_balance_evidence_review review ON review.evidence_id = evidence.id
-  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+const evidenceJoin = `FROM erp_bank_balance_evidence evidence
+  LEFT JOIN erp_bank_balance_evidence_review review ON review.evidence_id = evidence.id`;
+const evidenceScope = 'WHERE evidence.company_id = $1 AND evidence.branch_id = $2';
 
 export async function getBankBalanceEvidence(db, actor, id) {
   authorize(actor, ['treasury', 'controller']);
@@ -407,12 +407,14 @@ export async function getBankBalanceEvidence(db, actor, id) {
     fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   }
   const { rows: [evidence] } = await db.query(`SELECT ${evidenceColumns}, evidence.report
-    ${evidenceScope} AND evidence.id = $3`, [actor.companyId, actor.branchId, id]);
+    ${evidenceJoin} ${evidenceScope} AND evidence.id = $3`, [actor.companyId, actor.branchId, id]);
   if (!evidence) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   return evidence;
 }
 
-export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, currency, recordedFrom, recordedTo, reviewStatus, limit, validity } = {}) {
+export async function listBankBalanceEvidence(db, actor, {
+  cursor, accountCode, currency, recordedFrom, recordedTo, asOf, reviewStatus, limit, validity,
+} = {}) {
   authorize(actor, ['treasury', 'controller']);
   const scope = [actor.companyId, actor.branchId];
   if (accountCode !== undefined) code(accountCode);
@@ -425,6 +427,9 @@ export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, 
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para conferir a vigência dos pareceres aprovados.', 'INVALID_BANK_BALANCE_EVIDENCE_VALIDITY');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_BANK_BALANCE_EVIDENCE_CUTOFF');
+  }
   const maxSize = validity ? 10 : 100;
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? (validity ? 10 : 50);
   if (!Number.isInteger(size) || size < 1 || size > maxSize) {
@@ -433,11 +438,16 @@ export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, 
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para as evidências bancárias.', 'INVALID_BANK_BALANCE_EVIDENCE_CURSOR');
   }
-  const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, reviewStatus, validity,
+  const filters = Object.fromEntries(Object.entries({ accountCode, currency, recordedFrom, recordedTo, asOf, reviewStatus, validity,
     limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const includeSummary = Object.keys(filters).length > 0;
-  const { rows } = await db.query(`WITH eligible AS (
-      SELECT ${evidenceColumns} ${evidenceScope}
+  const { rows } = await db.query(`WITH cutoff AS (
+      SELECT (($12::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), eligible AS (
+      SELECT ${evidenceColumns} ${evidenceJoin}
+        AND ($12::date IS NULL OR review.reviewed_at < (SELECT ends_at FROM cutoff))
+      ${evidenceScope}
+      AND ($12::date IS NULL OR evidence.created_at < (SELECT ends_at FROM cutoff))
       AND ($4::text IS NULL OR evidence.report->>'accountCode' = $4)
       AND ($5::text IS NULL OR evidence.report->>'currency' = $5)
       AND ($6::date IS NULL OR evidence.created_at >= ($6::date::timestamp AT TIME ZONE 'UTC'))
@@ -464,7 +474,7 @@ export async function listBankBalanceEvidence(db, actor, { cursor, accountCode, 
       ) END AS "frozenReport"
     FROM (SELECT 1) AS scope LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
   [...scope, cursor ?? null, accountCode ?? null, currency ?? null, recordedFrom ?? null, recordedTo ?? null, reviewStatus ?? null,
-    size + 1, includeSummary, validity === '1']);
+    size + 1, includeSummary, validity === '1', asOf ?? null]);
   if (!rows[0].cursorFound) fail(404, 'Evidência bancária não encontrada.', 'BANK_BALANCE_EVIDENCE_NOT_FOUND');
   const { filteredCount, reviewSummary } = rows[0];
   const evidence = [];

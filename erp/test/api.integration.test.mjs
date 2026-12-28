@@ -2451,6 +2451,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assignedTreatmentFile = await get(`${qualityUrl}/export?${assignedTreatmentQuery}`, inspector);
   assert.deepEqual(assignedTreatmentFile, { ...resolvedInspectionListFile,
     filters: { ...resolvedInspectionListFile.filters, assignedFrom: assignedTreatmentDay, assignedTo: assignedTreatmentDay } });
+  const assignmentScopeQuery = `${exactQualityDocument}&assignmentScope=ASSIGNED_ONCE&limit=1`;
+  const assignmentScopeReport = await get(`${qualityUrl}?${assignmentScopeQuery}`, inspector);
+  assert.equal(assignmentScopeReport.inspections[0].treatment.assignmentCount, '1');
+  assert.deepEqual(assignmentScopeReport.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '1', reassignedCount: '0' });
+  assert.deepEqual(await get(`${qualityUrl}/export?${assignmentScopeQuery}`, inspector), {
+    schemaVersion: 1, ...assignmentScopeReport,
+    filters: { ...Object.fromEntries(exactQualityDocument), result: null, assignmentScope: 'ASSIGNED_ONCE', limit: 1 },
+  });
   const resolutionDay = resolved.json().inspection.treatment.resolvedAt.slice(0, 10);
   const resolutionQuery = new URLSearchParams({ inspectionId: inspected.id, resolvedFrom: resolutionDay, resolvedTo: resolutionDay });
   const resolutionList = await get(`${qualityUrl}?${resolutionQuery}`, inspector);
@@ -4131,6 +4139,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(riskRegistryDownload.headers['content-disposition'], 'attachment; filename="registro-riscos.json"');
   assert.equal(riskRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(riskRegistryDownload.json(), { schemaVersion: 1, filters: { status: reviewedRiskStatus, cursor: null }, ...riskRegistry });
+  const historicalRiskQuery = new URLSearchParams({ asOf: '2000-01-01', riskId: registeredRisk.json().risk.id });
+  const historicalRiskPage = await get(`${risks}?${historicalRiskQuery}`, riskReviewer);
+  assert.deepEqual(historicalRiskPage, { asOf: '2000-01-01', risks: [], total: '0', nextCursor: null });
+  assert.deepEqual(await get(`${risks}/export?${historicalRiskQuery}`, riskReviewer),
+    { schemaVersion: 1, ...historicalRiskPage, filters: { status: null, cursor: null, ...Object.fromEntries(historicalRiskQuery) } });
   const riskSearchFilters = { status: reviewedRiskStatus, riskId: registeredRisk.json().risk.id, title: 'atraso de entrega' };
   const riskSearchQuery = new URLSearchParams(riskSearchFilters);
   const riskSearch = await get(`${risks}?${riskSearchQuery}`, riskReviewer);
@@ -4988,6 +5001,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const evidenceRegistryFile = await app.inject({ url: `${bankEvidenceRegistryPath}&download=1`, headers: { cookie: treasury } });
   assert.equal(evidenceRegistryFile.headers['content-disposition'], 'attachment; filename="registro-evidencias-saldo.json"');
   assert.deepEqual(evidenceRegistryFile.json(), evidenceRegistry);
+  const historyCutoff = evidenceRegistry.evidence[0].reviewedAt.slice(0, 10);
+  const historyRegistryPath = `${bankEvidenceRegistryPath}&asOf=${historyCutoff}`;
+  const historyRegistry = await get(historyRegistryPath, controller);
+  assert.deepEqual(historyRegistry.evidence, evidenceRegistry.evidence);
+  assert.deepEqual(historyRegistry.reviewSummary, evidenceRegistry.reviewSummary);
+  assert.equal(historyRegistry.filters.asOf, historyCutoff);
+  assert.deepEqual(await get(`${historyRegistryPath}&download=1`, treasury), historyRegistry);
+  assert.deepEqual((await get(`${bankEvidenceRegistryPath}&asOf=2000-01-01`, treasury)).evidence, []);
   const registryValidityPath = `${bankEvidenceRegistryPath}&validity=1`;
   const registryValidity = await get(registryValidityPath, controller);
   assert.deepEqual(registryValidity.validitySummary, { current: 1, outdated: 0 });
@@ -8386,6 +8407,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${plansUrl}/deadlines/export?${maintenanceFilteredQuery}`, technician), {
     schemaVersion: 1, ...maintenanceFilteredQueue, filters: maintenanceDeadlineFilters,
   });
+  const maintenanceDelayDays = -maintenanceFilteredQueue.deadlines[0].daysUntilDue;
+  const maintenanceDelayQuery = `${maintenanceFilteredQuery}&minOverdueDays=${maintenanceDelayDays}`;
+  const maintenanceDelayed = await get(`${plansUrl}/deadlines?${maintenanceDelayQuery}`, technician);
+  assert.deepEqual(maintenanceDelayed, maintenanceFilteredQueue);
+  assert.deepEqual(await get(`${plansUrl}/deadlines/export?${maintenanceDelayQuery}`, technician), {
+    schemaVersion: 1, ...maintenanceDelayed, filters: { ...maintenanceDeadlineFilters, minOverdueDays: maintenanceDelayDays },
+  });
+  assert.equal((await get(`${plansUrl}/deadlines?${maintenanceFilteredQuery}&minOverdueDays=${maintenanceDelayDays + 1}`, technician)).totals.rows, '0');
+  assert.equal((await get(`${plansUrl}/deadlines?minOverdueDays=0`, technician, 400)).code, 'INVALID_MAINTENANCE_DEADLINE_OVERDUE_DAYS');
 
   const worklistUrl = '/api/bank/reconciliation-worklist?asOf=2026-12-21&direction=DEBIT&currency=BRL';
   const worklist = await get(worklistUrl, controller);

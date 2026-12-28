@@ -14,6 +14,8 @@ A consulta e o JSON também aceitam `riskId` (UUID completo) e `title` (trecho l
 
 O painel e o JSON permitem selecionar uma faixa inclusiva de pontuação com `minScore` e `maxScore` (inteiros de 1 a 25). `review` aceita `PENDING` para mitigações aguardando parecer, `APPROVED` para parecer favorável e `CHANGES_REQUESTED` para ajustes solicitados. Os filtros se combinam com os existentes. Quando algum deles é informado, `total` indica, em texto decimal, a quantidade de riscos no recorte completo da filial antes do cursor.
 
+Use `asOf=AAAA-MM-DD` para consultar e exportar a versão de cada risco registrada até o fim do dia em UTC. Os filtros de situação, parecer, pontuação, título e UUID se aplicam à versão histórica, com total do recorte antes da paginação. Riscos sem evento até a data ficam fora do recorte. A consulta histórica oferece um link identificado para o dossiê atual.
+
 ## Verificação mensal de controles
 
 O responsável designado registra o código do controle, a competência, o procedimento aplicado, a quantidade de elementos examinados, a quantidade aprovada e a referência da evidência. O resultado da amostra é eficaz quando todos os elementos passam. O revisor designado aprova a documentação do teste ou solicita ajustes mediante parecer, inclusive quando a amostra aponta falhas. O parecer confirma a análise interna da evidência apresentada.

@@ -567,6 +567,26 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   assert.deepEqual((await exportRisks(db, outsider)).risks, []);
   assert.deepEqual((await exportRisks(db, { ...reviewer, companyId: 'b' })).risks, []);
   await assert.rejects(exportRisks(db, { ...reviewer, role: 'requester' }), { code: 'RISK_ACCESS_DENIED' });
+  const initial = { ...risk, title: 'Risco de corte', createdAt: '2001-01-01T23:59:59.999Z', updatedAt: '2001-01-01T23:59:59.999Z' };
+  await db.query(`INSERT INTO erp_risk_event (company_id, branch_id, risk_id, version, action, actor_id, after_snapshot, occurred_at)
+    SELECT 'a', 'sp', id, 1, 'create', 'owner', $2::jsonb || jsonb_build_object('id', id), '2001-01-01T23:59:59.999999Z'
+    FROM unnest($1::uuid[]) AS ids(id)`, [syntheticIds, initial]);
+  const lastHistoricalId = syntheticIds.at(-1);
+  await db.query(`INSERT INTO erp_risk_event (company_id, branch_id, risk_id, version, action, actor_id, after_snapshot, occurred_at)
+    VALUES ('a', 'sp', $1, 2, 'mitigate', 'owner', $2, '2001-01-02T00:00:00Z')`, [lastHistoricalId,
+    { ...initial, id: lastHistoricalId, version: 2, status: 'MITIGATING', mitigation: 'Mitigação após o corte', updatedAt: '2001-01-02T00:00:00Z' }]);
+  const historicalSelection = { asOf: '2001-01-01', status: 'OPEN', minScore: 12 };
+  const historicalFirst = await listRisks(db, reviewer, historicalSelection);
+  assert.deepEqual(historicalFirst.risks.map(row => row.id), syntheticIds.slice(0, 100));
+  assert.equal(historicalFirst.total, '101');
+  const historicalLast = await exportRisks(db, reviewer, { ...historicalSelection, cursor: historicalFirst.nextCursor });
+  assert.equal(historicalLast.filters.asOf, '2001-01-01');
+  assert.equal(historicalLast.total, '101');
+  assert.deepEqual(historicalLast.risks.map(row => [row.id, row.version, row.mitigation]), [[lastHistoricalId, 1, null]]);
+  const afterCutoff = await listRisks(db, reviewer, { asOf: '2001-01-02', review: 'PENDING' });
+  assert.deepEqual(afterCutoff.risks.map(row => [row.id, row.version, row.status]), [[lastHistoricalId, 2, 'MITIGATING']]);
+  assert.equal((await listRisks(db, outsider, historicalSelection)).total, '0');
+  await assert.rejects(listRisks(null, reviewer, { asOf: '2001-02-29' }), { code: 'INVALID_RISK_REGISTRY_CUTOFF' });
 
   await t.test('filtra programações vencidas pelo risco no escopo antes do limite', async () => {
     const otherRisk = await transaction(db, client => createRisk(client, owner, { ...draft, title: 'Outro risco em atraso' }, { people: [reviewer] }));

@@ -46,6 +46,8 @@ O painel oferece o download em `GET /api/maintenance/plans/deadlines/export` com
 
 A fila de prazos combina o código completo do ativo (`assetCode`), a situação do prazo (`deadlineStatus=OVERDUE|DUE_TODAY|UPCOMING`) e a situação da ordem (`orderStatus=TO_GENERATE|REQUESTED|IN_PROGRESS`). Os filtros são aplicados antes do limite, considerando a data local do plano. Quando preenchidos, aparecem no JSON em `filters`.
 
+Use `minOverdueDays` de 1 a 36500 para selecionar ocorrências abertas com pelo menos esse número de dias corridos de atraso. O painel mostra o atraso entre a data de vencimento e o dia atual no fuso do plano, tanto na próxima ocorrência a gerar quanto na ordem ainda aberta. O filtro pode ser combinado com os demais e se aplica aos totais e às páginas.
+
 O painel pagina por data de vencimento, UUID do plano e UUID da ordem. A lista e a exportação aceitam `limit` de 1 a 100 e o `cursor` fornecido em `nextCursor`; o valor `none` no fim do cursor identifica uma ocorrência ainda a gerar. Os totais abrangem todo o recorte e a exportação contém a página selecionada. Consultas sem esses parâmetros mantêm a ordenação por dias até o prazo local.
 
 Para planos ativos, a linha da próxima ocorrência mostra quantas ordens ainda precisam ser geradas até hoje (`dueToGenerate`) e até o fim do horizonte (`toGenerateThrough`). Ambos os limites incluem o último dia e usam o intervalo registrado no plano. O segundo valor já inclui o primeiro. Ordens geradas entram nas contagens de solicitadas e em execução, inclusive se o plano estiver pausado. O resumo `totals` usa contagens decimais exatas de todo o recorte filtrado, antes do limite, no painel e no JSON.

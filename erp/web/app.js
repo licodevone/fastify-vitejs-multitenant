@@ -317,7 +317,7 @@ async function loadView() {
     state.productionResources = productionResources;
   } else if (view === "qualidade") {
     const [inspectionPage, { orders }, specifications] = await Promise.all([
-      api("/api/quality/inspections?limit=100"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
+      api("/api/quality/inspections?limit=100&assignmentScope=ALL"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
       api("/api/quality/specifications"),
     ]);
     if (version !== state.selectionVersion) return;
@@ -1635,28 +1635,34 @@ function renderQuality(container) {
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
       inspection.inspectedQuantity, inspection.specification?.minSampleQuantity ?? 1, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
-      labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—", showPerson(treatment?.ownerId),
+      labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—",
+      treatment?.assignmentCount ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
   const results = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  function renderInspections(records, summary) {
+  function renderInspections(records, summary, assignmentSummary) {
     results.replaceChildren();
+    if (assignmentSummary) results.append(makeTable(["Histórico de atribuições no recorte", "Tratamentos"], [
+      ["Sem atribuição", assignmentSummary.unassignedCount],
+      ["Uma atribuição", assignmentSummary.assignedOnceCount],
+      ["Reatribuídos", assignmentSummary.reassignedCount],
+    ]));
     if (summary.length) results.append(makeTable(["Resultado", "Tratamento", "Inspeções no recorte", "Unidades inspecionadas",
       "Unidades com defeito", "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
-      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Responsável", "Registros", "Ações"],
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Amostra mínima", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Atribuições", "Responsável", "Registros", "Ações"],
         records.map(inspectionRow))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar inspeções", "secondary");
   submit.type = "submit";
-  let currentParams = new URLSearchParams({ limit: "100" });
+  let currentParams = new URLSearchParams({ limit: "100", assignmentScope: "ALL" });
   let nextCursor = state.quality.nextCursor;
   const navigation = element("div", undefined, "filter");
   const first = button("Primeira página de inspeções", () => {
@@ -1694,6 +1700,10 @@ function renderQuality(container) {
   field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("assignedFrom", "Última atribuição a partir de (UTC)", { type: "date", optional: true }),
   field("assignedTo", "Última atribuição até (UTC)", { type: "date", optional: true }),
+  field("assignmentScope", "Histórico de atribuições", { choices: [
+    ["ALL", "Todas as inspeções"], ["UNASSIGNED", "Tratamento sem atribuição"],
+    ["ASSIGNED_ONCE", "Uma atribuição"], ["REASSIGNED", "Duas ou mais atribuições"],
+  ] }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
   async function loadInspections(params) {
@@ -1701,10 +1711,10 @@ function renderQuality(container) {
     submit.disabled = true;
     updateNavigation();
     try {
-      const { inspections: records, nextCursor: followingCursor, summary } = await api(`${base}?${params}`);
+      const { inspections: records, nextCursor: followingCursor, summary, assignmentSummary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
-      renderInspections(records, summary);
+      renderInspections(records, summary, assignmentSummary);
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -1719,7 +1729,7 @@ function renderQuality(container) {
     params.set("limit", "100");
     return loadInspections(params);
   });
-  renderInspections(inspections, state.quality.summary);
+  renderInspections(inspections, state.quality.summary, state.quality.assignmentSummary);
   updateNavigation();
   container.replaceChildren(heading, ...tools, form, status, results, navigation, renderQualitySpecifications(specifications, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm,

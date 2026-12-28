@@ -78,7 +78,9 @@ export async function exportMaintenancePlans(db, actor, selection) {
   return { schemaVersion: 1, filters, ...page };
 }
 
-async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, deadlineStatus, orderStatus, limit, cursor } = {}) {
+async function readMaintenancePlanDeadlines(db, actor, {
+  days = 30, assetCode, deadlineStatus, orderStatus, minOverdueDays, limit, cursor,
+} = {}) {
   allow(actor);
   const window = typeof days === 'string' && /^[0-9]{1,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(window) || window < 1 || window > 90) {
@@ -89,6 +91,11 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
   if ((deadlineStatus !== undefined && !['OVERDUE', 'DUE_TODAY', 'UPCOMING'].includes(deadlineStatus))
       || (orderStatus !== undefined && !['TO_GENERATE', 'REQUESTED', 'IN_PROGRESS'].includes(orderStatus))) {
     fail(400, 'Informe uma situação de prazo ou de ordem válida.', 'INVALID_MAINTENANCE_DEADLINE_STATUS');
+  }
+  const minimumOverdue = typeof minOverdueDays === 'string' && /^[1-9][0-9]{0,4}$/.test(minOverdueDays)
+    ? Number(minOverdueDays) : minOverdueDays;
+  if (minimumOverdue !== undefined && (!Number.isInteger(minimumOverdue) || minimumOverdue < 1 || minimumOverdue > 36500)) {
+    fail(400, 'Informe um atraso mínimo de 1 a 36500 dias corridos.', 'INVALID_MAINTENANCE_DEADLINE_OVERDUE_DAYS');
   }
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? pageSize;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -138,6 +145,7 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
        FROM classified
        WHERE ($6::text IS NULL OR deadline_status = $6)
          AND ($7::text IS NULL OR coalesce(order_status, 'TO_GENERATE') = $7)
+         AND ($12::int IS NULL OR local_date - due_on >= $12)
      ), page AS (
        SELECT * FROM filtered
        WHERE $8::text IS NULL OR ("dueOn", "planId", coalesce("orderId"::text, '~') COLLATE "C")
@@ -155,10 +163,11 @@ async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, d
          "dueOn", "planId", "orderId") FROM page), '[]') AS deadlines
      FROM filtered`,
     [actor.companyId, actor.branchId, window, size + 1, asset ?? null, deadlineStatus ?? null, orderStatus ?? null,
-      dueAfter ?? null, planAfter ?? null, orderAfter === 'none' ? '~' : orderAfter?.toLowerCase() ?? null, paged],
+      dueAfter ?? null, planAfter ?? null, orderAfter === 'none' ? '~' : orderAfter?.toLowerCase() ?? null, paged, minimumOverdue ?? null],
   );
   const filters = Object.fromEntries(Object.entries({ assetCode: asset, deadlineStatus, orderStatus,
-    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+    minOverdueDays: minimumOverdue, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
+    .filter(([, value]) => value !== undefined));
   const deadlines = result.deadlines.slice(0, size);
   const truncated = result.deadlines.length > size;
   const last = deadlines.at(-1);

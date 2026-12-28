@@ -124,12 +124,17 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   const resolve = actor => transaction(db, client =>
     resolveCorrectiveTreatment(client, actor, { inspectionId: tested.id, resolution: 'Registo interno da ação corretiva' }));
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_NOT_ASSIGNED' });
+  const unassigned = await listInspectionPage(db, inspector, { assignmentScope: 'UNASSIGNED' });
+  assert.deepEqual(unassigned.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '0']]);
+  assert.deepEqual(unassigned.assignmentSummary, { unassignedCount: '1', assignedOnceCount: '0', reassignedCount: '0' });
   await assert.rejects(assign(inspector, owner), { code: 'QUALITY_ACCESS_DENIED' });
   await assert.rejects(assign({ ...manager, branchId: other.branchId }, owner), { code: 'QUALITY_TREATMENT_NOT_FOUND' });
   const assigned = await assign(manager, owner);
   assert.equal(assigned.treatment.status, 'ASSIGNED');
   assert.equal(assigned.treatment.pendingDays, 1);
   assert.equal(assigned.treatment.assignedDays, 0);
+  const assignedOnce = await listInspectionPage(db, inspector, { assignmentScope: 'ASSIGNED_ONCE' });
+  assert.deepEqual(assignedOnce.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '1']]);
   assert.deepEqual(await listInspections(db, inspector, { assignedDays: '1' }), []);
   assert.deepEqual((await listInspections(db, inspector, { treatmentStatus: 'ASSIGNED', result: 'FAIL' })).map(row => row.id), [tested.id]);
   assert.deepEqual((await listInspections(db, inspector, { treatmentOwnerId: owner.id, treatmentStatus: 'ASSIGNED' })).map(row => row.id), [tested.id]);
@@ -175,6 +180,19 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(listInspections(null, inspector, { assignedFrom: lastAssignmentDay, assignedTo: oldAssignmentDay }),
     { code: 'INVALID_QUALITY_ASSIGNMENT_WINDOW' });
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
+  const reassignmentSelection = { assignmentScope: 'REASSIGNED', treatmentStatus: 'RESOLVED', limit: '1' };
+  const reassignmentPage = await listInspectionPage(db, inspector, reassignmentSelection);
+  assert.deepEqual(reassignmentPage.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '2']]);
+  assert.deepEqual(reassignmentPage.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '0', reassignedCount: '1' });
+  assert.deepEqual(await exportQualityInspections(db, inspector, reassignmentSelection), {
+    schemaVersion: 1, filters: { ...reassignmentSelection, productionOrderId: null, result: null, limit: 1 }, ...reassignmentPage,
+  });
+  const wrongScope = await listInspectionPage(db, inspector, { ...reassignmentSelection, assignmentScope: 'UNASSIGNED' });
+  assert.deepEqual(wrongScope.inspections, []);
+  assert.deepEqual(wrongScope.assignmentSummary, reassignmentPage.assignmentSummary);
+  const otherScope = await listInspectionPage(db, other, reassignmentSelection);
+  assert.deepEqual(otherScope.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '0', reassignedCount: '0' });
+  await assert.rejects(listInspectionPage(null, inspector, { assignmentScope: 'UNKNOWN' }), { code: 'INVALID_QUALITY_ASSIGNMENT_SCOPE' });
   const resolvedDay = resolved.treatment.resolvedAt.toISOString().slice(0, 10);
   const nextDay = new Date(Date.parse(resolvedDay) + 86_400_000).toISOString().slice(0, 10);
   const resolvedSelection = { resolvedFrom: resolvedDay, resolvedTo: resolvedDay, limit: '1' };
@@ -220,6 +238,12 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
 
   await t.test('filtra inspeções por resultado e ordem dentro da filial', async () => {
     assert.deepEqual((await listInspections(db, inspector)).map(row => row.id), [passed.id, tested.id]);
+    const firstPage = await listInspectionPage(db, inspector, { assignmentScope: 'ALL', limit: '1' });
+    assert.deepEqual(firstPage.inspections.map(row => [row.id, row.treatment]), [[passed.id, null]]);
+    const secondPage = await listInspectionPage(db, inspector, { assignmentScope: 'ALL', limit: '1', cursor: firstPage.nextCursor });
+    assert.deepEqual(secondPage.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '2']]);
+    assert.deepEqual(firstPage.assignmentSummary, { unassignedCount: '0', assignedOnceCount: '0', reassignedCount: '1' });
+    assert.deepEqual(secondPage.assignmentSummary, firstPage.assignmentSummary);
     assert.deepEqual((await listInspections(db, inspector, { result: 'PASS' })).map(row => row.id), [passed.id]);
     assert.deepEqual((await listInspections(db, inspector, { result: 'FAIL' })).map(row => row.id), [tested.id]);
     assert.deepEqual(await listInspections(db, inspector, { productionOrderId: first.id, result: 'PASS' }), []);

@@ -48,6 +48,8 @@ Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolve
 
 `assignedFrom` e `assignedTo` selecionam a data da atribuição mais recente, também com limites inclusivos em UTC. O filtro inclui tratamentos já resolvidos que tenham sido atribuídos dentro do intervalo. Use `treatmentStatus=ASSIGNED` para selecionar somente tratamentos em andamento. A fila e o JSON calculam o resumo antes da paginação.
 
+`assignmentScope` aceita `ALL`, `UNASSIGNED`, `ASSIGNED_ONCE` ou `REASSIGNED`. As três últimas opções selecionam tratamentos com zero, um ou pelo menos dois registros de atribuição. O filtro inclui tratamentos resolvidos e pode ser combinado com a situação e o responsável atual. A fila e o JSON mostram `treatment.assignmentCount` em texto decimal. `assignmentSummary` distribui todos os tratamentos após os demais filtros, antes do filtro de histórico e da paginação. Inspeções sem tratamento aparecem somente com `ALL` e ficam fora dessa distribuição.
+
 `GET /api/quality/inspections/specification-usage` agrupa as inspeções pelo SKU e pela revisão registrada, incluindo o critério padrão. `inspectedFrom` e `inspectedTo` são obrigatórios, inclusivos, em UTC e limitados a 366 dias. `sku` é opcional e exato. A consulta mostra inspeções, reprovações, unidades inspecionadas, unidades com defeito e tratamentos atualmente pendentes. Os totais de todo o recorte são exatos em texto. A página tem até 100 grupos. Use `nextOffset` como `offset` para avançar e `download=1` para baixar a mesma página.
 
 Os filtros opcionais `result=PASS|FAIL` e `specification` (UUID da revisão registrada ou `DEFAULT` para o critério padrão) podem ser combinados com o SKU e as datas. O recorte é aplicado antes do resumo e da paginação e acompanha a exportação JSON.

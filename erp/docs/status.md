@@ -65,6 +65,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Estoque. O dossiê de conciliação de custódia por SKU inclui evidências conferidas e divergentes, com totais por grupo e indicação de truncamento.
 - Produção. A prévia de custo de insumos detalha baixas e devoluções por origem, inclusive estornos integrais e valores parciais quando falta preço.
 - Operação. A fila de alertas compara o tempo exato de resolução com a meta informada e totaliza os encerramentos por gravidade antes da paginação.
+- Governança. O registro de riscos recompõe a situação e o parecer até uma data de corte UTC, com filtros e totais calculados sobre as versões históricas.
+- Bancos. A fila de conferências de saldo recompõe o parecer até a data de corte UTC e oferece a comparação opcional com o extrato atual.
+- Qualidade. A fila de inspeções identifica tratamentos sem atribuição, com uma atribuição ou com múltiplas, com contagens em todo o recorte.
+- Manutenção. A fila preventiva mostra o atraso em dias corridos no fuso do plano e permite filtrar pelo atraso mínimo antes dos totais e da paginação.
 
 ## Próximas frentes independentes
 

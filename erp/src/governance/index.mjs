@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { personas } from '../platform/organization.mjs';
 
@@ -12,6 +13,20 @@ const pageSize = 100;
 const fields = `id, title, description, likelihood, impact, score, owner_id AS "ownerId", reviewer_id AS "reviewerId",
   status, mitigation, review_decision AS "reviewDecision", review_note AS "reviewNote", reviewed_at AS "reviewedAt",
   closed_at AS "closedAt", version, created_at AS "createdAt", updated_at AS "updatedAt"`;
+const historicalRegistry = `SELECT risk.id, state.*, latest.version
+  FROM erp_risk_register risk
+  JOIN LATERAL (
+    SELECT event.after_snapshot, event.version FROM erp_risk_event event
+    WHERE event.company_id = risk.company_id AND event.branch_id = risk.branch_id AND event.risk_id = risk.id
+      AND event.occurred_at < (($12::date + 1)::timestamp AT TIME ZONE 'UTC')
+    ORDER BY event.version DESC LIMIT 1
+  ) latest ON true
+  CROSS JOIN LATERAL jsonb_to_record(latest.after_snapshot) AS state(
+    title text, description text, likelihood integer, impact integer, score integer, "ownerId" text, "reviewerId" text,
+    status text, mitigation text, "reviewDecision" text, "reviewNote" text, "reviewedAt" timestamptz,
+    "closedAt" timestamptz, "createdAt" timestamptz, "updatedAt" timestamptz
+  )
+  WHERE risk.company_id = $1 AND risk.branch_id = $2 AND ($6::uuid IS NULL OR risk.id = $6)`;
 const actionFields = {
   mitigate: ['version', 'mitigation'],
   review: ['version', 'decision', 'note'],
@@ -78,7 +93,7 @@ function scoreBound(value) {
   return score;
 }
 
-async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title, minScore, maxScore, review } = {}) {
+async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title, minScore, maxScore, review, asOf } = {}) {
   requireRead(actor);
   if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor de riscos inválido.', 'INVALID_CURSOR');
   if (status !== null && !states.has(status)) fail(400, 'Situação de risco inválida.', 'INVALID_RISK_STATUS');
@@ -95,30 +110,34 @@ async function readRiskRegistry(db, actor, { cursor = null, status = null, riskI
   if (review !== undefined && !reviewFilters.has(review)) {
     fail(400, 'Informe uma situação válida para o parecer da mitigação.', 'INVALID_RISK_REVIEW_FILTER');
   }
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_RISK_REGISTRY_CUTOFF');
+  }
   const id = riskId?.toLowerCase();
-  const includeTotal = minimum !== undefined || maximum !== undefined || review !== undefined;
+  const includeTotal = minimum !== undefined || maximum !== undefined || review !== undefined || asOf !== undefined;
+  const registry = asOf === undefined ? `SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
+    AND ($6::uuid IS NULL OR id = $6)` : historicalRegistry;
   const { rows } = await db.query(
     `WITH filtered AS NOT MATERIALIZED (
-       SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
-         AND ($4::text IS NULL OR status = $4)
-         AND ($6::uuid IS NULL OR id = $6) AND ($7::text IS NULL OR strpos(lower(title), lower($7)) > 0)
+       SELECT * FROM (${registry}) registry WHERE ($4::text IS NULL OR status = $4)
+         AND ($7::text IS NULL OR strpos(lower(title), lower($7)) > 0)
          AND ($8::int IS NULL OR score >= $8) AND ($9::int IS NULL OR score <= $9)
-         AND ($10::text IS NULL OR ($10 = 'PENDING' AND status = 'MITIGATING' AND review_decision IS NULL)
-           OR review_decision = $10)
+         AND ($10::text IS NULL OR ($10 = 'PENDING' AND status = 'MITIGATING' AND "reviewDecision" IS NULL)
+           OR "reviewDecision" = $10)
      ), page AS (
        SELECT * FROM filtered WHERE $3::uuid IS NULL OR id > $3 ORDER BY id LIMIT $5
      ) SELECT page.*, counts.total FROM (
        SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
      ) counts LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, actor.branchId, cursor, status, pageSize + 1, id ?? null, search ?? null,
-      minimum ?? null, maximum ?? null, reviewFilters.get(review) ?? null, includeTotal],
+      minimum ?? null, maximum ?? null, reviewFilters.get(review) ?? null, includeTotal, ...(asOf === undefined ? [] : [asOf])],
   );
   const filters = { status, cursor: cursor?.toLowerCase() ?? null,
-    ...Object.fromEntries(Object.entries({ riskId: id, title: search, minScore: minimum, maxScore: maximum, review })
+    ...Object.fromEntries(Object.entries({ riskId: id, title: search, minScore: minimum, maxScore: maximum, review, asOf })
       .filter(([, value]) => value !== undefined)) };
   const risks = rows[0].id ? rows.slice(0, pageSize).map(({ total, ...risk }) => risk) : [];
   return { filters, report: { risks, nextCursor: rows.length > pageSize ? risks.at(-1).id : null,
-    ...(includeTotal ? { total: rows[0].total } : {}) } };
+    ...(includeTotal ? { total: rows[0].total } : {}), ...(asOf === undefined ? {} : { asOf }) } };
 }
 
 export async function listRisks(db, actor, selection) {
