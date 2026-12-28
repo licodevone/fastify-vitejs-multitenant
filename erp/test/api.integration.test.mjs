@@ -1805,6 +1805,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSearchQuery}`, planner), {
     schemaVersion: 1, filters: { status: null, ...proposalSearch }, ...proposalSearchResult,
   });
+  const firstSuggestion = replacement.plan.suggestions[0];
+  const proposalSuggestionFilters = { ...proposalSearch, suggestionAction: firstSuggestion.action,
+    suggestionSchedule: firstSuggestion.late ? 'LATE' : 'ON_TIME' };
+  const proposalSuggestionQuery = new URLSearchParams(proposalSuggestionFilters);
+  const proposalSuggestionPage = await get(`/api/planning/proposals?${proposalSuggestionQuery}`, planner);
+  assert.deepEqual(proposalSuggestionPage.proposals.map(row => row.id), [replacement.id]);
+  assert.deepEqual(proposalSuggestionPage.suggestionSummary, [{
+    action: firstSuggestion.action, schedule: proposalSuggestionFilters.suggestionSchedule,
+    suggestionCount: String(replacement.plan.suggestions.filter(row =>
+      row.sku === firstSuggestion.sku && row.action === firstSuggestion.action && row.late === firstSuggestion.late).length), proposalCount: '1',
+  }]);
+  assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSuggestionQuery}`, planner), {
+    schemaVersion: 1, filters: { status: null, ...proposalSuggestionFilters }, ...proposalSuggestionPage,
+  });
   const proposalPageQuery = 'status=PENDING&limit=1';
   const proposalFirstPage = await get(`/api/planning/proposals?${proposalPageQuery}`, planner);
   assert.equal(proposalFirstPage.proposals.length, 1);
@@ -3719,6 +3733,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(rangeFinancialOverview.budget, financialOverview.budget);
   assert.deepEqual(await get(`${financialOverviewPath}/export${projectFinancialRange}`, controller),
     { schemaVersion: 1, projectId: projectRes.json().project.id, ...rangeFinancialOverview });
+  const monthlyFinancialQuery = '?period=2026-12&byPeriod=1';
+  const monthlyFinancialOverview = await get(`${financialOverviewPath}${monthlyFinancialQuery}`, controller);
+  assert.deepEqual(monthlyFinancialOverview, {
+    ...financialOverview, periods: financialOverview.currencies.map(row => ({ ...row, period: '2026-12' })),
+  });
+  assert.deepEqual(await get(`${financialOverviewPath}/export${monthlyFinancialQuery}`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, ...monthlyFinancialOverview });
   const projectPostingCoveragePath = `${financialOverviewPath}/indirect-postings?period=2026-12&status=NO_PROPOSAL`;
   await get(projectPostingCoveragePath, projectMember, 403);
   const projectPostingCoverage = await get(projectPostingCoveragePath, projectManager);
@@ -3922,6 +3943,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementsDownload.statusCode, 200, movementsDownload.payload);
   assert.equal(movementsDownload.headers['content-disposition'], 'attachment; filename="movimentacoes-lotacao.json"');
   assert.deepEqual(movementsDownload.json(), staffingMovements);
+  const staffingRoutesPath = `${staffingMovementsPath}&transferRoutes=1`;
+  const staffingRoutes = await get(staffingRoutesPath, hrReader);
+  assert.deepEqual(staffingRoutes.routes.map(row => [row.originTeamId, row.destinationTeamId, row.count]), [[teamId, teamId, '1']]);
+  assert.deepEqual(staffingRoutes.totals, staffingMovements.totals);
+  assert.deepEqual(await get(`${staffingRoutesPath}&download=1`, hrReader), staffingRoutes);
   const monthlyStaffingMovements = await get(`${staffingMovementsPath}&monthly=1`, hrReader);
   assert.deepEqual(monthlyStaffingMovements.totals, staffingMovements.totals);
   assert.deepEqual(monthlyStaffingMovements.months, [{ month: '2026-12', ...staffingMovements.totals }]);
@@ -4090,6 +4116,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(carrierDownload.headers['content-disposition'], 'attachment; filename="desempenho-transportadoras.json"');
   assert.equal(carrierDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(carrierDownload.json(), { schemaVersion: 1, ...carrierReport });
+  const carrierTimingQuery = new URLSearchParams({ from: carrierReport.from, to: carrierReport.to, deliveryTiming: '1' });
+  const carrierTiming = await get(`${carrierPerformancePath}?${carrierTimingQuery}`, deliveryReceiver);
+  const { earlyDelivered, onPromiseDayDelivered, maximumLateDays, totalLateDays } =
+    carrierTiming.carriers.find(row => row.carrierId === partner.id).promiseTiming;
+  assert.equal(BigInt(earlyDelivered) + BigInt(onPromiseDayDelivered), 1n);
+  assert.equal(maximumLateDays, null);
+  assert.equal(totalLateDays, '0');
+  assert.deepEqual(await get(`${carrierPerformancePath}/export?${carrierTimingQuery}`, deliveryReceiver),
+    { schemaVersion: 1, ...carrierTiming });
   const carrierDispatchPath = `${carrierPerformancePath}/${partner.id}/dispatches`;
   const carrierDispatchParams = new URLSearchParams({ from: carrierReport.from, to: carrierReport.to, status: 'ON_TIME_DELIVERED' });
   const carrierDispatchPage = await get(`${carrierDispatchPath}?${carrierDispatchParams}`, deliveryReceiver);

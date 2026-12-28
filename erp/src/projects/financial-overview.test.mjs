@@ -86,6 +86,19 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
   assert.deepEqual(await exportProjectFinancialOverview(db, manager, project.id, interval), {
     schemaVersion: 1, projectId: project.id, ...cumulative, ...interval,
   });
+  const detail = { ...interval, byPeriod: '1' };
+  const marchReport = await projectFinancialOverview(db, reviewer, project.id, { period: '2027-03' });
+  const detailed = {
+    ...cumulative, ...interval,
+    periods: [...report.currencies.map(row => ({ ...row, period })), ...marchReport.currencies.map(row => ({ ...row, period: '2027-03' }))],
+  };
+  assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, detail), detailed);
+  assert.deepEqual(await exportProjectFinancialOverview(db, manager, project.id, detail), {
+    schemaVersion: 1, projectId: project.id, ...detailed,
+  });
+  assert.deepEqual((await projectFinancialOverview(db, reviewer, project.id, { period: '2027-04', byPeriod: '1' })).periods, []);
+  await assert.rejects(projectFinancialOverview(db, reviewer, project.id, { byPeriod: '0' }), { code: 'INVALID_PROJECT_FINANCIAL_BREAKDOWN' });
+  await assert.rejects(projectFinancialOverview(db, { ...reviewer, branchId: 'other' }, project.id, detail), { code: 'PROJECT_NOT_FOUND' });
   assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, { toPeriod: period }), {
     ...report, period: null, toPeriod: period,
   });

@@ -87,21 +87,23 @@ export function renderCarrierPerformance({ api, element, field, makeTable, activ
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando desempenho…';
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ deliveryTiming: '1' });
     for (const [name, value] of new FormData(form)) if (value) params.set(name, value);
     try {
       const { from, to, timeZone, carriers, truncated } = await api(`${path}?${params}`);
       output.replaceChildren(element('p', `Despachos de ${from} a ${to} · ${timeZone}`), carriers.length
-        ? makeTable(['Transportadora', 'Despachos', 'Entregas até o corte', 'Em trânsito', 'Sem prazo', 'Entregues no prazo',
-          'Entregues em atraso', 'Em trânsito no prazo', 'Em trânsito em atraso', 'Tempo médio de entrega', 'Detalhe'],
+        ? makeTable(['Transportadora', 'Despachos', 'Entregas até o corte', 'Em trânsito', 'Sem prazo', 'Entregas antecipadas',
+          'Entregas no dia prometido', 'Entregues em atraso', 'Maior atraso (dias)', 'Dias de atraso acumulados',
+          'Em trânsito no prazo', 'Em trânsito em atraso', 'Tempo médio de entrega', 'Detalhe'],
           carriers.map(row => [row.carrierName, row.dispatched, row.delivered, row.inProgress, row.withoutPromise,
-            row.onTimeDelivered, row.lateDelivered, row.pendingWithinPromise, row.pendingLate,
+            row.promiseTiming.earlyDelivered, row.promiseTiming.onPromiseDayDelivered, row.lateDelivered,
+            row.promiseTiming.maximumLateDays ?? '—', row.promiseTiming.totalLateDays, row.pendingWithinPromise, row.pendingLate,
             meanTransit(row.totalTransitMicroseconds, row.delivered),
             renderCarrierDispatches(row, { from, to }, { api, element, field, makeTable, activityDate })]))
         : element('p', 'Nenhum despacho registrado no período.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 100 transportadoras por nome.'));
       const download = element('a', 'Baixar desempenho em JSON', 'secondary');
-      download.href = `${path}/export?${new URLSearchParams({ from, to })}`;
+      download.href = `${path}/export?${new URLSearchParams({ from, to, deliveryTiming: '1' })}`;
       download.download = 'desempenho-transportadoras.json';
       output.append(download);
       loaded = true;

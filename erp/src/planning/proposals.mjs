@@ -46,13 +46,21 @@ function scenarioRows(rows, fields) {
   }
 }
 
-async function readReplenishmentProposals(db, actor, { status, replacement, reference, sku, reviewedFrom, reviewedTo, cursor, limit } = {}) {
+async function readReplenishmentProposals(db, actor, {
+  status, replacement, reference, sku, suggestionAction, suggestionSchedule, reviewedFrom, reviewedTo, cursor, limit,
+} = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_STATUS');
   }
   if (replacement !== undefined && !replacementStatuses.has(replacement)) {
     fail(400, 'Informe uma situação de substituição válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_REPLACEMENT');
+  }
+  if (suggestionAction !== undefined && !['ALL', 'PURCHASE', 'MANUFACTURE'].includes(suggestionAction)) {
+    fail(400, 'Selecione uma ação válida para a sugestão de reposição.', 'INVALID_REPLENISHMENT_SUGGESTION_ACTION');
+  }
+  if (suggestionSchedule !== undefined && !['LATE', 'ON_TIME', 'UNKNOWN'].includes(suggestionSchedule)) {
+    fail(400, 'Selecione uma situação de prazo válida para a sugestão.', 'INVALID_REPLENISHMENT_SUGGESTION_SCHEDULE');
   }
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
@@ -71,12 +79,13 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
   const replaced = replacement === undefined ? null : replacement === 'REPLACED';
   const referenceTerm = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência', 100);
   const suggestedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
+  const includeSuggestions = suggestionAction !== undefined || suggestionSchedule !== undefined;
   const { rows } = await db.query(
     `WITH anchor AS (
        SELECT id, created_at FROM erp_replenishment_proposal
        WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
-     ), matching AS (
-       SELECT id, status, created_at
+     ), scoped AS NOT MATERIALIZED (
+       SELECT id, status, created_at, plan
        FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::boolean IS NULL OR (replacement_proposal_id IS NOT NULL) = $4)
@@ -84,6 +93,20 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
          AND ($6::text IS NULL OR plan->'suggestions' @> jsonb_build_array(jsonb_build_object('sku', $6::text)))
          AND ($10::date IS NULL OR reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
          AND ($11::date IS NULL OR reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ), suggested AS (
+       SELECT scoped.id, line->>'action' AS action,
+         CASE line->'late' WHEN 'true'::jsonb THEN 'LATE' WHEN 'false'::jsonb THEN 'ON_TIME' ELSE 'UNKNOWN' END AS schedule
+       FROM scoped CROSS JOIN LATERAL jsonb_array_elements(scoped.plan->'suggestions') line
+       WHERE $12::boolean AND ($6::text IS NULL OR line->>'sku' = $6)
+         AND ($13::text IS NULL OR $13 = 'ALL' OR line->>'action' = $13)
+     ), selected_suggestions AS (
+       SELECT * FROM suggested WHERE $14::text IS NULL OR schedule = $14
+     ), matching AS (
+       SELECT id, status, created_at FROM scoped
+       WHERE NOT $12::boolean OR id IN (SELECT id FROM selected_suggestions)
+     ), suggestion_counts AS (
+       SELECT action, schedule, count(*)::text AS "suggestionCount", count(DISTINCT id)::text AS "proposalCount"
+       FROM selected_suggestions GROUP BY action, schedule
      ), page AS (
        SELECT id AS page_id FROM matching
        WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
@@ -91,7 +114,9 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
      ), totals AS (
        SELECT count(*)::text AS total FROM matching
      )
-     SELECT ${columns}, totals.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", ARRAY(
+     SELECT ${columns}, totals.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+       CASE WHEN $12::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(suggestion_counts) ORDER BY action, schedule), '[]'::jsonb)
+         FROM suggestion_counts) END AS "suggestionSummary", ARRAY(
        SELECT jsonb_build_object('lineNumber', conversion.line_number, 'productionOrderId', conversion.production_order_id,
          'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
        FROM erp_replenishment_production_conversion conversion
@@ -103,17 +128,19 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
        AND proposal.company_id = $1 AND proposal.branch_id = $2
      ORDER BY (NOT $9::boolean AND proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
     [actor.companyId, actor.branchId, status ?? null, replaced, referenceTerm ?? null, suggestedSku ?? null, anchorId ?? null, size + 1, paged,
-      reviewedFrom ?? null, reviewedTo ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, includeSuggestions, suggestionAction ?? null, suggestionSchedule ?? null],
   );
-  const [{ total, cursorFound }] = rows;
+  const [{ total, cursorFound, suggestionSummary }] = rows;
   if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
   const proposals = rows.filter(row => row.id !== null);
   const truncated = proposals.length > size;
-  const registry = { proposals: proposals.slice(0, size).map(({ total: _total, cursorFound: _cursorFound, replacementProposalId, ...proposal }) =>
+  const registry = { proposals: proposals.slice(0, size).map(({ total: _total, cursorFound: _cursorFound, suggestionSummary: _summary,
+    replacementProposalId, ...proposal }) =>
     replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated, total,
+    ...(includeSuggestions ? { suggestionSummary } : {}),
     ...(paged ? { nextCursor: truncated ? proposals[size - 1].id : null } : {}) };
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, replacement, reference: referenceTerm, sku: suggestedSku,
-    reviewedFrom, reviewedTo, cursor: anchorId, limit: limit === undefined ? undefined : size })
+    suggestionAction, suggestionSchedule, reviewedFrom, reviewedTo, cursor: anchorId, limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { registry, filters };
 }

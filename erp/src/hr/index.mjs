@@ -323,13 +323,16 @@ export async function compareHrStaffing(db, actor, { from, to, teamId, compareCo
     ...(comparePeople ? { compareCollaborators } : {}) }, teams: report, totals };
 }
 
-export async function listHrStaffingMovements(db, actor, { from, to, teamId, monthly } = {}) {
+export async function listHrStaffingMovements(db, actor, { from, to, teamId, monthly, transferRoutes } = {}) {
   authorize(actor);
   const start = requiredDate(from);
   const end = requiredDate(to);
   if (start > end) fail(400, 'A data inicial deve ser anterior ou igual à final.', 'INVALID_HR_MOVEMENT_RANGE');
   if (monthly !== undefined && monthly !== '1') {
     fail(400, 'Use monthly=1 para resumir as movimentações por mês.', 'INVALID_HR_MOVEMENT_MONTHLY');
+  }
+  if (transferRoutes !== undefined && transferRoutes !== '1') {
+    fail(400, 'Use transferRoutes=1 para detalhar origem e destino das transferências.', 'INVALID_HR_TRANSFER_ROUTES');
   }
   if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
@@ -346,37 +349,57 @@ export async function listHrStaffingMovements(db, actor, { from, to, teamId, mon
     WHERE assignment.company_id = $1 AND assignment.branch_id = $2
     WINDOW history AS (PARTITION BY assignment.collaborator_id ORDER BY assignment.starts_on, assignment.id)
   ), movements AS (
-    SELECT team_id, starts_on AS effective_on, CASE WHEN previous_end IS DISTINCT FROM starts_on THEN 'START'
+    SELECT team_id, previous_team AS origin_team_id, starts_on AS effective_on, CASE WHEN previous_end IS DISTINCT FROM starts_on THEN 'START'
       WHEN previous_team = team_id THEN 'INTERNAL_TRANSFER' ELSE 'TRANSFER_IN' END AS kind
     FROM timeline WHERE starts_on BETWEEN $3::date AND $4::date
     UNION ALL
-    SELECT team_id, ends_on, CASE WHEN next_start IS DISTINCT FROM ends_on THEN 'END' ELSE 'TRANSFER_OUT' END
+    SELECT team_id, NULL::uuid, ends_on, CASE WHEN next_start IS DISTINCT FROM ends_on THEN 'END' ELSE 'TRANSFER_OUT' END
     FROM timeline WHERE ends_on BETWEEN $3::date AND $4::date
       AND (next_start IS DISTINCT FROM ends_on OR next_team IS DISTINCT FROM team_id)
   ), scoped AS (
     SELECT team.id, team.name, kind, to_char(effective_on, 'YYYY-MM') AS month
     FROM movements JOIN erp_hr_team team ON team.id = movements.team_id
     WHERE team.company_id = $1 AND team.branch_id = $2 AND ($5::uuid IS NULL OR team.id = $5)
+  ), route_counts AS (
+    SELECT origin.id AS "originTeamId", origin.name AS "originName",
+      destination.id AS "destinationTeamId", destination.name AS "destinationName", count(*)::text AS count
+    FROM movements
+    JOIN erp_hr_team origin ON (origin.company_id, origin.branch_id, origin.id) = ($1, $2, origin_team_id)
+    JOIN erp_hr_team destination ON (destination.company_id, destination.branch_id, destination.id) = ($1, $2, team_id)
+    WHERE $7::boolean AND kind IN ('TRANSFER_IN', 'INTERNAL_TRANSFER')
+      AND ($5::uuid IS NULL OR origin.id = $5 OR destination.id = $5)
+    GROUP BY origin.id, origin.name, destination.id, destination.name
+  ), totals AS (
+    SELECT id AS "teamId", name, month,
+      (count(*) FILTER (WHERE kind = 'START'))::text AS "starts",
+      (count(*) FILTER (WHERE kind = 'END'))::text AS "ends",
+      (count(*) FILTER (WHERE kind = 'TRANSFER_IN'))::text AS "transfersIn",
+      (count(*) FILTER (WHERE kind = 'TRANSFER_OUT'))::text AS "transfersOut",
+      (count(*) FILTER (WHERE kind = 'INTERNAL_TRANSFER'))::text AS "internalTransfers"
+    FROM scoped GROUP BY GROUPING SETS ((id, name), (), (month))
+    HAVING GROUPING(month) = 1 OR $6::boolean
   )
-  SELECT id AS "teamId", name, month,
-    (count(*) FILTER (WHERE kind = 'START'))::text AS "starts",
-    (count(*) FILTER (WHERE kind = 'END'))::text AS "ends",
-    (count(*) FILTER (WHERE kind = 'TRANSFER_IN'))::text AS "transfersIn",
-    (count(*) FILTER (WHERE kind = 'TRANSFER_OUT'))::text AS "transfersOut",
-    (count(*) FILTER (WHERE kind = 'INTERNAL_TRANSFER'))::text AS "internalTransfers"
-  FROM scoped GROUP BY GROUPING SETS ((id, name), (), (month))
-  HAVING GROUPING(month) = 1 OR $6::boolean
-  ORDER BY month NULLS FIRST, lower(name) NULLS LAST, id`, [actor.companyId, actor.branchId, start, end, teamId ?? null, monthly === '1']);
+  SELECT totals.*, CASE WHEN $7::boolean AND "teamId" IS NULL AND month IS NULL THEN (
+    SELECT coalesce(jsonb_agg(route_counts ORDER BY lower("originName"), "originTeamId",
+      lower("destinationName"), "destinationTeamId"), '[]'::jsonb) FROM route_counts
+  ) END AS routes
+  FROM totals ORDER BY month NULLS FIRST, lower(name) NULLS LAST, "teamId"`,
+  [actor.companyId, actor.branchId, start, end, teamId ?? null, monthly === '1', transferRoutes === '1']);
   const teams = [];
   const months = [];
   let totals;
-  for (const { teamId: id, name, month, ...counts } of rows) {
+  let routes;
+  for (const { teamId: id, name, month, routes: routeDetails, ...counts } of rows) {
     if (month !== null) months.push({ month, ...counts });
     else if (id !== null) teams.push({ teamId: id, name, ...counts });
-    else totals = counts;
+    else {
+      totals = counts;
+      routes = routeDetails;
+    }
   }
   return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null,
-    ...(monthly === '1' ? { monthly } : {}) }, teams, totals, ...(monthly === '1' ? { months } : {}) };
+    ...(monthly === '1' ? { monthly } : {}), ...(transferRoutes === '1' ? { transferRoutes } : {}) },
+    teams, totals, ...(monthly === '1' ? { months } : {}), ...(transferRoutes === '1' ? { routes } : {}) };
 }
 
 export async function createHrTeam(client, actor, payload) {

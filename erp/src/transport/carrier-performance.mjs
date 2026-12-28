@@ -58,8 +58,11 @@ function validatePerformanceReport(report) {
   }
 }
 
-export async function getCarrierPerformance(db, actor, { from, to } = {}) {
+export async function getCarrierPerformance(db, actor, { from, to, deliveryTiming } = {}) {
   const scope = performanceScope(actor, from, to);
+  if (deliveryTiming !== undefined && deliveryTiming !== '1') {
+    fail(400, 'Use deliveryTiming=1 para detalhar o cumprimento do prazo de entrega.', 'INVALID_CARRIER_PERFORMANCE_TIMING');
+  }
   const { rows: [report] } = await db.query(`${performanceCohort}, names AS (
       SELECT DISTINCT ON (carrier_id) carrier_id, carrier_name FROM cohort
       ORDER BY carrier_id, dispatched_at DESC, carrier_name
@@ -72,7 +75,13 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
         count(*) FILTER (WHERE status = 'LATE_DELIVERED')::text AS "lateDelivered",
         count(*) FILTER (WHERE status = 'PENDING_LATE')::text AS "pendingLate",
         count(*) FILTER (WHERE status = 'PENDING_WITHIN_PROMISE')::text AS "pendingWithinPromise",
-        coalesce(sum((extract(epoch FROM delivered_at - dispatched_at) * 1000000)::numeric(30,0)), 0)::text AS "totalTransitMicroseconds"
+        coalesce(sum((extract(epoch FROM delivered_at - dispatched_at) * 1000000)::numeric(30,0)), 0)::text AS "totalTransitMicroseconds"${deliveryTiming ? `,
+        jsonb_build_object(
+          'earlyDelivered', count(*) FILTER (WHERE delivered_at IS NOT NULL AND delivered_on < promised_delivery_on)::text,
+          'onPromiseDayDelivered', count(*) FILTER (WHERE delivered_at IS NOT NULL AND delivered_on = promised_delivery_on)::text,
+          'maximumLateDays', max(delivered_on - promised_delivery_on) FILTER (WHERE status = 'LATE_DELIVERED'),
+          'totalLateDays', coalesce(sum(delivered_on - promised_delivery_on) FILTER (WHERE status = 'LATE_DELIVERED'), 0)::text
+        ) AS "promiseTiming"` : ''}
       FROM classified JOIN names USING (carrier_id)
       GROUP BY classified.carrier_id, names.carrier_name ORDER BY names.carrier_name, classified.carrier_id LIMIT $5
     )
@@ -81,7 +90,8 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
     FROM bounds`, [...scope, pageSize + 1]);
   validatePerformanceReport(report);
   const { from: firstDay, to: lastDay, timeZone, carriers } = report;
-  return { from: firstDay, to: lastDay, timeZone, carriers: carriers.slice(0, pageSize), truncated: carriers.length > pageSize };
+  return { from: firstDay, to: lastDay, timeZone, carriers: carriers.slice(0, pageSize), truncated: carriers.length > pageSize,
+    ...(deliveryTiming === undefined ? {} : { deliveryTiming }) };
 }
 
 export async function exportCarrierPerformance(db, actor, filters) {

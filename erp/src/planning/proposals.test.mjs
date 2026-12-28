@@ -348,5 +348,37 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(current.truncated, true);
     assert.ok(current.proposals.every(row => !row.replacementProposalId));
     await assert.rejects(listReplenishmentProposals(pool, manager, { replacement: 'ALL' }), { code: 'INVALID_REPLENISHMENT_REPLACEMENT' });
+    const taggedSuggestions = [
+      { sku: 'CAIXA', action: 'PURCHASE', late: false },
+      { sku: 'CAIXA', action: 'PURCHASE', late: false },
+      { sku: 'VALVE', action: 'MANUFACTURE', late: true },
+      { sku: 'CAIXA', action: 'PURCHASE' },
+    ];
+    const taggedIds = [randomUUID(), randomUUID()];
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by)
+      SELECT tagged.id, source.company_id, source.branch_id, 'PRAZO-FILTRO-' || tagged.position, source.reason, source.scenario,
+        jsonb_build_object('suggestions', $3::jsonb), source.created_by
+      FROM erp_replenishment_proposal source CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS tagged(id, position)
+      WHERE source.id = $1`, [original.id, taggedIds, JSON.stringify(taggedSuggestions)]);
+    const timedSelection = { reference: 'PRAZO-FILTRO-', sku: 'CAIXA', suggestionAction: 'PURCHASE', suggestionSchedule: 'ON_TIME', limit: 1 };
+    const timedFirst = await listReplenishmentProposals(pool, planner, timedSelection);
+    assert.equal(timedFirst.total, '2');
+    assert.deepEqual(timedFirst.suggestionSummary, [{ action: 'PURCHASE', schedule: 'ON_TIME', suggestionCount: '4', proposalCount: '2' }]);
+    assert.equal(timedFirst.proposals[0].plan.suggestions.length, 4);
+    const timedTail = await exportReplenishmentProposals(pool, planner, { ...timedSelection, cursor: timedFirst.nextCursor });
+    assert.deepEqual(timedTail.proposals.map(row => row.id).concat(timedFirst.proposals[0].id).sort(), taggedIds.sort());
+    assert.deepEqual(timedTail.suggestionSummary, timedFirst.suggestionSummary);
+    assert.deepEqual(timedTail.filters, { status: null, ...timedSelection, cursor: timedFirst.nextCursor });
+    for (const filters of [{ suggestionAction: 'MANUFACTURE' }, { suggestionSchedule: 'LATE' }]) {
+      const excluded = await listReplenishmentProposals(pool, planner, { ...timedSelection, ...filters });
+      assert.equal(excluded.total, '0');
+      assert.deepEqual(excluded.suggestionSummary, []);
+    }
+    const unknown = await listReplenishmentProposals(pool, planner, { ...timedSelection, suggestionSchedule: 'UNKNOWN' });
+    assert.deepEqual(unknown.suggestionSummary, [{ action: 'PURCHASE', schedule: 'UNKNOWN', suggestionCount: '2', proposalCount: '2' }]);
+    assert.equal((await listReplenishmentProposals(pool, remote, timedSelection)).total, '0');
+    await assert.rejects(listReplenishmentProposals(null, planner, { suggestionAction: 'INVALID' }), { code: 'INVALID_REPLENISHMENT_SUGGESTION_ACTION' });
+    await assert.rejects(listReplenishmentProposals(null, planner, { suggestionSchedule: 'INVALID' }), { code: 'INVALID_REPLENISHMENT_SUGGESTION_SCHEDULE' });
   });
 });

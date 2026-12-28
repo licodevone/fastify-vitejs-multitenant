@@ -4,12 +4,17 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
   const submit = element('button', 'Consultar execução', 'secondary');
   submit.type = 'submit';
   form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true }),
-    field('toPeriod', 'Competência final', { type: 'month', optional: true }), submit);
+    field('toPeriod', 'Competência final', { type: 'month', optional: true }),
+    field('byPeriod', 'Detalhamento', { optional: true, choices: [['', 'Totais por moeda'], ['1', 'Totais e competências']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
   const formatInteger = new Intl.NumberFormat('pt-BR');
   const formatAmount = (amount, currency) => currency === 'BRL' ? accountingMoney(amount, currency) : formatInteger.format(BigInt(amount));
+  const amountColumns = ['Moeda', 'Mão de obra aprovada', 'Indiretos aprovados', 'Total de custos',
+    'Cobranças em revisão', 'Cobranças aprovadas', 'Cobranças rejeitadas'];
+  const amountCells = row => [row.currency, ...[row.laborMinor, row.indirectMinor, row.approvedCostMinor,
+    row.billingPendingMinor, row.billingApprovedMinor, row.billingRejectedMinor].map(amount => formatAmount(amount, row.currency))];
 
   async function load() {
     if (submit.disabled) return;
@@ -22,7 +27,7 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
       const toPeriod = data.get('toPeriod');
       const params = new URLSearchParams([...data].filter(([, value]) => value));
       const query = params.size ? `?${params}` : '';
-      const { budget, currencies } = await api(path + query);
+      const { budget, currencies, periods } = await api(path + query);
       const download = element('a', 'Baixar execução financeira em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'execucao-financeira-projeto.json';
@@ -34,12 +39,12 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
           budgetMoney(budget.amountMinor), budgetMoney(budget.approvedCostMinor), budgetMoney(budget.remainingMinor)]]),
         element('h4', scope));
       if (!currencies.length) output.append(element('p', 'Nenhum custo aprovado ou preparo de cobrança nesse recorte.'));
-      else output.append(makeTable(['Moeda', 'Mão de obra aprovada', 'Indiretos aprovados', 'Total de custos',
-        'Cobranças em revisão', 'Cobranças aprovadas', 'Cobranças rejeitadas'], currencies.map(row => {
-        const money = amount => formatAmount(amount, row.currency);
-        return [row.currency, money(row.laborMinor), money(row.indirectMinor), money(row.approvedCostMinor),
-          money(row.billingPendingMinor), money(row.billingApprovedMinor), money(row.billingRejectedMinor)];
-      })), element('p', 'Os preparos internos de cobrança usam o mês da medição de origem. Uma medição pode aparecer em mais de uma situação quando um preparo rejeitado é substituído.'));
+      else output.append(makeTable(amountColumns, currencies.map(amountCells)),
+        element('p', 'Os preparos internos de cobrança usam o mês da medição de origem. Uma medição pode aparecer em mais de uma situação quando um preparo rejeitado é substituído.'));
+      if (periods?.length) {
+        output.append(element('h4', 'Execução por competência'),
+          makeTable(['Competência', ...amountColumns], periods.map(row => [row.period, ...amountCells(row)])));
+      }
       if (budget.currency !== 'BRL' || currencies.some(row => row.currency !== 'BRL')) {
         output.append(element('p', 'Moedas diferentes de BRL são exibidas em unidades monetárias mínimas.'));
       }

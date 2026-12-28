@@ -26,9 +26,12 @@ function finalPeriodDate(period, toPeriod) {
   return final === undefined ? null : `${final}-01`;
 }
 
-export async function projectFinancialOverview(db, actor, projectId, { period, toPeriod } = {}) {
+export async function projectFinancialOverview(db, actor, projectId, { period, toPeriod, byPeriod } = {}) {
   const scope = overviewScope(actor, projectId, period);
   const finalDate = finalPeriodDate(period, toPeriod);
+  if (byPeriod !== undefined && byPeriod !== '1') {
+    fail(400, 'Use byPeriod=1 para detalhar a execução por competência.', 'INVALID_PROJECT_FINANCIAL_BREAKDOWN');
+  }
   const { rows: [result] } = await db.query(`WITH project AS (
       SELECT company_id, branch_id, id, currency, budget_minor FROM erp_project
       WHERE company_id = $1 AND branch_id = $2 AND id = $3
@@ -41,10 +44,10 @@ export async function projectFinancialOverview(db, actor, projectId, { period, t
       FROM erp_project_indirect_cost indirect JOIN project ON (project.company_id, project.branch_id, project.id) =
         (indirect.company_id, indirect.branch_id, indirect.project_id) WHERE indirect.status = 'APPROVED'
     ), entries AS (
-      SELECT currency, amount_minor, kind FROM costs
+      SELECT period, currency, amount_minor, kind FROM costs
       WHERE ($4::date IS NULL OR period >= $4) AND ($5::date IS NULL OR period <= $5)
       UNION ALL
-      SELECT contract.currency, measurement.amount_minor, billing.status
+      SELECT date_trunc('month', measurement.measured_on::timestamp)::date, contract.currency, measurement.amount_minor, billing.status
       FROM erp_project_billing billing JOIN project ON (project.company_id, project.branch_id, project.id) =
         (billing.company_id, billing.branch_id, billing.project_id)
       JOIN erp_project_measurement measurement ON (measurement.company_id, measurement.branch_id, measurement.project_id, measurement.id) =
@@ -54,18 +57,21 @@ export async function projectFinancialOverview(db, actor, projectId, { period, t
       WHERE ($4::date IS NULL OR measurement.measured_on >= $4)
         AND ($5::date IS NULL OR measurement.measured_on < $5 + interval '1 month')
     ), breakdown AS (
-      SELECT currency,
+      SELECT currency${byPeriod ? ", to_char(period, 'YYYY-MM') AS period" : ''},
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'LABOR'), 0)::text AS "laborMinor",
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'INDIRECT'), 0)::text AS "indirectMinor",
         coalesce(sum(amount_minor) FILTER (WHERE kind IN ('LABOR', 'INDIRECT')), 0)::text AS "approvedCostMinor",
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'PENDING'), 0)::text AS "billingPendingMinor",
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'APPROVED'), 0)::text AS "billingApprovedMinor",
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'REJECTED'), 0)::text AS "billingRejectedMinor"
-      FROM entries GROUP BY currency
+      FROM entries GROUP BY ${byPeriod ? 'GROUPING SETS ((currency), (period, currency))' : 'currency'}
     )
     SELECT jsonb_build_object('currency', project.currency, 'amountMinor', project.budget_minor::text,
       'approvedCostMinor', budget.cost::text, 'remainingMinor', (project.budget_minor - budget.cost)::text) AS budget,
-      coalesce((SELECT jsonb_agg(to_jsonb(breakdown) ORDER BY currency) FROM breakdown), '[]') AS currencies
+      coalesce((SELECT jsonb_agg(to_jsonb(breakdown)${byPeriod ? " - 'period'" : ''} ORDER BY currency)
+        FROM breakdown${byPeriod ? ' WHERE period IS NULL' : ''}), '[]') AS currencies
+      ${byPeriod ? `, coalesce((SELECT jsonb_agg(to_jsonb(breakdown) ORDER BY period, currency)
+        FROM breakdown WHERE period IS NOT NULL), '[]') AS periods` : ''}
     FROM project CROSS JOIN LATERAL (
       SELECT coalesce(sum(amount_minor), 0) AS cost FROM costs WHERE costs.currency = project.currency
     ) budget`, [...scope, finalDate]);

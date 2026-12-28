@@ -69,6 +69,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Bancos. A fila de conferências de saldo recompõe o parecer até a data de corte UTC e oferece a comparação opcional com o extrato atual.
 - Qualidade. A fila de inspeções identifica tratamentos sem atribuição, com uma atribuição ou com múltiplas, com contagens em todo o recorte.
 - Manutenção. A fila preventiva mostra o atraso em dias corridos no fuso do plano e permite filtrar pelo atraso mínimo antes dos totais e da paginação.
+- Transportes. O desempenho por transportadora detalha entregas antecipadas e no dia prometido, maior atraso e dias acumulados de atraso no fuso da filial.
+- Projetos. A execução financeira detalha os custos aprovados e preparos de cobrança por competência e moeda, com os mesmos totais acumulados.
+- Suprimentos. A fila de reposição combina SKU, ação e prazo da mesma sugestão da proposta, com contagens antes da paginação.
+- RH. A consulta de movimentações agrupa transferências por equipe de origem e destino e conta cada transferência uma vez, inclusive dentro da mesma equipe.
 
 ## Próximas frentes independentes
 

@@ -75,6 +75,12 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     ['2000-01', '1', '0', '0'], ['2000-03', '0', '1', '0'], ['2000-07', '0', '0', '1'],
   ]);
   assert.ok(!JSON.stringify(monthlyHistory).includes(person.id));
+  const internalRoute = { originTeamId: operations.id, originName: operations.name,
+    destinationTeamId: operations.id, destinationName: operations.name, count: '1' };
+  const historyWithRoutes = await listHrStaffingMovements(db, reader, { ...movementWindow, transferRoutes: '1' });
+  assert.deepEqual(historyWithRoutes, { ...history, filters: { ...history.filters, transferRoutes: '1' }, routes: [internalRoute] });
+  assert.deepEqual((await listHrStaffingMovements(db, remote, { ...movementWindow, transferRoutes: '1' })).routes, []);
+  await assert.rejects(listHrStaffingMovements(null, reader, { ...movementWindow, transferRoutes: '0' }), { code: 'INVALID_HR_TRANSFER_ROUTES' });
   const comparisonDates = { from: '2000-02-29', to: '2000-03-01' };
   const comparisonSelection = { ...comparisonDates, teamId: operations.id.toUpperCase() };
   const comparison = await compareHrStaffing(db, reader, comparisonSelection);
@@ -297,6 +303,15 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     const outgoing = await listHrStaffingMovements(db, reader, { from: '2999-01-01', to: '2999-01-01', teamId: operations.id });
     assert.equal(outgoing.totals.transfersOut, '1');
     assert.equal(outgoing.totals.transfersIn, '0');
+    const externalRoute = { originTeamId: operations.id, originName: operations.name,
+      destinationTeamId: destination.id, destinationName: destination.name, count: '1' };
+    for (const teamId of [undefined, operations.id, destination.id]) {
+      const routes = await listHrStaffingMovements(db, reader, {
+        from: '2999-01-01', to: '2999-01-01', teamId, transferRoutes: '1', monthly: '1',
+      });
+      assert.deepEqual(routes.routes, [externalRoute]);
+      assert.ok(!JSON.stringify(routes).includes(collaborator.id));
+    }
     const dates = { from: '2998-12-31', to: '2999-01-01', compareCollaborators: '1' };
     const continuity = await compareHrStaffing(db, reader, dates);
     assert.deepEqual(continuity.filters, { ...dates, teamId: null });

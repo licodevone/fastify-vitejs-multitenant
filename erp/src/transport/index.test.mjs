@@ -594,6 +594,18 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const portugal = await getCarrierPerformance(db, other, { from: '2026-01-06', to: '2026-01-06' });
     assert.equal(portugal.timeZone, 'Europe/Lisbon');
     assert.equal(portugal.carriers[0].dispatched, '1');
+    const timing = await getCarrierPerformance(db, receiver, { ...range, deliveryTiming: '1' });
+    assert.deepEqual(timing, { ...report, deliveryTiming: '1', carriers: [{ ...report.carriers[0],
+      promiseTiming: { earlyDelivered: '0', onPromiseDayDelivered: '1', maximumLateDays: 1, totalLateDays: '1' } }] });
+    assert.deepEqual(await exportCarrierPerformance(db, receiver, { ...range, deliveryTiming: '1' }), { schemaVersion: 1, ...timing });
+    await seed('main', '2026-01-05', '2026-01-08T03:00:00Z');
+    const laterTiming = await getCarrierPerformance(db, receiver, { ...range, to: '2026-01-08', deliveryTiming: '1' });
+    assert.deepEqual(laterTiming.carriers[0].promiseTiming,
+      { earlyDelivered: '1', onPromiseDayDelivered: '1', maximumLateDays: 3, totalLateDays: '4' });
+    assert.deepEqual((await getCarrierPerformance(db, other, { ...range, deliveryTiming: '1' })).carriers[0].promiseTiming,
+      { earlyDelivered: '0', onPromiseDayDelivered: '0', maximumLateDays: null, totalLateDays: '0' });
+    await assert.rejects(getCarrierPerformance(db, dispatcher, { deliveryTiming: '0' }),
+      { code: 'INVALID_CARRIER_PERFORMANCE_TIMING' });
     assert.equal((await listTransportLoadDeadlines(db, other)).timeZone, 'Europe/Lisbon');
     await assert.rejects(getCarrierPerformance(db, actor('warehouse'), range), { code: 'TRANSPORT_ACCESS_DENIED' });
     await assert.rejects(getCarrierPerformance(db, dispatcher, { from: '2024-01-01', to: '2026-01-06' }),

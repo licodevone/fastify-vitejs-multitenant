@@ -93,6 +93,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   const section = element("section", undefined, "accounting-section");
   section.append(element("h3", "Propostas de reposição"));
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const suggestionActions = { PURCHASE: "Comprar", MANUFACTURE: "Fabricar" };
+  const suggestionSchedules = { LATE: "Liberação em atraso", ON_TIME: "Liberação no prazo", UNKNOWN: "Prazo indeterminado" };
   const selectedForReview = new Set();
   const batchResult = element("div");
   batchResult.setAttribute("aria-live", "polite");
@@ -124,7 +126,7 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     evidence.append(element("summary", "Ver cenário e sugestões"), element("p", proposal.reason), element("h4", "Demanda informada"),
       makeTable(["SKU", "Quantidade", "Necessário em"], proposal.scenario.demands.map(row => [row.sku, row.quantity, row.dueDate])),
       element("h4", "Sugestões para revisão"),
-      makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Ordem"], proposal.plan.suggestions.map((row, index) => {
+      makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Prazo na data-base", "Ordem"], proposal.plan.suggestions.map((row, index) => {
         const lineNumber = index + 1;
         const conversion = proposal.productionConversions?.find(item => item.lineNumber === lineNumber);
         let control = conversion ? `Ordem ${conversion.productionOrderId.slice(0, 8).toUpperCase()}` : "—";
@@ -133,7 +135,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
           control = renderProductionConversion(`${base}/${encodeURIComponent(proposal.id)}/production-orders`, row.sku, lineNumber,
             { api, element, field, button, makeTable, openOperationalForm });
         }
-        return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
+        const schedule = row.late === true ? "LATE" : row.late === false ? "ON_TIME" : "UNKNOWN";
+        return [row.sku, suggestionActions[row.action] ?? row.action ?? "—", row.quantity, row.dueDate, row.releaseDate,
+          suggestionSchedules[schedule], control];
       })));
     if (proposal.replacementProposalId) evidence.append(element("p", `Proposta substituta: ${proposal.replacementProposalId}`));
     if (proposal.replacementProposalId) evidence.append(renderReplacementComparison(`${base}/${encodeURIComponent(proposal.id)}/replacement-comparison`,
@@ -239,13 +243,15 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       ["REPLACED", "Substituídas"]] }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 100 }),
     field("sku", "SKU sugerido", { optional: true, maxLength: 120 }),
+    field("suggestionAction", "Ação da sugestão", { choices: [["ALL", "Todas"], ...Object.entries(suggestionActions)] }),
+    field("suggestionSchedule", "Prazo na data-base", { optional: true, choices: [["", "Todos"], ...Object.entries(suggestionSchedules)] }),
     field("reviewedFrom", "Data inicial do parecer (UTC)", { optional: true, type: "date" }),
     field("reviewedTo", "Data final do parecer (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
   const pageSize = "50";
-  function show({ proposals, nextCursor, total }, params = new URLSearchParams({ limit: pageSize })) {
+  function show({ proposals, nextCursor, total, suggestionSummary }, params = new URLSearchParams({ limit: pageSize })) {
     selectedForReview.clear();
     checkBatch.disabled = true;
     batchResult.replaceChildren();
@@ -253,6 +259,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], proposals.map(proposalRow))
       : element("p", "Nenhuma proposta neste recorte da filial."));
     notice.textContent = `${proposals.length} de ${total} proposta(s) no recorte.`;
+    if (suggestionSummary?.length) output.prepend(makeTable(["Ação", "Prazo na data-base", "Sugestões no recorte", "Propostas no recorte"],
+      suggestionSummary.map(row => [suggestionActions[row.action] ?? row.action ?? "—", suggestionSchedules[row.schedule], row.suggestionCount, row.proposalCount])));
     const navigation = element("div", undefined, "filter");
     const download = element("a", "Baixar página de propostas em JSON", "secondary");
     download.href = `${base}/export?${params}`;
