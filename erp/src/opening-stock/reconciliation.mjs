@@ -8,6 +8,7 @@ const readers = ['warehouse', 'controller', 'accounting_manager'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const reconciliationPageSize = 100;
 const evidenceCauses = new Set(['MISSING_MOVEMENT', 'UNEXPECTED_MOVEMENT', 'MULTIPLE_MOVEMENTS', 'QUANTITY_MISMATCH', 'RESERVATION_MISMATCH']);
+const differenceTrends = new Set(['ALL', 'INCREASED', 'DECREASED', 'SAME_COUNT', 'UNCHECKED', 'EMPTY']);
 const causeArray = `array_remove(ARRAY[
   CASE WHEN result = 'MISSING' THEN 'MISSING_MOVEMENT' END,
   CASE WHEN result = 'UNEXPECTED' THEN 'UNEXPECTED_MOVEMENT' END,
@@ -254,7 +255,7 @@ export async function exportOpeningStockReconciliationQueue(db, actor, selection
 }
 
 export async function readOpeningStockCoverage(db, actor, {
-  from, to, status, differences, reviewedFrom, reviewedTo, live, liveStatus, liveCauses, liveCause, cursor,
+  from, to, status, differences, reviewedFrom, reviewedTo, live, liveStatus, liveCauses, liveCause, differenceTrend, cursor,
 } = {}) {
   const params = scope(actor);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
@@ -267,6 +268,9 @@ export async function readOpeningStockCoverage(db, actor, {
       || (liveCauses !== undefined && liveCauses !== '1') || (liveCause !== undefined && !evidenceCauses.has(liveCause))) {
     fail(400, 'Informe filtros válidos de datas, conferência e movimentos atuais da abertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   }
+  if (differenceTrend !== undefined && !differenceTrends.has(differenceTrend)) {
+    fail(400, 'Informe uma variação válida das divergências de estoque inicial.', 'INVALID_OPENING_STOCK_DIFFERENCE_TREND');
+  }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(position[0]) || position[1].length !== 36 || !uuid.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_CURSOR');
@@ -274,7 +278,9 @@ export async function readOpeningStockCoverage(db, actor, {
   const pageSize = 50;
   const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
   const includeCauses = liveCauses === '1' || liveCause !== undefined;
-  const includeLive = live === '1' || liveStatus !== undefined || includeCauses;
+  const compareDifferences = differenceTrend !== undefined;
+  const includeLive = live === '1' || liveStatus !== undefined || includeCauses || compareDifferences;
+  const trendParameter = includeCauses ? '$14' : '$13';
   const { rows } = await db.query(`WITH classified AS (
     SELECT batch.id AS "batchId", batch.reference, batch.cutoff_date,
       latest.id AS "reconciliationId", latest.difference_count AS "differenceCount",
@@ -284,6 +290,13 @@ export async function readOpeningStockCoverage(db, actor, {
         CASE WHEN current.row_count = 0 THEN 'EMPTY'
           WHEN current.diff_count <> '0' THEN 'DIVERGENT' ELSE 'MATCHED' END AS "liveStatus"` : ''}
       ${includeCauses ? ', current.cause_counts AS "liveCauseCounts"' : ''}
+      ${compareDifferences ? `, CASE WHEN latest.id IS NULL THEN 'UNCHECKED'
+          WHEN current.row_count = 0 THEN 'EMPTY'
+          WHEN current.diff_count::bigint > latest.difference_count THEN 'INCREASED'
+          WHEN current.diff_count::bigint < latest.difference_count THEN 'DECREASED'
+          ELSE 'SAME_COUNT' END AS "differenceTrend",
+        CASE WHEN latest.id IS NOT NULL AND current.row_count > 0
+          THEN (current.diff_count::bigint - latest.difference_count)::text END AS "differenceDelta"` : ''}
     FROM erp_opening_stock_batch batch LEFT JOIN LATERAL (
       SELECT record.id, record.difference_count, record.created_at, review.status, review.reviewed_at
       FROM erp_opening_stock_reconciliation record
@@ -308,6 +321,7 @@ export async function readOpeningStockCoverage(db, actor, {
       AND ($11::date IS NULL OR "reviewedAt" < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
       ${includeLive ? 'AND ($12::text IS NULL OR "liveStatus" = $12)' : ''}
       ${includeCauses ? 'AND ($13::text IS NULL OR "liveCauseCounts" ? $13)' : ''}
+      ${compareDifferences ? `AND (${trendParameter}::text = 'ALL' OR "differenceTrend" = ${trendParameter})` : ''}
   ), page AS (
     SELECT * FROM filtered WHERE ($6::date IS NULL OR (cutoff_date, "batchId") < ($6, $7::uuid))
     ORDER BY cutoff_date DESC, "batchId" DESC LIMIT $8
@@ -332,20 +346,27 @@ export async function readOpeningStockCoverage(db, actor, {
       FROM (SELECT cause, count(*)::text AS batches, sum(sku_count::numeric)::text AS sku_occurrences
         FROM classified CROSS JOIN LATERAL jsonb_each_text("liveCauseCounts") AS causes(cause, sku_count)
         GROUP BY cause) counts) AS "liveCauseSummary"` : ''}
+    ${compareDifferences ? `, page."differenceTrend", page."differenceDelta",
+      (SELECT coalesce(jsonb_object_agg("differenceTrend", count), '{}'::jsonb)
+        FROM (SELECT "differenceTrend", count(*)::text AS count FROM classified GROUP BY "differenceTrend") counts)
+        AS "differenceTrendSummary"` : ''}
   FROM totals LEFT JOIN page ON true ORDER BY page.cutoff_date DESC, page."batchId" DESC`,
   [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1, hasDifferences,
-    reviewedFrom ?? null, reviewedTo ?? null, ...(includeLive ? [liveStatus ?? null] : []), ...(includeCauses ? [liveCause ?? null] : [])]);
+    reviewedFrom ?? null, reviewedTo ?? null, ...(includeLive ? [liveStatus ?? null] : []), ...(includeCauses ? [liveCause ?? null] : []),
+    ...(compareDifferences ? [differenceTrend] : [])]);
   const batches = rows[0].batchId
-    ? rows.slice(0, pageSize).map(({ summary, liveSummary, liveCauseSummary, matchingCount, ...batch }) => batch) : [];
+    ? rows.slice(0, pageSize).map(({ summary, liveSummary, liveCauseSummary, differenceTrendSummary, matchingCount, ...batch }) => batch) : [];
   const truncated = rows.length > pageSize;
   const last = batches.at(-1);
   return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, status: status ?? null, cursor: cursor?.toLowerCase() ?? null,
     ...(differences === undefined ? {} : { differences }),
     ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }),
     ...(live === undefined ? {} : { live }), ...(liveStatus === undefined ? {} : { liveStatus }),
-    ...(liveCauses === undefined ? {} : { liveCauses }), ...(liveCause === undefined ? {} : { liveCause }) },
+    ...(liveCauses === undefined ? {} : { liveCauses }), ...(liveCause === undefined ? {} : { liveCause }),
+    ...(compareDifferences ? { differenceTrend } : {}) },
     summary: rows[0].summary, ...(includeLive ? { liveSummary: rows[0].liveSummary } : {}),
     ...(includeCauses ? { liveCauseSummary: rows[0].liveCauseSummary } : {}),
+    ...(compareDifferences ? { differenceTrendSummary: rows[0].differenceTrendSummary } : {}),
     matchingCount: rows[0].matchingCount, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
 }
 

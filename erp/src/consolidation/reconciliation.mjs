@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { authorizedGroups, previewElimination, validateGroup, validateGroupPeriod } from './index.mjs';
 
@@ -26,6 +27,12 @@ const lineKey = ({ entryId, lineNumber }) => ({ entryId, lineNumber });
 function requireRecordId(id) {
   if (typeof id !== 'string' || id.length !== 36 || !idFormat.test(id)) {
     fail(400, 'Informe o identificador da conciliação.', 'INVALID_RECONCILIATION_ID');
+  }
+}
+
+function validateCutoff(asOf) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_INTERCOMPANY_RECONCILIATION_CUTOFF');
   }
 }
 
@@ -68,8 +75,9 @@ async function getRecord(client, groupId, id) {
   return record;
 }
 
-async function readIntercompanyReconciliations(db, actor, { groupId, period, status, evidenceReference, recordId, currency, cursor, limit } = {}) {
+async function readIntercompanyReconciliations(db, actor, { groupId, period, status, evidenceReference, recordId, currency, asOf, cursor, limit } = {}) {
   validateGroupPeriod(actor, groupId, period);
+  validateCutoff(asOf);
   if (status !== undefined && !reconciliationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
   }
@@ -92,17 +100,23 @@ async function readIntercompanyReconciliations(db, actor, { groupId, period, sta
   const term = evidenceReference?.trim();
   const id = recordId?.toLowerCase();
   const anchorId = cursor?.toLowerCase();
-  const paged = currency !== undefined || cursor !== undefined || limit !== undefined;
+  const paged = currency !== undefined || asOf !== undefined || cursor !== undefined || limit !== undefined;
   const { rows } = await db.query(`
-    WITH allowed AS (${authorizedGroups} AND groups.id = $4), anchor AS (
+    WITH allowed AS (${authorizedGroups} AND groups.id = $4), cutoff AS (
+      SELECT (($13::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    ), anchor AS (
       SELECT record.created_at, record.id
-      FROM erp_intercompany_reconciliation record JOIN allowed ON allowed.id = record.group_id
+      FROM erp_intercompany_reconciliation record JOIN allowed ON allowed.id = record.group_id CROSS JOIN cutoff
       WHERE record.period = $5 AND record.id = $11::uuid
+        AND (ends_at IS NULL OR record.created_at < ends_at)
     ), filtered AS (
       SELECT ${recordFields}
       ${fromRecords}
+        AND ($13::date IS NULL OR decision.decided_at < (SELECT ends_at FROM cutoff))
       JOIN allowed ON allowed.id = record.group_id
+      CROSS JOIN cutoff
       WHERE record.period = $5
+        AND (ends_at IS NULL OR record.created_at < ends_at)
         AND ($6::text IS NULL OR ${effectiveStatus} = $6)
         AND ($8::text IS NULL OR EXISTS (
           SELECT 1 FROM jsonb_array_elements(record.evidence) AS proof
@@ -129,7 +143,7 @@ async function readIntercompanyReconciliations(db, actor, { groupId, period, sta
     FROM allowed LEFT JOIN page ON true
     ORDER BY page."createdAt" DESC, page.id DESC
   `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, size + 1, term ?? null, id ?? null,
-    currency ?? null, anchorId ?? null, paged]);
+    currency ?? null, anchorId ?? null, paged, asOf ?? null]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const { cursorFound, summary } = rows[0];
   if (!cursorFound) fail(400, 'Informe um cursor do grupo e da competência consultados.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
@@ -138,8 +152,9 @@ async function readIntercompanyReconciliations(db, actor, { groupId, period, sta
   const filters = { period, status: status ?? null,
     ...(term === undefined ? {} : { evidenceReference: term }), ...(id === undefined ? {} : { recordId: id }),
     ...(currency === undefined ? {} : { currency }), ...(anchorId === undefined ? {} : { cursor: anchorId }),
-    ...(limit === undefined ? {} : { limit: size }) };
-  return { filters, report: { records, truncated, ...(paged ? { summary, nextCursor: truncated ? records.at(-1).id : null } : {}) } };
+    ...(asOf === undefined ? {} : { asOf }), ...(limit === undefined ? {} : { limit: size }) };
+  return { filters, report: { records, truncated, ...(asOf === undefined ? {} : { asOf }),
+    ...(paged ? { summary, nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }
 
 export async function listIntercompanyReconciliations(db, actor, selection) {
@@ -151,26 +166,33 @@ export async function exportIntercompanyReconciliationRegistry(db, actor, select
   return { schemaVersion: 1, filters, ...report };
 }
 
-async function readGrantedReconciliation(db, actor, { groupId, id } = {}) {
+async function readGrantedReconciliation(db, actor, { groupId, id, asOf } = {}) {
   validateGroup(actor, groupId);
   requireRecordId(id);
+  validateCutoff(asOf);
   const { rows: [record] } = await db.query(`
-    WITH allowed AS (${authorizedGroups} AND groups.id = $4)
+    WITH allowed AS (${authorizedGroups} AND groups.id = $4), cutoff AS (
+      SELECT (($6::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+    )
     SELECT dossier.*
     FROM allowed
     LEFT JOIN LATERAL (
       SELECT ${recordFields}
       ${fromRecords}
+        AND ($6::date IS NULL OR decision.decided_at < (SELECT ends_at FROM cutoff))
+      CROSS JOIN cutoff
       WHERE record.group_id = allowed.id AND record.id = $5
+        AND (ends_at IS NULL OR record.created_at < ends_at)
     ) dossier ON true
-  `, [...groupScope(actor, groupId), id]);
+  `, [...groupScope(actor, groupId), id, asOf ?? null]);
   if (!record) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   if (!record.id) fail(404, 'Conciliação intercompanhia não encontrada.', 'RECONCILIATION_NOT_FOUND');
   return record;
 }
 
 export async function exportIntercompanyReconciliation(db, actor, selection) {
-  return { schemaVersion: 1, record: await readGrantedReconciliation(db, actor, selection) };
+  const record = await readGrantedReconciliation(db, actor, selection);
+  return { schemaVersion: 1, record, ...(selection.asOf === undefined ? {} : { asOf: selection.asOf }) };
 }
 
 export async function compareIntercompanyReconciliation(db, actor, selection = {}) {

@@ -102,6 +102,8 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
   submit.type = 'submit';
   const statuses = { UNCHECKED: 'Sem conferência', PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const liveStatuses = { MATCHED: 'Conferem', DIVERGENT: 'Divergentes', EMPTY: 'Sem linhas nem movimentos' };
+  const trends = { INCREASED: 'Mais SKUs divergentes', DECREASED: 'Menos SKUs divergentes', SAME_COUNT: 'Mesma contagem',
+    UNCHECKED: 'Sem conferência registrada', EMPTY: 'Sem dados atuais' };
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   form.append(field('from', 'Corte inicial', { type: 'date', optional: true }), field('to', 'Corte final', { type: 'date', optional: true }),
@@ -116,13 +118,14 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
     ] }),
     field('liveCause', 'Causa atual', { optional: true, choices: [
       ['', '—'], ['ALL', 'Mostrar todas as causas'], ...Object.entries(openingStockCauseLabels),
-    ] }), submit);
+    ] }), field('differenceTrend', 'Variação da contagem de SKUs divergentes', { optional: true,
+      choices: [['', 'Omitir'], ['ALL', 'Todas'], ...Object.entries(trends)] }), submit);
   async function load(params = new URLSearchParams()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando cobertura…';
     try {
-      const { summary, liveSummary, liveCauseSummary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
+      const { summary, liveSummary, liveCauseSummary, differenceTrendSummary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
       output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
         [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
       output.append(element('p', `Lotes no recorte: ${matchingCount}`));
@@ -134,9 +137,12 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
           causes.map(([code, label]) => [label, liveCauseSummary[code].batches, liveCauseSummary[code].skuOccurrences]))
           : element('p', 'Nenhuma causa de divergência atual neste período.'));
       }
+      if (differenceTrendSummary) output.append(makeTable(['Variação no período de corte', 'Lotes'],
+        Object.entries(trends).map(([code, label]) => [label, differenceTrendSummary[code] ?? '0'])));
       const columns = ['Lote', 'Data de corte', 'Última conferência', 'Data da revisão (UTC)', 'Divergências registradas'];
       if (liveSummary) columns.push('Movimentos atuais', 'Diferenças atuais por SKU');
       if (liveCauseSummary) columns.push('Causas atuais por lote');
+      if (differenceTrendSummary) columns.push('Variação', 'Diferença na contagem');
       columns.push('Histórico');
       output.append(batches.length ? makeTable(columns,
         batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.reviewedAt?.slice(0, 10) ?? '—', row.differenceCount ?? '—',
@@ -144,6 +150,7 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
           ...(liveCauseSummary ? [Object.entries(openingStockCauseLabels)
             .filter(([code]) => row.liveCauseCounts[code])
             .map(([code, label]) => `${label} (${row.liveCauseCounts[code]})`).join(' · ') || '—'] : []),
+          ...(differenceTrendSummary ? [trends[row.differenceTrend], row.differenceDelta ?? '—'] : []),
           renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
         : element('p', 'Nenhum lote aplicado neste recorte.'));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');

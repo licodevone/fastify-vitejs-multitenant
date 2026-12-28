@@ -212,4 +212,25 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   }
   await assert.rejects(exportServiceFiscalDrafts(db, { ...biller, role: 'requester' }), { code: 'SERVICE_FISCAL_ACCESS_DENIED' });
   await assert.rejects(exportServiceFiscalDrafts(db, reviewer, { status: '' }), { code: 'INVALID_SERVICE_FISCAL_STATUS' });
+  await db.query(`UPDATE erp_service_fiscal_profile SET created_at = CASE WHEN id = $1 THEN
+    '2002-01-01T00:00:00Z'::timestamptz ELSE '2002-01-03T00:00:00Z'::timestamptz END WHERE id IN ($1, $2)`,
+  [draft.profile.id, third.id]);
+  await db.query(`UPDATE erp_service_fiscal_draft SET created_at = '2002-01-01T23:59:59.999999Z',
+    reviewed_at = '2002-01-02T00:00:00Z', cancelled_at = '2002-01-03T00:00:00Z' WHERE id = $1`, [draft.id]);
+  const beforeReviewSelection = { asOf: '2002-01-01', status: 'DRAFT', profileState: 'CURRENT', limit: '1' };
+  const beforeReview = await listServiceFiscalRegistry(db, reviewer, beforeReviewSelection);
+  assert.equal(beforeReview.filteredCount, '1');
+  assert.equal(beforeReview.asOf, beforeReviewSelection.asOf);
+  assert.deepEqual(beforeReview.drafts.map(row => [row.id, row.status, row.reviewedAt, row.reviewReason, row.cancelledAt, row.cancelledBy]),
+    [[draft.id, 'DRAFT', null, null, null, null]]);
+  const readyHistorically = await exportServiceFiscalDrafts(db, reviewer, { asOf: '2002-01-02', status: 'READY', profileState: 'CURRENT' });
+  assert.deepEqual(readyHistorically.drafts.map(row => [row.id, row.status, row.reviewedAt.toISOString(), row.cancelledAt]),
+    [[draft.id, 'READY', '2002-01-02T00:00:00.000Z', null]]);
+  assert.doesNotMatch(JSON.stringify(readyHistorically), /customer|reviewReason|cancelledBy/);
+  const cancelledHistorically = await exportServiceFiscalDrafts(db, reviewer, { asOf: '2002-01-03', status: 'CANCELLED', profileState: 'SUPERSEDED' });
+  assert.deepEqual(cancelledHistorically.drafts.map(row => row.id), [draft.id]);
+  assert.equal((await listServiceFiscalRegistry(db, remote, beforeReviewSelection)).filteredCount, '0');
+  await assert.rejects(listServiceFiscalRegistry(db, reviewer, { ...beforeReviewSelection, cursor: staleCustomer.id }),
+    { code: 'INVALID_SERVICE_FISCAL_DRAFT_CURSOR' });
+  await assert.rejects(listServiceFiscalRegistry(null, reviewer, { asOf: '2002-02-29' }), { code: 'INVALID_SERVICE_FISCAL_DRAFT_CUTOFF' });
 });

@@ -85,6 +85,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Localização. A fila de evidências Brasil–Portugal recompõe as capturas e pareceres disponíveis até uma data de corte UTC.
 - Vendas. A conferência bancária da fatura totaliza registros e valores por tipo e situação em todo o recorte filtrado antes da paginação.
 - Operação. A cobertura dos detectores compara a espera de registro com uma meta opcional e apresenta contagens por fonte e situação de materialização.
+- Consolidação. A conciliação intercompanhia recompõe as capturas e os pareceres disponíveis até a data de corte UTC, no registro e no dossiê.
+- Orçamento. O relatório de compras soma valores e contagens das alocações filtradas por situação antes da paginação e preserva os totais da dotação.
+- Migração. A conferência do estoque inicial compara a quantidade de SKUs divergentes na última captura com os movimentos atuais e filtra aumentos, reduções, contagens iguais e lacunas.
+- Fiscal de serviços. A fila e o JSON reconstroem a situação da preparação e a vigência do perfil municipal de teste até um corte UTC.
 
 ## Próximas frentes independentes
 

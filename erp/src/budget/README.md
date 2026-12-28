@@ -28,6 +28,8 @@ A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `REL
 
 Os filtros `purchaseId` e `sourceStatus` selecionam o UUID da compra e a situação de seu vínculo com a dotação (`MATCHED`, `DIVERGENT` ou `NOT_APPLICABLE`). Com qualquer um deles, `filteredCount` conta as revisões do recorte antes do cursor. Os valores acumulados continuam abrangendo toda a dotação.
 
+Use `filteredSummary=1` para resumir as alocações do recorte por situação, com quantidade de revisões, valor alocado e quantidade de vínculos divergentes. As contagens e os valores são textos decimais exatos. O painel e a exportação aplicam os filtros antes da paginação e preservam os totais de toda a dotação.
+
 ## Dossiê da alocação por revisão da compra
 
 Em **Conferir uso**, cada revisão permite abrir o histórico de reserva, compromisso e liberação. O histórico mostra os autores e as datas registrados e a ação de compra que motivou a liberação. A API consulta a revisão em `GET /api/budget/allocations/:id/usage/purchases/:purchaseId/revisions/:revision`, inclusive quando ela estiver além das primeiras 100 linhas do painel. Use `/export` ao final do caminho para baixar o dossiê em JSON com `schemaVersion: 1`.

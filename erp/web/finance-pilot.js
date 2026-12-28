@@ -149,7 +149,7 @@ function renderBudgetPeriodUsage({ api, element, field, makeTable, accountingMon
   return section;
 }
 
-function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, filteredCount }, {
+function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, filteredCount, filteredSummary }, {
   api, element, field, button, makeTable, accountingMoney, activityDate,
 }, path, params, load) {
   const display = value => accountingMoney(value, budget.currency);
@@ -201,10 +201,14 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor, fi
       if (value) selected.set(key, value);
       else selected.delete(key);
     }
+    if (['status', 'purchaseId', 'sourceStatus'].some(key => selected.has(key))) selected.set('filteredSummary', '1');
+    else selected.delete('filteredSummary');
     void load(selected);
   });
   output.append(element("p", "Os totais incluem todas as alocações da dotação."), form);
   if (filteredCount !== undefined) output.append(element("p", `${filteredCount} alocações no recorte.`));
+  if (filteredSummary?.length) output.append(makeTable(["Situação no recorte", "Alocações", "Valor alocado", "Vínculos divergentes"],
+    filteredSummary.map(row => [states[row.status], row.allocationCount, display(row.amountMinor), row.mismatchCount])));
   if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido", "Ações"],
     allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
       ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), sourceLabel(row.sourceMatches), dossierButton(row)])), dossier);
@@ -1152,6 +1156,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
   submit.type = "submit";
   form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("evidenceReference", "Trecho da referência de evidência", { optional: true, maxLength: 240 }),
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);
   details.append(element("summary", "Conciliações entre empresas"), form, output);
@@ -1163,20 +1168,21 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     submit.disabled = true;
     output.textContent = "Consultando conciliações…";
     try {
-      const { records, summary, nextCursor } = await api(`${path}?${query}`);
+      const { records, summary, nextCursor, asOf } = await api(`${path}?${query}`);
       const rows = records.map(record => {
         const controls = element("div", undefined, "filter");
         const recordPath = `${path}/${encodeURIComponent(record.id)}`;
         const download = element("a", "Baixar conciliação em JSON", "secondary");
-        download.href = `${recordPath}/export`;
+        download.href = asOf ? `${recordPath}/export?${new URLSearchParams({ asOf })}` : `${recordPath}/export`;
         download.download = "dossie-conciliacao-intercompanhia.json";
-        controls.append(renderReconciliationComparison(`${recordPath}/comparison`, { api, element, makeTable, accountingMoney }), download);
+        if (!asOf) controls.append(renderReconciliationComparison(`${recordPath}/comparison`, { api, element, makeTable, accountingMoney }));
+        controls.append(download);
         const documents = element("ul");
         for (const proof of record.evidence) {
           const line = record.snapshot.lines?.find(item => item.entryId === proof.entryId && item.lineNumber === proof.lineNumber);
           documents.append(element("li", `${line?.companyName ?? proof.companyId} · ${proof.reference}`));
         }
-        if (record.status === "DRAFT" && actor.role === "group_reviewer" && record.createdBy !== actor.id) {
+        if (!asOf && record.status === "DRAFT" && actor.role === "group_reviewer" && record.createdBy !== actor.id) {
           for (const [decision, action] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(action,
             () => openOperationalForm(`${action} conciliação`, `${recordPath}/review`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
@@ -1184,6 +1190,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
         return [record.id, activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];
       });
       output.replaceChildren(
+        ...(asOf ? [element("p", `Registros e pareceres até ${asOf} (UTC).`)] : []),
         ...(summary.length ? [makeTable(["Situação", "Moeda", "Conciliações no recorte", "Valor registrado", "Sem valor disponível"],
           summary.map(row => [labels[row.status], row.currency ?? "—", row.count,
             row.totalAmountMinor === null ? "—" : accountingMoney(row.totalAmountMinor, row.currency), row.unavailableValueCount]))] : []),

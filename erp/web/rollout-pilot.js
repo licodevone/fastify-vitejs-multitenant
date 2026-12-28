@@ -206,11 +206,11 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     });
     return details;
   }
-  function renderDraftDossier(path) {
+  function renderDraftDossier(path, historical) {
     const details = element('details');
     const result = element('div');
     result.setAttribute('aria-live', 'polite');
-    details.append(element('summary', 'Ver histórico da preparação'), result);
+    details.append(element('summary', historical ? 'Ver dossiê atual da preparação' : 'Ver histórico da preparação'), result);
     let loading = false;
     details.addEventListener('toggle', async () => {
       if (!details.open || loading) return;
@@ -228,11 +228,12 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     });
     return details;
   }
-  const draftRow = draft => {
+  const draftRow = (draft, historical) => {
     const tools = element('div', undefined, 'filter');
     const path = `${base}/drafts/${encodeURIComponent(draft.id)}`;
-    tools.append(renderDraftPreflight(`${path}/preflight`), renderDraftDossier(`${path}/dossier`));
-    if (actor.role === 'fiscal_reviewer' && draft.status !== 'CANCELLED') {
+    if (!historical) tools.append(renderDraftPreflight(`${path}/preflight`));
+    tools.append(renderDraftDossier(`${path}/dossier`, historical));
+    if (!historical && actor.role === 'fiscal_reviewer' && draft.status !== 'CANCELLED') {
       for (const [action, label] of [['ready', 'Revisar prontidão'], ['cancel', 'Cancelar preparação']]) {
         if (action === 'ready' && draft.status !== 'DRAFT') continue;
         tools.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`, [
@@ -253,17 +254,19 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   const submit = element('button', 'Consultar preparações', 'secondary');
   submit.type = 'submit';
   filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }),
+    field('asOf', 'Situação até (UTC)', { type: 'date', optional: true }),
     field('municipalityCode', 'Código do município', { optional: true, maxLength: 7, inputMode: 'numeric' }),
     field('integrationModel', 'Modelo de teste', { optional: true, choices: [['', 'Todos'], ...Object.entries(models)] }),
     field('profileState', 'Versão do perfil municipal', { optional: true, choices: [['', 'Todas'], ...Object.entries(profileStates)] }),
     field('performedFrom', 'Prestação inicial', { type: 'date', optional: true }),
     field('performedTo', 'Prestação final', { type: 'date', optional: true }), submit);
 
-  function showDrafts({ drafts, filteredCount, nextCursor }, params) {
+  function showDrafts({ drafts, filteredCount, nextCursor, asOf }, params) {
     results.replaceChildren(drafts.length
-      ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Versão do perfil', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
+      ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Versão do perfil', 'Valor', 'Situação', 'Ações'],
+        drafts.map(draft => draftRow(draft, Boolean(asOf))))
       : element('p', 'Nenhuma preparação neste recorte da filial.'));
-    notice.textContent = `${filteredCount} preparação(ões) no recorte.`;
+    notice.textContent = `${filteredCount} preparação(ões) no recorte.${asOf ? ` Situação até ${asOf} (UTC).` : ''}`;
     downloadDrafts.href = `${base}/drafts/export?${params}`;
     if (params.has('cursor')) results.append(button('Primeira página', () => {
       const first = new URLSearchParams(params);

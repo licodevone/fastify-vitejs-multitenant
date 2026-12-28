@@ -198,7 +198,8 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
   const reconciliationFilters = ({ params, query }) => ({ groupId: params.id, period: query.period, status: query.status,
-    evidenceReference: query.evidenceReference, recordId: query.recordId, currency: query.currency, cursor: query.cursor, limit: query.limit });
+    evidenceReference: query.evidenceReference, recordId: query.recordId, currency: query.currency, asOf: query.asOf,
+    cursor: query.cursor, limit: query.limit });
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), reconciliationFilters(request)));
   app.get(`${reconciliationPath}/export`, async (request, reply) => {
     const report = await exportIntercompanyReconciliationRegistry(pool, requireActor(request, { group: true }), reconciliationFilters(request));
@@ -207,7 +208,8 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get(`${reconciliationPath}/:recordId/export`, async (request, reply) => {
     const actor = requireActor(request, { group: true });
-    const report = await exportIntercompanyReconciliation(pool, actor, { groupId: request.params.id, id: request.params.recordId });
+    const report = await exportIntercompanyReconciliation(pool, actor,
+      { groupId: request.params.id, id: request.params.recordId, asOf: request.query.asOf });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-conciliacao-intercompanhia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

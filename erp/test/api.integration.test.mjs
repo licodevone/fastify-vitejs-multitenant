@@ -4546,6 +4546,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetSourcePage.filteredCount, '1');
   assert.deepEqual(await get(`${budgetUsageExportPath}?${budgetSourceQuery}`, budgetApprover), { schemaVersion: 1,
     filters: { status: 'COMMITTED', purchaseId: budgetPurchaseId, sourceStatus: budgetSourceStatus, limit: 1 }, ...budgetSourcePage });
+  const budgetSummaryQuery = `${budgetSourceQuery}&filteredSummary=1`;
+  const budgetSummaryPage = await get(`${budgetUsagePath}?${budgetSummaryQuery}`, budgetApprover);
+  assert.deepEqual(budgetSummaryPage.filteredSummary, [{ status: 'COMMITTED', allocationCount: '1',
+    amountMinor: committedBudgetUsage.allocations[0].amountMinor, mismatchCount: '0' }]);
+  assert.deepEqual(budgetSummaryPage.totals, budgetUsage.totals);
+  assert.deepEqual((await get(`${budgetUsageExportPath}?${budgetSummaryQuery}`, budgetApprover)).filteredSummary,
+    budgetSummaryPage.filteredSummary);
   const committedBudgetCursor = `${committedBudgetUsage.allocations[0].purchaseId}/${committedBudgetUsage.allocations[0].revision}`;
   const committedBudgetQuery = `${budgetUsageFilter}&cursor=${encodeURIComponent(committedBudgetCursor)}`;
   const committedBudgetNext = await get(`${budgetUsagePath}?${committedBudgetQuery}`, budgetApprover);
@@ -4983,6 +4990,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bilateralCurrencyExport = await get(`${bilateralPath}/export?${bilateralCurrencyQuery}`, groupReviewer);
   assert.equal(bilateralCurrencyExport.filters.currency, 'BRL');
   assert.deepEqual(bilateralCurrencyExport.summary, bilateralCurrencyPage.summary);
+  const bilateralCutoff = bilateralRecord.createdAt.slice(0, 10);
+  const historicBilateral = await get(`${bilateralPath}?period=${date}&asOf=${bilateralCutoff}`, groupReviewer);
+  assert.deepEqual(historicBilateral.records, [bilateralRecord]);
+  assert.equal(historicBilateral.asOf, bilateralCutoff);
+  assert.deepEqual(await get(`${bilateralExportPath}?asOf=${bilateralCutoff}`, groupReviewer),
+    { schemaVersion: 1, record: bilateralRecord, asOf: bilateralCutoff });
+  await get(`${bilateralExportPath}?asOf=2000-01-01`, groupReviewer, 404);
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';
@@ -6544,6 +6558,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const serviceReadyExport = await get(`${serviceDraftRegistryPath}&limit=1`, billing);
   assert.deepEqual(serviceReadyExport.drafts, serviceDraftMetadata.slice(0, 1));
   assert.equal(serviceReadyExport.nextCursor, serviceReadyPage.nextCursor);
+  const serviceHistoricalQuery = '?asOf=2000-01-01&limit=1';
+  const serviceHistoricalRegistry = await get(`${serviceUrl}${serviceHistoricalQuery}`, billing);
+  assert.equal(serviceHistoricalRegistry.asOf, '2000-01-01');
+  assert.equal(serviceHistoricalRegistry.filteredCount, '0');
+  assert.deepEqual(serviceHistoricalRegistry.drafts, []);
+  const serviceHistoricalFile = await get(`${serviceUrl}/drafts/export${serviceHistoricalQuery}`, billing);
+  assert.equal(serviceHistoricalFile.filters.asOf, '2000-01-01');
+  assert.deepEqual(serviceHistoricalFile.drafts, serviceHistoricalRegistry.drafts);
   const serviceDraftFilters = { status: 'READY', municipalityCode: '3550308', integrationModel: 'NATIONAL_SANDBOX',
     performedFrom: '2026-12-20', performedTo: '2026-12-20' };
   const serviceDraftQuery = new URLSearchParams(serviceDraftFilters);
@@ -7299,6 +7321,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const openingLiveCauses = await get(openingLiveCausesPath, localAccountingManager);
   assert.deepEqual(openingLiveCauses.batches.find(row => row.batchId === openingBatch.json().batch.id).liveCauseCounts, {});
   assert.deepEqual(await get(`${openingLiveCausesPath}&download=1`, warehouse), openingLiveCauses);
+  const openingTrendPath = `${openingCoveragePath}&differenceTrend=SAME_COUNT`;
+  const openingTrend = await get(openingTrendPath, warehouse);
+  const openingTrendRow = openingTrend.batches.find(row => row.batchId === openingBatch.json().batch.id);
+  assert.equal(openingTrendRow.differenceDelta, '0');
+  assert.ok(BigInt(openingTrend.differenceTrendSummary.SAME_COUNT) >= 1n);
+  assert.deepEqual(await get(`${openingTrendPath}&download=1`, warehouse), openingTrend);
   assert.equal((await get(`${openingCoveragePath}&liveCause=INVALID`, warehouse, 400)).code, 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   const noOpeningDifferencePath = `${openingCoveragePath}&differences=WITHOUT_DIFFERENCES`;
   const noOpeningDifference = await get(noOpeningDifferencePath, warehouse);

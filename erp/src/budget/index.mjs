@@ -356,7 +356,7 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
       filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size } } : {}) };
 }
 
-async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, sourceStatus, cursor, limit } = {}) {
+async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, sourceStatus, cursor, limit, filteredSummary } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   if (status !== undefined && !allocationStatuses.has(status)) {
@@ -367,6 +367,9 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
   }
   if (sourceStatus !== undefined && !['MATCHED', 'DIVERGENT', 'NOT_APPLICABLE'].includes(sourceStatus)) {
     fail(400, 'Informe uma situação válida para o vínculo de origem.', 'INVALID_BUDGET_USAGE_SOURCE_STATUS');
+  }
+  if (filteredSummary !== undefined && filteredSummary !== '1') {
+    fail(400, 'Use filteredSummary=1 para consultar os totais das alocações filtradas.', 'INVALID_BUDGET_USAGE_FILTERED_SUMMARY');
   }
   const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
@@ -391,6 +394,10 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
       SELECT * FROM usage WHERE ($4::text IS NULL OR status = $4) AND ($8::uuid IS NULL OR purchase_id = $8)
         AND ($9::text IS NULL OR CASE WHEN source_matches IS TRUE THEN 'MATCHED'
           WHEN source_matches IS FALSE THEN 'DIVERGENT' ELSE 'NOT_APPLICABLE' END = $9)
+    ), selected_totals AS (
+      SELECT status, count(*)::text AS "allocationCount", sum(amount_minor)::text AS "amountMinor",
+        count(*) FILTER (WHERE source_matches IS FALSE)::text AS "mismatchCount"
+      FROM selected WHERE $10::boolean GROUP BY status
     )
     SELECT budget.status,
       ${usageBudget} AS budget,
@@ -403,19 +410,22 @@ async function readBudgetUsage(db, actor, budgetId, { status, purchaseId, source
         ORDER BY detail.purchase_id, detail.revision DESC)
         FROM (SELECT * FROM selected WHERE ($5::uuid IS NULL OR purchase_id > $5 OR (purchase_id = $5 AND revision < $6::integer))
           ORDER BY purchase_id, revision DESC LIMIT $7) detail), '[]'::jsonb) AS allocations,
-      CASE WHEN $8::uuid IS NOT NULL OR $9::text IS NOT NULL THEN (SELECT count(*)::text FROM selected) END AS "filteredCount"
+      CASE WHEN $8::uuid IS NOT NULL OR $9::text IS NOT NULL OR $10::boolean
+        THEN (SELECT count(*)::text FROM selected) END AS "filteredCount",
+      CASE WHEN $10::boolean THEN ARRAY(SELECT to_jsonb(selected_totals) FROM selected_totals ORDER BY status) END AS "filteredSummary"
     FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id, status ?? null, afterPurchase ?? null,
-    afterRevision ?? null, size + 1, purchaseId ?? null, sourceStatus ?? null]);
+    afterRevision ?? null, size + 1, purchaseId ?? null, sourceStatus ?? null, filteredSummary === '1']);
   assertApprovedBudget(report);
   const { budget, totals } = report;
   const allocations = report.allocations.slice(0, size);
   const truncated = report.allocations.length > size;
   const last = allocations.at(-1);
-  const filters = Object.fromEntries(Object.entries({ status, purchaseId: purchaseId?.toLowerCase(), sourceStatus,
+  const filters = Object.fromEntries(Object.entries({ status, purchaseId: purchaseId?.toLowerCase(), sourceStatus, filteredSummary,
     cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { filters, report: { budget, totals, allocations, truncated,
     ...(report.filteredCount === null ? {} : { filteredCount: report.filteredCount }),
+    ...(filteredSummary === undefined ? {} : { filteredSummary: report.filteredSummary }),
     ...(truncated ? { nextCursor: `${last.purchaseId}/${last.revision}` } : {}) } };
 }
 

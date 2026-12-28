@@ -32,6 +32,8 @@ Use `live=1` para confrontar os movimentos atuais com as linhas de cada lote apl
 
 Use `liveCauses=1` para incluir `liveCauseCounts` por lote. `liveCause` ativa o diagnóstico e seleciona lotes afetados pela causa informada, usando os mesmos cinco códigos da conferência individual. `liveCauseSummary` preserva o número de lotes afetados e de ocorrências por SKU e lote (`skuOccurrences`) em todo o período de corte, inclusive fora da página e independentemente dos filtros de resultado. Um SKU pode contribuir para mais de uma causa.
 
+Use `differenceTrend=ALL|INCREASED|DECREASED|SAME_COUNT|UNCHECKED|EMPTY` para comparar a contagem de SKUs divergentes da última conferência registrada com a consulta atual. `differenceDelta` é a contagem atual menos a registrada e fica nula sem conferência ou sem dados atuais. `SAME_COUNT` indica igualdade entre contagens e o dossiê permite conferir quais SKUs aparecem em cada situação. O resumo `differenceTrendSummary` abrange o período de corte antes dos demais filtros e da paginação.
+
 A gerência contábil pode baixar o resumo da fila em `GET /api/stock/opening-reconciliations/export`. O JSON versionado mantém o filtro, a ordenação e o indicador de truncamento da consulta. Cada entrada inclui os identificadores da conferência e do lote, a data de corte, a situação, a contagem de divergências e as datas de registro e revisão.
 
 O painel permite baixar a conferência de um lote aplicado em `GET /api/stock/opening-batches/:id/reconciliations/export`. O JSON com `schemaVersion: 1` e `batchId` usa as permissões, a ordenação e os limites da consulta por lote. Preserva as quantidades e os identificadores de movimento como texto, a contagem de diferenças e os sinais de truncamento das conferências e das linhas.

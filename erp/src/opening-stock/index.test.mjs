@@ -197,6 +197,18 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(liveCoverage.liveSummary.divergent, '1');
     assert.deepEqual(liveCoverage.batches.map(row => [row.batchId, row.status, row.differenceCount, row.liveStatus, row.liveDifferenceCount]),
       [[divergent.id, 'PENDING', 0, 'DIVERGENT', '1']]);
+    const trendCoverage = await readOpeningStockCoverage(db, warehouse, { differenceTrend: 'INCREASED', liveCauses: '1' });
+    assert.deepEqual(trendCoverage.batches.map(row => [row.batchId, row.differenceTrend, row.differenceDelta]),
+      [[divergent.id, 'INCREASED', '1']]);
+    assert.equal(trendCoverage.differenceTrendSummary.INCREASED, '1');
+    assert.equal(trendCoverage.differenceTrendSummary.SAME_COUNT, '1');
+    const equalCounts = await readOpeningStockCoverage(db, checker, { differenceTrend: 'SAME_COUNT' });
+    assert.deepEqual(equalCounts.batches.map(row => [row.batchId, row.differenceDelta]), [[applied.id, '0']]);
+    assert.deepEqual(equalCounts.differenceTrendSummary, trendCoverage.differenceTrendSummary);
+    assert.deepEqual((await readOpeningStockCoverage(db, checker, { differenceTrend: 'DECREASED' })).batches, []);
+    assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, { differenceTrend: 'ALL' })).differenceTrendSummary, {});
+    await assert.rejects(readOpeningStockCoverage(db, checker, { differenceTrend: 'INVALID' }),
+      { code: 'INVALID_OPENING_STOCK_DIFFERENCE_TREND' });
     const causeCoverage = await readOpeningStockCoverage(db, warehouse, { liveCause: 'QUANTITY_MISMATCH' });
     assert.equal(causeCoverage.matchingCount, '1');
     assert.equal(causeCoverage.batches[0].batchId, divergent.id);
@@ -294,6 +306,14 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const liveEmptyTail = await readOpeningStockCoverage(db, checker, { ...liveEmptySelection, cursor: liveEmpty.nextCursor });
     assert.deepEqual(liveEmptyTail.liveSummary, liveEmpty.liveSummary);
     assert.equal(liveEmptyTail.batches.length, 1);
+    const uncheckedTrend = await readOpeningStockCoverage(db, checker, { ...coverageSelection, differenceTrend: 'UNCHECKED' });
+    assert.deepEqual(uncheckedTrend.differenceTrendSummary, { UNCHECKED: '51' });
+    assert.ok(uncheckedTrend.batches.every(row => row.differenceTrend === 'UNCHECKED' && row.differenceDelta === null));
+    const trendTail = await readOpeningStockCoverage(db, checker, {
+      ...coverageSelection, differenceTrend: 'UNCHECKED', cursor: uncheckedTrend.nextCursor,
+    });
+    assert.deepEqual(trendTail.differenceTrendSummary, uncheckedTrend.differenceTrendSummary);
+    assert.equal(trendTail.batches.length, 1);
     assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, coverageSelection)).batches, []);
     const uncheckedWithFilter = await readOpeningStockCoverage(db, checker, { ...coverageSelection, differences: 'WITHOUT_DIFFERENCES' });
     assert.equal(uncheckedWithFilter.matchingCount, '0');

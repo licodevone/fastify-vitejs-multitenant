@@ -515,6 +515,39 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       assert.deepEqual(usd.summary, [
         { status: 'DRAFT', currency: 'USD', count: '3', totalAmountMinor: String(BigInt(max) * 2n), unavailableValueCount: '1' },
       ]);
+      const [beforeCutoff, onCutoff, afterCutoff] = Array.from({ length: 3 }, () => randomUUID());
+      await db.query(`INSERT INTO erp_intercompany_reconciliation (id, group_id, period, snapshot, evidence, reason, created_by, created_at)
+        SELECT source.id, $1, $2, $3, $4, 'Ensaio de corte', $5, source.created_at
+        FROM (VALUES ($6::uuid, '2000-01-01T00:00:00Z'::timestamptz),
+          ($7::uuid, '2000-01-01T23:59:59.999999Z'::timestamptz),
+          ($8::uuid, '2000-01-02T00:00:00Z'::timestamptz)) AS source(id, created_at)`,
+      [april.groupId, `${april.period}-01`, JSON.stringify({ currency: 'USD', amountMinor: String(max) }),
+        JSON.stringify(input.evidence), controller.id, beforeCutoff, onCutoff, afterCutoff]);
+      await db.query(`INSERT INTO erp_intercompany_reconciliation_decision
+        (reconciliation_id, created_by, actor_id, status, reason, decided_at)
+        VALUES ($1, $3, $4, 'APPROVED', 'Decisão anterior', '2000-01-01T00:00:00Z'),
+          ($2, $3, $4, 'REJECTED', 'Parecer posterior ao corte', '2000-01-02T00:00:00Z')`,
+      [beforeCutoff, onCutoff, controller.id, reviewer.id]);
+      const historicalSelection = { ...april, asOf: '2000-01-01', currency: 'USD', limit: 1 };
+      const historical = await listIntercompanyReconciliations(db, reviewer, historicalSelection);
+      assert.equal(historical.asOf, historicalSelection.asOf);
+      assert.equal(historical.nextCursor, onCutoff);
+      assert.deepEqual(historical.records.map(({ id, status, decision }) => [id, status, decision]), [[onCutoff, 'DRAFT', null]]);
+      assert.deepEqual(historical.summary.map(({ status, count, totalAmountMinor }) => [status, count, totalAmountMinor]),
+        [['APPROVED', '1', String(max)], ['DRAFT', '1', String(max)]]);
+      const nextHistorical = await exportIntercompanyReconciliationRegistry(db, reviewer, { ...historicalSelection, cursor: onCutoff });
+      assert.equal(nextHistorical.filters.asOf, historicalSelection.asOf);
+      assert.deepEqual(nextHistorical.records.map(({ id, status }) => [id, status]), [[beforeCutoff, 'APPROVED']]);
+      assert.deepEqual(nextHistorical.summary, historical.summary);
+      const historicalDossier = await exportIntercompanyReconciliation(db, reviewer, { ...april, asOf: '2000-01-01', id: onCutoff });
+      assert.deepEqual(historicalDossier, { schemaVersion: 1, asOf: '2000-01-01', record: historical.records[0] });
+      assert.equal((await dossier(onCutoff)).record.decision.reason, 'Parecer posterior ao corte');
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...historicalSelection, cursor: afterCutoff }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR' });
+      await assert.rejects(exportIntercompanyReconciliation(db, reviewer, { ...april, asOf: '2000-01-01', id: afterCutoff }),
+        { code: 'RECONCILIATION_NOT_FOUND' });
+      await assert.rejects(listIntercompanyReconciliations(null, reviewer, { ...april, asOf: '2000-02-30' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CUTOFF' });
       await db.query('UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = $1', [reviewer.id]);
       await assert.rejects(dossier(approved.id), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       assert.deepEqual(await dossier(approved.id, controller), exportedApproval);

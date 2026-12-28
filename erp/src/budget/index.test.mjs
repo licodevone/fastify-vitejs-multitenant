@@ -275,6 +275,20 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual(await exportBudgetUsage(db, manager, largeBudget.id, pageSelection), {
     schemaVersion: 1, filters: { ...pageSelection, limit: 1 }, ...lastPage,
   });
+  const summarySelection = { status: 'RELEASED', limit: '1', filteredSummary: '1', sourceStatus: 'NOT_APPLICABLE' };
+  const firstSummaryPage = await getBudgetUsage(db, manager, largeBudget.id, summarySelection);
+  assert.equal(firstSummaryPage.filteredCount, '101');
+  assert.deepEqual(firstSummaryPage.filteredSummary, [{ status: 'RELEASED', allocationCount: '101',
+    amountMinor: (BigInt(large) * 101n).toString(), mismatchCount: '0' }]);
+  const nextSummaryPage = await exportBudgetUsage(db, manager, largeBudget.id, { ...summarySelection, cursor: firstSummaryPage.nextCursor });
+  assert.equal(nextSummaryPage.filters.filteredSummary, '1');
+  assert.deepEqual(nextSummaryPage.filteredSummary, firstSummaryPage.filteredSummary);
+  assert.deepEqual(nextSummaryPage.totals, paged.totals);
+  const emptySummary = await getBudgetUsage(db, manager, largeBudget.id, { status: 'COMMITTED', filteredSummary: '1' });
+  assert.equal(emptySummary.filteredCount, '0');
+  assert.deepEqual(emptySummary.filteredSummary, []);
+  await assert.rejects(getBudgetUsage(null, manager, largeBudget.id, { filteredSummary: '0' }),
+    { code: 'INVALID_BUDGET_USAGE_FILTERED_SUMMARY' });
   const committedPage = await getBudgetUsage(db, manager, largeBudget.id, { status: 'COMMITTED' });
   assert.deepEqual(committedPage.allocations, []);
   assert.deepEqual(committedPage.totals, paged.totals);
