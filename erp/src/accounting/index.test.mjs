@@ -876,6 +876,25 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     }] });
     assert.deepEqual((await readCashMovementSeries(pool, { ...actor, branchId: 'mg' }, seriesSelection)).currencies, []);
     assert.deepEqual((await readCashMovementSeries(pool, actor, { ...seriesSelection, currency: 'CHF' })).currencies, []);
+    const detailedSeries = await readCashMovementSeries(pool, actor, { ...seriesSelection, accountBreakdown: '1' });
+    assert.equal(detailedSeries.accountBreakdown, '1');
+    const [detail] = detailedSeries.currencies;
+    assert.deepEqual(detail.periods.map(({ accountBalances, ...period }) => period), series.currencies[0].periods);
+    assert.deepEqual(detail.periods[0].accountBalances, balanceChanges.map(row => ({ account: row.account, ...row.to })));
+    for (const { accountBalances, ...period } of detail.periods) {
+      for (const field of ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'netMinor', 'closingMinor']) {
+        assert.equal(String(accountBalances.reduce((sum, account) => sum + BigInt(account[field]), 0n)), period[field]);
+      }
+    }
+    const [november, december, january] = detail.periods.slice(1);
+    assert.deepEqual(january.accountBalances, december.accountBalances);
+    assert.deepEqual(december.accountBalances.map(row => row.previousMinor), november.accountBalances.map(row => row.closingMinor));
+    assert.ok(january.accountBalances.every(row => row.netMinor === '0' && row.openingAdjustmentMinor === '0'));
+    assert.deepEqual((await readCashMovementSeries(pool, { ...actor, branchId: 'mg' }, {
+      ...seriesSelection, accountBreakdown: '1',
+    })).currencies, []);
+    await assert.rejects(readCashMovementSeries(null, actor, { ...seriesSelection, accountBreakdown: '0' }),
+      { code: 'INVALID_CASH_ACCOUNT_BREAKDOWN' });
     await assert.rejects(readCashMovementSeries(null, actor, { ...seriesSelection, from: '2017-01' }),
       { code: 'INVALID_CASH_MOVEMENT_SERIES_RANGE' });
   });

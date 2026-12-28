@@ -184,6 +184,8 @@ Use `minAbsoluteNetMinor` e `maxAbsoluteNetMinor` para selecionar partidas pelo 
 
 **Mostrar todas as competências** apresenta a série contínua de caixa para as contas selecionadas. `GET /api/accounting/cash-movements/series` aceita `from` e `to` em formato AAAA-MM, `accounts`, `currency` opcional e `download=1`. O intervalo inclui até 120 competências. Para cada moeda com lançamentos até a competência final, a série transporta o saldo anterior e separa ajustes de abertura, entradas, saídas e partidas sem efeito líquido, inclusive nos períodos sem movimentação.
 
+Com `accountBreakdown=1`, cada competência inclui `accountBalances` com o saldo anterior, o ajuste de abertura, o saldo inicial, o movimento líquido e o saldo final de cada conta e moeda com lançamentos até o fim do intervalo. O quadro no painel e o JSON preservam meses sem movimento. Transferências entre contas selecionadas aparecem nos saldos individuais e mantêm o efeito líquido zero no conjunto.
+
 O painel e o JSON mostram o saldo anterior, o ajuste de abertura, o saldo inicial, os débitos, os créditos, o movimento líquido e o saldo final por conta e moeda, com totais para o recorte. Os movimentos da competência são detalhados também por módulo de origem, com o ajuste de abertura apresentado separadamente. Os valores em unidades monetárias mínimas são textos decimais exatos. Use `download=1` para baixar o JSON.
 
 ## Regras de receita de vendas

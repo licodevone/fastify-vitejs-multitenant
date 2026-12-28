@@ -4273,6 +4273,8 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     ...(cash ? [field("from", "Competência inicial", { type: "month", optional: true }),
       field("rangeView", "Apresentação do intervalo", {
         choices: [["comparison", "Comparar competências inicial e final"], ["series", "Mostrar todas as competências"]],
+      }), field("seriesBreakdown", "Saldos por conta na série mensal", {
+        choices: [["", "Somente saldo do conjunto"], ["1", "Detalhar por conta"]], optional: true,
       })] : []),
     field("accounts", cash ? "Códigos das contas de caixa, separados por vírgula" : `Códigos de contas do ${nature}, separados por vírgula`,
       { maxLength: 819, ...(cash ? { value: "BANK" } : {}) }),
@@ -4296,7 +4298,7 @@ function renderBalanceAccountMovements(month, kind = "asset") {
     const baseline = data.get("from");
     const series = cash && data.get("rangeView") === "series";
     const endpoint = series ? `${path}/series` : baseline ? `${path}/comparison` : path;
-    if (cash && !series) params.set("accountBreakdown", "1");
+    if (cash && (!series || data.get("seriesBreakdown") === "1")) params.set("accountBreakdown", "1");
     if (baseline || series) {
       params.set("from", baseline || params.get("period"));
       params.set("to", params.get("period"));
@@ -4313,7 +4315,16 @@ function renderBalanceAccountMovements(month, kind = "asset") {
         const rows = currencies.flatMap(({ currency, periods }) => periods.map(row =>
           [currency, row.period, ...values(row, currency), row.zeroNetEntryCount]));
         output.replaceChildren(rows.length ? makeTable(["Moeda", "Competência", ...headers, "Partidas sem efeito líquido"], rows)
-          : element("p", "Nenhum saldo ou movimento para as contas neste recorte."), download);
+          : element("p", "Nenhum saldo ou movimento para as contas neste recorte."));
+        const balances = currencies.flatMap(({ currency, periods }) => periods.flatMap(({ period, accountBalances = [] }) =>
+          accountBalances.map(row => [row.account, currency, period, ...cashBalanceFields.map(key => accountingMoney(row[key], currency))])));
+        if (balances.length) {
+          const breakdown = element("details");
+          breakdown.append(element("summary", "Saldos mensais por conta"),
+            makeTable(["Conta de caixa", "Moeda", "Competência", ...cashBalanceHeaders], balances));
+          output.append(breakdown);
+        }
+        output.append(download);
         return;
       }
       if (baseline && currencies.length) {
@@ -7671,8 +7682,10 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
   form.append(field("status", "Situação da conferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("issue", "Divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
     field("paymentId", "Identificador exato do pagamento", { optional: true, maxLength: 120 }),
-    field("postedFrom", "Data de lançamento a partir de", { optional: true, type: "date" }),
-    field("postedTo", "Data de lançamento até", { optional: true, type: "date" }),
+    field("paymentFrom", "Pagamento registrado a partir de (UTC)", { optional: true, type: "date" }),
+    field("paymentTo", "Pagamento registrado até (UTC)", { optional: true, type: "date" }),
+    field("postedFrom", "Lançamento no extrato a partir de", { optional: true, type: "date" }),
+    field("postedTo", "Lançamento no extrato até", { optional: true, type: "date" }),
     field("minAmountMinor", "Valor mínimo do pagamento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }),
     field("maxAmountMinor", "Valor máximo do pagamento em unidades mínimas", { optional: true, maxLength: 30, inputMode: "numeric" }), submit);
   function selectionQuery() {
@@ -7695,8 +7708,8 @@ function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
         [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
       if (selection) output.append(element("p", `${selection.count} pagamento(s) neste recorte · ${accountingMoney(selection.amountMinor, currency)}`));
       if (records.length) {
-        output.append(makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Data do lançamento", "Valor no extrato", "Diferenças"], records.map(row => [
-          row.paymentId, accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
+        output.append(makeTable(["Pagamento", "Registro em UTC", "Valor", "Situação", "Lançamento no extrato", "Data no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+          row.paymentId, row.paymentOn ?? "—", accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
           row.statement?.postedOn ?? "—",
           row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
           row.issues.map(code => issues[code]).join(", ") || "—",

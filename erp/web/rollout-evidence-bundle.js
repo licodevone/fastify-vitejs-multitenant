@@ -111,9 +111,16 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar histórico', 'secondary');
   submit.type = 'submit';
+  const targetLabels = { WITHIN_TARGET: 'Dentro da meta', OVERDUE: 'Fora da meta', UNCLASSIFIED: 'Sem classificação' };
+  const targetField = field('targetHours', 'Meta após conclusão e confirmação (horas)', { type: 'number', min: 0, max: 87600, optional: true });
+  const targetStatusField = field('targetStatus', 'Cumprimento da meta', { optional: true,
+    choices: [['', 'Todos'], ...Object.entries(targetLabels)] });
+  const targetInput = targetField.querySelector('input');
+  const targetStatusInput = targetStatusField.querySelector('select');
+  targetStatusInput.addEventListener('change', () => { targetInput.required = Boolean(targetStatusInput.value); });
   form.append(field('acceptedFrom', 'Aceite a partir de (UTC)', { type: 'date', optional: true }),
     field('acceptedTo', 'Aceite até (UTC)', { type: 'date', optional: true }),
-    field('targetHours', 'Meta após conclusão e confirmação (horas)', { type: 'number', min: 0, max: 87600, optional: true }), submit);
+    targetField, targetStatusField, submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const historySection = element('div');
@@ -123,7 +130,13 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
   const utc = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
   const baseQuery = () => new URLSearchParams({ validity: '1', timing: '1', limit: '50' });
   function showHistory(history, query) {
-    output.replaceChildren(element('p', `${history.filteredCount} aceite(s) no período consultado.`));
+    output.replaceChildren(element('p', `${history.filteredCount} aceite(s) no recorte consultado.`));
+    if (history.targetSummary) {
+      const { withinTarget, overdue, unclassified } = history.targetSummary;
+      output.append(makeTable(['Situação no período consultado', 'Aceites'], [
+        [targetLabels.WITHIN_TARGET, withinTarget], [targetLabels.OVERDUE, overdue], [targetLabels.UNCLASSIFIED, unclassified],
+      ]));
+    }
     const hasTarget = history.filters.targetHours !== undefined;
     const minutes = value => value === null || value === undefined ? '—' : `${value} min`;
     if (history.acceptances.length) {
@@ -131,7 +144,7 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
         'Desde a conclusão', 'Desde a confirmação', ...(hasTarget ? [`Meta de ${history.filters.targetHours} h`] : [])],
         history.acceptances.map(row => [utc.format(new Date(row.acceptedAt)), row.acceptedBy, row.attestationId, row.reason,
           acceptanceValidityLabels[row.validity.status], minutes(row.timing.minutesSinceConclusion), minutes(row.timing.minutesSinceConfirmation),
-          ...(hasTarget ? [row.timing.targetStatus === 'WITHIN_TARGET' ? 'Dentro da meta' : row.timing.targetStatus === 'OVERDUE' ? 'Fora da meta' : '—'] : [])])));
+          ...(hasTarget ? [targetLabels[row.timing.targetStatus ?? 'UNCLASSIFIED']] : [])])));
     }
     const navigation = element('div', undefined, 'filter');
     const download = element('a', 'Baixar página de aceites em JSON', 'secondary');
@@ -194,6 +207,7 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
           'O parecer registra a prontidão das evidências internas.', { attestationId: report.latestConfirmedId })));
       }
       form.reset();
+      targetInput.required = false;
       showHistory(history, query);
       historySection.hidden = false;
     } catch (error) { result.textContent = error.message; }

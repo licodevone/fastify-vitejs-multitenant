@@ -930,7 +930,7 @@ export async function readCashMovements(db, actor, { period, accounts, currency,
     ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies };
 }
 
-export async function readCashMovementSeries(db, actor, { from, to, accounts, currency } = {}) {
+export async function readCashMovementSeries(db, actor, { from, to, accounts, currency, accountBreakdown } = {}) {
   requireRead(actor);
   const start = periodDate(from);
   const end = periodDate(to);
@@ -938,7 +938,11 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
   if (monthNumber(to) - monthNumber(from) >= 120) {
     fail(400, 'Selecione um intervalo de até 120 competências.', 'INVALID_CASH_MOVEMENT_SERIES_RANGE');
   }
+  if (accountBreakdown !== undefined && accountBreakdown !== '1') {
+    fail(400, 'Use accountBreakdown=1 para detalhar os saldos por conta de caixa.', 'INVALID_CASH_ACCOUNT_BREAKDOWN');
+  }
   const { codes } = await selectMovementAccounts(db, actor, accounts, currency, 'ASSET');
+  const parameters = [actor.companyId, actor.branchId, end, codes, currency ?? null, start];
   const { rows } = await db.query(`WITH entry_movements AS (${cashMovementEntries(true)}), monthly AS (
     SELECT currency, CASE WHEN period >= $6 THEN period END AS period, sum(net) AS change,
       coalesce(sum(net) FILTER (WHERE module = 'opening_balance'), 0) AS adjustment,
@@ -965,13 +969,51 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
     inflow::text AS "inflowMinor", outflow::text AS "outflowMinor", (inflow - outflow)::text AS "netMinor",
     (previous + adjustment + inflow - outflow)::text AS "closingMinor",
     zero_net_entries::text AS "zeroNetEntryCount"
-  FROM filled ORDER BY currency, period`, [actor.companyId, actor.branchId, end, codes, currency ?? null, start]);
+  FROM filled ORDER BY currency, period`, parameters);
   const currencies = new Map();
   for (const { currency: code, ...period } of rows) {
     if (!currencies.has(code)) currencies.set(code, { currency: code, periods: [] });
     currencies.get(code).periods.push(period);
   }
-  return { schemaVersion: 1, from, to, accounts: codes, currency: currency ?? null, currencies: [...currencies.values()] };
+  if (accountBreakdown === '1' && currencies.size) {
+    const { rows: balances } = await db.query(`WITH monthly AS (
+      SELECT entry.currency, line.account, CASE WHEN entry.period >= $6 THEN entry.period END AS period,
+        sum(line.debit_minor - line.credit_minor) AS change,
+        coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.module = 'opening_balance'), 0) AS adjustment,
+        coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.module <> 'opening_balance'), 0) AS net
+      FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+        AND line.account = ANY($4::text[]) AND ($5::text IS NULL OR entry.currency = $5)
+      GROUP BY entry.currency, line.account, CASE WHEN entry.period >= $6 THEN entry.period END
+    ), filled AS (
+      SELECT accounts.currency, accounts.account, months.period,
+        coalesce(older.change, 0) + coalesce(sum(current_month.change) OVER (
+          PARTITION BY accounts.currency, accounts.account ORDER BY months.period
+          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+        ), 0) AS previous,
+        coalesce(current_month.adjustment, 0) AS adjustment, coalesce(current_month.net, 0) AS net
+      FROM (SELECT DISTINCT currency, account FROM monthly) accounts
+      CROSS JOIN generate_series($6::timestamp, $3::timestamp, interval '1 month') AS months(period)
+      LEFT JOIN monthly older ON older.currency = accounts.currency AND older.account = accounts.account AND older.period IS NULL
+      LEFT JOIN monthly current_month ON current_month.currency = accounts.currency AND current_month.account = accounts.account
+        AND current_month.period = months.period::date
+    )
+    SELECT currency, to_char(period, 'YYYY-MM') AS period, account, previous::text AS "previousMinor",
+      adjustment::text AS "openingAdjustmentMinor", (previous + adjustment)::text AS "openingMinor", net::text AS "netMinor",
+      (previous + adjustment + net)::text AS "closingMinor"
+    FROM filled ORDER BY currency, period, account`, parameters);
+    const byPeriod = new Map();
+    for (const { currency: code, period, ...balance } of balances) {
+      const key = `${code}|${period}`;
+      if (!byPeriod.has(key)) byPeriod.set(key, []);
+      byPeriod.get(key).push(balance);
+    }
+    for (const [code, group] of currencies) {
+      for (const row of group.periods) row.accountBalances = byPeriod.get(`${code}|${row.period}`) ?? [];
+    }
+  }
+  return { schemaVersion: 1, from, to, accounts: codes, currency: currency ?? null,
+    ...(accountBreakdown === '1' ? { accountBreakdown } : {}), currencies: [...currencies.values()] };
 }
 
 const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);

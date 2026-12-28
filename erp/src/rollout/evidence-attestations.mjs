@@ -264,7 +264,9 @@ function latestAcceptanceValidity(acceptance, readiness) {
   return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
 }
 
-export async function listPilotAcceptances(client, actor, waveId, { validity, acceptedFrom, acceptedTo, limit, cursor, timing, targetHours } = {}) {
+export async function listPilotAcceptances(client, actor, waveId, {
+  validity, acceptedFrom, acceptedTo, limit, cursor, timing, targetHours, targetStatus,
+} = {}) {
   const keys = scope(actor, waveId);
   if (validity !== undefined && validity !== '1') {
     fail(400, 'Use validity=1 para consultar a vigência dos aceites.', 'INVALID_PILOT_ACCEPTANCE_VALIDITY');
@@ -287,17 +289,49 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
   if (target !== undefined && (!Number.isInteger(target) || target < 0 || target > 87600)) {
     fail(400, 'Informe uma meta de zero a 87600 horas para o aceite.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET');
   }
+  if (targetStatus !== undefined && (target === undefined
+    || !['WITHIN_TARGET', 'OVERDUE', 'UNCLASSIFIED'].includes(targetStatus))) {
+    fail(400, 'Informe a meta e selecione uma situação válida de prazo.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET_STATUS');
+  }
   const includeTiming = timing === '1' || target !== undefined;
   const paged = cursor !== undefined || limit !== undefined || acceptedFrom !== undefined || acceptedTo !== undefined || includeTiming;
   await getRolloutWave(client, actor, waveId);
-  const { rows } = await client.query(`WITH filtered AS NOT MATERIALIZED (
+  const { rows } = await client.query(`WITH dated AS NOT MATERIALIZED (
       SELECT * FROM erp_rollout_pilot_acceptance WHERE ${scoped}
         AND ($4::date IS NULL OR accepted_at >= ($4::date::timestamp AT TIME ZONE 'UTC'))
         AND ($5::date IS NULL OR accepted_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), ${includeTiming ? `timed AS (
+      SELECT dated.*, conclusion.occurred_at AS concluded_at, confirmed.reviewed_at AS confirmed_at,
+        CASE WHEN conclusion.occurred_at IS NOT NULL AND confirmed.reviewed_at IS NOT NULL
+          THEN greatest(conclusion.occurred_at, confirmed.reviewed_at) END AS prerequisites_at
+      FROM dated
+      LEFT JOIN erp_rollout_evidence_attestation confirmed ON confirmed.id = dated.attestation_id
+        AND confirmed.company_id = $1 AND confirmed.branch_id = $2 AND confirmed.wave_id = dated.wave_id
+        AND confirmed.status = 'CONFIRMED' AND confirmed.reviewed_at <= dated.accepted_at
+      LEFT JOIN LATERAL (
+        SELECT occurred_at FROM erp_rollout_event WHERE wave_id = dated.wave_id
+          AND action = 'conclude' AND occurred_at <= dated.accepted_at
+        ORDER BY occurred_at DESC, id DESC LIMIT 1
+      ) conclusion ON true
+    ), classified AS (
+      SELECT timed.*, CASE WHEN $10::integer IS NULL OR prerequisites_at IS NULL THEN NULL
+        WHEN accepted_at <= prerequisites_at + $10::integer * interval '1 hour' THEN 'WITHIN_TARGET'
+        ELSE 'OVERDUE' END AS target_status
+      FROM timed
+    ),` : ''} filtered AS NOT MATERIALIZED (
+      SELECT * FROM ${includeTiming ? `classified
+        WHERE $11::text IS NULL OR coalesce(target_status, 'UNCLASSIFIED') = $11` : 'dated'}
     ), anchor AS (
       SELECT accepted_at, id FROM filtered WHERE id = $6
     ), page AS (
-      SELECT ${acceptanceColumns} FROM filtered
+      SELECT ${acceptanceColumns}${includeTiming ? `, jsonb_build_object(
+        'concludedAt', to_char(concluded_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'confirmedAt', to_char(confirmed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+        'minutesSinceConclusion', floor(extract(epoch FROM (accepted_at - concluded_at)) / 60),
+        'minutesSinceConfirmation', floor(extract(epoch FROM (accepted_at - confirmed_at)) / 60),
+        'minutesSincePrerequisites', floor(extract(epoch FROM (accepted_at - prerequisites_at)) / 60),
+        'targetStatus', target_status
+      ) AS timing` : ''} FROM filtered
       WHERE $6::uuid IS NULL OR (accepted_at, id) < (SELECT accepted_at, id FROM anchor)
       ORDER BY accepted_at DESC, id DESC LIMIT $7
     ), metadata AS (
@@ -305,38 +339,22 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
         CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
         CASE WHEN $9::boolean THEN (SELECT id FROM erp_rollout_pilot_acceptance WHERE ${scoped}
           ORDER BY accepted_at DESC, id DESC LIMIT 1) END AS "latestId"
+        ${target === undefined ? '' : `, (SELECT jsonb_build_object(
+          'withinTarget', count(*) FILTER (WHERE target_status = 'WITHIN_TARGET')::text,
+          'overdue', count(*) FILTER (WHERE target_status = 'OVERDUE')::text,
+          'unclassified', count(*) FILTER (WHERE target_status IS NULL)::text
+        ) FROM classified) AS "targetSummary"`}
     )
-    SELECT page.*, metadata.*
-      ${includeTiming ? `, jsonb_build_object(
-        'concludedAt', to_char(conclusion.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'confirmedAt', to_char(confirmed.reviewed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
-        'minutesSinceConclusion', floor(extract(epoch FROM (page."acceptedAt" - conclusion.occurred_at)) / 60),
-        'minutesSinceConfirmation', floor(extract(epoch FROM (page."acceptedAt" - confirmed.reviewed_at)) / 60),
-        'minutesSincePrerequisites', floor(extract(epoch FROM (page."acceptedAt" - prerequisite.recorded_at)) / 60),
-        'targetStatus', CASE WHEN $10::integer IS NULL OR prerequisite.recorded_at IS NULL THEN NULL
-          WHEN page."acceptedAt" <= prerequisite.recorded_at + $10::integer * interval '1 hour' THEN 'WITHIN_TARGET'
-          ELSE 'OVERDUE' END
-      ) AS timing` : ''}
-    FROM metadata LEFT JOIN page ON true
-    ${includeTiming ? `LEFT JOIN erp_rollout_evidence_attestation confirmed ON confirmed.id = page."attestationId"
-      AND confirmed.company_id = $1 AND confirmed.branch_id = $2 AND confirmed.wave_id = page."waveId"
-      AND confirmed.status = 'CONFIRMED' AND confirmed.reviewed_at <= page."acceptedAt"
-    LEFT JOIN LATERAL (
-      SELECT occurred_at FROM erp_rollout_event WHERE wave_id = page."waveId"
-        AND action = 'conclude' AND occurred_at <= page."acceptedAt"
-      ORDER BY occurred_at DESC, id DESC LIMIT 1
-    ) conclusion ON true
-    CROSS JOIN LATERAL (SELECT CASE WHEN conclusion.occurred_at IS NOT NULL AND confirmed.reviewed_at IS NOT NULL
-      THEN greatest(conclusion.occurred_at, confirmed.reviewed_at) END AS recorded_at) prerequisite` : ''}
+    SELECT page.*, metadata.* FROM metadata LEFT JOIN page ON true
     ORDER BY page."acceptedAt" DESC, page.id DESC`,
   [...keys, acceptedFrom ?? null, acceptedTo ?? null, cursor ?? null, size + 1, paged, validity === '1',
-    ...(includeTiming ? [target ?? null] : [])]);
-  const { cursorFound, filteredCount, latestId } = rows[0];
+    ...(includeTiming ? [target ?? null, targetStatus ?? null] : [])]);
+  const { cursorFound, filteredCount, latestId, targetSummary } = rows[0];
   if (!cursorFound) {
     fail(400, 'Informe um cursor de aceite desta onda e do período consultado.', 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR');
   }
   const truncated = rows.length > size;
-  const acceptances = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, latestId, ...item }) => item) : [];
+  const acceptances = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, latestId, targetSummary, ...item }) => item) : [];
   if (validity === '1' && acceptances.length) {
     const latest = acceptances.find(item => item.id === latestId);
     const readiness = latest && await readPilotAcceptanceReadiness(client, actor, waveId);
@@ -347,7 +365,9 @@ export async function listPilotAcceptances(client, actor, waveId, { validity, ac
   return { schemaVersion: 1, acceptances, truncated,
     ...(paged ? { filters: { acceptedFrom: acceptedFrom ?? null, acceptedTo: acceptedTo ?? null, limit: size,
       cursor: cursor?.toLowerCase() ?? null, ...(includeTiming ? { timing: '1' } : {}),
-      ...(target === undefined ? {} : { targetHours: target }) }, filteredCount } : {}),
+      ...(target === undefined ? {} : { targetHours: target }),
+      ...(targetStatus === undefined ? {} : { targetStatus }) }, filteredCount } : {}),
+    ...(targetSummary === undefined ? {} : { targetSummary }),
     ...(paged || truncated ? { nextCursor: truncated ? acceptances.at(-1).id : null } : {}) };
 }
 

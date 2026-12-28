@@ -59,8 +59,10 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   await action(warehouse, 'receive', { receiptId: 'RC-EXTRATO', items: [{ sku: 'CAIXA', quantity: 3 }] });
   await action(accounts, 'invoice', { invoiceId, items });
   assert.deepEqual((await report()).records, []);
+  const paymentDates = new Map();
   for (const paymentId of ['P-INTERNO', 'P-REFERENCIA', 'P-PENDENTE']) {
-    await action(treasury, 'pay', { paymentId, invoiceId, amountMinor: 1000 });
+    const { purchase: paid } = await action(treasury, 'pay', { paymentId, invoiceId, amountMinor: 1000 });
+    paymentDates.set(paymentId, new Date(paid.payments.find(row => row.id === paymentId).occurredAt).toISOString().slice(0, 10));
   }
   await action(controller, 'reconcile', { paymentId: 'P-REFERENCIA', reference: 'REFERENCIA-EXTERNA' });
   const { imported } = await post(treasury, '/api/bank/statements', { accountCode: 'TES-01', accountLabel: 'Conta de teste',
@@ -72,7 +74,7 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.deepEqual(verified.summary, ['MATCHED', 'REFERENCE_ONLY', 'UNMATCHED'].map(status =>
     ({ status, count: 1, amountMinor: '1000' })));
   assert.deepEqual(verified.records[0], { paymentId: 'P-INTERNO', paymentStatus: 'RECONCILED', amountMinor: '1000',
-    status: 'MATCHED', issues: [], statementEntryId, linkedStatementId: statementEntryId,
+    paymentOn: paymentDates.get('P-INTERNO'), status: 'MATCHED', issues: [], statementEntryId, linkedStatementId: statementEntryId,
     statement: { id: statementEntryId, amountMinor: '1000', currency: 'BRL', direction: 'DEBIT', postedOn: '2026-12-20' } });
   const download = await get(controller, `${path}&download=1`);
   assert.equal(download.headers['cache-control'], 'private, no-store');
@@ -85,6 +87,10 @@ test('a conferência bancária da nota cruza os pagamentos com o extrato atual d
   assert.deepEqual(pending.filters, { status: 'UNMATCHED' });
   assert.deepEqual(pending.selection, { count: 1, amountMinor: '1000' });
   assert.deepEqual(pending.records.map(row => row.paymentId), ['P-PENDENTE']);
+  const pendingOn = paymentDates.get('P-PENDENTE');
+  const pendingDate = await get(controller, `${path}&status=UNMATCHED&paymentFrom=${pendingOn}&paymentTo=${pendingOn}`);
+  assert.equal(pendingDate.statusCode, 200, pendingDate.payload);
+  assert.deepEqual(pendingDate.json().records, pending.records);
   assert.equal((await get(controller, `${path}&status=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_STATUS');
   assert.equal((await get(controller, `${path}&issue=OTHER`)).json().code, 'INVALID_PURCHASE_INVOICE_BANK_ISSUE');
 

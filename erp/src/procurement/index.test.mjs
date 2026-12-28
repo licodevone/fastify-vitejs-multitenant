@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { inspectPurchaseInvoiceBankCoverage } from './invoice-bank-coverage.mjs';
 import { applyPurchaseAction, exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline,
   readPurchaseInvoicePaymentCoverage, readPurchaseInvoiceReleaseReadiness } from './index.mjs';
 
@@ -8,6 +9,41 @@ const actor = (role, scope = branch) => ({ id: role, role, ...scope });
 const apply = (purchase, action, role, payload = {}) => applyPurchaseAction(purchase, action, payload, actor(role));
 const items = (quantity, unitPriceMinor) => [{ sku: 'BLOCO', quantity, unitPriceMinor }];
 const createPayload = { id: 'PO-1', supplier: 'Fornecedor', items: items(100, 1_000) };
+
+test('a conferência de pagamentos recorta a data UTC independentemente da data no extrato', async () => {
+  const statementId = 'd11f6f8a-4016-4ea0-af88-e7db76830be7';
+  const purchase = { ...branch, id: 'PO-1', currency: 'BRL', invoices: [{ id: 'N1' }], payments: [
+    { id: 'ANTERIOR', invoiceId: 'N1', status: 'RECORDED', amountMinor: 1, occurredAt: '2026-12-20T23:59:59.999Z' },
+    { id: 'VINCULADO', invoiceId: 'N1', status: 'RECONCILED', amountMinor: '9007199254740992',
+      occurredAt: '2026-12-20T21:00:00-03:00', reconciliation: { bankStatement: { id: statementId } } },
+    { id: 'SEM-EXTRATO', invoiceId: 'N1', status: 'RECORDED', amountMinor: 2, occurredAt: '2026-12-21T23:59:59.999Z' },
+    { id: 'LEGADO', invoiceId: 'N1', status: 'RECORDED', amountMinor: 3 },
+    { id: 'POSTERIOR', invoiceId: 'N1', status: 'RECORDED', amountMinor: 4, occurredAt: '2026-12-22T00:00:00Z' },
+  ] };
+  const db = { query: async () => ({ rows: [{ id: statementId, currency: 'BRL', direction: 'DEBIT',
+    amountMinor: '9007199254740992', purchaseId: purchase.id, paymentId: 'VINCULADO', postedOn: '2026-12-22' }] }) };
+  const inspect = filters => inspectPurchaseInvoiceBankCoverage(db, actor('controller'), purchase, 'N1', filters);
+  const filters = { paymentFrom: '2026-12-21', paymentTo: '2026-12-21', limit: '1' };
+  const first = await inspect(filters);
+  assert.deepEqual(first.filters, { ...filters, limit: 1 });
+  assert.deepEqual(first.records.map(row => [row.paymentId, row.paymentOn, row.statement.postedOn]),
+    [['VINCULADO', '2026-12-21', '2026-12-22']]);
+  assert.deepEqual(first.selection, { count: 2, amountMinor: '9007199254740994' });
+  const second = await inspect({ ...filters, cursor: first.nextCursor });
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(second.records.map(row => [row.paymentId, row.paymentOn, row.statement]),
+    [['SEM-EXTRATO', '2026-12-21', null]]);
+  assert.deepEqual(second.selection, first.selection);
+  const complete = await inspect();
+  assert.equal(complete.records.find(row => row.paymentId === 'LEGADO').paymentOn, null);
+  assert.deepEqual(second.summary, complete.summary);
+  const combined = await inspect({ ...filters, postedFrom: '2026-12-22', postedTo: '2026-12-22' });
+  assert.deepEqual(combined.records, first.records);
+  assert.deepEqual(combined.selection, { count: 1, amountMinor: '9007199254740992' });
+  await assert.rejects(inspect({ paymentTo: '2026-02-30' }), { code: 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE' });
+  await assert.rejects(inspect({ paymentFrom: '2026-12-22', paymentTo: '2026-12-21' }),
+    { code: 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE' });
+});
 
 function submitted() {
   return apply(apply(null, 'create', 'requester', createPayload), 'submit', 'requester');

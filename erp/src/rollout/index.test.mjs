@@ -1182,8 +1182,22 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       }
       const targetReport = await listPilotAcceptances(client, planner, id, { acceptedFrom: '2099-01-01', targetHours: '1' });
       assert.equal(targetReport.filteredCount, '2');
+      assert.deepEqual(targetReport.targetSummary, { withinTarget: '1', overdue: '1', unclassified: '0' });
       assert.deepEqual(targetReport.acceptances.map(row => [row.attestationId, row.timing.minutesSincePrerequisites, row.timing.targetStatus]),
         [[timedIds[1], 60, 'OVERDUE'], [timedIds[0], 60, 'WITHIN_TARGET']]);
+      const targetFilter = { acceptedFrom: '2099-01-01', targetHours: '1', targetStatus: 'WITHIN_TARGET', limit: '1' };
+      const timely = await listPilotAcceptances(client, planner, id, targetFilter);
+      assert.equal(timely.filteredCount, '1');
+      assert.equal(timely.acceptances[0].attestationId, timedIds[0]);
+      assert.deepEqual(timely.targetSummary, targetReport.targetSummary);
+      assert.equal(timely.nextCursor, null);
+      const emptyTarget = await listPilotAcceptances(client, planner, id, { ...targetFilter, targetStatus: 'UNCLASSIFIED' });
+      assert.deepEqual(emptyTarget.acceptances, []);
+      assert.deepEqual(emptyTarget.targetSummary, targetReport.targetSummary);
+      await assert.rejects(listPilotAcceptances(client, planner, id, { ...targetFilter, cursor: targetReport.acceptances[0].id }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_CURSOR' });
+      await assert.rejects(listPilotAcceptances(client, planner, id, { targetStatus: 'OVERDUE' }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET_STATUS' });
       await assert.rejects(listPilotAcceptances(client, planner, id, { timing: '0' }), { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_TIMING' });
       await assert.rejects(listPilotAcceptances(client, planner, id, { targetHours: '87601' }), { code: 'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET' });
       throw revertClosureTest;

@@ -714,10 +714,28 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       });
       assert.deepEqual(await listRouteExecutionWorklist(client, planner, { ...runFilter, minRunningMinutes: '26' }), emptyTimingPage);
       assert.deepEqual(await listRouteExecutionWorklist(client, other, runFilter), emptyTimingPage);
+      await client.query(`INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
+        SELECT order_id, step_sequence, 'finish', actor_id, reason, occurred_at + interval '25 minutes 59.999999 seconds'
+        FROM erp_production_route_step_event WHERE order_id = $1 AND step_sequence = 1 AND action = 'start'`, [order.id]);
+      const durationFilter = { orderId: order.id, minCompletedMinutes: '25', maxCompletedMinutes: '25' };
+      const completed = await listRouteExecutionWorklist(client, planner, durationFilter);
+      assert.deepEqual(completed.steps.map(step => [step.stepSequence, step.lifecycleStatus, step.completedMinutes]), [[1, 'FINISHED', '25']]);
+      assert.equal(completed.steps[0].startedAt, running.steps[0].startedAt);
+      assert.ok(completed.steps[0].finishedAt);
+      assert.deepEqual(completed.timingSummary, [noTime('20')]);
+      assert.deepEqual(await listRouteExecutionWorklist(client, planner, { orderId: order.id, maxCompletedMinutes: '24' }), emptyTimingPage);
+      assert.deepEqual(await listRouteExecutionWorklist(client, planner, { orderId: order.id, minCompletedMinutes: '26' }), emptyTimingPage);
+      assert.deepEqual(await listRouteExecutionWorklist(client, other, durationFilter), emptyTimingPage);
+      assert.deepEqual(await exportRouteExecutionWorklist(client, planner, durationFilter), {
+        schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, orderId: order.id,
+          minCompletedMinutes: 25, maxCompletedMinutes: 25, limit: 50 }, ...completed,
+      });
       throw rollbackReadyFixture;
     }), error => error === rollbackReadyFixture);
     await assert.rejects(worklist({ minReadyMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_READY_MINUTES' });
     await assert.rejects(worklist({ minRunningMinutes: '-1' }), { code: 'INVALID_ROUTE_EXECUTION_RUNNING_MINUTES' });
+    await assert.rejects(worklist({ minCompletedMinutes: '2', maxCompletedMinutes: '1' }),
+      { code: 'INVALID_ROUTE_EXECUTION_COMPLETED_MINUTES' });
     assert.deepEqual(await worklist(waiting), waitingPage);
     assert.deepEqual(await exportRouteExecutionWorklist(db, planner, waiting), {
       schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...waiting }, ...waitingPage,

@@ -9,6 +9,13 @@ const coverageIssues = new Set(['STATEMENT_MISSING', 'LINK_MISMATCH', 'PAYMENT_S
 const pageSize = 100;
 const minorAmount = /^(0|[1-9][0-9]{0,29})$/;
 
+function paymentBusinessDate(occurredAt) {
+  if (typeof occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(occurredAt)
+    || !isBusinessDate(occurredAt.slice(0, 10))) return null;
+  const time = Date.parse(occurredAt);
+  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : null;
+}
+
 export function requirePurchaseInvoiceBankReader(actor) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso à conferência bancária da nota de compra.', 'PURCHASE_INVOICE_BANK_ACCESS_DENIED');
@@ -16,7 +23,7 @@ export function requirePurchaseInvoiceBankReader(actor) {
 }
 
 export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId, {
-  status, issue, paymentId, postedFrom, postedTo, minAmountMinor, maxAmountMinor, limit, cursor,
+  status, issue, paymentId, postedFrom, postedTo, paymentFrom, paymentTo, minAmountMinor, maxAmountMinor, limit, cursor,
 } = {}) {
   requirePurchaseInvoiceBankReader(actor);
   if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
@@ -36,6 +43,10 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
   if ((postedFrom !== undefined && !isBusinessDate(postedFrom)) || (postedTo !== undefined && !isBusinessDate(postedTo))
     || (postedFrom && postedTo && postedFrom > postedTo)) {
     fail(400, 'Informe datas de lançamento válidas em ordem no formato AAAA-MM-DD.', 'INVALID_PURCHASE_INVOICE_BANK_POSTED_RANGE');
+  }
+  if ((paymentFrom !== undefined && !isBusinessDate(paymentFrom)) || (paymentTo !== undefined && !isBusinessDate(paymentTo))
+    || (paymentFrom && paymentTo && paymentFrom > paymentTo)) {
+    fail(400, 'Informe um intervalo válido de datas de pagamento em UTC.', 'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE');
   }
   for (const bound of [minAmountMinor, maxAmountMinor]) {
     if (bound !== undefined && (typeof bound !== 'string' || bound !== bound.trim() || !minorAmount.test(bound))) {
@@ -93,23 +104,27 @@ export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, in
     group.count += 1;
     group.amountMinor += BigInt(amountMinor);
     summary.set(status, group);
-    return { paymentId: payment.id, paymentStatus: payment.status, amountMinor, status, issues,
+    return { paymentId: payment.id, paymentStatus: payment.status, amountMinor, paymentOn: paymentBusinessDate(payment.occurredAt), status, issues,
       statementEntryId, linkedStatementId: linked?.id ?? null,
       statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
         direction: observed.direction, postedOn: observed.postedOn } : null };
   });
   const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
-  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo,
+  const filters = Object.fromEntries(Object.entries({ status, issue, paymentId: selectedPaymentId, postedFrom, postedTo, paymentFrom, paymentTo,
     minAmountMinor, maxAmountMinor, limit: paged ? size : undefined, cursor })
     .filter(([, value]) => value !== undefined));
   if (!Object.keys(filters).length) return report;
   const hasPostedRange = postedFrom !== undefined || postedTo !== undefined;
+  const hasPaymentRange = paymentFrom !== undefined || paymentTo !== undefined;
   const filtered = records.filter(record => (status === undefined || record.status === status)
     && (issue === undefined || record.issues.includes(issue))
     && (selectedPaymentId === undefined || record.paymentId === selectedPaymentId)
     && (minimum === null || BigInt(record.amountMinor) >= minimum)
     && (maximum === null || BigInt(record.amountMinor) <= maximum)
+    && (!hasPaymentRange || (record.paymentOn
+      && (paymentFrom === undefined || record.paymentOn >= paymentFrom)
+      && (paymentTo === undefined || record.paymentOn <= paymentTo)))
     && (!hasPostedRange || (record.statement?.postedOn
       && (postedFrom === undefined || record.statement.postedOn >= postedFrom)
       && (postedTo === undefined || record.statement.postedOn <= postedTo))));

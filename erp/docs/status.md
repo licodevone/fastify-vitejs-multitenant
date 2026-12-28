@@ -285,6 +285,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O histórico de aceites por onda permite aferir o tempo entre a conclusão, a confirmação e o parecer, com meta opcional.
 - Banco. O dossiê da conferência projetada indica se o vínculo efetivo é compatível, divergente, desfeito ou ainda sem evidência suficiente.
 
+- Contabilidade. A série mensal de caixa detalha saldos e movimentos por conta e moeda, inclusive nos meses sem movimento.
+- Compras. A conferência bancária da nota filtra pagamentos pela data UTC do registro, inclusive sem linha de extrato.
+- Implantação. O histórico de aceites filtra pelo cumprimento da meta e totaliza cada situação em todo o intervalo consultado.
+- Produção. A fila de etapas encerradas de ordens liberadas filtra a duração entre os eventos de início e fim, em minutos completos.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

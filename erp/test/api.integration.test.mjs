@@ -2431,6 +2431,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const stepFinished = await post(operator, `${stepActions}/finish`, stepReason);
   assert.equal(stepFinished.statusCode, 200, stepFinished.payload);
   assert.equal(stepFinished.json().step.lifecycleStatus, 'FINISHED');
+  const completedRouteQuery = `sku=KIT&orderId=${production.id}&minCompletedMinutes=0`;
+  const completedRoute = await get(`/api/production/route-execution/worklist?${completedRouteQuery}`, planner);
+  assert.deepEqual(completedRoute.steps.map(row => [row.stepSequence, row.lifecycleStatus]), [[1, 'FINISHED']]);
+  assert.equal(new Date(completedRoute.steps[0].finishedAt).toISOString(), stepFinished.json().step.finishedAt);
+  const completedRouteFile = await get(`/api/production/route-execution/worklist/export?${completedRouteQuery}`, planner);
+  assert.equal(completedRouteFile.filters.minCompletedMinutes, 0);
+  assert.deepEqual(completedRouteFile.steps, completedRoute.steps);
   const updatedRouteExecution = await get(executionUrl, productionManager);
   assert.equal(updatedRouteExecution.steps[0].actualMinutes, '14');
   assert.equal(updatedRouteExecution.steps[0].finishReason, stepReason.reason);
@@ -6116,6 +6123,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchaseBankFile.statusCode, 200, purchaseBankFile.payload);
   assert.match(purchaseBankFile.headers['content-disposition'], /conferencia-bancaria-nota-compra\.json/);
   assert.deepEqual(purchaseBankFile.json(), purchaseBankCoverage);
+  const paymentDay = new Date(matchedPurchasePayment.occurredAt).toISOString().slice(0, 10);
+  const paymentDateQuery = '&' + new URLSearchParams({ paymentFrom: paymentDay, paymentTo: paymentDay, limit: '1' });
+  const purchaseBankByPaymentDate = await get(purchaseBankPath + paymentDateQuery, controller);
+  assert.deepEqual(purchaseBankByPaymentDate.filters, { paymentFrom: paymentDay, paymentTo: paymentDay, limit: 1 });
+  assert.deepEqual(purchaseBankByPaymentDate.records.map(row => [row.paymentId, row.paymentOn]), [['P-EXTRATO', paymentDay]]);
+  assert.deepEqual(purchaseBankByPaymentDate.summary, purchaseBankCoverage.summary);
+  assert.deepEqual(await get(purchaseBankPath + paymentDateQuery + '&download=1', controller), purchaseBankByPaymentDate);
+  assert.equal((await get(purchaseBankPath + '&paymentTo=2026-02-30', controller, 400)).code,
+    'INVALID_PURCHASE_INVOICE_BANK_PAYMENT_RANGE');
   const pendingImportReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=UNMATCHED`, controller);
   assert.equal(pendingImportReceipts.receipts[0].unmatchedLineCount, String(submittedStatement.entries.length - 1));
   assert.deepEqual((await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=MATCHED`, controller)).receipts, []);
@@ -7470,7 +7486,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${pilotAcceptancesPath}?${pilotHistoryQuery}&download=1`, rolloutApprover), pilotHistoryPage);
   const timedPilotHistoryQuery = `${pilotHistoryQuery}&timing=1&targetHours=4`;
   const timedPilotHistory = await get(`${pilotAcceptancesPath}?${timedPilotHistoryQuery}`, rolloutPlanner);
-  assert.deepEqual(timedPilotHistory, { ...pilotHistoryPage, filters: { ...pilotHistoryPage.filters, timing: '1', targetHours: 4 } });
+  assert.deepEqual(timedPilotHistory, {
+    ...pilotHistoryPage, filters: { ...pilotHistoryPage.filters, timing: '1', targetHours: 4 },
+    targetSummary: { withinTarget: '0', overdue: '0', unclassified: '0' },
+  });
+  const filteredPilotTarget = `${timedPilotHistoryQuery}&targetStatus=OVERDUE`;
+  assert.deepEqual(await get(`${pilotAcceptancesPath}?${filteredPilotTarget}&download=1`, rolloutPlanner), {
+    ...timedPilotHistory, filters: { ...timedPilotHistory.filters, targetStatus: 'OVERDUE' },
+  });
   assert.deepEqual(await get(`${pilotAcceptancesPath}?${timedPilotHistoryQuery}&download=1`, rolloutApprover), timedPilotHistory);
   assert.equal((await get(`${pilotAcceptancesPath}?targetHours=87601`, rolloutPlanner, 400)).code,
     'INVALID_PILOT_ACCEPTANCE_HISTORY_TARGET');
@@ -8814,6 +8837,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashSeriesDownload.statusCode, 200, cashSeriesDownload.payload);
   assert.equal(cashSeriesDownload.headers['content-disposition'], 'attachment; filename="serie-movimentos-caixa.json"');
   assert.deepEqual(cashSeriesDownload.json(), cashSeries);
+  const cashSeriesDetailPath = `${cashSeriesPath}&accountBreakdown=1`;
+  const cashSeriesDetail = await get(cashSeriesDetailPath, controller);
+  assert.equal(cashSeriesDetail.accountBreakdown, '1');
+  assert.deepEqual(cashSeriesDetail.currencies[0].periods[1].accountBalances, cashAccountDetail.currencies[0].accountBalances);
+  assert.deepEqual(await get(`${cashSeriesDetailPath}&download=1`, controller), cashSeriesDetail);
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
