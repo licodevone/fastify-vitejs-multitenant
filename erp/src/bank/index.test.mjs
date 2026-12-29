@@ -1742,6 +1742,42 @@ test('saldo do extrato compara valores exatos por conta, moeda e período', { sk
       netMinor: '-25', closingMinor: '18014398509481947', entryCount: '1', unmatchedCount: '0',
       unmatchedCreditMinor: '0', unmatchedDebitMinor: '0' },
   ]);
+  await t.test('reconstitui saldos e conciliações no fim do dia UTC', async () => {
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT historical_bank_balance_fixture');
+      const purchaseId = 'c90fb291-9fca-455b-9e52-33e2ad86e1f6';
+      await client.query(`UPDATE erp_bank_statement_entry entry SET imported_at =
+          CASE WHEN reference = 'C-02' THEN '2000-01-02T00:00:00Z'::timestamptz ELSE '2000-01-01T12:00:00Z'::timestamptz END
+        FROM erp_bank_statement_account account WHERE account.id = entry.account_id AND account.code = 'HML'
+          AND entry.company_id = 'co' AND entry.branch_id = 'main'`);
+      await client.query(`INSERT INTO erp_bank_statement_reconciliation_event
+        (statement_entry_id, action, document_type, order_id, document_id, actor_id, occurred_at)
+        SELECT id, 'MATCHED', 'PURCHASE_PAYMENT', $1, 'P-01', 'controller', '2000-01-01T23:59:59.999999Z'
+        FROM erp_bank_statement_entry WHERE company_id = 'co' AND branch_id = 'main' AND reference = 'D-01'`, [purchaseId]);
+      await client.query(`INSERT INTO erp_bank_statement_reconciliation_event
+        (statement_entry_id, action, document_type, order_id, document_id, actor_id, occurred_at)
+        SELECT id, 'UNMATCHED', 'PURCHASE_PAYMENT', $1, 'P-01', 'controller', '2000-01-02T00:00:00Z'
+        FROM erp_bank_statement_entry WHERE company_id = 'co' AND branch_id = 'main' AND reference = 'D-01'`, [purchaseId]);
+      const selection = { ...filters, asOf: '2000-01-01', daily: '1' };
+      const historical = await readBankStatementBalance(client, treasury, selection);
+      assert.equal(historical.asOf, '2000-01-01');
+      assert.equal(historical.entryCount, '2');
+      assert.equal(historical.creditMinor, String(Number.MAX_SAFE_INTEGER));
+      assert.equal(historical.unmatchedDebitMinor, '0');
+      assert.equal(historical.dailyBalances[1].unmatchedCount, '0');
+      const checkpoints = [{ date: filters.to, closingMinor: filters.declaredClosingMinor }];
+      const nextDay = await compareBankStatementClosingBalances(client, treasury, { ...selection, asOf: '2000-01-02', checkpoints });
+      assert.equal(nextDay.asOf, '2000-01-02');
+      assert.equal(nextDay.entryCount, '3');
+      assert.equal(nextDay.unmatchedDebitMinor, '25');
+      assert.equal(nextDay.checkpoints[0].status, 'CONSISTENT');
+      await client.query('ROLLBACK TO SAVEPOINT historical_bank_balance_fixture');
+    });
+    await assert.rejects(readBankStatementBalance(null, treasury, { ...filters, asOf: '2000-02-30' }),
+      { code: 'INVALID_BANK_STATEMENT_BALANCE_CUTOFF' });
+    await assert.rejects(createBankBalanceEvidence(null, treasury, { ...filters, asOf: '2000-01-01', sourceReference: 'HISTÓRICO' }),
+      { code: 'BANK_BALANCE_EVIDENCE_HISTORICAL' });
+  });
   assert.deepEqual((await readBankStatementBalance(db, controller, { ...filters, currency: 'USD', daily: '1' })).dailyBalances, []);
   const checkpoints = [{ date: '2026-12-21', closingMinor: filters.declaredClosingMinor },
     { date: '2026-12-19', closingMinor: '-10' }, { date: '2026-12-20', closingMinor: '18014398509481973' }];

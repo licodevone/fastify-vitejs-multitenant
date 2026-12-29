@@ -414,6 +414,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal. A comparação de ensaios internos de NF-e preserva o corte UTC da fila para ambos os pareceres.
 - Operação técnica. A fila de alertas filtra pela data UTC de reconhecimento e resume o tempo entre registro e reconhecimento antes da paginação.
 
+- Patrimônio. A lista de ativos reconstitui a situação até a data de corte UTC e passa a data ao dossiê e à projeção.
+- Tesouraria. A conferência de saldo e dos pontos de controle usa as importações e os eventos de conciliação disponíveis no corte UTC.
+- Cadastros. Os dossiês de produtos e parceiros reconstituem versão e trilha conhecidas até a data UTC consultada.
+- Transporte. A fila de estimativas de frete filtra pela data UTC do parecer em conjunto com a situação e o corte histórico.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

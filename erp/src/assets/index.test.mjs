@@ -139,6 +139,18 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   const historicalDisposal = await getAssetSchedule(db, stateManager, asset.id, { asOf: '2027-02-02' });
   assert.deepEqual(historicalDisposal, { ...exported.schedule, asOf: '2027-02-02' });
 
+  const historicalDisposed = await getAsset(db, stateManager, asset.id, { asOf: '2027-02-02' });
+  for (const { history, asOf, ...snapshot } of [historicalDraft, historicalActive, historicalDisposed]) {
+    const filters = { asOf, q: asset.assetTag, status: snapshot.status, limit: 1 };
+    const registry = await listAssetRegistry(db, stateManager, filters);
+    assert.deepEqual(registry, { asOf, assets: [snapshot], total: '1', truncated: false, nextCursor: null });
+    const { asOf: cutoff, ...page } = registry;
+    assert.deepEqual(await exportAssetRegistry(db, stateManager, filters), { schemaVersion: 1, filters, ...page });
+  }
+  assert.deepEqual((await listAssetRegistry(db, stateManager, { asOf: '2026-12-10', q: asset.assetTag })).assets, []);
+  await assert.rejects(listAssetRegistry(db, stateManager, { asOf: '2026-12-17', status: 'ACTIVE', cursor: asset.id }),
+    { code: 'INVALID_ASSET_REGISTRY_CURSOR' });
+
   const largest = await create(registrar, { ...draft, assetTag: 'MAQUINA-02', acquisitionAmountMinor: Number.MAX_SAFE_INTEGER, residualAmountMinor: 1 });
   await transaction(db, client => actOnAsset(client, manager, largest.id, 'activate',
     { effectiveDate: '2026-12-17', reason: 'Ativação para conferência de precisão' }));

@@ -5389,6 +5389,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]);
   assert.deepEqual(await get(`/api/assets/export?${assetAcquisitionQuery}`, registrar),
     { schemaVersion: 1, filters: assetAcquisitionFilters, truncated: false, ...assetAcquisitionRegistry });
+  const historicalAssetFilters = { ...assetAcquisitionFilters, asOf: '2000-01-01' };
+  const historicalAssetQuery = new URLSearchParams(historicalAssetFilters);
+  const historicalAssets = await get(`/api/assets?${historicalAssetQuery}`, registrar);
+  assert.deepEqual(historicalAssets, { assets: [], asOf: '2000-01-01', acquisitionSummary: [] });
+  assert.deepEqual(await get(`/api/assets/export?${historicalAssetQuery}`, registrar), {
+    schemaVersion: 1, filters: historicalAssetFilters, assets: [], truncated: false, acquisitionSummary: [],
+  });
   await get('/api/assets?acquiredTo=2026-02-30', registrar, 400);
   const assetPurchaseQuery = new URLSearchParams({ purchaseId: linkedPurchase.id, invoiceId: bill.invoiceId, sku: 'CAIXA' });
   const assetPurchasePath = `${assetUrl}/acquisition/purchase-preview?${assetPurchaseQuery}`;

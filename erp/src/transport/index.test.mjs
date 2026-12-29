@@ -418,6 +418,18 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.deepEqual(await exportFreightEstimates(db, receiver, load.id, selection), {
         schemaVersion: 1, loadId: load.id, filters: selection, ...historical,
       });
+      const approvedWindow = { asOf: selection.asOf, status: 'APPROVED', reviewedFrom: '2099-01-01', reviewedTo: '2099-01-01' };
+      const approvedInWindow = await listFreightEstimates(db, receiver, load.id, approvedWindow);
+      assert.deepEqual(approvedInWindow.estimates.map(row => row.id), [previous]);
+      assert.deepEqual(await exportFreightEstimates(db, receiver, load.id, approvedWindow), {
+        schemaVersion: 1, loadId: load.id, filters: approvedWindow, ...approvedInWindow,
+      });
+      const laterReview = { status: 'REJECTED', reviewedFrom: '2099-01-02', reviewedTo: '2099-01-02' };
+      assert.deepEqual((await listFreightEstimates(db, receiver, load.id, laterReview)).estimates.map(row => row.id), [latest]);
+      assert.deepEqual((await listFreightEstimates(db, receiver, load.id, { ...laterReview, asOf: selection.asOf })).estimates, []);
+      assert.deepEqual((await listFreightEstimates(db, receiver, load.id, { ...approvedWindow, status: 'DRAFT' })).estimates, []);
+      await assert.rejects(listFreightEstimates(db, receiver, load.id, { reviewedFrom: '2099-01-02', reviewedTo: '2099-01-01' }),
+        { code: 'INVALID_TRANSPORT_FREIGHT_REVIEW_RANGE' });
       const historicalComparison = await compareFreightEstimates(db, receiver, load.id, { fromRevision: 3, toRevision: 4, asOf: selection.asOf });
       assert.deepEqual([historicalComparison.before.status, historicalComparison.after.status, historicalComparison.variation.totalMinor],
         ['APPROVED', 'DRAFT', '1']);

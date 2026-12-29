@@ -785,7 +785,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const base = `/api/catalog/${collection}`;
     app.get(base, async request => list(pool, requireActor(request), request.query.cursor ?? null, request.query));
     app.get(`${base}/:id/export`, async (request, reply) => {
-      const dossier = await exportDossier(pool, requireActor(request), request.params.id);
+      const dossier = await exportDossier(pool, requireActor(request), request.params.id, request.query);
       return reply.header('Content-Disposition', `attachment; filename="${filename}"`)
         .header('Cache-Control', 'private, no-store').send(dossier);
     });

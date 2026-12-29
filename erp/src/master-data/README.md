@@ -9,6 +9,8 @@ O painel de cadastros oferece um download JSON para cada parceiro e produto. Os 
 
 Os dossiês incluem autoria e data em até 100 versões registradas, da mais recente para a mais antiga. `historyTruncated` sinaliza versões adicionais. A criação registrada tem `before: null`. Um cadastro sem eventos registrados tem histórico vazio.
 
+Use `asOf=AAAA-MM-DD` ou **Dossiê por data de corte** para baixar a versão registrada até o fim do dia UTC. O arquivo usa a última versão conhecida naquela data, inclui a trilha disponível no mesmo corte e continua omitindo razão social e identificador fiscal dos parceiros. Se nenhuma versão estiver registrada até a data consultada, o dossiê histórico retorna `MASTER_DATA_CUTOFF_VERSION_NOT_FOUND`.
+
 As listas de `/api/catalog/products` e `/api/catalog/partners` aplicam os filtros ao cadastro da empresa antes da paginação. Ambas aceitam `active=true` ou `active=false`. A lista de produtos combina SKU exato (`sku`) e trecho literal do nome (`name`, sem distinção de maiúsculas). A lista de parceiros combina UUID (`id`), tipo exato (`kind`) e país fiscal (`taxCountry`). Os downloads de `/export` preservam o recorte, o cursor e os metadados permitidos.
 
 O cadastro de parceiros também aceita `name` para buscar um trecho literal da razão social, sem distinção de maiúsculas. Com `limit` de 1 a 100, a lista e o JSON informam `total` antes do cursor. A exportação sinaliza a busca com `nameSearchApplied`, sem incluir o trecho consultado.

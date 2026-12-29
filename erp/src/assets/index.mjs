@@ -115,8 +115,11 @@ export function assetPostingStatusFilter(status) {
   return status;
 }
 
-async function readAssetRegistry(db, actor, { status, q = '', currency, acquiredFrom, acquiredTo, limit, cursor } = {}) {
+async function readAssetRegistry(db, actor, { status, q = '', currency, acquiredFrom, acquiredTo, limit, cursor, asOf } = {}) {
   authorize(actor);
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte UTC válida para o cadastro patrimonial.', 'INVALID_ASSET_CUTOFF');
+  }
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o cadastro patrimonial.', 'INVALID_ASSET_STATUS');
   }
@@ -138,17 +141,32 @@ async function readAssetRegistry(db, actor, { status, q = '', currency, acquired
   const cursorError = () => fail(400, 'Informe um cursor de ativo desta filial.', 'INVALID_ASSET_REGISTRY_CURSOR');
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuidPattern.test(cursor))) cursorError();
   const paged = limit !== undefined || cursor !== undefined;
+  const scopedAssets = asOf === undefined ? 'SELECT * FROM erp_fixed_asset WHERE company_id = $1 AND branch_id = $2'
+    : `SELECT a.id, a.company_id, a.branch_id, a.asset_tag, a.name, a.currency, a.acquisition_date, a.acquisition_amount_minor,
+        a.residual_amount_minor, a.useful_life_months, a.created_by, a.created_at,
+        CASE WHEN events.disposal_date IS NOT NULL THEN 'DISPOSED'
+          WHEN events.activation_date IS NOT NULL THEN 'ACTIVE' ELSE 'DRAFT' END AS status,
+        events.activated_by, events.activation_date, events.disposed_by, events.disposal_date
+      FROM erp_fixed_asset a CROSS JOIN (SELECT (($11::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at) cutoff
+      CROSS JOIN LATERAL (
+        SELECT max(actor_id) FILTER (WHERE action = 'activate') AS activated_by,
+          max(effective_date) FILTER (WHERE action = 'activate') AS activation_date,
+          max(actor_id) FILTER (WHERE action = 'dispose') AS disposed_by,
+          max(effective_date) FILTER (WHERE action = 'dispose') AS disposal_date
+        FROM erp_fixed_asset_event WHERE asset_id = a.id AND occurred_at < ends_at
+      ) events
+      WHERE a.company_id = $1 AND a.branch_id = $2 AND a.created_at < ends_at`;
   const { rows } = await db.query(
     `WITH scoped AS NOT MATERIALIZED (
-      SELECT * FROM erp_fixed_asset WHERE company_id = $1 AND branch_id = $2
-    ), anchor AS (
-      SELECT created_at, id FROM scoped WHERE id = $7::uuid
+      ${scopedAssets}
     ), filtered AS NOT MATERIALIZED (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4 = '' OR strpos(lower(asset_tag), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
         AND ($6::text IS NULL OR currency = $6)
         AND ($9::date IS NULL OR acquisition_date >= $9)
         AND ($10::date IS NULL OR acquisition_date <= $10)
+    ), anchor AS (
+      SELECT created_at, id FROM ${asOf === undefined ? 'scoped' : 'filtered'} WHERE id = $7::uuid
     ), acquisition_totals AS (
       SELECT currency, count(*)::text AS "assetCount", sum(acquisition_amount_minor)::text AS "acquisitionAmountMinor",
         sum(residual_amount_minor)::text AS "residualAmountMinor"
@@ -160,13 +178,15 @@ async function readAssetRegistry(db, actor, { status, q = '', currency, acquired
     FROM (SELECT CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
       coalesce((SELECT jsonb_agg(to_jsonb(acquisition_totals) ORDER BY currency) FROM acquisition_totals), '[]'::jsonb) AS "acquisitionSummary") totals
     LEFT JOIN page a ON true ORDER BY a.created_at DESC, a.id DESC`,
-    [actor.companyId, actor.branchId, status ?? null, term, size + 1, currency ?? null, cursor ?? null, paged, acquiredFrom ?? null, acquiredTo ?? null],
+    [actor.companyId, actor.branchId, status ?? null, term, size + 1, currency ?? null, cursor ?? null, paged, acquiredFrom ?? null,
+      acquiredTo ?? null, ...(asOf === undefined ? [] : [asOf])],
   );
   if (!rows[0].cursorFound) cursorError();
   const assets = rows[0].id === null ? [] : rows.slice(0, size).map(assetData);
   const truncated = rows.length > size;
   const filters = { status: status ?? null, ...(term ? { q: term } : {}), ...(currency === undefined ? {} : { currency }),
     ...(acquiredFrom === undefined ? {} : { acquiredFrom }), ...(acquiredTo === undefined ? {} : { acquiredTo }),
+    ...(asOf === undefined ? {} : { asOf }),
     ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   return { filters, assets, truncated, ...(hasAcquisitionRange ? { acquisitionSummary: rows[0].acquisitionSummary } : {}),
     ...(paged ? { total: rows[0].total, nextCursor: truncated ? assets.at(-1).id : null } : {}) };
@@ -179,7 +199,7 @@ export async function listAssets(db, actor, selection) {
 
 export async function listAssetRegistry(db, actor, selection) {
   const { assets, total, nextCursor, truncated, acquisitionSummary } = await readAssetRegistry(db, actor, selection);
-  return { assets, ...(total === undefined ? {} : { total, nextCursor, truncated }),
+  return { assets, ...(selection?.asOf === undefined ? {} : { asOf: selection.asOf }), ...(total === undefined ? {} : { total, nextCursor, truncated }),
     ...(acquisitionSummary === undefined ? {} : { acquisitionSummary }) };
 }
 

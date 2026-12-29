@@ -6129,8 +6129,35 @@ function renderCatalogSection(type) {
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
     dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
+    const historical = element("details");
+    const cutoffForm = element("form", undefined, "filter");
+    const consultCutoff = element("button", "Consultar", "secondary");
+    consultCutoff.type = "submit";
+    cutoffForm.append(field("asOf", "Versões registradas até (UTC)", { type: "date" }), consultCutoff);
+    const cutoffResult = element("div");
+    cutoffResult.setAttribute("aria-live", "polite");
+    cutoffForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (consultCutoff.disabled) return;
+      const query = new URLSearchParams(new FormData(cutoffForm));
+      consultCutoff.disabled = true;
+      cutoffResult.textContent = "Consultando a trilha do cadastro…";
+      try {
+        const url = `${dossier.getAttribute("href")}?${query}`;
+        const report = await api(url);
+        const version = partner ? report.partner : report.product;
+        const downloadAtCutoff = element("a", "Baixar dossiê do corte em JSON", "secondary");
+        downloadAtCutoff.href = url;
+        cutoffResult.replaceChildren(
+          element("p", `Versão ${version.version} em ${report.asOf} (UTC) · ${version.active ? "Ativo" : "Inativo"}`),
+          downloadAtCutoff,
+        );
+      } catch (error) { cutoffResult.textContent = error.message; }
+      finally { consultCutoff.disabled = false; }
+    });
+    historical.append(element("summary", "Dossiê por data de corte"), cutoffForm, cutoffResult);
     const evidence = element("div");
-    evidence.append(dossier);
+    evidence.append(dossier, historical);
     if (record.version > 1) evidence.append(renderCatalogVersionComparison(type, record));
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),

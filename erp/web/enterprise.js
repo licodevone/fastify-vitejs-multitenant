@@ -398,21 +398,25 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
   const submit = element("button", "Consultar estimativas", "secondary");
   submit.type = "submit";
   form.append(field("status", "Situação da estimativa", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }), submit);
+    field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
+    field("reviewedFrom", "Parecer a partir de (UTC)", { optional: true, type: "date" }),
+    field("reviewedTo", "Parecer até (UTC)", { optional: true, type: "date" }), submit);
   result.setAttribute("aria-live", "polite");
   details.append(element("summary", "Estimativas de frete"), form, result);
-  async function refresh({ status, asOf } = {}) {
+  async function refresh({ status, asOf, reviewedFrom, reviewedTo } = {}) {
     if (submit.disabled) return;
     submit.disabled = true;
     const params = new URLSearchParams();
     if (status) params.set("status", status);
     if (asOf) params.set("asOf", asOf);
+    if (reviewedFrom) params.set("reviewedFrom", reviewedFrom);
+    if (reviewedTo) params.set("reviewedTo", reviewedTo);
     const query = params.size ? `?${params}` : "";
     result.textContent = "Carregando estimativas…";
     try {
       const [{ estimates, truncated }, drafts] = await Promise.all([
         api(`${path}${query}`),
-        !asOf && dispatcher && status && status !== "DRAFT" ? api(`${path}?status=DRAFT`) : null,
+        !asOf && dispatcher && ((status && status !== "DRAFT") || reviewedFrom || reviewedTo) ? api(`${path}?status=DRAFT`) : null,
       ]);
       const rows = estimates.map(estimate => {
         const controls = element("div", undefined, "filter");
@@ -428,10 +432,10 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
           ["Pedágios", estimate.tollsMinor], ["Adicionais", estimate.surchargeMinor],
         ].map(([caption, amount]) => [caption, accountingMoney(amount, estimate.currency)])));
         return [estimate.revision, labels[estimate.status], accountingMoney(estimate.totalMinor, estimate.currency),
-          breakdown, estimate.reviewReason ?? estimate.reason, ...(asOf ? [] : [controls])];
+          breakdown, estimate.reviewedAt?.slice(0, 10) ?? "—", estimate.reviewReason ?? estimate.reason, ...(asOf ? [] : [controls])];
       });
       result.replaceChildren(...(asOf ? [element("p", `Situação registrada até o fim de ${asOf} (UTC).`)] : []),
-        rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Registro", ...(asOf ? [] : ["Ações"])], rows)
+        rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Data do parecer (UTC)", "Registro", ...(asOf ? [] : ["Ações"])], rows)
         : element("p", "Nenhuma estimativa nesta carga."));
       if (truncated) result.append(element("p", "Exibindo as revisões mais recentes."));
       const download = element("a", "Baixar estimativas de frete em JSON", "secondary");

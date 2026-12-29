@@ -246,33 +246,43 @@ const partnerSnapshot = column => `CASE WHEN ${column} IS NULL THEN NULL ELSE js
   'id', ${column}->'id', 'taxCountry', ${column}->'taxCountry', 'kind', ${column}->'kind',
   'active', ${column}->'active', 'version', ${column}->'version')) END`;
 
-async function readDossier(db, companyId, entity, id) {
+async function readDossier(db, companyId, entity, id, { asOf } = {}) {
+  if (asOf !== undefined && !isBusinessDate(asOf)) {
+    fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_MASTER_DATA_DOSSIER_CUTOFF');
+  }
   const partner = entity === 'partner';
   const registry = partner ? `SELECT ${partnerMetadataFields} FROM erp_partner WHERE company_id = $1 AND id = $2::uuid`
     : `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND sku = $2`;
   const before = partner ? partnerSnapshot('before_snapshot') : 'before_snapshot';
   const after = partner ? partnerSnapshot('after_snapshot') : 'after_snapshot';
-  const { rows: [row] } = await db.query(`WITH current_record AS (${registry})
-    SELECT to_jsonb(current_record) AS record, ARRAY(
+  const { rows: [row] } = await db.query(`WITH current_record AS (${registry}), history AS (
+    SELECT version, actor_id, occurred_at, ${before} AS before_record, ${after} AS after_record
+    FROM erp_master_change WHERE company_id = $1 AND entity = $3 AND entity_id = $4
+      AND ($5::date IS NULL OR occurred_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ORDER BY version DESC LIMIT 101
+  )
+    SELECT CASE WHEN $5::date IS NULL THEN to_jsonb(current_record)
+      ELSE (SELECT after_record FROM history ORDER BY version DESC LIMIT 1) END AS record, ARRAY(
       SELECT jsonb_build_object('version', version, 'actorId', actor_id, 'occurredAt', occurred_at,
-        'before', ${before}, 'after', ${after})
-      FROM erp_master_change WHERE company_id = $1 AND entity = $3 AND entity_id = $4
-      ORDER BY version DESC LIMIT 101
-    ) AS history FROM current_record`, [companyId, id, entity, id]);
+        'before', before_record, 'after', after_record)
+      FROM history ORDER BY version DESC
+    ) AS history FROM current_record`, [companyId, id, entity, id, asOf ?? null]);
   if (!row && partner) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
   if (!row) fail(404, 'Produto não encontrado.', 'PRODUCT_NOT_FOUND');
-  return { schemaVersion: 1, [entity]: row.record, history: row.history.slice(0, 100), historyTruncated: row.history.length > 100 };
+  if (!row.record) fail(404, 'Nenhuma versão registrada até a data de corte.', 'MASTER_DATA_CUTOFF_VERSION_NOT_FOUND');
+  return { schemaVersion: 1, [entity]: row.record, history: row.history.slice(0, 100), historyTruncated: row.history.length > 100,
+    ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function exportPartnerDossier(db, actor, id) {
+export async function exportPartnerDossier(db, actor, id, selection) {
   assertDossierAccess(actor);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
-  return readDossier(db, actor.companyId, 'partner', id.toLowerCase());
+  return readDossier(db, actor.companyId, 'partner', id.toLowerCase(), selection);
 }
 
-export async function exportProductDossier(db, actor, sku) {
+export async function exportProductDossier(db, actor, sku, selection) {
   assertDossierAccess(actor);
-  return readDossier(db, actor.companyId, 'product', validateSku(sku));
+  return readDossier(db, actor.companyId, 'product', validateSku(sku), selection);
 }
 
 function readComparisonVersion(value, errorCode) {

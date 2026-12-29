@@ -276,4 +276,26 @@ test('dossiês guardam autoria e versões no escopo da empresa, com metadados mi
     { code: 'PRODUCT_VERSION_NOT_FOUND' });
   await assert.rejects(compareProductVersions(null, reviewer, product.sku, { fromVersion: 3, toVersion: 1 }),
     { code: 'INVALID_PRODUCT_COMPARISON_VERSION' });
+
+  await db.query(`UPDATE erp_master_change SET occurred_at = CASE version
+      WHEN 1 THEN '2000-01-01T23:59:59.999999Z'::timestamptz ELSE '2000-01-02T00:00:00Z'::timestamptz END
+    WHERE company_id = 'co' AND (
+      (entity = 'partner' AND entity_id = $1) OR (entity = 'product' AND entity_id = $2))`, [partner.id, product.sku]);
+  const cutoff = { asOf: '2000-01-01' };
+  const historicalPartner = await exportPartnerDossier(db, reviewer, partner.id, cutoff);
+  assert.deepEqual(historicalPartner.partner, { id: partner.id, taxCountry: 'BR', kind: 'supplier', active: true, version: 1 });
+  assert.deepEqual(historicalPartner.history.map(row => row.version), [1]);
+  assert.equal(historicalPartner.asOf, cutoff.asOf);
+  assert.doesNotMatch(JSON.stringify(historicalPartner), /Nome fiscal|04252011000110|taxId/);
+  const historicalProduct = await exportProductDossier(db, reviewer, product.sku, cutoff);
+  assert.deepEqual(historicalProduct.product, product);
+  assert.deepEqual(historicalProduct.history.map(row => row.version), [1]);
+  assert.equal(historicalProduct.asOf, cutoff.asOf);
+  assert.deepEqual((await exportProductDossier(db, reviewer, product.sku, { asOf: '2000-01-02' })).product, inactive);
+  await assert.rejects(exportProductDossier(db, { ...reviewer, companyId: 'other' }, product.sku, cutoff),
+    { code: 'MASTER_DATA_CUTOFF_VERSION_NOT_FOUND' });
+  await assert.rejects(exportPartnerDossier(db, reviewer, partner.id, { asOf: '1999-12-31' }),
+    { code: 'MASTER_DATA_CUTOFF_VERSION_NOT_FOUND' });
+  await assert.rejects(exportProductDossier(null, reviewer, product.sku, { asOf: '2000-02-30' }),
+    { code: 'INVALID_MASTER_DATA_DOSSIER_CUTOFF' });
 });

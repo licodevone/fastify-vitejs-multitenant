@@ -328,13 +328,14 @@ export function renderFixedAssets(container, {
   const base = "/api/assets";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Ativos patrimoniais"));
-  if (actor.role === "asset_registrar") heading.append(button("Cadastrar ativo", () => openOperationalForm("Cadastrar ativo patrimonial", base, [
+  const createButton = actor.role === "asset_registrar" ? button("Cadastrar ativo", () => openOperationalForm("Cadastrar ativo patrimonial", base, [
     { name: "assetTag", label: "Identificação patrimonial" }, { name: "name", label: "Nome do ativo" },
     { name: "acquisitionDate", label: "Data de aquisição", options: { type: "date" } },
     { name: "acquisitionAmountMinor", label: "Valor de aquisição (R$)", minor: true, options: { inputMode: "decimal" } },
     { name: "residualAmountMinor", label: "Valor residual (R$)", minor: true, options: { inputMode: "decimal", optional: true } },
     { name: "usefulLifeMonths", label: "Vida útil em meses", options: { type: "number", min: 1 } },
-  ])));
+  ])) : null;
+  if (createButton) heading.append(createButton);
   const detail = element("section", undefined, "accounting-section");
   detail.setAttribute("aria-live", "polite");
   const states = { DRAFT: "Rascunho", ACTIVE: "Ativo", DISPOSED: "Baixado" };
@@ -478,12 +479,12 @@ export function renderFixedAssets(container, {
       detail.append(download);
     } catch (error) { if (selection === current) detail.textContent = error.message; }
   }
-  function showAssetSnapshot(asset, path, { title, url, filename, linkLabel, render }) {
+  function showAssetSnapshot(asset, path, { title, url, filename, linkLabel, render, initialCutoff }) {
     const current = ++selection;
     const form = element("form", undefined, "filter");
     const submit = element("button", "Consultar", "secondary");
     submit.type = "submit";
-    form.append(field("asOf", "Registrado até (UTC)", { type: "date", optional: true }), submit);
+    form.append(field("asOf", "Registrado até (UTC)", { type: "date", optional: true, value: initialCutoff ?? "" }), submit);
     const output = element("div");
     output.setAttribute("aria-live", "polite");
     async function load() {
@@ -510,17 +511,18 @@ export function renderFixedAssets(container, {
     detail.replaceChildren(element("h3", `${title} · ${asset.assetTag}`), form, output);
     void load();
   }
-  const assetRow = asset => {
+  const assetRow = (asset, asOf) => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
-    if (["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Conferir aquisição por compra",
+    if (!asOf && ["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Conferir aquisição por compra",
       () => showPurchaseAcquisition(asset, `${path}/acquisition/purchase-preview`)));
-    if (asset.status === "DISPOSED" && ["asset_manager", "accounting_manager"].includes(actor.role)) {
+    if (!asOf && asset.status === "DISPOSED" && ["asset_manager", "accounting_manager"].includes(actor.role)) {
       controls.append(button("Conferir baixa sem receita", () => showDisposalPreview(asset, `${path}/disposal`)));
       controls.append(button("Conferir alienação por venda", () => showSaleDisposal(asset, `${path}/disposal/sale-preview`)));
     }
     controls.append(button("Ver histórico patrimonial", () => showAssetSnapshot(asset, path, {
       title: "Histórico patrimonial", url: "", filename: "dossie-cadastro-patrimonial.json", linkLabel: "Baixar dossiê patrimonial em JSON",
+      initialCutoff: asOf,
       render: ({ asset: record }) => [element("p", `Situação: ${states[record.status]}.`),
         record.history.length ? makeTable(["Ação", "Data efetiva", "Registrada em", "Situação anterior", "Nova situação", "Autor", "Justificativa"],
           record.history.map(event => [
@@ -530,13 +532,14 @@ export function renderFixedAssets(container, {
     })));
     if (asset.status !== "DRAFT") controls.append(button("Ver projeção", () => showAssetSnapshot(asset, path, {
       title: "Projeção de depreciação", url: "/schedule", filename: "cronograma-depreciacao.json", linkLabel: "Baixar cronograma em JSON",
+      initialCutoff: asOf,
       render: ({ schedule }) => [schedule.periods.length ? makeTable(["Período", "Depreciação", "Acumulada", "Valor projetado"],
         schedule.periods.map(period => [period.period,
           ...[period.depreciationMinor, period.accumulatedDepreciationMinor, period.projectedBookValueMinor].map(value => accountingMoney(value, schedule.currency)),
         ])) : element("p", "Nenhum período de depreciação no recorte.")],
     })));
     const postingKinds = asset.status === "DISPOSED" ? ["depreciation", "acquisition", "disposal"] : ["depreciation", "acquisition"];
-    if (asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of postingKinds) {
+    if (!asOf && asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of postingKinds) {
       const acquisition = kind === "acquisition";
       const disposal = kind === "disposal";
       const label = { depreciation: "Depreciação contábil", acquisition: "Capitalização por aporte", disposal: "Baixa contábil" }[kind];
@@ -661,7 +664,7 @@ export function renderFixedAssets(container, {
         } catch (error) { if (selection === current) detail.textContent = error.message; }
       }));
     }
-    if (actor.role === "asset_manager" && asset.status !== "DISPOSED") {
+    if (!asOf && actor.role === "asset_manager" && asset.status !== "DISPOSED") {
       const action = asset.status === "DRAFT" ? "activate" : "dispose";
       const title = action === "activate" ? "Ativar ativo" : "Registrar baixa";
       controls.append(button(title, () => openOperationalForm(title, `${path}/actions/${action}`, [
@@ -671,16 +674,17 @@ export function renderFixedAssets(container, {
     }
     return [asset.assetTag, asset.name, asset.acquisitionDate, accountingMoney(asset.acquisitionAmountMinor, asset.currency), states[asset.status], controls];
   };
-  function renderAssets({ assets, total, nextCursor, acquisitionSummary }, query) {
+  function renderAssets({ assets, total, nextCursor, acquisitionSummary, asOf }, query) {
+    if (createButton) createButton.hidden = Boolean(asOf);
     const download = element("a", "Baixar cadastro patrimonial em JSON", "secondary");
     download.href = `${base}/export?${query}`;
     result.replaceChildren(assets.length
-      ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(assetRow))
+      ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(asset => assetRow(asset, asOf)))
       : element("p", "Nenhum ativo nesta consulta.", "empty"), download);
     if (acquisitionSummary?.length) result.prepend(makeTable(["Moeda", "Ativos no recorte", "Custo de aquisição", "Valor residual"],
       acquisitionSummary.map(row => [row.currency, row.assetCount, accountingMoney(row.acquisitionAmountMinor, row.currency),
         accountingMoney(row.residualAmountMinor, row.currency)])));
-    notice.textContent = `${total} ativos no recorte. ${assets.length} nesta página.`;
+    notice.textContent = `${total} ativos no recorte. ${assets.length} nesta página.${asOf ? ` Registros até o fim de ${asOf} (UTC).` : ""}`;
     const visit = cursor => {
       const page = new URLSearchParams(query);
       if (cursor) page.set("cursor", cursor);
@@ -697,6 +701,7 @@ export function renderFixedAssets(container, {
     field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }),
     field("acquiredFrom", "Aquisição a partir de", { type: "date", optional: true }),
     field("acquiredTo", "Aquisição até", { type: "date", optional: true }),
+    field("asOf", "Situação registrada até (UTC)", { type: "date", optional: true }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }), search);
   const result = element("section");
   const notice = element("p");

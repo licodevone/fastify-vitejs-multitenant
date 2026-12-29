@@ -77,23 +77,31 @@ async function findEstimate(db, scope, loadId, estimateId) {
   return estimate;
 }
 
-export async function listFreightEstimates(db, actor, loadId, { status, asOf } = {}) {
+export async function listFreightEstimates(db, actor, loadId, { status, asOf, reviewedFrom, reviewedTo } = {}) {
   const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
   await loadRow(db, scope, loadId);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as estimativas.', 'INVALID_TRANSPORT_FREIGHT_STATUS');
   }
   validateCutoff(asOf);
+  if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
+    || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
+    fail(400, 'Informe um intervalo válido para a data UTC do parecer.', 'INVALID_TRANSPORT_FREIGHT_REVIEW_RANGE');
+  }
   const { rows } = await db.query(
     `${historicalEstimates} AND ($4::text IS NULL OR ${estimateStatus} = $4)
-      ORDER BY estimate.revision DESC LIMIT $5`, [...scope, loadId, status ?? null, pageSize + 1, asOf ?? null],
+      AND ($7::date IS NULL OR review.reviewed_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($8::date IS NULL OR review.reviewed_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      ORDER BY estimate.revision DESC LIMIT $5`,
+    [...scope, loadId, status ?? null, pageSize + 1, asOf ?? null, reviewedFrom ?? null, reviewedTo ?? null],
   );
   return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function exportFreightEstimates(db, actor, loadId, { status, asOf } = {}) {
-  const report = await listFreightEstimates(db, actor, loadId, { status, asOf });
-  const filters = { ...(status === undefined ? {} : { status }), ...(asOf === undefined ? {} : { asOf }) };
+export async function exportFreightEstimates(db, actor, loadId, { status, asOf, reviewedFrom, reviewedTo } = {}) {
+  const selection = { status, asOf, reviewedFrom, reviewedTo };
+  const report = await listFreightEstimates(db, actor, loadId, selection);
+  const filters = Object.fromEntries(Object.entries(selection).filter(([, value]) => value !== undefined));
   return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 

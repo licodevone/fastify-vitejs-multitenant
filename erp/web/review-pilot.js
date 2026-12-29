@@ -275,6 +275,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
     field("currency", "Moeda", { value: "BRL", maxLength: 3 }),
     field("from", "Data inicial do extrato", { type: "date" }),
     field("to", "Data final do extrato", { type: "date" }),
+    field("asOf", "Registros bancários até (UTC)", { type: "date", optional: true }),
     field("openingMinor", "Saldo inicial em unidades mínimas", { maxLength: 39 }),
     field("declaredClosingMinor", "Saldo final informado em unidades mínimas", { maxLength: 39 }),
     field("daily", "Detalhamento", { optional: true, choices: [["", "Somente resumo"], ["1", "Incluir evolução diária"]] }),
@@ -286,6 +287,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
     const checkpointInput = params.get("checkpoints");
     params.delete("checkpoints");
     if (!params.get("daily")) params.delete("daily");
+    if (!params.get("asOf")) params.delete("asOf");
     for (const key of ["accountCode", "currency"]) params.set(key, params.get(key).toUpperCase());
     const url = `${base}/balance-check?${params}`;
     submit.disabled = true;
@@ -311,6 +313,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
         makeTable(["Lançamentos", "Sem conciliação", "Créditos sem conciliação", "Débitos sem conciliação"],
           [[report.entryCount, report.unmatchedCount, amount("unmatchedCreditMinor"), amount("unmatchedDebitMinor")]]),
         download);
+      if (report.asOf) output.prepend(element("p", `Importações e conciliações registradas até o fim de ${report.asOf} (UTC).`));
       if (report.checkpoints) {
         const { consistent, divergent } = report.checkpointSummary;
         download.before(element("p", `${consistent} saldo(s) por data conferem e ${divergent} divergem.`),
@@ -318,7 +321,7 @@ function renderBankBalanceCheck(base, { actor, api, element, field, button, make
             report.checkpoints.map(row => [row.date, row.entryCount, ...["declaredClosingMinor", "calculatedClosingMinor", "differenceMinor"]
               .map(key => accountingMoney(row[key], report.currency))])));
       }
-      if (checkpointInput && actor.role === "treasury") {
+      if (checkpointInput && actor.role === "treasury" && !report.asOf) {
         output.append(button("Registrar evidência da conferência", () => openOperationalForm("Registrar evidência de saldo",
           `${base}/balance-check/evidence`, [{ name: "sourceReference", label: "Referência do extrato de origem", options: { maxLength: 160 } }],
           "A conferência será recalculada antes do registro.", { ...Object.fromEntries(params), checkpoints })));

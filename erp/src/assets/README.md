@@ -16,6 +16,8 @@ O filtro `currency` aceita três letras maiúsculas e combina com a situação e
 
 Use `acquiredFrom`, `acquiredTo` ou ambos para filtrar pela data de aquisição cadastrada, com limites inclusivos em `AAAA-MM-DD`. Ao informar pelo menos uma data, o painel e o JSON exibem em `acquisitionSummary` a contagem e os totais exatos de custo e valor residual por moeda, como textos decimais. O resumo considera todo o recorte filtrado antes do cursor.
 
+Use `asOf=AAAA-MM-DD` para listar ativos pela situação registrada até o fim do dia UTC. O corte se aplica ao cadastro, à ativação e à baixa antes dos filtros de situação, dos totais e da paginação. O painel abre o dossiê e a projeção de depreciação com a mesma data, e o download registra o corte em `filters.asOf`.
+
 O histórico de cada ativo mostra o cadastro, a ativação e a baixa, com situação anterior e seguinte, data efetiva, hora de registro, autoria e justificativa quando houver. O dossiê `GET /api/assets/:id/export` reúne os dados e a trilha do cadastro em JSON versionado, com as mesmas permissões e o mesmo escopo de empresa e filial da consulta individual.
 
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.

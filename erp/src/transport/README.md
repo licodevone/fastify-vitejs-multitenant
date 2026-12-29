@@ -42,6 +42,8 @@ Cada estimativa registra a situação da carga, a transportadora e as expediçõ
 
 `GET /api/transport/loads/:id/freight-estimates` aceita `status=DRAFT|APPROVED|REJECTED` antes do limite da lista. `GET /api/transport/loads/:id/freight-estimates/export` baixa o mesmo recorte em JSON com `schemaVersion: 1`, `loadId`, `estimates` e `truncated`, incluindo `filters.status` quando informado. O arquivo mantém as revisões, a composição do valor em unidades monetárias mínimas, o retrato da carga, a autoria e a decisão da revisão, com os mesmos perfis e escopo da consulta.
 
+`reviewedFrom` e `reviewedTo` delimitam a data do parecer em UTC com limites inclusivos. O filtro usa apenas pareceres já visíveis no corte `asOf`, pode ser combinado com a situação e é aplicado antes do limite. O painel mostra a data UTC do parecer, e o JSON preserva os critérios.
+
 `GET /api/transport/loads/:id/freight-estimates/comparison?fromRevision=1&toRevision=2` compara duas revisões registradas da mesma carga, independentemente do limite da lista. A consulta preserva a evidência de cada revisão e mostra a diferença de distância e as variações monetárias exatas, calculadas como revisão final menos inicial. `variation` é nulo quando as moedas são diferentes. O painel oferece `download=1` para baixar a comparação em JSON.
 
 Use `asOf=AAAA-MM-DD` na lista, no JSON ou na comparação para consultar as estimativas e os pareceres existentes ao fim da data em UTC. Uma revisão com parecer posterior aparece como rascunho, com os campos do parecer vazios. O filtro de situação usa o estado reconstruído. Para comparar duas revisões, ambas precisam existir na data selecionada.
