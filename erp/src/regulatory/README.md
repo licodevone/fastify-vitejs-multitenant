@@ -32,6 +32,8 @@ O histórico da mudança e o dossiê JSON mostram a data local em que a ativaç�
 
 O histórico individual, o dossiê JSON e a comparação de ciclos aceitam `asOf=AAAA-MM-DD`. O recorte usa os registros até o fim do dia UTC e reconstitui a situação, os campos do cadastro e as evidências disponíveis nessa data. O painel permite consultar o histórico e os ciclos com o mesmo corte e baixar os respectivos JSONs. Mudanças criadas depois da data de corte ficam fora da consulta.
 
+Use `actions=1` no histórico individual ou no dossiê para obter a disponibilidade de cada ação e o primeiro bloqueio de perfil, etapa ou segregação. O painel oferece as ações permitidas dentro do histórico atual. No corte UTC, as ações ficam bloqueadas para leitura histórica.
+
 `listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista inclui as vigências vencidas e ordena pela data mais antiga, com desempate pelo UUID. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.
 
 `GET /api/regulatory/changes/deadlines` aceita `jurisdiction` para filtrar um código de país ou subdivisão, como `BR` ou `BR-SP`. A consulta normaliza espaços externos e maiúsculas, compara o código completo e aplica o filtro antes do limite de 100 mudanças. O painel sugere os códigos do registro da filial e aceita outros códigos válidos.

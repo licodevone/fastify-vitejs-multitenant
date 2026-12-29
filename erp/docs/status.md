@@ -468,6 +468,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. O diagnóstico de conclusão da onda indica os bloqueios de perfil, estado, segregação e evidências.
 - Acessos. A fila e o dossiê mostram se o perfil pode conferir a evidência de retirada, aplicando as regras de segregação.
 
+- Estoque. O dossiê de transferências confronta as quantidades esperadas com os movimentos físicos por filial e SKU, inclusive no corte histórico.
+- Tesouraria. A projeção de liquidez distingue documentos vencidos dos que vencem no primeiro dia da projeção.
+- Operação técnica. A fila e o dossiê de alertas explicam os bloqueios para reconhecer ou encerrar conforme o perfil autenticado.
+- Localização. O histórico e o dossiê regulatório entregam as ações permitidas e os bloqueios de perfil, etapa e segregação de autoria.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

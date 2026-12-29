@@ -362,7 +362,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.analytics = analytics;
   } else if (view === "alertas-operacionais") {
-    const registry = await api("/api/ops/alerts");
+    const registry = await api("/api/ops/alerts?alertActions=1");
     if (version !== state.selectionVersion) return;
     state.operationalAlerts = registry;
   } else if (view === "rh") {
@@ -3168,6 +3168,10 @@ function renderOperationalAlerts(container) {
   const statuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const ages = { UNDER_24H: "Menos de 24 h", FROM_24H_TO_72H: "De 24 h a menos de 72 h", AT_LEAST_72H: "72 h ou mais" };
   const actions = { acknowledge: "Reconhecer", close: "Encerrar" };
+  const actionBlockers = { OPERATIONAL_ALERT_ACCESS_DENIED: "A controladoria é responsável por esta ação.",
+    OPERATIONAL_ALERT_SEGREGATION: "A ação exige uma pessoa distinta de quem registrou o alerta.",
+    OPERATIONAL_ALERT_STATE: "A situação do alerta mudou. Consulte novamente.",
+    OPERATIONAL_ALERT_HISTORICAL_READ_ONLY: "Consulta histórica" };
   header.append(element("h2", "Alertas da filial"));
   if (actor.role === "operations") header.append(button("Registrar alerta", () => openOperationalForm("Registrar alerta operacional", path, [
     { name: "reference", label: "Referência do alerta", options: { maxLength: 120 } },
@@ -3177,23 +3181,26 @@ function renderOperationalAlerts(container) {
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
   const targetLabels = { WITHIN: "Dentro da meta", EXCEEDED: "Acima da meta" };
-  function display({ alerts, nextCursor, summary, statusCounts, acknowledgment, resolution, resolutionTarget, filteredCount }, params = new URLSearchParams()) {
+  function display({ alerts, nextCursor, summary, statusCounts, acknowledgment, resolution, resolutionTarget, filteredCount },
+    params = new URLSearchParams({ alertActions: "1" })) {
     const asOf = params.get("asOf");
     const rows = alerts.map(alert => {
       const history = element("details");
       const alertPath = `${path}/${encodeURIComponent(alert.id)}`;
       const dossier = element("a", "Baixar dossiê do alerta em JSON", "secondary");
-      dossier.href = `${alertPath}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
+      const dossierQuery = new URLSearchParams({ alertActions: "1", ...(asOf ? { asOf } : {}) });
+      dossier.href = `${alertPath}/export?${dossierQuery}`;
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
         ["Registro", activityDate(alert.createdAt), alert.createdBy === "system:http-5xx" ? "Detecção de falhas HTTP" : alert.createdBy, "—", alert.evidenceReference],
         ...alert.history.map(event => [actions[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason, event.evidenceReference ?? "—"]),
       ]), dossier);
       const action = ({ OPEN: "acknowledge", ACKNOWLEDGED: "close" })[alert.status];
-      const control = !asOf && actor.role === "controller" && actor.id !== alert.createdBy && action ? button(actions[action], () => {
+      const diagnosis = alert.alertActions?.[action];
+      const control = diagnosis?.allowed ? button(actions[action], () => {
         const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
         if (action === "close") fields.push({ name: "evidenceReference", label: "Referência da evidência de encerramento", options: { maxLength: 160 } });
         openOperationalForm(`${actions[action]} alerta`, `${alertPath}/actions/${action}`, fields);
-      }) : "—";
+      }) : actionBlockers[diagnosis?.blocker] ?? "—";
       return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status],
         alert.stageAgeHours ?? "—", ...(resolutionTarget ? [targetLabels[alert.resolutionTargetStatus] ?? "—"] : []), history, control];
     });
@@ -3257,6 +3264,7 @@ function renderOperationalAlerts(container) {
   async function load(params) {
     if (submit.disabled) return;
     submit.disabled = true;
+    params.set("alertActions", "1");
     const query = params.size ? `?${params}` : "";
     result.textContent = "Consultando alertas…";
     try { display(await api(`${path}${query}`), params); }

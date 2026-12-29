@@ -1577,6 +1577,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal((await get(`${liquidityPath}?reviewedTo=2025-02-29`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_REVIEW_RANGE');
   const { projection: cashProjection } = liquidityReport;
+  const liquidityWithOpeningExposure = await get(`${liquidityRecordPath}/projection?openingExposure=1`, treasury);
+  const openingGroups = Object.values(liquidityWithOpeningExposure.openingExposure);
+  for (const field of ['inflowMinor', 'outflowMinor']) {
+    assert.equal(String(openingGroups.reduce((total, group) => total + BigInt(group[field]), 0n)), cashProjection.days[0][field]);
+  }
+  assert.deepEqual(await get(`${liquidityExportPath}?openingExposure=1`, treasury), { schemaVersion: 1, ...liquidityWithOpeningExposure });
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
   assert.equal(liquidityDownload.statusCode, 200, liquidityDownload.payload);
   assert.equal(liquidityDownload.headers['content-disposition'], 'attachment; filename="projecao-liquidez.json"');
@@ -7131,6 +7137,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]) {
     const advanced = await post(actor, `${changePath}/actions/${action}`, { ...fields, reason: 'Decisão do piloto' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
+    if (action === 'submit') {
+      const decisionsAvailable = await get(`${changePath}?actions=1`, regulatoryReviewer);
+      assert.deepEqual(decisionsAvailable.change.actions.approve, { allowed: true, blocker: null });
+      assert.equal(decisionsAvailable.change.actions.prepare.blocker, 'REGULATORY_ACCESS_DENIED');
+      assert.deepEqual(await get(`${changePath}/export?actions=1`, regulatoryReviewer), { schemaVersion: 1, ...decisionsAvailable });
+    }
     if (action === 'simulate') {
       const deadlines = await get(`${regulatoryUrl}/deadlines?days=30`, regulatoryAnalyst);
       const inQueue = deadlines.changes.find(change => change.id === submittedChange.json().change.id);
@@ -11747,6 +11759,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(transferDossier.headers['content-disposition'], 'attachment; filename="dossie-transferencia-estoque.json"');
   assert.equal(transferDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(transferDossier.json(), { schemaVersion: 1, ...firstReceipt.json() });
+  const checkedTransfer = await get(`${transferDossierPath}?movementCheck=1`, receivingWarehouse);
+  assert.equal(checkedTransfer.movementCheck.status, 'MATCHED');
+  assert.ok(checkedTransfer.movementCheck.entries.length >= 2);
+  assert.ok(checkedTransfer.movementCheck.entries.every(row => row.deltaDifference === '0'));
   const transferFilters = { status: 'IN_TRANSIT', sku: 'CAIXA', reference: 'mt-001' };
   const transferQuery = new URLSearchParams(transferFilters);
   const filteredTransfers = await get(`${transferPath}?${transferQuery}`, receivingWarehouse);
@@ -12507,6 +12523,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;
   const acknowledgedAlert = await post(controller, `${operationalAlertPath}/acknowledge`, { reason: 'Sintoma conferido na filial' });
   assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);
+  const operationalAlertDiagnosisPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/export?alertActions=1`;
+  const operationalAlertDiagnosis = await get(operationalAlertDiagnosisPath, controller);
+  assert.deepEqual(operationalAlertDiagnosis.alert.alertActions,
+    { acknowledge: { allowed: false, blocker: 'OPERATIONAL_ALERT_STATE' }, close: { allowed: true, blocker: null } });
   const alertStageQuery = '?status=ACKNOWLEDGED&reference=ops-piloto-01&minStageHours=0';
   const alertStage = await get(`${operationalAlertsPath}${alertStageQuery}`, technicalActor);
   assert.equal(alertStage.alerts[0].id, observedAlert.json().alert.id);

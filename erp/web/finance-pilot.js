@@ -1668,11 +1668,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
       const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
-      const query = new URLSearchParams({ summary: "1", monthly: "1", fundingSchedule: "1" });
+      const query = new URLSearchParams({ summary: "1", monthly: "1", fundingSchedule: "1", openingExposure: "1" });
       if (fundingLimitMinor) query.set("fundingLimitMinor", fundingLimitMinor);
       if (fundingAvailableFrom) query.set("fundingAvailableFrom", fundingAvailableFrom);
       if (fundingDailyLimitMinor) query.set("fundingDailyLimitMinor", fundingDailyLimitMinor);
-      const { plan, projection, summary, months, fundingSchedule } = await api(`${projectionPath}?${query}`);
+      const { plan, projection, summary, months, fundingSchedule, openingExposure } = await api(`${projectionPath}?${query}`);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
       const fundingForm = element("form", undefined, "filter");
@@ -1759,6 +1759,10 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         ["Menor saldo", `${amount(summary.lowestClosingMinor)} · ${summary.lowestClosingDate}`],
         ["Dias com movimento", summary.activeDays], ["Dias abaixo do mínimo", summary.daysBelowMinimum],
         ["Reforço inicial necessário", amount(summary.additionalOpeningMinor)]]),
+      makeTable(["Vencimentos na abertura", "Entradas", "Saídas", "Movimento líquido", "Documentos"], [
+        ["Vencidos", "OVERDUE", openingExposure.overdue], ["Vencem na abertura", "DUE_ON_DAY", openingExposure.dueOnDay],
+      ].map(([label, timing, row]) => [label, ...[row.inflowMinor, row.outflowMinor, row.netMinor].map(amount),
+        row.documentCount ? button(`${row.documentCount} documento(s) · ${label}`, () => loadDocuments({ date: plan.asOf, timing })) : 0])),
       makeTable(["Período do mês", "Saldo de abertura", "Entradas", "Saídas", "Saldo final", "Dias abaixo do mínimo"], months.map(row => [
         `${row.from} a ${row.to}`, ...[row.openingMinor, row.inflowMinor, row.outflowMinor, row.closingMinor].map(amount), row.daysBelowMinimum,
       ])),

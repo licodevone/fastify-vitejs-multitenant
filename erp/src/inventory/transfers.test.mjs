@@ -20,7 +20,9 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql',
-    './073-stock-transfers.sql', './076-stock-transfer-receipts.sql']) await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    './073-stock-transfers.sql', './076-stock-transfer-receipts.sql', './239-stock-transfer-movement-check-index.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Fora');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','target','Filial','BR-MG'),
       ('co','other','Outro','BR-RJ'), ('outside','external','Outra empresa','BR-PR');
@@ -46,7 +48,11 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.equal(await count(main, 'A'), 5);
   assert.deepEqual((await listStockTransfers(db, target)).transfers, []);
   assert.deepEqual(await exportStockTransfer(db, controller, order.id.toUpperCase()), { schemaVersion: 1, transfer: order });
+  const check = { movementCheck: '1' };
+  assert.deepEqual((await exportStockTransfer(db, controller, order.id, check)).movementCheck, { status: 'NO_MOVEMENTS', entries: [] });
   await assert.rejects(exportStockTransfer(db, target, order.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
+  await assert.rejects(exportStockTransfer(db, target, order.id, check), { code: 'STOCK_TRANSFER_NOT_FOUND' });
+  await assert.rejects(exportStockTransfer(db, main, order.id, { movementCheck: '0' }), { code: 'INVALID_STOCK_TRANSFER_MOVEMENT_CHECK' });
   await assert.rejects(exportStockTransfer(null, main, 'inválido'), { code: 'INVALID_STOCK_TRANSFER' });
   await assert.rejects(exportStockTransfer(null, main, `${order.id}\n`), { code: 'INVALID_STOCK_TRANSFER' });
   await assert.rejects(exportStockTransfer(null, { ...main, role: 'requester' }, order.id), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
@@ -66,6 +72,9 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.equal(await count(main, 'A'), 3);
   assert.equal(await count(target, 'A'), 0);
   assert.equal((await listStockTransfers(db, target)).transfers[0].status, 'IN_TRANSIT');
+  const sentCheck = await exportStockTransfer(db, target, order.id, check);
+  assert.deepEqual(sentCheck.movementCheck.entries.map(row => [row.branchId, row.expectedDelta, row.recordedDelta, row.status]),
+    [['main', '-2', '-2', 'MATCHED']]);
   assert.deepEqual((await listStockTransfers(db, other)).transfers, []);
   await assert.rejects(act(main, order.id, 'receive'), { code: 'STOCK_TRANSFER_WRONG_BRANCH' });
   await assert.rejects(act({ ...target, id: main.id }, order.id, 'receive'), { code: 'STOCK_TRANSFER_SEGREGATION' });
@@ -79,6 +88,19 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     WHERE source_type = 'transfer' AND source_id = $1 ORDER BY id`, [order.id]);
   assert.deepEqual(moves.rows, [{ branch_id: 'main', on_hand_delta: '-2', reserved_delta: '0' },
     { branch_id: 'target', on_hand_delta: '2', reserved_delta: '0' }]);
+  const receivedCheck = await exportStockTransfer(db, target, order.id, check);
+  assert.equal(receivedCheck.movementCheck.status, 'MATCHED');
+  assert.deepEqual(receivedCheck.movementCheck.entries.map(row => [row.branchId, row.expectedDelta, row.recordedDelta, row.status]),
+    [['main', '-2', '-2', 'MATCHED'], ['target', '2', '2', 'MATCHED']]);
+  const { rows: [{ cutDay }] } = await db.query(`SELECT to_char(max(occurred_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "cutDay"
+    FROM erp_stock_movement WHERE source_id = $1`, [order.id]);
+  await db.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta, occurred_at)
+    VALUES ('co', 'target', 'A', 'transfer', $1, 1, 0, (($2::date + 1)::timestamp AT TIME ZONE 'UTC')),
+      ('co', 'target', 'A', 'transfer', $1, -1, 0, (($2::date + 1)::timestamp AT TIME ZONE 'UTC'))`, [order.id, cutDay]);
+  assert.deepEqual((await exportStockTransfer(db, target, order.id, { ...check, asOf: cutDay })).movementCheck, receivedCheck.movementCheck);
+  const currentCheck = await exportStockTransfer(db, target, order.id, check);
+  assert.equal(currentCheck.movementCheck.status, 'DIVERGENT');
+  assert.deepEqual(currentCheck.movementCheck.entries[1], { ...receivedCheck.movementCheck.entries[1], status: 'DIVERGENT', wrongDirection: true });
   await assert.rejects(db.query('DELETE FROM erp_stock_transfer_event WHERE transfer_id = $1', [order.id]), { code: 'P7301' });
 
   await t.test('recebimentos parciais protegem referência, quantidades e saldo em trânsito', async () => {
@@ -160,6 +182,9 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     await assert.rejects(listStockTransfers(db, target, { ...selection, cursor: id }), { code: 'INVALID_STOCK_TRANSFER_CURSOR' });
     await assert.rejects(exportStockTransfer(db, target, id, selection), { code: 'STOCK_TRANSFER_NOT_FOUND' });
     assert.equal((await exportStockTransfer(db, main, id, selection)).transfer.status, 'DRAFT');
+    const missing = await exportStockTransfer(db, target, id, { asOf: '2000-12-19', movementCheck: '1' });
+    assert.equal(missing.movementCheck.status, 'DIVERGENT');
+    assert.equal(missing.movementCheck.entries[0].status, 'MISSING');
 
     const dispatched = await listStockTransfers(db, target, { ...selection, asOf: '2000-12-19', minTransitHours: '2' });
     assert.equal(dispatched.total, '1');

@@ -60,6 +60,8 @@ Use `fundingAvailableFrom=AAAA-MM-DD` na projeção ou na comparação para adia
 
 `summary=1` acrescenta na projeção e na exportação um resumo do horizonte. O resumo soma entradas e saídas de todos os dias projetados, mostra o movimento líquido, o saldo final e o menor fechamento com sua data. Também mostra dias com movimento, dias abaixo do mínimo e o reforço necessário na abertura. Os valores excluídos da projeção seguem nos campos da carteira fora do horizonte ou sem data.
 
+Use `openingExposure=1` para separar os documentos vencidos trazidos à abertura (`overdue`) dos que vencem na própria abertura (`dueOnDay`). O painel e o JSON mostram contagem, entradas, saídas e movimento líquido em unidades monetárias mínimas. Cada grupo abre os documentos do primeiro dia com o filtro de vencimento correspondente. Pagamentos bloqueados, documentos sem vencimento e documentos após o horizonte continuam nas exclusões.
+
 `monthly=1` agrupa os dias projetados por mês do calendário. Cada mês informa os limites efetivos do recorte, inclusive nos meses parciais, e abre com o fechamento do mês anterior ou com a abertura do plano. O painel e o JSON incluem valores exatos de entradas, saídas, saldos e insuficiências.
 
 Na comparação de cenários, `monthly=1` também acrescenta `months` ao painel e ao JSON. Cada mês compara a projeção aprovada à alternativa e informa as diferenças de saldos, fluxos e dias abaixo do mínimo. Os valores monetários usam as unidades mínimas da moeda do plano.

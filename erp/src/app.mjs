@@ -283,7 +283,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     createdFrom: query.createdFrom, createdTo: query.createdTo, closedFrom: query.closedFrom, closedTo: query.closedTo,
     acknowledgedFrom: query.acknowledgedFrom, acknowledgedTo: query.acknowledgedTo,
     resolutionTargetMinutes: query.resolutionTargetMinutes, resolutionTargetStatus: query.resolutionTargetStatus, asOf: query.asOf,
-    cursor: query.cursor, limit: query.limit });
+    alertActions: query.alertActions, cursor: query.cursor, limit: query.limit });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async (request, reply) =>
     reply.header('Cache-Control', 'private, no-store').send(await listOperationalAlerts(pool, alertActor(request), alertFilters(request))));
@@ -306,7 +306,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${alertPath}/:id/export`, async (request, reply) => {
-    const report = await exportOperationalAlert(pool, alertActor(request), request.params.id, { asOf: request.query.asOf });
+    const report = await exportOperationalAlert(pool, alertActor(request), request.params.id,
+      { asOf: request.query.asOf, alertActions: request.query.alertActions });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-alerta-operacional.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

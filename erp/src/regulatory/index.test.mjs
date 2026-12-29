@@ -66,6 +66,15 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'REGULATORY_STATE_CONFLICT');
   await act(analyst, 'simulate', { evidenceReference: 'SIM-01' });
   await act(analyst, 'submit');
+  const options = await getRegulatoryChange(db, reviewer, draft.id, { actions: '1' });
+  assert.deepEqual(options.actions.approve, { allowed: true, blocker: null });
+  assert.deepEqual(options.actions.prepare, { allowed: false, blocker: 'REGULATORY_ACCESS_DENIED' });
+  const selfReview = await getRegulatoryChange(db, { ...reviewer, id: analyst.id }, draft.id, { actions: '1' });
+  assert.equal(selfReview.actions.approve.blocker, 'REGULATORY_SEGREGATION_REQUIRED');
+  assert.equal((await getRegulatoryChange(db, analyst, draft.id, { actions: '1' })).actions.prepare.blocker, 'REGULATORY_STATE_CONFLICT');
+  const historicalOptions = await getRegulatoryChange(db, reviewer, draft.id,
+    { actions: '1', asOf: draft.createdAt.toISOString().slice(0, 10) });
+  assert.ok(Object.values(historicalOptions.actions).every(action => !action.allowed && action.blocker === 'REGULATORY_HISTORICAL_READ_ONLY'));
   await assert.rejects(act({ ...reviewer, id: analyst.id }, 'approve'), { code: 'REGULATORY_SEGREGATION_REQUIRED' });
   assert.equal((await act(reviewer, 'request_changes')).status, 'DRAFT');
   const returned = await compareRegulatoryReviewCycles(db, reviewer, draft.id);

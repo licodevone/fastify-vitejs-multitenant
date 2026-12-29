@@ -28,6 +28,8 @@ O histórico de cada alerta oferece um dossiê JSON por `GET /api/ops/alerts/:id
 
 Use `asOf` com uma data UTC no formato AAAA-MM-DD para consultar a situação ao fim daquele dia. A fila, o resumo, as horas na etapa e o dossiê consideram somente alertas e eventos registrados até o corte. Os filtros de situação, encerramento e meta operam sobre esse histórico. A fila histórica oferece o dossiê no mesmo corte.
 
+Use `alertActions=1` na fila ou no dossiê para consultar, por alerta, a disponibilidade de reconhecer e encerrar. Para cada ação, `allowed` indica se o perfil autenticado pode executá-la e `blocker` identifica o primeiro impedimento de perfil, autoria, situação ou consulta histórica. O painel usa o diagnóstico para mostrar a ação da etapa atual, e o JSON preserva o resultado para o perfil que solicita a exportação. O encerramento continua exigindo a referência da evidência e a justificativa.
+
 O detector HTTP observa respostas de operações autenticadas por filial em janelas fixas de cinco minutos por instância. A amostra inclui respostas 2xx, 3xx e 5xx e exclui as rotas de sessão e de operação técnica. Um alerta interno de gravidade alta exige ao menos dez respostas, cinco falhas 5xx e uma proporção de falhas de pelo menos 20%. A referência da janela é única por filial e impede registros duplicados ao reiniciar o processo ou operar mais de uma instância. A evidência guarda a janela e as contagens agregadas. Se a gravação falhar, a próxima tentativa só ocorre após 30 segundos em uma nova resposta elegível da mesma janela. A análise não acumula tráfego entre instâncias ou após reinício.
 
 ## Alertas de integração

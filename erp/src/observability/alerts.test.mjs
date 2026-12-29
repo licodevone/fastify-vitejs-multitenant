@@ -58,6 +58,27 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   await assert.rejects(listOperationalAlerts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_STATUS' });
   assert.equal((await listOperationalAlerts(db, operations, { status: 'OPEN' })).alerts[0].id, alert.id);
 
+  const diagnostics = { alertActions: '1' };
+  const denied = blocker => ({ allowed: false, blocker });
+  const available = { allowed: true, blocker: null };
+  const expectedOpen = { acknowledge: available, close: denied('OPERATIONAL_ALERT_STATE') };
+  const openDiagnostics = await listOperationalAlerts(db, controller, diagnostics);
+  assert.deepEqual(openDiagnostics.alerts[0].alertActions, expectedOpen);
+  const exportOpen = await exportOperationalAlerts(db, controller, diagnostics);
+  assert.equal(exportOpen.filters.alertActions, '1');
+  assert.deepEqual(exportOpen.alerts, openDiagnostics.alerts);
+  assert.deepEqual((await exportOperationalAlert(db, controller, alert.id, diagnostics)).alert.alertActions, expectedOpen);
+  assert.deepEqual((await listOperationalAlerts(db, operations, diagnostics)).alerts[0].alertActions.acknowledge,
+    denied('OPERATIONAL_ALERT_ACCESS_DENIED'));
+  assert.deepEqual((await listOperationalAlerts(db, { ...operations, role: 'controller' }, diagnostics)).alerts[0].alertActions.acknowledge,
+    denied('OPERATIONAL_ALERT_SEGREGATION'));
+  const historicalDiagnostics = await exportOperationalAlert(db, controller, alert.id,
+    { ...diagnostics, asOf: alert.createdAt.toISOString().slice(0, 10) });
+  assert.deepEqual(historicalDiagnostics.alert.alertActions, { acknowledge: denied('OPERATIONAL_ALERT_HISTORICAL_READ_ONLY'),
+    close: denied('OPERATIONAL_ALERT_HISTORICAL_READ_ONLY') });
+  await assert.rejects(listOperationalAlerts(db, controller, { alertActions: '0' }), { code: 'INVALID_OPERATIONAL_ALERT_ACTIONS' });
+  await assert.rejects(exportOperationalAlert(db, controller, alert.id, { alertActions: '0' }), { code: 'INVALID_OPERATIONAL_ALERT_ACTIONS' });
+
   const close = { action: 'close', reason: 'Restabelecimento verificado', evidenceReference: 'EVID-RESTAURO' };
   const acknowledge = { action: 'acknowledge', reason: 'Triagem concluída' };
   await assert.rejects(act(controller, alert.id, close), { code: 'OPERATIONAL_ALERT_STATE' });
@@ -67,9 +88,13 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   const acknowledged = await Promise.allSettled([act(controller, alert.id, acknowledge), act(controller, alert.id, acknowledge)]);
   assert.equal(acknowledged.find(result => result.status === 'rejected').reason.code, 'OPERATIONAL_ALERT_STATE');
   assert.equal(acknowledged.find(result => result.status === 'fulfilled').value.status, 'ACKNOWLEDGED');
+  assert.deepEqual((await exportOperationalAlert(db, controller, alert.id, diagnostics)).alert.alertActions,
+    { acknowledge: denied('OPERATIONAL_ALERT_STATE'), close: available });
   await assert.rejects(act(controller, alert.id, { ...close, evidenceReference: undefined }), { code: 'INVALID_OPERATIONAL_ALERT_INPUT' });
   const closed = await act(controller, alert.id, close);
   assert.equal(closed.status, 'CLOSED');
+  assert.deepEqual((await exportOperationalAlert(db, controller, alert.id, diagnostics)).alert.alertActions.close,
+    denied('OPERATIONAL_ALERT_STATE'));
   assert.deepEqual(closed.history.map(row => [row.action, row.evidenceReference, row.actorId]), [
     ['acknowledge', null, controller.id], ['close', close.evidenceReference, controller.id],
   ]);

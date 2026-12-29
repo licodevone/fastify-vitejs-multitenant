@@ -1289,9 +1289,33 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
+        const evidenceQuery = new URLSearchParams({ movementCheck: "1", ...(asOf ? { asOf } : {}) });
+        const evidencePath = `${path}/${encodeURIComponent(transfer.id)}/export?${evidenceQuery}`;
         const evidence = element("a", "Baixar dossiê da transferência em JSON", "secondary");
-        evidence.href = `${path}/${encodeURIComponent(transfer.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
-        controls.append(evidence);
+        evidence.href = evidencePath;
+        const reconciliation = element("details");
+        const reconciliationOutput = element("div");
+        reconciliationOutput.setAttribute("aria-live", "polite");
+        reconciliation.append(element("summary", "Conferir movimentos físicos"), reconciliationOutput);
+        reconciliation.addEventListener("toggle", async () => {
+          if (!reconciliation.open || reconciliation.dataset.loading) return;
+          reconciliation.dataset.loading = "true";
+          reconciliationOutput.textContent = "Conferindo movimentos…";
+          try {
+            const { movementCheck } = await api(evidencePath);
+            const checkLabels = { MATCHED: "Conferente", MISSING: "Movimento ausente", EXTRA: "Movimento excedente",
+              DIVERGENT: "Divergente", NO_MOVEMENTS: "Sem movimentos" };
+            reconciliationOutput.replaceChildren(element("p", checkLabels[movementCheck.status]));
+            if (movementCheck.entries.length) reconciliationOutput.append(makeTable(
+              ["Filial", "SKU", "Variação esperada", "Variação registrada", "Diferença", "Conferência"], movementCheck.entries.map(row => [
+                row.branchId === transfer.originBranchId ? transfer.originBranchName : transfer.destinationBranchName,
+                row.sku, row.expectedDelta, row.recordedDelta, row.deltaDifference, [checkLabels[row.status],
+                  row.reservationChanged ? "Alteração de reserva" : null, row.wrongDirection ? "Sentido incorreto" : null].filter(Boolean).join(" · "),
+              ])));
+          } catch (error) { reconciliationOutput.textContent = error.message; }
+          finally { delete reconciliation.dataset.loading; }
+        });
+        controls.append(evidence, reconciliation);
         if (!asOf && warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
           for (const action of ["dispatch", "cancel"]) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
             `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));

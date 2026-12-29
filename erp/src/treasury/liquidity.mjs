@@ -251,7 +251,9 @@ export async function compareLiquidityBankOpening(db, actor, id, { accountCode, 
 
 const exclusionReasons = new Set(['BLOCKED', 'UNDATED', 'AFTER_HORIZON']);
 
-function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusionReason, receiptDelay, outflowAdvance, shiftedDocuments } = {}) {
+function buildProjectionFlows({ documents, basis }, plan, {
+  detailDate, exclusionReason, receiptDelay, outflowAdvance, shiftedDocuments, openingExposure,
+} = {}) {
   const selectedDocuments = [];
   const byDay = new Map();
   const excluded = { BLOCKED: flow(), UNDATED: flow(), AFTER_HORIZON: flow() };
@@ -293,6 +295,11 @@ function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusio
       recordShift(date);
     }
     if (date === detailDate) selectedDocuments.push({ ...document, direction, carriedForward: document.dueDate < plan.asOf });
+    if (openingExposure && date === plan.asOf) {
+      const timing = document.dueDate < plan.asOf ? 'overdue' : 'dueOnDay';
+      openingExposure[timing][direction] += quantity;
+      openingExposure[timing].documentCount++;
+    }
     if (!byDay.has(date)) byDay.set(date, flow());
     byDay.get(date)[direction] += quantity;
   }
@@ -438,7 +445,7 @@ function fundingConstraints(plan, { fundingLimitMinor, fundingAvailableFrom, fun
 }
 
 export async function projectLiquidityPlan(db, actor, id, {
-  summary, monthly, fundingSchedule, fundingLimitMinor, fundingAvailableFrom, fundingDailyLimitMinor,
+  summary, monthly, openingExposure, fundingSchedule, fundingLimitMinor, fundingAvailableFrom, fundingDailyLimitMinor,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (summary !== undefined && summary !== '1') {
@@ -447,13 +454,21 @@ export async function projectLiquidityPlan(db, actor, id, {
   if (monthly !== undefined && monthly !== '1') {
     fail(400, 'Use monthly=1 para consultar a projeção agrupada por mês.', 'INVALID_LIQUIDITY_PROJECTION_MONTHLY');
   }
+  if (openingExposure !== undefined && openingExposure !== '1') {
+    fail(400, 'Use openingExposure=1 para consultar os vencimentos na abertura.', 'INVALID_LIQUIDITY_OPENING_EXPOSURE');
+  }
   if (fundingSchedule !== undefined && fundingSchedule !== '1') {
     fail(400, 'Use fundingSchedule=1 para consultar o cronograma de aportes.', 'INVALID_LIQUIDITY_FUNDING_SCHEDULE');
   }
   const funding = fundingConstraints(plan, { fundingLimitMinor, fundingAvailableFrom, fundingDailyLimitMinor });
-  const projection = projectDays(plan, await projectionFlows(db, actor, plan));
+  const exposure = openingExposure === '1' ? {
+    overdue: { ...flow(), documentCount: 0 }, dueOnDay: { ...flow(), documentCount: 0 },
+  } : undefined;
+  const projection = projectDays(plan, await projectionFlows(db, actor, plan, { openingExposure: exposure }));
   return { plan, projection, ...(summary === '1' ? { summary: summarizeProjection(projection.days, plan) } : {}),
     ...(monthly === '1' ? { months: monthlyCashProjection(projection.days, plan) } : {}),
+    ...(exposure ? { openingExposure: Object.fromEntries(Object.entries(exposure).map(([timing, { inflow, outflow, documentCount }]) =>
+      [timing, { inflowMinor: String(inflow), outflowMinor: String(outflow), netMinor: String(inflow - outflow), documentCount }])) } : {}),
     ...(fundingSchedule === '1' || funding.limitMinor !== null || funding.availableFrom !== undefined || funding.dailyLimitMinor !== null
       ? { fundingSchedule: buildFundingSchedule(projection.days, funding) } : {}) };
 }

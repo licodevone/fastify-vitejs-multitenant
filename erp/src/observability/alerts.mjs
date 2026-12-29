@@ -69,12 +69,33 @@ function validateAlertCutoff(asOf) {
   }
 }
 
+function validateAlertActions(alertActions) {
+  if (alertActions !== undefined && alertActions !== '1') {
+    fail(400, 'Use alertActions=1 para consultar as ações do alerta.', 'INVALID_OPERATIONAL_ALERT_ACTIONS');
+  }
+}
+
+function alertActionBlocker(actor, alert, action, asOf) {
+  if (asOf !== undefined) return 'OPERATIONAL_ALERT_HISTORICAL_READ_ONLY';
+  if (actor.role !== 'controller') return 'OPERATIONAL_ALERT_ACCESS_DENIED';
+  if (alert.createdBy === actor.id) return 'OPERATIONAL_ALERT_SEGREGATION';
+  return alert.status === transitions.get(action) ? null : 'OPERATIONAL_ALERT_STATE';
+}
+
+function describeAlertActions(actor, alert, asOf) {
+  return Object.fromEntries([...transitions.keys()].map(action => {
+    const blocker = alertActionBlocker(actor, alert, action, asOf);
+    return [action, { allowed: blocker === null, blocker }];
+  }));
+}
+
 async function readOperationalAlerts(db, actor, {
   status, category, severity, reference, ageBand, minStageHours, createdFrom, createdTo, closedFrom, closedTo,
-  acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes, resolutionTargetStatus, asOf, cursor, limit = pageSize,
+  acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes, resolutionTargetStatus, asOf, alertActions, cursor, limit = pageSize,
 } = {}) {
   const params = scope(actor);
   validateAlertCutoff(asOf);
+  validateAlertActions(alertActions);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
     || (createdFrom && createdTo && createdFrom > createdTo)) {
     fail(400, 'Informe datas inicial e final de registro válidas e em ordem.', 'INVALID_OPERATIONAL_ALERT_CREATION_RANGE');
@@ -206,11 +227,13 @@ async function readOperationalAlerts(db, actor, {
   if (!report.cursorFound) fail(400, 'Informe um cursor de alerta do recorte desta filial.', 'INVALID_OPERATIONAL_ALERT_CURSOR');
   const alerts = report.alerts.slice(0, size).map(({ resolutionTargetStatus, ...alert }) => ({
     ...alert, createdAt: new Date(alert.createdAt), ...(target === undefined ? {} : { resolutionTargetStatus }),
+    ...(alertActions === '1' ? { alertActions: describeAlertActions(actor, alert, asOf) } : {}),
   }));
   const truncated = report.alerts.length > size;
   const filters = { status: status ?? null, limit: size,
     ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand, minStageHours: minimum, createdFrom, createdTo,
-      closedFrom, closedTo, acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes: target, resolutionTargetStatus, asOf, cursor: cursor?.toLowerCase() })
+      closedFrom, closedTo, acknowledgedFrom, acknowledgedTo, resolutionTargetMinutes: target, resolutionTargetStatus, asOf, alertActions,
+      cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
   const statusCounts = Object.fromEntries(statuses.map(key => [key, report.statusCounts[key] ?? '0']));
   return { filters, report: { alerts, truncated, summary: report.summary, ...(dated ? { statusCounts } : {}),
@@ -230,11 +253,14 @@ export async function exportOperationalAlerts(db, actor, selection) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-export async function exportOperationalAlert(db, actor, alertId, { asOf } = {}) {
+export async function exportOperationalAlert(db, actor, alertId, { asOf, alertActions } = {}) {
   const params = scope(actor);
   validateAlertId(alertId);
   validateAlertCutoff(asOf);
-  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), alert: await getAlert(db, params, alertId, asOf) };
+  validateAlertActions(alertActions);
+  const alert = await getAlert(db, params, alertId, asOf);
+  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), alert: { ...alert,
+    ...(alertActions === '1' ? { alertActions: describeAlertActions(actor, alert, asOf) } : {}) } };
 }
 
 export async function createOperationalAlert(client, actor, { reference, category, severity, summary, evidenceReference } = {}) {
@@ -260,18 +286,17 @@ export async function createOperationalAlert(client, actor, { reference, categor
 export async function actOnOperationalAlert(client, actor, alertId, { action, reason, evidenceReference } = {}) {
   const params = scope(actor, ['controller']);
   validateAlertId(alertId);
-  const requiredStatus = transitions.get(action);
-  if (!requiredStatus) fail(400, 'Informe ciência ou encerramento.', 'INVALID_OPERATIONAL_ALERT_ACTION');
+  if (!transitions.has(action)) fail(400, 'Informe ciência ou encerramento.', 'INVALID_OPERATIONAL_ALERT_ACTION');
   const justification = requiredText(reason, 'a justificativa da ação', 400);
   const evidence = action === 'close' || evidenceReference !== undefined
     ? requiredText(evidenceReference, 'a referência da evidência', 160) : null;
   const { rows: [source] } = await client.query(`SELECT created_by FROM erp_operational_alert
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, [...params, alertId]);
   if (!source) fail(404, 'Alerta operacional não encontrado nesta filial.', 'OPERATIONAL_ALERT_NOT_FOUND');
-  if (source.created_by === actor.id) fail(403, 'A decisão exige um responsável independente.', 'OPERATIONAL_ALERT_SEGREGATION');
-
   const alert = await getAlert(client, params, alertId);
-  if (alert.status !== requiredStatus) fail(409, 'O alerta ainda não está na situação exigida para esta ação.', 'OPERATIONAL_ALERT_STATE');
+  const blocker = alertActionBlocker(actor, alert, action);
+  if (blocker === 'OPERATIONAL_ALERT_SEGREGATION') fail(403, 'A decisão exige um responsável independente.', blocker);
+  if (blocker === 'OPERATIONAL_ALERT_STATE') fail(409, 'O alerta ainda não está na situação exigida para esta ação.', blocker);
   await client.query(`INSERT INTO erp_operational_alert_event
     (alert_id, alert_created_by, action, actor_id, reason, evidence_reference) VALUES ($1,$2,$3,$4,$5,$6)`,
   [alertId, source.created_by, action, actor.id, justification, evidence]);

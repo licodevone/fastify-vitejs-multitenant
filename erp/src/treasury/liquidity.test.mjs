@@ -164,6 +164,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(await exportLiquidityPlanProjection(pool, treasury, plan.id, { summary: '1' }),
       { schemaVersion: 1, ...summarizedProjection });
     await assert.rejects(projectLiquidityPlan(pool, controller, plan.id, { summary: '0' }), { code: 'INVALID_LIQUIDITY_PROJECTION_SUMMARY' });
+    await assert.rejects(projectLiquidityPlan(pool, controller, plan.id, { openingExposure: '0' }), { code: 'INVALID_LIQUIDITY_OPENING_EXPOSURE' });
     const undatedSelection = { reason: 'UNDATED', limit: 1 };
     const undated = await getLiquidityPlanExclusions(pool, controller, plan.id, undatedSelection);
     assert.deepEqual(undated.totals, { inflowMinor: '9', outflowMinor: '7' });
@@ -542,6 +543,20 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       { code: 'INVALID_LIQUIDITY_SCENARIO_MONTHLY' });
     const funded = await create({ ...scenario, reference: 'TES-APORTES', minimumMinor: '9007199254740901' });
     await transaction(pool, client => reviewLiquidityPlan(client, controller, funded.id, { decision: 'approve', reason: 'Premissas conferidas' }));
+    const opening = await create({ ...scenario, reference: 'TES-ABERTURA', asOf: '2026-12-22' });
+    await transaction(pool, client => reviewLiquidityPlan(client, controller, opening.id, { decision: 'approve', reason: 'Conferido' }));
+    const openingOptions = { openingExposure: '1' };
+    const exposure = await projectLiquidityPlan(pool, treasury, opening.id, openingOptions);
+    assert.deepEqual(exposure.openingExposure, {
+      overdue: { inflowMinor: '0', outflowMinor: '101', netMinor: '-101', documentCount: 2 },
+      dueOnDay: { inflowMinor: '50', outflowMinor: '0', netMinor: '50', documentCount: 1 },
+    });
+    for (const [timing, key] of [['OVERDUE', 'overdue'], ['DUE_ON_DAY', 'dueOnDay']]) {
+      const { totals, pagination } = await getLiquidityPlanDay(pool, treasury, opening.id, opening.asOf, { timing });
+      assert.deepEqual(exposure.openingExposure[key], { ...totals,
+        netMinor: String(BigInt(totals.inflowMinor) - BigInt(totals.outflowMinor)), documentCount: pagination.total });
+    }
+    assert.deepEqual(await exportLiquidityPlanProjection(pool, controller, opening.id, openingOptions), { schemaVersion: 1, ...exposure });
     const options = { summary: '1', fundingSchedule: '1' };
     const funding = await projectLiquidityPlan(pool, treasury, funded.id, options);
     assert.deepEqual(funding.fundingSchedule, { totalMinor: '3', closingAfterFundingMinor: '9007199254740951', contributions: [

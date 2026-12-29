@@ -20,12 +20,22 @@ const visible = `(bounds.ends_at IS NULL OR transfer.created_at < bounds.ends_at
       AND (bounds.ends_at IS NULL OR sent.occurred_at < bounds.ends_at))))`;
 const transferStatus = `CASE WHEN events.dispatched THEN CASE WHEN jsonb_array_length(balance.remaining) = 0 THEN 'RECEIVED' ELSE 'IN_TRANSIT' END
   WHEN events.cancelled THEN 'CANCELLED' ELSE 'DRAFT' END`;
-const projection = ({ filterEvents = false } = {}) => `SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", origin.name AS "originBranchName",
+const projection = ({ filterEvents = false, movementCheck = false } = {}) => `SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", origin.name AS "originBranchName",
     transfer.destination_branch_id AS "destinationBranchId", destination.name AS "destinationBranchName",
     transfer.reference, transfer.reason, transfer.items, transfer.created_by AS "createdBy", transfer.created_at AS "createdAt",
     ${transferStatus} AS status,
     CASE WHEN events.dispatched THEN balance.remaining ELSE '[]'::jsonb END AS "remainingItems",
     balance.received AS "receivedItems", COALESCE(events.history, '[]'::jsonb) AS history
+    ${movementCheck ? `, ARRAY(SELECT row_to_json(movement) FROM (
+      SELECT branch_id AS "branchId", sku, sum(on_hand_delta)::text AS "recordedDelta",
+        bool_or(reserved_delta <> 0) AS "reservationChanged",
+        bool_or(CASE WHEN branch_id = transfer.origin_branch_id THEN on_hand_delta >= 0 ELSE on_hand_delta <= 0 END) AS "wrongDirection"
+      FROM erp_stock_movement
+      WHERE company_id = transfer.company_id AND source_type = 'transfer' AND source_id = transfer.id
+        AND branch_id IN (transfer.origin_branch_id, transfer.destination_branch_id)
+        AND (bounds.ends_at IS NULL OR occurred_at < bounds.ends_at)
+      GROUP BY branch_id, sku
+    ) movement) AS "stockMovements"` : ''}
   FROM erp_stock_transfer transfer CROSS JOIN bounds
   JOIN erp_branch origin ON origin.company_id = transfer.company_id AND origin.id = transfer.origin_branch_id
   JOIN erp_branch destination ON destination.company_id = transfer.company_id AND destination.id = transfer.destination_branch_id
@@ -77,9 +87,9 @@ function requiredText(value, field, max) {
   return value.trim();
 }
 
-async function getTransfer(db, params, id, asOf = null) {
+async function getTransfer(db, params, id, asOf = null, movementCheck = false) {
   const { rows: [transfer] } = await db.query(`WITH bounds AS (${cutoff('$4')})
-    ${projection()} WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $3`, [...params, id, asOf]);
+    ${projection({ movementCheck })} WHERE transfer.company_id = $1 AND ${visible} AND transfer.id = $3`, [...params, id, asOf]);
   if (!transfer) fail(404, 'Transferência não encontrada nesta filial.', 'STOCK_TRANSFER_NOT_FOUND');
   return transfer;
 }
@@ -179,13 +189,43 @@ export async function exportStockTransfers(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function exportStockTransfer(db, actor, id, { asOf } = {}) {
+function reconcileTransferMovements(transfer, recorded) {
+  const rows = new Map();
+  const getRow = (branchId, sku) => {
+    const key = JSON.stringify([branchId, sku]);
+    if (!rows.has(key)) rows.set(key, { branchId, sku, expected: 0n });
+    return rows.get(key);
+  };
+  if (transfer.history.some(event => event.action === 'dispatch')) {
+    for (const item of transfer.items) getRow(transfer.originBranchId, item.sku).expected -= BigInt(item.quantity);
+  }
+  for (const item of transfer.receivedItems) getRow(transfer.destinationBranchId, item.sku).expected += BigInt(item.quantity);
+  for (const movement of recorded) getRow(movement.branchId, movement.sku).movement = movement;
+  const entries = [...rows.values()].map(({ branchId, sku, expected, movement }) => {
+    const recordedDelta = BigInt(movement?.recordedDelta ?? 0);
+    const reservationChanged = movement?.reservationChanged ?? false;
+    const wrongDirection = movement?.wrongDirection ?? false;
+    const status = !movement ? 'MISSING' : expected === 0n ? 'EXTRA'
+      : expected !== recordedDelta || reservationChanged || wrongDirection ? 'DIVERGENT' : 'MATCHED';
+    return { branchId, sku, status, expectedDelta: String(expected), recordedDelta: String(recordedDelta),
+      deltaDifference: String(recordedDelta - expected), reservationChanged, wrongDirection };
+  }).sort((left, right) => left.branchId.localeCompare(right.branchId) || left.sku.localeCompare(right.sku));
+  const status = entries.length === 0 ? 'NO_MOVEMENTS' : entries.every(entry => entry.status === 'MATCHED') ? 'MATCHED' : 'DIVERGENT';
+  return { status, entries };
+}
+
+export async function exportStockTransfer(db, actor, id, { asOf, movementCheck } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(400, 'Informe um identificador válido para a transferência.', 'INVALID_STOCK_TRANSFER');
   }
   validateCutoff(asOf);
-  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), transfer: await getTransfer(db, params, id, asOf) };
+  if (movementCheck !== undefined && movementCheck !== '1') {
+    fail(400, 'Use movementCheck=1 para conferir os movimentos físicos.', 'INVALID_STOCK_TRANSFER_MOVEMENT_CHECK');
+  }
+  const { stockMovements, ...transfer } = await getTransfer(db, params, id, asOf, movementCheck === '1');
+  return { schemaVersion: 1, ...(asOf === undefined ? {} : { asOf }), transfer,
+    ...(movementCheck === '1' ? { movementCheck: reconcileTransferMovements(transfer, stockMovements) } : {}) };
 }
 
 function itemKey({ sku, lotCode }) { return JSON.stringify([sku, lotCode ?? null]); }

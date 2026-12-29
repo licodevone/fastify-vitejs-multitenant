@@ -1436,11 +1436,11 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     const result = element("div");
     result.setAttribute("aria-live", "polite");
     const dossier = element("a", "Baixar dossiê da mudança em JSON", "secondary");
-    dossier.href = `${path}/export`;
-    history.append(element("summary", "Histórico"), form, result);
+    dossier.href = `${path}/export?actions=1`;
+    history.append(element("summary", "Histórico e ações"), form, result);
     async function loadHistory() {
       const date = new FormData(form).get("asOf");
-      const query = date ? `?${new URLSearchParams({ asOf: date })}` : "";
+      const query = `?${new URLSearchParams({ actions: "1", ...(date ? { asOf: date } : {}) })}`;
       submit.disabled = true;
       result.textContent = "Carregando…";
       try {
@@ -1450,6 +1450,18 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
           actions[event.action] ?? "Registro", activityDate(event.occurredAt), event.actorId, event.reason ?? "—", event.evidenceReference ?? "—",
         ]));
         result.replaceChildren();
+        if (!detail.asOf) {
+          for (const [action, option] of Object.entries(detail.actions)) {
+            if (option.blocker === "REGULATORY_SEGREGATION_REQUIRED") {
+              result.append(element("p", `${actions[action]} · A etapa exige uma identidade independente das etapas anteriores.`));
+            }
+            if (!option.allowed) continue;
+            const fields = [{ name: "reason", label: "Justificativa" }];
+            if (action === "revise") fields.unshift(...changeFields(detail));
+            if (["prepare", "simulate", "record_activation"].includes(action)) fields.push({ name: "evidenceReference", label: "Referência da evidência" });
+            result.append(button(actions[action], () => openOperationalForm(actions[action], `${path}/actions/${action}`, fields)));
+          }
+        }
         if (detail.asOf) result.append(element("p", `${detail.title} · ${detail.jurisdiction} · ${names[detail.status]} · Vigência ${detail.effectiveDate}`));
         if (timing) {
           const days = Math.abs(timing.daysFromEffective);
@@ -1472,15 +1484,6 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       if (!submit.disabled) void loadHistory();
     });
     tools.append(history, changeReviewComparison(`${path}/review-comparison`), dossier);
-    const available = actor.role === "regulatory_analyst" ? ({ DRAFT: ["revise", "prepare"], PREPARED: ["simulate"], SIMULATED: ["submit"] })[change.status] :
-      actor.role === "regulatory_reviewer" && change.status === "IN_REVIEW" ? ["request_changes", "approve"] :
-      actor.role === "regulatory_release" && change.status === "APPROVED" ? ["record_activation"] : [];
-    for (const action of available ?? []) {
-      const fields = [{ name: "reason", label: "Justificativa" }];
-      if (action === "revise") fields.unshift(...changeFields(change));
-      if (["prepare", "simulate", "record_activation"].includes(action)) fields.push({ name: "evidenceReference", label: "Referência da evidência" });
-      tools.append(button(actions[action], () => openOperationalForm(actions[action], `${path}/actions/${action}`, fields)));
-    }
     return [change.title, change.jurisdiction, change.effectiveDate, change.impact, change.sourceUrl, names[change.status],
       change.latestReview ? `${reviewNames[change.latestReview.outcome]} · ${activityDate(change.latestReview.occurredAt)}` : reviewNames.NO_DECISION, tools];
   }

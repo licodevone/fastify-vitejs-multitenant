@@ -341,10 +341,19 @@ export async function exportRegulatoryDeadlines(db, actor, options) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-export async function getRegulatoryChange(db, actor, id, { asOf } = {}) {
+function transitionBlocker(actor, status, transition, participated = false) {
+  if (actor.role !== transition.role) return 'REGULATORY_ACCESS_DENIED';
+  if (status !== transition.from) return 'REGULATORY_STATE_CONFLICT';
+  return participated ? 'REGULATORY_SEGREGATION_REQUIRED' : null;
+}
+
+export async function getRegulatoryChange(db, actor, id, { asOf, actions } = {}) {
   authorize(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_REGULATORY_DOSSIER_CUTOFF');
+  }
+  if (actions !== undefined && actions !== '1') {
+    fail(400, 'Use actions=1 para consultar as ações regulatórias disponíveis.', 'INVALID_REGULATORY_ACTION_DIAGNOSIS');
   }
   const { rows: [row] } = await db.query(
     `WITH cutoff AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
@@ -377,10 +386,20 @@ export async function getRegulatoryChange(db, actor, id, { asOf } = {}) {
     localDate: row.activation_date, timeZone: row.time_zone, daysFromEffective: row.activation_offset_days,
   };
   const change = { ...serialize(row), history: row.history, activationTiming };
-  if (asOf === undefined) return change;
-  const last = row.history.at(-1);
-  return { ...change, ...row.previous_details, status: last?.nextStatus ?? 'DRAFT',
-    updatedAt: last ? new Date(last.occurredAt) : change.createdAt, asOf };
+  if (asOf !== undefined) {
+    const last = row.history.at(-1);
+    Object.assign(change, row.previous_details, { status: last?.nextStatus ?? 'DRAFT',
+      updatedAt: last ? new Date(last.occurredAt) : change.createdAt, asOf });
+  }
+  if (actions === '1') {
+    const ownActions = new Set(row.history.filter(event => event.actorId === actor.id).map(event => event.action));
+    change.actions = Object.fromEntries([...transitions].map(([action, transition]) => {
+      const blocker = asOf ? 'REGULATORY_HISTORICAL_READ_ONLY' : transitionBlocker(actor, change.status, transition,
+        transition.independentOf?.some(step => ownActions.has(step)));
+      return [action, { allowed: blocker === null, blocker }];
+    }));
+  }
+  return change;
 }
 
 export async function exportRegulatoryChangeDossier(db, actor, id, selection) {
@@ -471,13 +490,17 @@ export async function actOnRegulatoryChange(client, actor, id, action, payload) 
     [actor.companyId, actor.branchId, identifier(id)],
   );
   if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
-  if (row.status !== transition.from) fail(409, 'A mudança não está na etapa exigida para a ação.', 'REGULATORY_STATE_CONFLICT');
+  if (transitionBlocker(actor, row.status, transition) === 'REGULATORY_STATE_CONFLICT') {
+    fail(409, 'A mudança não está na etapa exigida para a ação.', 'REGULATORY_STATE_CONFLICT');
+  }
   if (transition.independentOf) {
     const { rowCount } = await client.query(
       'SELECT 1 FROM erp_regulatory_change_event WHERE change_id = $1 AND actor_id = $2 AND action = ANY($3::text[]) LIMIT 1',
       [id, actor.id, transition.independentOf],
     );
-    if (rowCount) fail(403, 'A etapa exige uma identidade independente das etapas anteriores.', 'REGULATORY_SEGREGATION_REQUIRED');
+    if (transitionBlocker(actor, row.status, transition, rowCount > 0) === 'REGULATORY_SEGREGATION_REQUIRED') {
+      fail(403, 'A etapa exige uma identidade independente das etapas anteriores.', 'REGULATORY_SEGREGATION_REQUIRED');
+    }
   }
   let revision = null;
   if (action === 'revise') {
