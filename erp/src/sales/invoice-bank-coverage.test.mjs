@@ -51,6 +51,17 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   ]);
   assert.equal(report.records[2].statement, null);
   assert.equal(report.records.at(-1).linkedStatementId, bankOnlyId);
+  const accountSelection = { statementAccountCode: 'SP', filteredSummary: '1', limit: '2' };
+  const accountPage = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', accountSelection);
+  assert.deepEqual(accountPage.records.map(row => [row.id, row.statement.accountCode]), [['REC-1', 'SP'], ['REC-2', 'SP']]);
+  assert.equal(accountPage.filteredCount, 3);
+  assert.deepEqual(accountPage.summary, report.summary);
+  const nextAccountPage = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...accountSelection, cursor: accountPage.nextCursor });
+  assert.deepEqual(nextAccountPage.records.map(row => row.id), ['REF-1']);
+  assert.deepEqual(nextAccountPage.filteredSummary, accountPage.filteredSummary);
+  assert.deepEqual((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { statementAccountCode: 'MG' })).records, []);
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { statementAccountCode: 'SP\n' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_ACCOUNT' });
   assert.deepEqual(report.summary.find(row => row.status === 'UNMATCHED'), {
     kind: 'RECEIPT', status: 'UNMATCHED', count: 2, amountMinor: '18014398509481982',
   });

@@ -419,6 +419,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Cadastros. Os dossiês de produtos e parceiros reconstituem versão e trilha conhecidas até a data UTC consultada.
 - Transporte. A fila de estimativas de frete filtra pela data UTC do parecer em conjunto com a situação e o corte histórico.
 
+- Qualidade. A comparação dos critérios da inspeção usa a revisão que estava ativa na data de corte UTC da fila.
+- Projetos. O dossiê de medição usa o mesmo corte UTC da fila para mostrar pareceres e preparações de cobrança disponíveis.
+- Vendas. A conferência bancária da fatura filtra recebimentos e reembolsos pelo código da conta de extrato da filial.
+- Implantação. A fila de aceites filtra as ondas pela data UTC do último aceite registrado, antes da contagem e da paginação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

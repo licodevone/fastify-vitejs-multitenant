@@ -2865,6 +2865,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const specComparisonFile = await app.inject({ url: `${specComparisonPath}?download=1`, headers: { cookie: inspector } });
   assert.equal(specComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-especificacao-inspecao.json"');
   assert.deepEqual(specComparisonFile.json(), specComparison);
+  const specHistoryQuery = `asOf=${inspected.inspectedAt.slice(0, 10)}`;
+  const specComparisonAtCutoff = await get(`${specComparisonPath}?${specHistoryQuery}`, inspector);
+  assert.deepEqual(specComparisonAtCutoff, { ...specComparison, asOf: inspected.inspectedAt.slice(0, 10) });
+  assert.deepEqual(await get(`${specComparisonPath}?${specHistoryQuery}&download=1`, inspector), specComparisonAtCutoff);
+  await get(`${specComparisonPath}?asOf=2000-01-01`, inspector, 404);
   assert.deepEqual(qualitySamplePreview.json().specification, inspected.specification);
   assert.equal(qualitySamplePreview.json().result, inspected.result);
   assert.equal(qualitySamplePreview.json().opensCorrectiveTreatment, true);

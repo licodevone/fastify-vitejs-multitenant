@@ -1626,8 +1626,9 @@ function renderQuality(container) {
     });
     return details;
   }
-  function specificationComparison(inspectionPath) {
+  function specificationComparison(inspectionPath, asOf) {
     const endpoint = `${inspectionPath}/specification-comparison`;
+    const selection = asOf ? { asOf } : {};
     const panel = element("details");
     const output = element("div");
     output.setAttribute("aria-live", "polite");
@@ -1640,11 +1641,12 @@ function renderQuality(container) {
       loading = true;
       output.textContent = "Comparando especificações…";
       try {
-        const { comparison, recorded, current } = await api(endpoint);
+        const { comparison, recorded, current } = await api(asOf ? `${endpoint}?${new URLSearchParams(selection)}` : endpoint);
         const revisionLabel = row => row.revision === null ? "Critério padrão" : `Revisão ${row.revision}`;
         const download = element("a", "Baixar comparação de especificações em JSON", "secondary");
-        download.href = `${endpoint}?download=1`;
-        output.replaceChildren(element("p", revisions[comparison]), makeTable(["Critério", "Registrado", "Simulado com a regra vigente"], [
+        download.href = `${endpoint}?${new URLSearchParams({ ...selection, download: "1" })}`;
+        output.replaceChildren(element("p", revisions[comparison]), makeTable(["Critério", "Registrado",
+          asOf ? `Simulado com a regra vigente em ${asOf} (UTC)` : "Simulado com a regra vigente"], [
           ["Especificação", revisionLabel(recorded), revisionLabel(current)],
           ["Amostra mínima", recorded.minSampleQuantity, current.minSampleQuantity],
           ["Máximo de unidades defeituosas", recorded.maxDefectiveQuantity, current.maxDefectiveQuantity],
@@ -1674,7 +1676,7 @@ function renderQuality(container) {
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     actions.append(identifiers, dossier);
-    if (!asOf) actions.append(specificationComparison(inspectionPath));
+    actions.append(specificationComparison(inspectionPath, asOf));
     if (treatment || (asOf && inspection.result === "FAIL")) actions.append(treatmentHistory(inspectionPath, asOf));
     if (!asOf && state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
@@ -2219,20 +2221,19 @@ function renderProjectContract(project) {
           ], "A medição reserva saldo do contrato para revisão da controladoria.")));
         const rows = measurements.map(record => {
           const controls = element("div", undefined, "filter");
-          if (!asOf) {
-            const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
-            dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export`;
-            controls.append(dossier);
-          }
+          const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
+          const cutoff = asOf ? `?${new URLSearchParams({ asOf })}` : "";
+          dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export${cutoff}`;
+          controls.append(dossier);
           if (!asOf && actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
               () => openOperationalForm(`${label} medição`, `${path}/measurements/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));
           }
           const milestone = project.milestones.find(row => row.id === record.milestoneId);
           return [record.reference, milestone?.name ?? "—", record.measuredOn, amount(record.amountMinor), record.evidenceReference,
-            status[record.status], record.reviewReason ?? record.reason, ...(!asOf ? [controls] : [])];
+            status[record.status], record.reviewReason ?? record.reason, controls];
         });
-        output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", ...(!asOf ? ["Ações"] : [])], rows)
+        output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma medição registrada."));
       }
       if (asOf) output.prepend(element("p", `Situação registrada até o fim de ${asOf} (UTC).`));
@@ -6990,6 +6991,7 @@ function renderInvoiceBankCoverage(path) {
   form.append(field("recordStatus", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
     field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
+    field("statementAccountCode", "Código da conta de extrato", { optional: true, maxLength: 32 }),
     field("postedFrom", "Lançamento inicial no extrato", { optional: true, type: "date" }),
     field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }),
     field("occurredFrom", "Ocorrência do documento a partir de (UTC)", { optional: true, type: "date" }),
@@ -6999,6 +7001,9 @@ function renderInvoiceBankCoverage(path) {
   panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), form, output);
   function selection() {
     const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const statementAccount = query.get("statementAccountCode")?.trim();
+    if (statementAccount) query.set("statementAccountCode", statementAccount.toUpperCase());
+    else query.delete("statementAccountCode");
     query.set("limit", "50");
     if (query.size) query.set("filteredSummary", "1");
     return query;
@@ -7030,6 +7035,7 @@ function renderInvoiceBankCoverage(path) {
             const direction = statement.direction === "CREDIT" ? "Crédito" : "Débito";
             evidence.append(element("p", `${direction} · ${accountingMoney(statement.amountMinor, statement.currency)} · ${statement.postedOn}`),
               element("p", `Extrato consultado · ${statement.id}`));
+            if (statement.accountCode) evidence.append(element("p", `Conta do extrato · ${statement.accountCode}`));
           }
           if (row.statementEntryId !== row.linkedStatementId) {
             evidence.append(element("p", `Vínculo no documento · ${row.statementEntryId ?? "—"}`),

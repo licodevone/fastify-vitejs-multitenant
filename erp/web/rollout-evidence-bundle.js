@@ -42,6 +42,8 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
     field('createdTo', 'Criação até (UTC)', { type: 'date', optional: true }),
     field('concludedFrom', 'Conclusão a partir de (UTC)', { type: 'date', optional: true }),
     field('concludedTo', 'Conclusão até (UTC)', { type: 'date', optional: true }),
+    field('acceptedFrom', 'Último aceite a partir de (UTC)', { type: 'date', optional: true }),
+    field('acceptedTo', 'Último aceite até (UTC)', { type: 'date', optional: true }),
     field('acceptanceStatus', 'Situação atual do aceite', { optional: true, choices: [['', 'Todas'], ...acceptanceChoices] }),
     field('blocker', 'Impedimento atual do aceite', { optional: true, choices: [['', 'Todos'], ...Object.entries(acceptanceBlockers)] }),
     field('minimumPendingDays', 'Dias completos após a conclusão sem primeiro aceite',

@@ -229,6 +229,8 @@ A visão da filial também aceita `targetHours` (1 a 87600 horas) e `targetStatu
 
 Use `createdFrom` e `createdTo` no formato `AAAA-MM-DD` para recortar a criação das ondas por dias inclusivos em UTC. `pageBlockers` informa quantas ondas da página apresentam cada impedimento atual. Uma onda pode contribuir para mais de uma contagem.
 
+Use `acceptedFrom` e `acceptedTo` para selecionar a data UTC do último aceite registrado de cada onda, incluindo os dias informados. Ondas sem aceite ficam fora dessa consulta. A faixa usa o último parecer registrado e se aplica antes de `filteredCount` e da paginação. O painel e a exportação preservam o mesmo recorte e continuam avaliando a situação atual do aceite.
+
 Use `blocker` para localizar ondas com um impedimento atual, por exemplo `WAVE_NOT_CONCLUDED` ou `CONFIRMED_ATTESTATION_OUTDATED`. A consulta reavalia até dez ondas por página, após os filtros da onda e de prazo. `scannedCount` informa quantas foram examinadas, `entries` contém as correspondências e `filteredCount` contabiliza o recorte inicial antes do filtro de impedimento. O cursor avança pela última onda examinada, inclusive quando a página fica sem correspondências. Os resumos da página e a exportação usam as ondas que correspondem ao impedimento selecionado.
 
 Use `acceptanceStatus` para selecionar a situação atual do aceite entre `READY_FOR_ACCEPTANCE`, `CURRENT`, `REACCEPTANCE_REQUIRED`, `OUTDATED`, `INDETERMINATE` e `BLOCKED`. O filtro utiliza a mesma página de ondas examinadas e pode ser combinado com `blocker`. O painel e o JSON preservam os filtros, os totais da página e o cursor, inclusive em páginas examinadas sem correspondências.

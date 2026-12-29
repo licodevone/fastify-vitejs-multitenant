@@ -614,6 +614,26 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual((await listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-04', status: 'ACTIVE' }))
       .specifications.map(row => [row.id, row.activatedAt.toISOString(), row.retiredAt]), [[strict.id, '2024-02-04T00:00:00.000Z', null]]);
     assert.deepEqual((await listQualitySpecifications(db, other, cutoff)).specifications, []);
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT specification_comparison_history');
+      await client.query('ALTER TABLE erp_quality_inspection DISABLE TRIGGER erp_quality_inspection_append_only');
+      await client.query("UPDATE erp_quality_inspection SET inspected_at = '2024-02-03T23:59:59.999999Z' WHERE id = $1", [observed.id]);
+      await client.query('ALTER TABLE erp_quality_inspection ENABLE TRIGGER erp_quality_inspection_append_only');
+      await assert.rejects(compareInspectionSpecification(client, inspector, observed.id, { asOf: '2024-02-02' }),
+        { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+      const same = await compareInspectionSpecification(client, inspector, observed.id, { asOf: '2024-02-03' });
+      assert.equal(same.asOf, '2024-02-03');
+      assert.equal(same.comparison, 'UNCHANGED');
+      assert.equal(same.current.specificationId, specification.id);
+      const next = await compareInspectionSpecification(client, inspector, observed.id, { asOf: '2024-02-04' });
+      assert.equal(next.comparison, 'REVISED');
+      assert.equal(next.current.specificationId, strict.id);
+      assert.equal(next.current.simulatedResult, 'INSUFFICIENT_SAMPLE');
+      const noReplacement = await compareInspectionSpecification(client, inspector, observed.id, { asOf: '2024-02-05' });
+      assert.equal(noReplacement.comparison, 'RETIRED');
+      assert.deepEqual(next.recorded, same.recorded);
+      await client.query('ROLLBACK TO SAVEPOINT specification_comparison_history');
+    });
     await assert.rejects(listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-02', cursor: strict.id }),
       { code: 'INVALID_QUALITY_SPECIFICATION_CURSOR' });
     await assert.rejects(listQualitySpecifications(null, inspector, { asOf: '2024-02-30' }),

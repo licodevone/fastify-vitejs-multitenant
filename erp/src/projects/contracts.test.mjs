@@ -152,6 +152,31 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
       [[laterReview, 'PENDING', null, null, null]]);
     assert.deepEqual(await exportProjectContract(db, reviewer, historicalProject.id, filters),
       { schemaVersion: 1, projectId: historicalProject.id, filters, ...report });
+    const [billingAtCutoff, billingAfterCutoff] = [randomUUID(), randomUUID()];
+    await db.query(`INSERT INTO erp_project_billing
+      (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by, created_at)
+      VALUES ($1, 'co', 'main', $2, $3, 'COBRANCA-HIST', 'Primeira proposta', 'manager', '2027-01-02T23:59:59.999999Z')`,
+    [billingAtCutoff, historicalProject.id, approved]);
+    await db.query(`UPDATE erp_project_billing SET status = 'REJECTED', reviewed_by = 'controller',
+      reviewed_at = '2027-01-03T00:00:00Z', review_reason = 'Devolução posterior' WHERE id = $1`, [billingAtCutoff]);
+    await db.query(`INSERT INTO erp_project_billing
+      (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by, created_at)
+      VALUES ($1, 'co', 'main', $2, $3, 'COBRANCA-NOVA', 'Nova proposta', 'manager', '2027-01-03T00:00:00Z')`,
+    [billingAfterCutoff, historicalProject.id, approved]);
+    const pendingDossier = await exportProjectMeasurementDossier(db, reviewer, historicalProject.id, laterReview, { asOf });
+    const [pendingRow] = report.measurements;
+    assert.deepEqual(pendingDossier.measurement, { ...pendingRow, createdAt: '2027-01-02T23:59:59.999999+00:00' });
+    assert.equal(pendingDossier.asOf, asOf);
+    const historicalDossier = await exportProjectMeasurementDossier(db, reviewer, historicalProject.id, approved, { asOf });
+    assert.deepEqual(historicalDossier.billings, [{ id: billingAtCutoff, reference: 'COBRANCA-HIST', status: 'PENDING' }]);
+    const currentDossier = await exportProjectMeasurementDossier(db, reviewer, historicalProject.id, approved);
+    assert.deepEqual(currentDossier.billings.map(row => [row.id, row.status]), [
+      [billingAfterCutoff, 'PENDING'], [billingAtCutoff, 'REJECTED'],
+    ]);
+    await assert.rejects(exportProjectMeasurementDossier(db, reviewer, historicalProject.id, laterCapture, { asOf }),
+      { code: 'PROJECT_MEASUREMENT_NOT_FOUND' });
+    await assert.rejects(exportProjectMeasurementDossier(db, reviewer, historicalProject.id, approved, { asOf: '2027-02-30' }),
+      { code: 'INVALID_PROJECT_CONTRACT_CUTOFF' });
     const first = await list({ asOf, limit: 1 });
     assert.equal(first.nextCursor, laterReview);
     assert.deepEqual((await list({ asOf, limit: 1, cursor: first.nextCursor })).measurements.map(row => [row.id, row.status]),

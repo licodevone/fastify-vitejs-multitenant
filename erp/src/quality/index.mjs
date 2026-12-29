@@ -181,16 +181,21 @@ export async function verifyCorrectiveTreatment(db, actor, id, selection) {
     minutesToResolve: status === 'RESOLVED' && !issues.size ? elapsedMinutes(events[0], resolution) : null };
 }
 
-export async function compareInspectionSpecification(db, actor, id) {
+export async function compareInspectionSpecification(db, actor, id, { asOf } = {}) {
   authorize(actor);
-  const { rows: [row] } = await db.query(`SELECT i.id, i.sku, i.inspected_quantity, i.defective_quantity, i.result,
+  validateInspectionCutoff(asOf);
+  const { rows: [row] } = await db.query(`WITH boundary AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at)
+    SELECT i.id, i.sku, i.inspected_quantity, i.defective_quantity, i.result,
     i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
     current_spec.id AS current_id, current_spec.revision AS current_revision,
     current_spec.min_sample_quantity AS current_minimum, current_spec.max_defective_quantity AS current_tolerance
-    FROM erp_quality_inspection i
+    FROM erp_quality_inspection i CROSS JOIN boundary
     LEFT JOIN erp_quality_specification current_spec ON current_spec.company_id = i.company_id
-      AND current_spec.branch_id = i.branch_id AND current_spec.sku = i.sku AND current_spec.status = 'ACTIVE'
-    WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3`, [identifier(id), actor.companyId, actor.branchId]);
+      AND current_spec.branch_id = i.branch_id AND current_spec.sku = i.sku
+      AND ((ends_at IS NULL AND current_spec.status = 'ACTIVE')
+        OR (current_spec.activated_at < ends_at AND (current_spec.retired_at IS NULL OR current_spec.retired_at >= ends_at)))
+    WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3 AND (ends_at IS NULL OR i.inspected_at < ends_at)`,
+  [identifier(id), actor.companyId, actor.branchId, asOf ?? null]);
   if (!row) fail(404, 'Inspeção não encontrada nesta filial.', 'QUALITY_INSPECTION_NOT_FOUND');
 
   const recordedSpecification = specificationSnapshot(row);
@@ -211,6 +216,7 @@ export async function compareInspectionSpecification(db, actor, id) {
   const comparison = recordedSpecification?.id === currentSpecification?.id ? 'UNCHANGED'
     : !recordedSpecification ? 'ACTIVATED' : !currentSpecification ? 'RETIRED' : 'REVISED';
   return { schemaVersion: 1, inspectionId: row.id, sku: row.sku, inspectedQuantity, defectiveQuantity, comparison,
+    ...(asOf === undefined ? {} : { asOf }),
     recorded: { specificationId: recordedSpecification?.id ?? null, revision: recordedSpecification?.revision ?? null,
       ...recordedCriteria, result: row.result },
     current: { specificationId: currentSpecification?.id ?? null, revision: currentSpecification?.revision ?? null,

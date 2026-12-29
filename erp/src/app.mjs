@@ -466,7 +466,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(`${contractPath}/measurements/:measurementId/export`, async (request, reply) => {
     const { id, measurementId } = request.params;
-    const report = await exportProjectMeasurementDossier(pool, requireActor(request), id, measurementId);
+    const report = await exportProjectMeasurementDossier(pool, requireActor(request), id, measurementId, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-medicao-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1822,7 +1822,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id/specification-comparison', async (request, reply) => {
-    const report = await compareInspectionSpecification(pool, requireActor(request), request.params.id);
+    const report = await compareInspectionSpecification(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-especificacao-inspecao.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

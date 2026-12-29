@@ -48,6 +48,8 @@ O inspetor pode simular o resultado no painel ou em `POST /api/quality/inspectio
 
 `GET /api/quality/inspections/:id/specification-comparison` compara os critérios registrados na inspeção com a revisão vigente do mesmo SKU na filial. A simulação usa a amostra original e retorna `PASS`, `FAIL` ou `INSUFFICIENT_SAMPLE`. Quando falta especificação vigente, aplica o padrão de uma unidade de amostra e zero defeitos tolerados. O painel diferencia resultado histórico e simulado e permite baixar a comparação em JSON com `download=1`.
 
+Com `asOf=AAAA-MM-DD`, a comparação usa a revisão ativa no fim da data UTC. A inspeção precisa ter sido registrada até o corte. O painel transmite a data escolhida na fila ao abrir a comparação e ao baixar o JSON.
+
 O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment-evidence`. A consulta confronta a sequência dos eventos, a última atribuição e a resolução com o tratamento atual da filial. Com `asOf=AAAA-MM-DD`, a consulta verifica a consistência dos eventos até o fim da data UTC e do estado reconstituído a partir deles. O relatório inclui a contagem de atribuições e, quando a trilha resolvida for consistente, os minutos completos entre abertura e resolução. Use `download=1` para baixar o JSON versionado.
 
 Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolvedTo` selecionam pela data de resolução do tratamento, com limites inclusivos em UTC. A consulta aplica os limites antes do resumo e da paginação e preserva o mesmo recorte no JSON.

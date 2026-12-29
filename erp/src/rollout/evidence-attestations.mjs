@@ -378,7 +378,7 @@ export async function listPilotAcceptances(client, actor, waveId, {
 // The caller reads the page and the current evidence in the same repeatable-read transaction.
 export async function listBranchPilotAcceptances(client, actor, {
   cursor, waveStatus, waveId, createdFrom, createdTo, concludedFrom, concludedTo, minimumPendingDays, minimumReacceptanceDays,
-  blocker, acceptanceStatus,
+  blocker, acceptanceStatus, acceptedFrom, acceptedTo,
 } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
@@ -404,6 +404,11 @@ export async function listBranchPilotAcceptances(client, actor, {
     || (concludedFrom && concludedTo && concludedFrom > concludedTo)) {
     fail(400, 'Informe um intervalo válido para a conclusão das ondas em UTC.', 'INVALID_PILOT_ACCEPTANCE_CONCLUSION_WINDOW');
   }
+  const byAcceptance = acceptedFrom !== undefined || acceptedTo !== undefined;
+  if ((acceptedFrom !== undefined && !isBusinessDate(acceptedFrom)) || (acceptedTo !== undefined && !isBusinessDate(acceptedTo))
+    || (acceptedFrom && acceptedTo && acceptedFrom > acceptedTo)) {
+    fail(400, 'Informe um intervalo UTC válido para o último aceite das ondas.', 'INVALID_PILOT_ACCEPTANCE_BRANCH_ACCEPTED_WINDOW');
+  }
   const pendingDays = typeof minimumPendingDays === 'string' && /^(?:0|[1-9][0-9]{0,3})$/.test(minimumPendingDays)
     ? Number(minimumPendingDays) : minimumPendingDays;
   if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 3650
@@ -420,6 +425,7 @@ export async function listBranchPilotAcceptances(client, actor, {
       'INVALID_PILOT_ACCEPTANCE_REACCEPTANCE_AGE');
   }
   const selectedWave = waveId?.toLowerCase();
+  const acceptanceParameter = 9 + (byConclusion ? 2 : 0) + (byPendingAge || byReacceptanceAge ? 1 : 0);
   const { rows } = await client.query(`WITH scoped_waves AS (
       SELECT wave.id, wave.name, wave.status, wave.created_at
         ${byPendingAge || byConclusion ? ', conclusion.occurred_at AS concluded_at' : ''}
@@ -440,6 +446,10 @@ export async function listBranchPilotAcceptances(client, actor, {
         SELECT attestation_id FROM erp_rollout_pilot_acceptance
         WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id ORDER BY accepted_at DESC, id DESC LIMIT 1
       ) accepted ON accepted.attestation_id <> confirmed.id` : ''}
+      ${byAcceptance ? `JOIN LATERAL (
+        SELECT accepted_at FROM erp_rollout_pilot_acceptance
+        WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id ORDER BY accepted_at DESC, id DESC LIMIT 1
+      ) last_acceptance ON true` : ''}
       WHERE wave.company_id = $1 AND wave.branch_id = $2
       ${byConclusion ? `AND ($9::date IS NULL OR conclusion.occurred_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
         AND ($10::date IS NULL OR conclusion.occurred_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
@@ -449,6 +459,8 @@ export async function listBranchPilotAcceptances(client, actor, {
           WHERE acceptance.company_id = $1 AND acceptance.branch_id = $2 AND acceptance.wave_id = wave.id)` : ''}
       ${byReacceptanceAge ? `AND wave.status = 'CONCLUDED'
         AND confirmed.reviewed_at <= statement_timestamp() - $${byConclusion ? 11 : 9}::integer * interval '24 hours'` : ''}
+      ${byAcceptance ? `AND ($${acceptanceParameter}::date IS NULL OR last_acceptance.accepted_at >= ($${acceptanceParameter}::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($${acceptanceParameter + 1}::date IS NULL OR last_acceptance.accepted_at < (($${acceptanceParameter + 1}::date + 1)::timestamp AT TIME ZONE 'UTC'))` : ''}
     ), filtered AS (
       SELECT * FROM scoped_waves WHERE ($5::text IS NULL OR status = $5) AND ($6::uuid IS NULL OR id = $6)
         AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
@@ -474,7 +486,8 @@ export async function listBranchPilotAcceptances(client, actor, {
     ) latest ON true
     ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null,
     createdFrom ?? null, createdTo ?? null, ...(byConclusion ? [concludedFrom ?? null, concludedTo ?? null] : []),
-    ...(byPendingAge || byReacceptanceAge ? [pendingDays ?? reacceptanceDays] : [])]);
+    ...(byPendingAge || byReacceptanceAge ? [pendingDays ?? reacceptanceDays] : []),
+    ...(byAcceptance ? [acceptedFrom ?? null, acceptedTo ?? null] : [])]);
   if (!rows[0].cursorFound) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 
   const blockerCounts = new Map();
@@ -493,7 +506,8 @@ export async function listBranchPilotAcceptances(client, actor, {
   }
   return { schemaVersion: 1,
     filters: Object.fromEntries(Object.entries({ waveStatus, waveId: selectedWave, createdFrom, createdTo, concludedFrom, concludedTo,
-      minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays, blocker, acceptanceStatus }).filter(([, value]) => value !== undefined)),
+      acceptedFrom, acceptedTo, minimumPendingDays: pendingDays, minimumReacceptanceDays: reacceptanceDays, blocker, acceptanceStatus
+    }).filter(([, value]) => value !== undefined)),
     entries, filteredCount: rows[0].filteredCount, pageSummary, pageBlockers: Object.fromEntries(blockerCounts),
     ...(blocker === undefined && acceptanceStatus === undefined ? {} : { scannedCount: scanned.length }),
     nextCursor: rows.length > worklistPageSize ? scanned.at(-1).waveId : null };

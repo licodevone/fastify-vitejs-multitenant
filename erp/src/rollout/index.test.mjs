@@ -1202,6 +1202,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         filters: { ...conclusionWindow, minimumReacceptanceDays: 0 },
         entries: reacceptanceQueue.entries.map(row => ({ ...row, concludedAt: concludedOnDay.entries[0].concludedAt })),
       });
+      const reacceptanceDate = accepted.acceptedAt.toISOString().slice(0, 10);
+      const byLastAcceptance = { acceptedFrom: reacceptanceDate, acceptedTo: reacceptanceDate };
+      const datedByAcceptance = await listBranchPilotAcceptances(client, planner,
+        { ...conclusionWindow, minimumReacceptanceDays: '0', ...byLastAcceptance });
+      assert.deepEqual(datedByAcceptance, { ...datedReacceptance, filters: { ...datedReacceptance.filters, ...byLastAcceptance } });
       assert.deepEqual((await reacceptanceBranch('1')).entries, []);
       assert.deepEqual((await reacceptanceBranch('0', other)).entries, []);
       await assert.rejects(listBranchPilotAcceptances(client, planner, { minimumReacceptanceDays: '0', minimumPendingDays: '0' }),
@@ -1240,6 +1245,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         await createRolloutWave(client, planner, { name: `Aceite consolidado ${index}` });
       }
       const branchFirstPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT' });
+      const latestAcceptanceDate = { acceptedFrom: acceptedTo, acceptedTo };
+      const branchByAcceptance = await listBranchPilotAcceptances(client, planner, latestAcceptanceDate);
+      assert.deepEqual(branchByAcceptance.filters, latestAcceptanceDate);
+      assert.equal(branchByAcceptance.filteredCount, '1');
+      assert.equal(branchByAcceptance.nextCursor, null);
+      assert.deepEqual(branchByAcceptance.entries.map(row => [row.status, row.acceptanceId]), [['CURRENT', renewed.id]]);
+      const beforeAcceptance = await listBranchPilotAcceptances(client, planner, { acceptedTo: dayBefore });
+      assert.equal(beforeAcceptance.filteredCount, '0');
+      assert.deepEqual(beforeAcceptance.entries, []);
+      await assert.rejects(listBranchPilotAcceptances(client, planner, { acceptedFrom, acceptedTo: dayBefore }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_BRANCH_ACCEPTED_WINDOW' });
       const branchNextPage = await listBranchPilotAcceptances(client, planner, { waveStatus: 'DRAFT', cursor: branchFirstPage.nextCursor });
       assert.equal(branchFirstPage.entries.length, 10);
       assert.ok(branchNextPage.entries.length > 0);

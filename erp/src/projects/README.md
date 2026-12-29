@@ -45,6 +45,8 @@ Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição liber
 
 `GET /api/projects/:id/contract/measurements/:measurementId/export` baixa o dossiê da medição individual. O JSON inclui a referência da evidência, autoria, justificativa, decisão de revisão, resumo do contrato e marco vinculados e as últimas 100 preparações de cobrança associadas, com indicador de truncamento. O download está disponível na linha da medição e respeita os perfis e o escopo do contrato.
 
+O dossiê individual preserva `asOf` da lista de medições. O arquivo inclui a medição, o parecer e as preparações de cobrança registrados até o fim da data UTC. Pareceres posteriores aparecem como pendência e preparações criadas depois do corte ficam fora da trilha.
+
 `GET /api/projects/:id/contract/export` baixa o dossiê JSON versionado do projeto para gestão e controladoria da filial. O arquivo preserva as condições do contrato, os valores exatos e a página de medições com suas referências, evidências e pareceres. O saldo acumulado considera todas as medições do contrato.
 
 O painel e as duas rotas aceitam `status` para filtrar medições e `limit` de 1 a 100. Use `nextCursor` como `cursor` com os mesmos filtros para continuar pela ordem de registro. `total` informa a quantidade de medições filtradas antes da paginação. Sem parâmetros, as rotas preservam o formato anterior com até as 100 medições mais recentes.
