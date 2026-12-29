@@ -243,6 +243,18 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   });
   assert.deepEqual((await listInspectionPage(db, other, timedResolution)).inspections, []);
   assert.deepEqual((await listInspectionPage(db, inspector, { ...timedResolution, minResolutionHours: '37' })).inspections, []);
+  const maximumOnly = { ...resolvedSelection, maxResolutionHours: '36' };
+  assert.deepEqual(await listInspectionPage(db, inspector, maximumOnly), timedPage);
+  assert.deepEqual(await exportQualityInspections(db, inspector, { ...timedResolution, maxResolutionHours: '36' }), {
+    schemaVersion: 1, filters: { ...timedResolution, productionOrderId: null, result: null, limit: 1,
+      minResolutionHours: 36, maxResolutionHours: 36 }, ...timedPage,
+  });
+  assert.deepEqual((await listInspectionPage(db, inspector, { ...resolvedSelection, maxResolutionHours: '35' })).inspections, []);
+  await assert.rejects(listInspectionPage(null, inspector, { minResolutionHours: '36', maxResolutionHours: '35' }),
+    { code: 'INVALID_QUALITY_RESOLUTION_HOURS' });
+  for (const maxResolutionHours of ['-1', '87601', '36\n']) {
+    await assert.rejects(listInspectionPage(null, inspector, { maxResolutionHours }), { code: 'INVALID_QUALITY_RESOLUTION_HOURS' });
+  }
   await assert.rejects(listInspectionPage(null, inspector, { minResolutionHours: '1.5' }), { code: 'INVALID_QUALITY_RESOLUTION_HOURS' });
   const lateResolution = await listInspectionPage(db, inspector, { ...timedResolution, targetResolutionHours: '36' });
   assert.equal(lateResolution.inspections[0].treatment.resolutionTargetStatus, 'RESOLVED_LATE');
@@ -358,9 +370,10 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       });
       assert.deepEqual(await listInspections(client, inspector, { asOf: '2024-04-03', treatmentStatus: 'RESOLVED' }), []);
       const resolvedAtCutoff = await listInspections(client, inspector, { asOf: '2024-04-04', treatmentStatus: 'RESOLVED',
-        resolvedFrom: '2024-04-04', minResolutionHours: '60' });
+        resolvedFrom: '2024-04-04', minResolutionHours: '60', maxResolutionHours: '60' });
       assert.deepEqual(resolvedAtCutoff.map(row => [row.id, row.treatment.resolvedBy, row.treatment.resolutionHours]),
         [[tested.id, alternate.id, '60']]);
+      assert.deepEqual(await listInspections(client, inspector, { asOf: '2024-04-03', maxResolutionHours: '60' }), []);
       assert.deepEqual(await listInspections(client, other, selection), []);
       await client.query('ROLLBACK TO SAVEPOINT historical_quality_fixture');
     });

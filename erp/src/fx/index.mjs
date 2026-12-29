@@ -134,7 +134,7 @@ export async function reviewFxQuote(client, actor, id, input) {
 
 async function queryFxQuotes(db, actor, {
   baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
-  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, asOf, minPendingDays, limit,
+  status, rateFrom, rateTo, createdFrom, createdTo, reviewedFrom, reviewedTo, approvalUse, asOf, minPendingDays, limit,
 } = {}) {
   readPermission(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
@@ -159,6 +159,11 @@ async function queryFxQuotes(db, actor, {
   const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
   const to = rateTo === undefined ? undefined : validateDate(rateTo);
   if (from && to && from > to) fail(400, 'Informe as datas de cotação em ordem.', 'INVALID_FX_DATE_RANGE');
+  const registeredFrom = createdFrom === undefined ? undefined : validateDate(createdFrom);
+  const registeredTo = createdTo === undefined ? undefined : validateDate(createdTo);
+  if (registeredFrom && registeredTo && registeredFrom > registeredTo) {
+    fail(400, 'Informe as datas de registro em ordem.', 'INVALID_FX_CREATED_RANGE');
+  }
   const reviewFrom = reviewedFrom === undefined ? undefined : validateDate(reviewedFrom);
   const reviewTo = reviewedTo === undefined ? undefined : validateDate(reviewedTo);
   if (reviewFrom && reviewTo && reviewFrom > reviewTo) {
@@ -172,6 +177,7 @@ async function queryFxQuotes(db, actor, {
     cursor: cursor?.toLowerCase() ?? null,
     ...(status === undefined ? {} : { status }),
     ...(from === undefined ? {} : { rateFrom: from }), ...(to === undefined ? {} : { rateTo: to }),
+    ...(registeredFrom === undefined ? {} : { createdFrom: registeredFrom }), ...(registeredTo === undefined ? {} : { createdTo: registeredTo }),
     ...(reviewFrom === undefined ? {} : { reviewedFrom: reviewFrom }), ...(reviewTo === undefined ? {} : { reviewedTo: reviewTo }),
     ...(approvalUse === undefined ? {} : { approvalUse }),
     ...(asOf === undefined ? {} : { asOf }),
@@ -215,6 +221,8 @@ async function queryFxQuotes(db, actor, {
      AND ($13::date IS NULL OR (decision.visible AND quote.reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC')))
      AND ($14::date IS NULL OR (decision.visible AND quote.reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC')))
      AND ($16::integer IS NULL OR (decision.effective_status = 'PENDING' AND age.days >= $16))
+     AND ($17::date IS NULL OR quote.created_at >= ($17::date::timestamp AT TIME ZONE 'UTC'))
+     AND ($18::date IS NULL OR quote.created_at < (($18::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), page AS (
       SELECT * FROM scoped WHERE ($6::uuid IS NULL OR id > $6) ORDER BY id LIMIT $8
     ) SELECT page.*, summary.total FROM (
@@ -222,7 +230,7 @@ async function queryFxQuotes(db, actor, {
     ) summary LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
       filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined,
-      reviewFrom ?? null, reviewTo ?? null, asOf ?? null, pendingDays ?? null],
+      reviewFrom ?? null, reviewTo ?? null, asOf ?? null, pendingDays ?? null, registeredFrom ?? null, registeredTo ?? null],
   );
   const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, pendingDays: age, ...quote }) =>
     pendingDays === undefined ? quote : { ...quote, pendingDays: age });

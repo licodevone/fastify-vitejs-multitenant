@@ -80,6 +80,8 @@ O painel, a API e a exportação também aceitam `minAmountMinor` e `maxAmountMi
 
 Use `dueFrom` e `dueTo` para selecionar o vencimento original do documento, no formato `AAAA-MM-DD` com limites inclusivos. O recorte exclui documentos sem vencimento e usa a data original mesmo quando o documento vencido entra na abertura da projeção. O JSON registra o recorte de documentos no campo `filters`.
 
+Use `field` nas evidências diárias e de exclusão para filtrar um tipo exato de documento. Os valores são `payableMinor` (pagamento), `blockedPayableMinor` (pagamento bloqueado), `collectibleMinor` (recebimento) e `refundableMinor` (reembolso). O recorte vale para o total de documentos, os valores filtrados e a paginação, com a mesma seleção no painel e no JSON.
+
 A consulta `GET /api/treasury/liquidity-plans/:id/scenario` compara um plano aprovado com o saldo inicial e o mínimo alternativos informados em `openingMinor` e `minimumMinor`. As projeções usam a mesma carteira, moeda e datas. Na tela do plano, a comparação destaca a primeira insuficiência e mostra os saldos de fechamento e as insuficiências lado a lado. A consulta é somente leitura.
 
 O painel oferece o download da comparação em `GET /api/treasury/liquidity-plans/:id/scenario/export`. O arquivo JSON versionado usa os valores alternativos da última comparação e recalcula ambas as projeções com a carteira vigente no momento do download. Inclui o plano aprovado, suas premissas e revisão, as premissas alternativas e os resultados diários em unidades monetárias mínimas, com as mesmas permissões da consulta.

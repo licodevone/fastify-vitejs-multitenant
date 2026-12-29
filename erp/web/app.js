@@ -1786,6 +1786,7 @@ function renderQuality(container) {
   field("resolvedFrom", "Tratamentos resolvidos a partir de (UTC)", { type: "date", optional: true }),
   field("resolvedTo", "Tratamentos resolvidos até (UTC)", { type: "date", optional: true }),
   field("minResolutionHours", "Mínimo de horas até resolução", { optional: true, type: "number", min: 0, max: 87600 }),
+  field("maxResolutionHours", "Máximo de horas até resolução", { optional: true, type: "number", min: 0, max: 87600 }),
   field("targetResolutionHours", "Meta interna de resolução (horas)", { optional: true, type: "number", min: 1, max: 87600 }),
   field("resolutionTargetStatus", "Situação na meta de resolução", { optional: true, choices: [
     ["", "Todas"], ...Object.entries(targetLabels),
@@ -1811,7 +1812,8 @@ function renderQuality(container) {
       nextCursor = followingCursor;
       const asOf = params.get("asOf");
       renderInspections(records, summary, assignmentSummary, {
-        showExcess: params.has("minExcessDefects"), showResolution: params.has("minResolutionHours"), resolutionTargetSummary, asOf,
+        showExcess: params.has("minExcessDefects"),
+        showResolution: params.has("minResolutionHours") || params.has("maxResolutionHours"), resolutionTargetSummary, asOf,
       });
       status.textContent = asOf
         ? `Inspeções exibidas no fim de ${asOf} (UTC): ${records.length}.`

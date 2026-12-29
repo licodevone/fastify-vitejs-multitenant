@@ -1641,6 +1641,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(overdueLiquidity.day, liquidityDay.day);
   assert.ok(overdueLiquidity.documents.length && overdueLiquidity.documents.every(row => row.carriedForward && row.direction === 'outflow'));
   assert.deepEqual(await get(`${liquidityDayPath}/export${overdueLiquidityPath}`, treasury), { schemaVersion: 1, ...overdueLiquidity });
+  const payableDayQuery = `${overdueLiquidityPath}&field=payableMinor`;
+  const payableDay = await get(`${liquidityDayPath}${payableDayQuery}`, treasury);
+  assert.equal(payableDay.filters.field, 'payableMinor');
+  assert.deepEqual(payableDay.day, overdueLiquidity.day);
+  assert.ok(payableDay.documents.length);
+  assert.deepEqual(await get(`${liquidityDayPath}/export${payableDayQuery}`, treasury), { schemaVersion: 1, ...payableDay });
   const { documentId: projectedOrderId, invoiceId: projectedInvoiceId } = overdueLiquidity.documents[0];
   const liquidityDocumentQuery = new URLSearchParams({ documentId: projectedOrderId, invoiceId: projectedInvoiceId });
   const exactLiquidityDocument = await get(`${liquidityDayPath}?${liquidityDocumentQuery}`, treasury);
@@ -2410,6 +2416,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${agendaExportPath}&summary=1`, planner), { schemaVersion: 1,
     filters: { from: '2026-12-21', to: '2026-12-21', resourceId: slotPayload.resourceId, summary: '1' }, ...agendaSummary,
   });
+  const agendaStepQuery = new URLSearchParams({
+    stepSequence: String(agendaSummary.slots[0].stepSequence), stepDescription: agendaSummary.slots[0].stepDescription,
+  });
+  const selectedAgendaStep = await get(`${agenda}?${agendaQuery}&summary=1&${agendaStepQuery}`, planner);
+  assert.deepEqual(selectedAgendaStep, agendaSummary);
+  const agendaStepExport = await get(`${agendaExportPath}&summary=1&${agendaStepQuery}`, planner);
+  assert.deepEqual(agendaStepExport.slots, selectedAgendaStep.slots);
+  assert.equal(agendaStepExport.filters.stepSequence, agendaSummary.slots[0].stepSequence);
   const suggestedSlot = await post(planner, agenda + '/suggestion', {
     orderId: production.id, stepSequence: 2, resourceIds: [slotPayload.resourceId],
     from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00', minutes: 15,
@@ -3038,13 +3052,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(assignedTreatmentFile, { ...resolvedInspectionListFile,
     filters: { ...resolvedInspectionListFile.filters, assignedFrom: assignedTreatmentDay, assignedTo: assignedTreatmentDay } });
   const assignmentScopeQuery = `${exactQualityDocument}&assignmentScope=ASSIGNED_ONCE&limit=1`;
-  const resolutionHoursQuery = `${exactQualityDocument}&minResolutionHours=0&limit=1`;
+  const resolutionHoursQuery = `${exactQualityDocument}&minResolutionHours=0&maxResolutionHours=87600&limit=1`;
   const resolutionHoursPage = await get(`${qualityUrl}?${resolutionHoursQuery}`, inspector);
   assert.deepEqual(resolutionHoursPage.inspections.map(row => row.id), [inspected.id]);
   assert.match(resolutionHoursPage.inspections[0].treatment.resolutionHours, /^\d+$/);
   assert.equal(resolutionHoursPage.summary[0].maxResolutionHours, resolutionHoursPage.inspections[0].treatment.resolutionHours);
   assert.deepEqual(await get(`${qualityUrl}/export?${resolutionHoursQuery}`, inspector), {
-    schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null, minResolutionHours: 0, limit: 1 }, ...resolutionHoursPage,
+    schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null,
+      minResolutionHours: 0, maxResolutionHours: 87600, limit: 1 }, ...resolutionHoursPage,
   });
   const targetQuery = `${exactQualityDocument}&targetResolutionHours=48&resolutionTargetStatus=RESOLVED_ON_TIME&limit=1`;
   const targetPage = await get(`${qualityUrl}?${targetQuery}`, inspector);
@@ -7133,6 +7148,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(fxPendingAge.quotes[0].pendingDays >= 0);
   const fxPendingAgeFile = await get(`/api/fx/quotes/export?${fxPendingAgeQuery}`, fxChecker);
   assert.deepEqual(fxPendingAgeFile.quotes, fxPendingAge.quotes);
+  const fxRegisteredOn = updatedFxQuote.json().quote.createdAt.slice(0, 10);
+  const fxRegistrationQuery = `${fxPendingAgeQuery}&createdFrom=${fxRegisteredOn}&createdTo=${fxRegisteredOn}`;
+  assert.deepEqual(await get(`/api/fx/quotes?${fxRegistrationQuery}`, fxChecker), fxPendingAge);
+  const fxRegistrationFile = await get(`/api/fx/quotes/export?${fxRegistrationQuery}`, fxChecker);
+  assert.deepEqual(fxRegistrationFile.quotes, fxPendingAge.quotes);
+  assert.equal(fxRegistrationFile.filters.createdFrom, fxRegisteredOn);
   const fxReviewActionPath = `/api/fx/quotes/${updatedFxId}/comparison?reviewAction=1`;
   const availableFxReview = await get(fxReviewActionPath, fxChecker);
   assert.deepEqual(availableFxReview.reviewAction, { allowed: true, blocker: null });

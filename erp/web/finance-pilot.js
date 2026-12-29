@@ -1720,7 +1720,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const reasonLabels = { BLOCKED: "Bloqueados", UNDATED: "Sem vencimento", AFTER_HORIZON: "Após o horizonte" };
       async function loadDocuments(selection, offset = 0) {
         const request = ++evidenceVersion;
-        const { date, reason, direction, timing, documentId, invoiceId, minAmountMinor, maxAmountMinor, dueFrom, dueTo } = selection;
+        const { date, reason, direction, timing, documentId, invoiceId, field: documentField, minAmountMinor, maxAmountMinor, dueFrom, dueTo } = selection;
         const evidencePath = `${path}/${encodeURIComponent(id)}${reason ? "/exclusions" : `/days/${encodeURIComponent(date)}`}`;
         const query = new URLSearchParams({ limit: "50", offset: String(offset) });
         if (reason) query.set("reason", reason);
@@ -1728,6 +1728,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         if (timing) query.set("timing", timing);
         if (documentId) query.set("documentId", documentId);
         if (invoiceId) query.set("invoiceId", invoiceId);
+        if (documentField) query.set("field", documentField);
         if (minAmountMinor) query.set("minAmountMinor", minAmountMinor);
         if (maxAmountMinor) query.set("maxAmountMinor", maxAmountMinor);
         if (dueFrom) query.set("dueFrom", dueFrom);
@@ -1757,6 +1758,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             field("dueTo", "Vencimento original até", { type: "date", optional: true, value: dueTo ?? "" }));
           documentFilter.append(field("documentId", "UUID do pedido", { optional: true, maxLength: 36, value: documentId ?? "" }),
             field("invoiceId", "Referência exata da nota ou fatura", { optional: true, maxLength: 120, value: invoiceId ?? "" }),
+            field("field", "Tipo de documento", { optional: true, value: documentField ?? "", choices: [
+              ["", "Todos"], ...Object.entries(labels),
+            ] }),
             field("minAmountMinor", "Valor mínimo do documento em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30, value: minAmountMinor ?? "" }),
             field("maxAmountMinor", "Valor máximo do documento em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30, value: maxAmountMinor ?? "" }),
             filterSubmit);

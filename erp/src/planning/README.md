@@ -164,6 +164,8 @@ Use `asOf=AAAA-MM-DD` para reconstituir a agenda registrada ao fim dessa data em
 
 Use `cancelledFrom` e `cancelledTo` para selecionar a data do cancelamento, com limites inclusivos no fuso da filial. Cada limite é opcional. O intervalo da agenda continua delimitando as datas do horário reservado, e `asOf` mantém fora do resultado os cancelamentos ocorridos após seu corte UTC. O resumo, a paginação e a exportação aplicam o mesmo recorte.
 
+Use `stepSequence` (de 1 a 50) para selecionar a posição da etapa no roteiro. `stepDescription` busca um trecho literal da descrição registrada na reserva, sem distinção entre maiúsculas e minúsculas. Os filtros podem ser combinados e valem para o resumo e o download. Use um cursor da mesma seleção ao avançar.
+
 ### Sugestão de horário
 
 A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.

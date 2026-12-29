@@ -2111,6 +2111,8 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   form.append(field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
     field("resourceId", "Filtrar por recurso", { optional: true, choices: [["", "Todos"], ...resourceChoices] }),
     field("orderId", "UUID da ordem", { optional: true, maxLength: 36 }), field("sku", "SKU completo", { optional: true, maxLength: 80 }),
+    field("stepSequence", "Sequência da etapa", { optional: true, type: "number", min: 1, max: 50, step: 1 }),
+    field("stepDescription", "Trecho da descrição da etapa", { optional: true, maxLength: 160 }),
     field("asOf", "Situação até (UTC)", { optional: true, type: "date" }),
     field("cancelledFrom", "Cancelados a partir de (data local)", { optional: true, type: "date" }),
     field("cancelledTo", "Cancelados até (data local)", { optional: true, type: "date" }),

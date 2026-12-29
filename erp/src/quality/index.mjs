@@ -323,7 +323,8 @@ function inspectionCriterion(specification) {
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
   pendingDays, assignedDays, assignedFrom, assignedTo, resolvedFrom, resolvedTo, limit, cursor, specification, sampleCoverage, assignmentScope,
-  minExcessDefects, minResolutionHours, targetResolutionHours, resolutionTargetStatus, minDefectRateBps, maxDefectRateBps, asOf,
+  minExcessDefects, minResolutionHours, maxResolutionHours, targetResolutionHours, resolutionTargetStatus,
+  minDefectRateBps, maxDefectRateBps, asOf,
 } = {}) {
   authorize(actor);
   validateInspectionResult(result);
@@ -369,10 +370,16 @@ async function readInspectionList(db, actor, {
       || (resolvedFrom && resolvedTo && resolvedFrom > resolvedTo)) {
     fail(400, 'Informe um intervalo válido de datas de resolução em UTC.', 'INVALID_QUALITY_RESOLUTION_WINDOW');
   }
+  for (const bound of [minResolutionHours, maxResolutionHours]) {
+    if (bound !== undefined && (typeof bound !== 'string' || !/^(?:0|[1-9][0-9]{0,4})$/.test(bound)
+        || bound.trim() !== bound || Number(bound) > 87600)) {
+      fail(400, 'Informe limites inteiros entre 0 e 87600 horas completas até a resolução.', 'INVALID_QUALITY_RESOLUTION_HOURS');
+    }
+  }
   const minimumResolution = minResolutionHours === undefined ? null : Number(minResolutionHours);
-  if (minimumResolution !== null && (String(minimumResolution) !== minResolutionHours || !Number.isInteger(minimumResolution)
-      || minimumResolution < 0 || minimumResolution > 87600)) {
-    fail(400, 'Informe um mínimo entre 0 e 87600 horas completas até a resolução.', 'INVALID_QUALITY_RESOLUTION_HOURS');
+  const maximumResolution = maxResolutionHours === undefined ? null : Number(maxResolutionHours);
+  if (minimumResolution !== null && maximumResolution !== null && minimumResolution > maximumResolution) {
+    fail(400, 'O mínimo de horas até a resolução deve ser menor ou igual ao máximo.', 'INVALID_QUALITY_RESOLUTION_HOURS');
   }
   const resolutionHoursTarget = targetResolutionHours === undefined ? null : Number(targetResolutionHours);
   if (resolutionHoursTarget !== null && (String(resolutionHoursTarget) !== targetResolutionHours
@@ -431,6 +438,7 @@ async function readInspectionList(db, actor, {
     ...(resolvedFrom === undefined ? {} : { resolvedFrom }),
     ...(resolvedTo === undefined ? {} : { resolvedTo }),
     ...(minimumResolution === null ? {} : { minResolutionHours: minimumResolution }),
+    ...(maximumResolution === null ? {} : { maxResolutionHours: maximumResolution }),
     ...(resolutionHoursTarget === null ? {} : { targetResolutionHours: resolutionHoursTarget }),
     ...(resolutionTargetStatus === undefined ? {} : { resolutionTargetStatus }),
     ...(assignedFrom === undefined ? {} : { assignedFrom }),
@@ -455,7 +463,8 @@ async function readInspectionList(db, actor, {
        END END AS resolution_target_status
      FROM erp_quality_inspection i CROSS JOIN reporting_clock clock
      ${treatmentAtCutoff}
-     CROSS JOIN LATERAL (SELECT CASE WHEN $25::int IS NOT NULL AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
+     CROSS JOIN LATERAL (SELECT CASE WHEN ($25::int IS NOT NULL OR $31::int IS NOT NULL)
+       AND t.status = 'RESOLVED' AND t.resolved_at >= i.inspected_at
        THEN floor(extract(epoch FROM t.resolved_at - i.inspected_at) / 3600)::bigint END AS resolution_hours) timing
      CROSS JOIN LATERAL (SELECT i.inspected_at + $26::int * interval '1 hour' AS expires_at) deadline
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
@@ -481,6 +490,7 @@ async function readInspectionList(db, actor, {
          OR ($22 = 'ABOVE_MINIMUM' AND i.inspected_quantity > coalesce(i.min_sample_quantity, 1)))
        AND ($24::bigint IS NULL OR i.defective_quantity - coalesce(i.max_defective_quantity, 0) >= $24)
        AND ($25::int IS NULL OR timing.resolution_hours >= $25)
+       AND ($31::int IS NULL OR timing.resolution_hours <= $31)
        AND ($28::int IS NULL OR i.defective_quantity::numeric * 10000 >= i.inspected_quantity::numeric * $28)
        AND ($29::int IS NULL OR i.defective_quantity::numeric * 10000 <= i.inspected_quantity::numeric * $29)
     ), target_filtered AS (
@@ -531,7 +541,7 @@ async function readInspectionList(db, actor, {
        to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
     FROM (SELECT coalesce(jsonb_agg(to_jsonb(totals)
       - ARRAY_REMOVE(ARRAY[CASE WHEN $24::bigint IS NULL THEN 'excessDefects' END,
-                           CASE WHEN $25::int IS NULL THEN 'maxResolutionHours' END], NULL)
+                           CASE WHEN $25::int IS NULL AND $31::int IS NULL THEN 'maxResolutionHours' END], NULL)
       ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
     CROSS JOIN reporting_clock clock
     LEFT JOIN page t ON true LEFT JOIN erp_quality_inspection i ON i.id = t.id
@@ -541,7 +551,7 @@ async function readInspectionList(db, actor, {
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
       defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays, resolvedFrom ?? null, resolvedTo ?? null,
       assignedFrom ?? null, assignedTo ?? null, sampleCoverage ?? null, assignmentScope ?? null, minimumExcess, minimumResolution,
-      resolutionHoursTarget, resolutionTargetStatus ?? null, minimumRate, maximumRate, asOf ?? null],
+      resolutionHoursTarget, resolutionTargetStatus ?? null, minimumRate, maximumRate, asOf ?? null, maximumResolution],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

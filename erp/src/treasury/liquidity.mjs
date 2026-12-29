@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
-import { getCashForecast } from './index.mjs';
+import { amountFields, getCashForecast } from './index.mjs';
 
 const roles = ['treasury', 'controller', 'accounting_manager'];
 const dayLength = 86400000;
@@ -492,9 +492,12 @@ function documentPage(documents, limit, offset) {
     nextOffset: end < documents.length ? end : null } };
 }
 
-function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
+function documentFilters({ documentId, invoiceId, field, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
   if (documentId !== undefined && (typeof documentId !== 'string' || documentId.length !== 36 || !uuid.test(documentId))) {
     fail(400, 'Informe o UUID completo do pedido para consultar os documentos de liquidez.', 'INVALID_LIQUIDITY_DOCUMENT_ID');
+  }
+  if (field !== undefined && !amountFields.includes(field)) {
+    fail(400, 'Informe um tipo de documento de liquidez válido.', 'INVALID_LIQUIDITY_DOCUMENT_FIELD');
   }
   const minimum = minAmountMinor === undefined ? null : amount(minAmountMinor, false);
   const maximum = maxAmountMinor === undefined ? null : amount(maxAmountMinor, false);
@@ -507,14 +510,16 @@ function documentFilters({ documentId, invoiceId, minAmountMinor, maxAmountMinor
   }
   return { ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }),
     ...(invoiceId === undefined ? {} : { invoiceId: requiredText(invoiceId, 'a referência completa da nota ou fatura', 120) }),
+    ...(field === undefined ? {} : { field }),
     ...(minimum === null ? {} : { minAmountMinor: minimum }), ...(maximum === null ? {} : { maxAmountMinor: maximum }),
     ...(dueFrom === undefined ? {} : { dueFrom }), ...(dueTo === undefined ? {} : { dueTo }) };
 }
 
-function selectEvidenceDocuments(documents, { documentId, invoiceId, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
+function selectEvidenceDocuments(documents, { documentId, invoiceId, field, minAmountMinor, maxAmountMinor, dueFrom, dueTo }) {
   const minimum = minAmountMinor === undefined ? null : BigInt(minAmountMinor);
   const maximum = maxAmountMinor === undefined ? null : BigInt(maxAmountMinor);
   return documents.filter(row => (!documentId || row.documentId === documentId) && (!invoiceId || row.invoiceId === invoiceId)
+    && (field === undefined || row.field === field)
     && (minimum === null || BigInt(row.amountMinor) >= minimum) && (maximum === null || BigInt(row.amountMinor) <= maximum)
     && (dueFrom === undefined || (row.dueDate && row.dueDate >= dueFrom))
     && (dueTo === undefined || (row.dueDate && row.dueDate <= dueTo)));

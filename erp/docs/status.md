@@ -508,6 +508,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Dados mestres. Produtos e parceiros admitem faixa inclusiva de idade da trilha vigente, com o mesmo recorte no painel e na exportação.
 - Patrimônio. A cobertura de depreciação filtra e totaliza ativos pela faixa de valor previsto em unidades monetárias mínimas.
 
+- Planejamento. A agenda de produção filtra pela sequência e por trecho da descrição registrada da etapa.
+- Tesouraria. As evidências diárias e as exclusões da projeção de liquidez filtram por tipo de documento, preservando a projeção do dia.
+- Qualidade. A fila de tratamentos resolvidos filtra por faixa inclusiva de horas completas, inclusive no corte histórico.
+- Câmbio. O registro de cotações filtra pela data de registro em UTC, além da data da cotação e da data do parecer.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

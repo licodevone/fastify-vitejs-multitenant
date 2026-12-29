@@ -283,6 +283,21 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     const pendingRegistry = await listFxQuotes(db, checker, { ...range, asOf, status: 'PENDING' });
     assert.deepEqual(pendingRegistry.quotes.map(row => [row.rate, row.reviewedAt, row.reviewedBy, row.reviewReason]), [['5.02', null, null, null]]);
     const pendingVersionId = pendingRegistry.quotes[0].id;
+    const createdOnCut = { ...range, asOf, createdFrom: '2026-05-01', createdTo: '2026-05-01', limit: '1' };
+    const registeredPage = await listFxQuotes(db, checker, createdOnCut);
+    assert.equal(registeredPage.total, '3');
+    assert.equal(registeredPage.quotes.length, 1);
+    const registeredExport = await exportFxQuotes(db, checker, { ...createdOnCut, cursor: registeredPage.nextCursor });
+    assert.equal(registeredExport.total, '3');
+    assert.equal(registeredExport.filters.createdFrom, '2026-05-01');
+    assert.equal(registeredExport.filters.createdTo, '2026-05-01');
+    assert.deepEqual((await listFxQuotes(db, checker, { ...createdOnCut, createdFrom: '2026-05-02', createdTo: '2026-05-02' })).quotes, []);
+    const registrationAndReview = await listFxQuotes(db, checker, {
+      ...range, createdFrom: '2026-05-01', createdTo: '2026-05-01', reviewedFrom: '2026-05-02',
+    });
+    assert.deepEqual(registrationAndReview.quotes.map(row => row.id), [pendingVersionId]);
+    await assert.rejects(listFxQuotes(null, checker, { createdFrom: '2026-05-02', createdTo: '2026-05-01' }),
+      { code: 'INVALID_FX_CREATED_RANGE' });
     const ageSelection = { ...range, asOf, minPendingDays: '0', limit: '1' };
     const pendingAgePage = await listFxQuotes(db, checker, ageSelection);
     assert.deepEqual(pendingAgePage.quotes.map(row => [row.id, row.pendingDays]), [[pendingVersionId, 0]]);

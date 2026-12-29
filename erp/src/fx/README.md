@@ -18,6 +18,8 @@ Use `reviewAction=1` na comparação para saber se o perfil autenticado pode apr
 
 No registro e no JSON, `minPendingDays` seleciona cotações ainda sem parecer com pelo menos a idade informada, de 0 a 36500 dias corridos. Cada linha do recorte informa `pendingDays`, calculado entre a data de registro e a data atual ou de corte, ambas em UTC. O filtro é aplicado antes da contagem e da paginação.
 
+A fila e a exportação filtram pela data de registro em UTC com `createdFrom` e `createdTo`. Cada limite é inclusivo e opcional. Os filtros podem ser combinados com a data da cotação, com a data do parecer e com o corte histórico. A versão aprovada utilizável é determinada no histórico até o corte antes de aplicar o filtro de registro.
+
 No histórico e na exportação, `approvalUse` identifica a última aprovação de cada par, data e fonte como `CURRENT` e as aprovações anteriores como `HISTORICAL`. Versões pendentes ou rejeitadas têm valor nulo. O painel permite filtrar por uso antes da paginação. Uma nova revisão pendente ou rejeitada preserva a última aprovação utilizada na conversão por padrão.
 
 A conversão usa uma taxa aprovada da mesma empresa, no par, na data e na fonte informados. Informe o valor de origem como número inteiro textual em unidades monetárias mínimas e as escalas das moedas de origem e destino. Por exemplo, `amountMinor: "100"` com ambas as escalas iguais a 2 representa uma unidade da moeda de origem. Para o exemplo acima, o resultado é `"501"` unidades mínimas da moeda de destino, com arredondamento ao inteiro mais próximo e empates afastados de zero.

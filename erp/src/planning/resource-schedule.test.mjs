@@ -353,7 +353,8 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     const [prior, later] = [randomUUID(), randomUUID()];
     await db.query(`INSERT INTO erp_production_slot (id, company_id, branch_id, resource_id, order_id, step_sequence, step_description,
       sku, starts_at, ends_at, minutes, time_zone, status, reason, created_by, created_at, cancelled_by, cancelled_at, cancellation_reason)
-      SELECT dated.id, 'co', 'main', $3, $4, 1, 'Montagem', 'AA', '2000-01-03T12:00:00Z', '2000-01-03T12:30:00Z', 30,
+      SELECT dated.id, 'co', 'main', $3, $4, CASE WHEN dated.id = $1 THEN 1 ELSE 2 END,
+        CASE WHEN dated.id = $1 THEN 'Montagem' ELSE 'Inspeção 100%' END, 'AA', '2000-01-03T12:00:00Z', '2000-01-03T12:30:00Z', 30,
         'America/Sao_Paulo', 'CANCELLED', 'Reserva de teste', 'planner', dated.created_at, 'planner', dated.cancelled_at, 'Replanejar'
       FROM (VALUES ($1::uuid, '2000-01-01T23:59:59.999999Z'::timestamptz, '2000-01-02T00:00:00Z'::timestamptz),
         ($2::uuid, '2000-01-02T00:00:00Z'::timestamptz, '2000-01-03T00:00:00Z'::timestamptz)) dated(id, created_at, cancelled_at)`,
@@ -389,6 +390,27 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
       { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
     await assert.rejects(listProductionSchedule(null, manager, { ...historicalSelection, asOf: '2000-02-30' }),
       { code: 'INVALID_PRODUCTION_SCHEDULE_CUTOFF' });
+    const stepSelection = { from: '2000-01-03', to: '2000-01-03', asOf: '2000-01-02', summary: '1', limit: '1',
+      stepSequence: '2', stepDescription: ' INSPEÇÃO 100% ' };
+    const stepPage = await listProductionSchedule(db, manager, stepSelection);
+    assert.deepEqual(stepPage.slots.map(row => [row.id, row.stepSequence, row.stepDescription, row.status]),
+      [[later, 2, 'Inspeção 100%', 'SCHEDULED']]);
+    assert.equal(stepPage.summary.scheduledCount, '1');
+    assert.equal(stepPage.summary.reservedMinutes, '30');
+    assert.equal(stepPage.truncated, false);
+    assert.deepEqual(await exportProductionSchedule(db, manager, stepSelection), {
+      schemaVersion: 1, filters: { ...stepSelection, resourceId: null, limit: 1, stepSequence: 2, stepDescription: 'INSPEÇÃO 100%' }, ...stepPage,
+    });
+    assert.deepEqual((await listProductionSchedule(db, manager, { ...stepSelection, stepSequence: 1 })).slots, []);
+    assert.deepEqual((await listProductionSchedule(db, manager, { ...stepSelection, stepSequence: undefined, stepDescription: '%' }))
+      .slots.map(row => row.id), [later]);
+    assert.deepEqual((await listProductionSchedule(db, { ...manager, branchId: 'other' }, stepSelection)).slots, []);
+    await assert.rejects(listProductionSchedule(db, manager, { ...stepSelection, cursor: prior }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_CURSOR' });
+    await assert.rejects(listProductionSchedule(null, manager, { ...stepSelection, stepSequence: '2\n' }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_STEP' });
+    await assert.rejects(listProductionSchedule(null, manager, { ...stepSelection, stepDescription: '\0' }),
+      { code: 'INVALID_PRODUCTION_SCHEDULE_TEXT' });
   });
   await t.test('recusa novas reservas e simulações para etapa concluída em ordem ainda liberada', async () => {
     const orderId = await order('main');

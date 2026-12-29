@@ -175,6 +175,13 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.deepEqual(next.documents.map(row => [row.invoiceId, row.direction]), [['INDEFINIDO', 'inflow']]);
     assert.deepEqual(next.totals, undated.totals);
     assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, nextSelection), { schemaVersion: 1, ...next });
+    const typeSelection = { ...undatedSelection, field: 'collectibleMinor' };
+    const typedExclusion = await getLiquidityPlanExclusions(pool, controller, plan.id, typeSelection);
+    assert.deepEqual(typedExclusion.documents, next.documents);
+    assert.deepEqual(typedExclusion.filters, { field: 'collectibleMinor' });
+    assert.deepEqual(typedExclusion.pagination, { limit: 1, offset: 0, total: 1, nextOffset: null });
+    assert.deepEqual(typedExclusion.totals, { inflowMinor: '9', outflowMinor: '0' });
+    assert.deepEqual(await exportLiquidityPlanExclusions(pool, treasury, plan.id, typeSelection), { schemaVersion: 1, ...typedExclusion });
     const exactExclusion = { ...undatedSelection, documentId: next.documents[0].documentId.toUpperCase(), invoiceId: ' INDEFINIDO ' };
     const exactUndated = await getLiquidityPlanExclusions(pool, controller, plan.id, exactExclusion);
     assert.deepEqual(exactUndated.documents, next.documents);
@@ -263,6 +270,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const refund = await getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21');
     assert.deepEqual(refund.day, projection.days[1]);
     assert.equal(refund.documents[0].invoiceId, 'REEMBOLSO');
+    const refundTypeSelection = { direction: 'OUTFLOW', field: 'refundableMinor', limit: 1 };
+    const typedRefund = await getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21', refundTypeSelection);
+    assert.deepEqual(typedRefund.documents, refund.documents);
+    assert.deepEqual(typedRefund.day, refund.day);
+    assert.deepEqual(typedRefund.filters, { direction: 'OUTFLOW', field: 'refundableMinor' });
+    assert.deepEqual(typedRefund.totals, { inflowMinor: '0', outflowMinor: '1' });
+    assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, '2026-12-21', refundTypeSelection), { schemaVersion: 1, ...typedRefund });
+    const absentType = await getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21', { field: 'payableMinor' });
+    assert.equal(absentType.pagination.total, 0);
+    assert.deepEqual(absentType.day, refund.day);
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21', { field: 'UNKNOWN' }),
+      { code: 'INVALID_LIQUIDITY_DOCUMENT_FIELD' });
     assert.deepEqual((await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { offset: '1' })).documents, []);
     await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, '2026-12-19'), { code: 'INVALID_LIQUIDITY_DAY_DATE' });
     await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { limit: 101 }), { code: 'INVALID_LIQUIDITY_DAY_PAGE' });

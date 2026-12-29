@@ -4,7 +4,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 const millisPerDay = 86_400_000;
 const roles = new Set(['treasury', 'controller', 'accounting_manager']);
 const buckets = ['overdue', 'dueToday', 'next7Days', 'next30Days', 'later', 'unknownDueDate'];
-const amountFields = ['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor'];
+export const amountFields = Object.freeze(['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor']);
 const counterpartyRoles = new Set(['supplier', 'customer']);
 const counterpartyLinks = new Set(['LINKED', 'UNLINKED']);
 const defaultDocumentLimit = 50;
