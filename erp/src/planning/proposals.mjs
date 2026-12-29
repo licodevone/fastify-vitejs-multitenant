@@ -47,7 +47,7 @@ function scenarioRows(rows, fields) {
 }
 
 async function readReplenishmentProposals(db, actor, {
-  status, replacement, reference, sku, suggestionAction, suggestionSchedule, reviewedFrom, reviewedTo, cursor, limit,
+  status, replacement, reference, sku, suggestionAction, suggestionSchedule, createdFrom, createdTo, reviewedFrom, reviewedTo, cursor, limit,
 } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (status !== undefined && !statuses.has(status)) {
@@ -61,6 +61,10 @@ async function readReplenishmentProposals(db, actor, {
   }
   if (suggestionSchedule !== undefined && !['LATE', 'ON_TIME', 'UNKNOWN'].includes(suggestionSchedule)) {
     fail(400, 'Selecione uma situação de prazo válida para a sugestão.', 'INVALID_REPLENISHMENT_SUGGESTION_SCHEDULE');
+  }
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+      || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe um intervalo válido de datas de registro em UTC.', 'INVALID_REPLENISHMENT_CREATED_RANGE');
   }
   if ((reviewedFrom !== undefined && !isBusinessDate(reviewedFrom)) || (reviewedTo !== undefined && !isBusinessDate(reviewedTo))
       || (reviewedFrom && reviewedTo && reviewedFrom > reviewedTo)) {
@@ -93,6 +97,8 @@ async function readReplenishmentProposals(db, actor, {
          AND ($6::text IS NULL OR plan->'suggestions' @> jsonb_build_array(jsonb_build_object('sku', $6::text)))
          AND ($10::date IS NULL OR reviewed_at >= ($10::date::timestamp AT TIME ZONE 'UTC'))
          AND ($11::date IS NULL OR reviewed_at < (($11::date + 1)::timestamp AT TIME ZONE 'UTC'))
+         AND ($15::date IS NULL OR created_at >= ($15::date::timestamp AT TIME ZONE 'UTC'))
+         AND ($16::date IS NULL OR created_at < (($16::date + 1)::timestamp AT TIME ZONE 'UTC'))
      ), suggested AS (
        SELECT scoped.id, line->>'action' AS action,
          CASE line->'late' WHEN 'true'::jsonb THEN 'LATE' WHEN 'false'::jsonb THEN 'ON_TIME' ELSE 'UNKNOWN' END AS schedule
@@ -128,7 +134,8 @@ async function readReplenishmentProposals(db, actor, {
        AND proposal.company_id = $1 AND proposal.branch_id = $2
      ORDER BY (NOT $9::boolean AND proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
     [actor.companyId, actor.branchId, status ?? null, replaced, referenceTerm ?? null, suggestedSku ?? null, anchorId ?? null, size + 1, paged,
-      reviewedFrom ?? null, reviewedTo ?? null, includeSuggestions, suggestionAction ?? null, suggestionSchedule ?? null],
+      reviewedFrom ?? null, reviewedTo ?? null, includeSuggestions, suggestionAction ?? null, suggestionSchedule ?? null,
+      createdFrom ?? null, createdTo ?? null],
   );
   const [{ total, cursorFound, suggestionSummary }] = rows;
   if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
@@ -140,7 +147,7 @@ async function readReplenishmentProposals(db, actor, {
     ...(includeSuggestions ? { suggestionSummary } : {}),
     ...(paged ? { nextCursor: truncated ? proposals[size - 1].id : null } : {}) };
   const filters = Object.fromEntries(Object.entries({ status: status ?? null, replacement, reference: referenceTerm, sku: suggestedSku,
-    suggestionAction, suggestionSchedule, reviewedFrom, reviewedTo, cursor: anchorId, limit: limit === undefined ? undefined : size })
+    suggestionAction, suggestionSchedule, createdFrom, createdTo, reviewedFrom, reviewedTo, cursor: anchorId, limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { registry, filters };
 }

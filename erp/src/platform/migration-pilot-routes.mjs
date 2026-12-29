@@ -1104,6 +1104,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku,
     suggestionAction: query.suggestionAction, suggestionSchedule: query.suggestionSchedule,
+    createdFrom: query.createdFrom, createdTo: query.createdTo,
     reviewedFrom: query.reviewedFrom, reviewedTo: query.reviewedTo, cursor: query.cursor, limit: query.limit });
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), proposalFilters(request)));
   app.get('/api/planning/proposals/export', async (request, reply) => {

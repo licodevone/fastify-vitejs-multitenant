@@ -553,13 +553,14 @@ export function renderFixedAssets(container, {
     if (!asOf && asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of postingKinds) {
       const acquisition = kind === "acquisition";
       const disposal = kind === "disposal";
+      const diagnoseReview = acquisition || disposal;
       const label = { depreciation: "Depreciação contábil", acquisition: "Capitalização por aporte", disposal: "Baixa contábil" }[kind];
       controls.append(button(label, async () => {
         const current = ++selection;
         const postingPath = `${path}/${kind}`;
         detail.textContent = "Consultando contabilizações…";
         try {
-          const registry = await api(`${postingPath}${disposal ? "?reviewActions=1" : ""}`);
+          const registry = await api(`${postingPath}${diagnoseReview ? "?reviewActions=1" : ""}`);
           if (selection !== current) return;
           detail.replaceChildren(element("h3", `${label} · ${asset.assetTag}`));
           const alreadyRequested = registry.postings.some(row => row.status !== "REJECTED");
@@ -626,7 +627,7 @@ export function renderFixedAssets(container, {
             if (!historical && actor.role === "accounting_manager" && posting.status === "PENDING") {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
                 const action = posting.reviewActions?.[decision];
-                if (action?.allowed ?? (!disposal && posting.createdBy !== actor.id)) {
+                if (action?.allowed ?? (!diagnoseReview && posting.createdBy !== actor.id)) {
                   actions.append(button(command, () => openOperationalForm(
                     `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
                   )));
@@ -665,7 +666,7 @@ export function renderFixedAssets(container, {
             postingSubmit.disabled = true;
             const params = new URLSearchParams([...new FormData(postingForm)].filter(([, value]) => value));
             const query = params.size ? `?${params}` : "";
-            if (disposal) params.set("reviewActions", "1");
+            if (diagnoseReview) params.set("reviewActions", "1");
             notice.textContent = "Consultando contabilizações…";
             try {
               const report = await api(`${postingPath}${params.size ? `?${params}` : ""}`);

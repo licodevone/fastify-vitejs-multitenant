@@ -42,13 +42,16 @@ async function lockSpecificationScope(client, scope) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', ['quality-specification:' + JSON.stringify(scope)]);
 }
 
-export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize, asOf } = {}) {
+export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize, asOf, summary } = {}) {
   authorize(actor);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_QUALITY_SPECIFICATION_CUTOFF');
   }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para as especificações.', 'INVALID_QUALITY_SPECIFICATION_STATUS');
+  }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar os totais das especificações.', 'INVALID_QUALITY_SPECIFICATION_SUMMARY');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuidFormat.test(cursor))) {
     fail(400, 'Informe um cursor válido para as especificações.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
@@ -63,7 +66,7 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
     ), anchor AS (
       SELECT created_at, id FROM erp_quality_specification CROSS JOIN cutoff
       WHERE company_id = $1 AND branch_id = $2 AND id = $5 AND (until IS NULL OR created_at < until)
-    ), page AS (
+    ), scoped AS NOT MATERIALIZED (
       SELECT ${fields}, historical.status
       FROM erp_quality_specification AS specification CROSS JOIN cutoff
       CROSS JOIN LATERAL (SELECT CASE WHEN until IS NULL THEN specification.status
@@ -71,12 +74,18 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
       WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR sku = $3)
         AND (until IS NULL OR created_at < until)
         AND ($4::text IS NULL OR historical.status = $4)
-        AND ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
-      ORDER BY created_at DESC, id DESC LIMIT $6
+    ), page AS (
+      SELECT * FROM scoped WHERE ($5::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor))
+      ORDER BY "createdAt" DESC, id DESC LIMIT $6
     )
     SELECT ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
-      coalesce((SELECT jsonb_agg(page ORDER BY "createdAt" DESC, id DESC) FROM page), '[]') AS specifications`,
-    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1, asOf ?? null],
+      coalesce((SELECT jsonb_agg(page ORDER BY "createdAt" DESC, id DESC) FROM page), '[]') AS specifications,
+      CASE WHEN $8::boolean THEN (SELECT jsonb_build_object('total', count(*)::text,
+        'draft', (count(*) FILTER (WHERE status = 'DRAFT'))::text,
+        'active', (count(*) FILTER (WHERE status = 'ACTIVE'))::text,
+        'retired', (count(*) FILTER (WHERE status = 'RETIRED'))::text)
+      FROM scoped) END AS summary`,
+    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1, asOf ?? null, summary === '1'],
   );
   if (!report.cursorFound) fail(400, 'Use um cursor de especificação desta filial.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
   const specifications = report.specifications.slice(0, size).map(row => {
@@ -91,13 +100,14 @@ export async function listQualitySpecifications(db, actor, { sku, status, cursor
     });
   });
   const truncated = report.specifications.length > size;
-  return { specifications, truncated, ...(truncated ? { nextCursor: specifications.at(-1).id } : {}) };
+  return { specifications, truncated, ...(truncated ? { nextCursor: specifications.at(-1).id } : {}),
+    ...(summary === '1' ? { summary: report.summary } : {}) };
 }
 
-export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf } = {}) {
-  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf });
+export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf, summary } = {}) {
+  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit, asOf, summary });
   const filters = { sku: sku ?? null,
-    ...Object.fromEntries(Object.entries({ status, asOf, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
+    ...Object.fromEntries(Object.entries({ status, asOf, summary, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
       .filter(([, value]) => value !== undefined)) };
   return { schemaVersion: 1, filters, ...registry };
 }

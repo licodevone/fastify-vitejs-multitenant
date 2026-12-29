@@ -318,7 +318,7 @@ async function loadView() {
   } else if (view === "qualidade") {
     const [inspectionPage, { orders }, specifications] = await Promise.all([
       api("/api/quality/inspections?limit=100&assignmentScope=ALL"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
-      api("/api/quality/specifications"),
+      api("/api/quality/specifications?summary=1"),
     ]);
     if (version !== state.selectionVersion) return;
     state.quality = { ...inspectionPage, orders, specifications };

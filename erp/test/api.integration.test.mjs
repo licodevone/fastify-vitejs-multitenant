@@ -2875,6 +2875,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${specificationUrl}/export?${specificationPageQuery}`, inspector), {
     schemaVersion: 1, filters: specificationPageFilters, ...specificationPage,
   });
+  const specificationSummaryQuery = `${specificationPageQuery}&summary=1`;
+  const specificationSummary = await get(`${specificationUrl}?${specificationSummaryQuery}`, inspector);
+  assert.deepEqual(specificationSummary, { ...specificationPage, summary: { total: '1', draft: '0', active: '1', retired: '0' } });
+  assert.deepEqual(await get(`${specificationUrl}/export?${specificationSummaryQuery}`, inspector),
+    { schemaVersion: 1, filters: { ...specificationPageFilters, summary: '1' }, ...specificationSummary });
   const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
   assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
@@ -5642,6 +5647,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Integralização documentada no piloto',
   });
   assert.equal(requestedCapitalization.statusCode, 201, requestedCapitalization.payload);
+  const acquisitionActionsPath = `${acquisitionPath}?reviewActions=1`;
+  const acquisitionActions = await get(acquisitionActionsPath, localAccountingManager);
+  assert.deepEqual(acquisitionActions.postings[0].reviewActions, {
+    approve: { allowed: true, blocker: null }, reject: { allowed: true, blocker: null },
+  });
+  assert.equal((await get(acquisitionActionsPath, assetManager)).postings[0].reviewActions.approve.blocker.code,
+    'ASSET_ACQUISITION_ACCESS_DENIED');
   const approvedCapitalization = await post(localAccountingManager, `${acquisitionPath}/${requestedCapitalization.json().posting.id}/review`, {
     decision: 'approve', reason: 'Documento de aporte conferido independentemente',
   });
@@ -10100,12 +10112,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replenishmentRegistryFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(replenishmentRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedReplenishment });
   const reviewedProposalDay = proposalReview.json().proposal.reviewedAt.slice(0, 10);
-  const reviewedProposalQuery = `?status=APPROVED&reviewedFrom=${reviewedProposalDay}&reviewedTo=${reviewedProposalDay}`;
+  const proposalCreatedDay = proposal.createdAt.slice(0, 10);
+  const reviewedProposalQuery = `?status=APPROVED&reviewedFrom=${reviewedProposalDay}&reviewedTo=${reviewedProposalDay}&createdFrom=${proposalCreatedDay}&createdTo=${proposalCreatedDay}`;
   const reviewedProposals = await get(`${proposalsUrl}${reviewedProposalQuery}`, planner);
   assert.ok(reviewedProposals.proposals.some(row => row.id === proposal.id));
   assert.ok(reviewedProposals.proposals.every(row => row.reviewedAt.startsWith(reviewedProposalDay)));
   assert.deepEqual(await get(`${proposalsUrl}/export${reviewedProposalQuery}`, planner), {
-    schemaVersion: 1, filters: { status: 'APPROVED', reviewedFrom: reviewedProposalDay, reviewedTo: reviewedProposalDay },
+    schemaVersion: 1, filters: { status: 'APPROVED', reviewedFrom: reviewedProposalDay, reviewedTo: reviewedProposalDay,
+      createdFrom: proposalCreatedDay, createdTo: proposalCreatedDay },
     ...reviewedProposals,
   });
   assert.equal((await get(`${proposalsUrl}?reviewedFrom=2026-02-30`, planner, 400)).code, 'INVALID_REPLENISHMENT_REVIEW_RANGE');
@@ -11171,9 +11185,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(freightCoverageDownload.statusCode, 200, freightCoverageDownload.payload);
   assert.equal(freightCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-contratacao-frete.json"');
   assert.deepEqual(freightCoverageDownload.json(), freightCoverage);
-  const agedFreightCoveragePath = `${freightCoveragePath}&minUncontractedHours=0`;
+  const agedFreightCoveragePath = `${freightCoveragePath}&minUncontractedHours=0&maxUncontractedHours=0`;
   const agedFreightCoverage = await get(agedFreightCoveragePath, deliveryReceiver);
-  assert.deepEqual(agedFreightCoverage, { ...freightCoverage, filters: { ...freightCoverage.filters, minUncontractedHours: 0 },
+  assert.deepEqual(agedFreightCoverage, { ...freightCoverage, filters: { ...freightCoverage.filters, minUncontractedHours: 0, maxUncontractedHours: 0 },
     loads: [], summary: [], contractTotals: [] });
   assert.deepEqual(await get(`${agedFreightCoveragePath}&download=1`, deliveryReceiver), agedFreightCoverage);
   await get(`${freightCoveragePath}&minUncontractedHours=-1`, deliveryReceiver, 400);

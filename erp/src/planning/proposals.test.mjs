@@ -464,4 +464,35 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await assert.rejects(listReplenishmentPurchaseProposals(null, requester, { asOf: '2040-02-30' }),
       { code: 'INVALID_REPLENISHMENT_PURCHASE_CUTOFF' });
   });
+
+  await t.test('filtra propostas pela faixa UTC de registro antes da contagem e do cursor', async () => {
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by, created_at)
+      SELECT gen_random_uuid(), company_id, branch_id, 'REGISTRO-UTC-' || label, reason, scenario, plan, created_by, moment::timestamptz
+      FROM erp_replenishment_proposal
+      CROSS JOIN (VALUES ('ANTERIOR', '2034-06-30T23:59:59.999999Z'), ('INÍCIO', '2034-07-01T00:00:00Z'),
+        ('FIM', '2034-07-01T23:59:59.999999Z'), ('POSTERIOR', '2034-07-02T00:00:00Z')) sample(label, moment)
+      WHERE id = $1`, [original.id]);
+    const window = { reference: 'REGISTRO-UTC-', createdFrom: '2034-07-01', createdTo: '2034-07-01', suggestionAction: 'ALL', limit: '1' };
+    const first = await listReplenishmentProposals(pool, manager, window);
+    assert.deepEqual(first.proposals.map(row => row.reference), ['REGISTRO-UTC-FIM']);
+    assert.equal(first.total, '2');
+    assert.ok(first.nextCursor);
+    const secondSelection = { ...window, cursor: first.nextCursor };
+    const second = await listReplenishmentProposals(pool, manager, secondSelection);
+    assert.deepEqual(second.proposals.map(row => row.reference), ['REGISTRO-UTC-INÍCIO']);
+    assert.equal(second.total, '2');
+    assert.equal(second.nextCursor, null);
+    assert.ok(first.suggestionSummary.length);
+    assert.deepEqual(second.suggestionSummary, first.suggestionSummary);
+    assert.deepEqual(await exportReplenishmentProposals(pool, manager, secondSelection), {
+      schemaVersion: 1, filters: { status: null, ...secondSelection, limit: 1 }, ...second,
+    });
+    assert.equal((await listReplenishmentProposals(pool, remote, window)).total, '0');
+    assert.equal((await listReplenishmentProposals(pool, manager, { ...window, reviewedFrom: '2034-07-01' })).total, '0');
+    await assert.rejects(listReplenishmentProposals(null, manager, { createdFrom: '2034-02-30' }),
+      { code: 'INVALID_REPLENISHMENT_CREATED_RANGE' });
+    await assert.rejects(listReplenishmentProposals(null, manager, { ...window, createdTo: '2034-06-30' }),
+      { code: 'INVALID_REPLENISHMENT_CREATED_RANGE' });
+  });
 });

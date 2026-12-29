@@ -57,15 +57,29 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
     { schemaVersion: 1, posting: accepted, ledgerEntry: null });
   const approve = (who = independent) => transaction(db, client => reviewAssetAcquisition(client, who, accepted.assetId, accepted.id,
     { decision: 'approve', reason: 'Documento e contas conferidos' }));
+  const actions = async (who = independent, filters = {}) => (await listAssetAcquisition(db, who, accepted.assetId,
+    { ...filters, reviewActions: '1' })).postings[0].reviewActions;
+  const permitted = { allowed: true, blocker: null };
+  assert.deepEqual(await actions(), { approve: permitted, reject: permitted });
+  assert.equal((await actions(issuer)).reject.blocker.code, 'ASSET_ACQUISITION_ACCESS_DENIED');
+  assert.equal((await actions({ ...independent, id: issuer.id })).approve.blocker.code, 'ASSET_ACQUISITION_SEGREGATION');
+  assert.equal((await actions(independent, { asOf: accepted.createdAt.toISOString().slice(0, 10) })).approve.blocker.code,
+    'ASSET_ACQUISITION_HISTORICAL_VIEW');
+  await assert.rejects(listAssetAcquisition(db, independent, accepted.assetId, { reviewActions: 'false' }),
+    { code: 'INVALID_ASSET_ACQUISITION_REVIEW_ACTIONS' });
   await assert.rejects(approve({ ...independent, branchId: winner === 0 ? 'horizonte-mg' : 'horizonte-sp' }), { code: 'ASSET_NOT_FOUND' });
   await assert.rejects(approve({ ...independent, id: issuer.id }), { code: 'ASSET_ACQUISITION_SEGREGATION' });
   await transaction(db, client => changePeriod(client, reviewer, { period: '2026-01', action: 'close', reason: 'Fechamento de teste' }));
   await assert.rejects(approve(), { code: 'ACCOUNTING_PERIOD_CLOSED' });
+  const closedActions = await actions();
+  assert.equal(closedActions.approve.blocker.code, 'ACCOUNTING_PERIOD_CLOSED');
+  assert.deepEqual(closedActions.reject, permitted);
   assert.equal((await listAssetAcquisition(db, independent, accepted.assetId)).postings[0].status, 'PENDING');
   await transaction(db, client => changePeriod(client, reviewer, { period: '2026-01', action: 'reopen', reason: 'Reabertura de teste' }));
   const reviewed = await Promise.allSettled([approve(), approve()]);
   assert.equal(reviewed.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(reviewed.find(result => result.status === 'rejected').reason.code, 'ASSET_ACQUISITION_ALREADY_REVIEWED');
+  assert.equal((await actions()).approve.blocker.code, 'ASSET_ACQUISITION_ALREADY_REVIEWED');
   const { entries } = await listLedger(db, independent, { period: '2026-01' });
   assert.equal(entries[0].module, 'asset_acquisition');
   assert.equal(entries[0].sourceReference, accepted.sourceReference);

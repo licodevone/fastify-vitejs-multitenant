@@ -41,21 +41,61 @@ function checkAsset(asset) {
   if (asset.status !== 'ACTIVE') fail(409, 'A contabilização exige um ativo em uso.', 'ASSET_ACQUISITION_NOT_ACTIVE');
 }
 
-async function checkAccounts(client, companyId, debitAccount, creditAccount) {
+async function checkAccounts(client, companyId, debitAccount, creditAccount, lock = true) {
   const { rows } = await client.query(`SELECT code, type FROM erp_chart_account
-    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code FOR SHARE`, [companyId, [debitAccount, creditAccount]]);
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code${lock ? ' FOR SHARE' : ''}`, [companyId, [debitAccount, creditAccount]]);
   if (!rows.some(row => row.code === debitAccount && row.type === 'ASSET') || !rows.some(row => row.code === creditAccount && row.type === 'EQUITY')) {
     fail(422, 'Use conta analítica ativa de ativo no débito e de patrimônio líquido no crédito.', 'INVALID_ASSET_ACQUISITION_ACCOUNTS');
   }
 }
 
-export async function listAssetAcquisition(db, actor, assetId, { status, asOf } = {}) {
+function reviewBlocker(actor, posting) {
+  if (actor.role !== 'accounting_manager') return {
+    status: 403, code: 'ASSET_ACQUISITION_ACCESS_DENIED', message: 'Perfil sem acesso à contabilização da aquisição.',
+  };
+  if (posting.createdBy === actor.id) return {
+    status: 403, code: 'ASSET_ACQUISITION_SEGREGATION', message: 'A contabilização exige revisão independente.',
+  };
+  if (posting.status !== 'PENDING') return {
+    status: 409, code: 'ASSET_ACQUISITION_ALREADY_REVIEWED', message: 'A aquisição já recebeu uma decisão.',
+  };
+  return null;
+}
+
+async function checkApprovalBasis(db, companyId, asset, posting, lock) {
+  checkAsset(asset);
+  if (String(asset.acquisitionAmountMinor) !== posting.amountMinor || asset.currency !== posting.currency || asset.acquisitionDate !== posting.acquisitionDate) {
+    fail(409, 'O cadastro do ativo diverge da aquisição solicitada. Rejeite e registre nova solicitação.', 'ASSET_ACQUISITION_SNAPSHOT_CHANGED');
+  }
+  await checkAccounts(db, companyId, posting.debitAccount, posting.creditAccount, lock);
+}
+
+async function approvalBlocker(db, companyId, asset, posting) {
+  try {
+    await checkApprovalBasis(db, companyId, asset, posting, false);
+  } catch (error) {
+    if (!['ASSET_ACQUISITION_NOT_ACTIVE', 'ASSET_ACQUISITION_SNAPSHOT_CHANGED', 'INVALID_ASSET_ACQUISITION_ACCOUNTS'].includes(error.code)) throw error;
+    return { code: error.code, message: error.message };
+  }
+  const { rows: [calendar] } = await db.query(`SELECT period.status
+    FROM erp_accounting_policy policy LEFT JOIN erp_accounting_period period
+      ON period.company_id = policy.company_id AND period.period = $2
+    WHERE policy.company_id = $1`, [companyId, `${posting.period}-01`]);
+  if (!calendar) return { code: 'ACCOUNTING_POLICY_MISSING', message: 'Configure o calendário contábil da empresa.' };
+  if (calendar.status === 'CLOSED') return { code: 'ACCOUNTING_PERIOD_CLOSED', message: `O período contábil ${posting.period} está fechado.` };
+  return null;
+}
+
+export async function listAssetAcquisition(db, actor, assetId, { status, asOf, reviewActions } = {}) {
   const params = scope(actor);
   const statusFilter = assetPostingStatusFilter(status);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe a data de corte da aquisição no formato AAAA-MM-DD.', 'INVALID_ASSET_ACQUISITION_CUTOFF');
   }
-  await getAsset(db, actor, assetId);
+  if (reviewActions !== undefined && reviewActions !== '1') {
+    fail(400, 'Use reviewActions=1 para consultar as opções de revisão.', 'INVALID_ASSET_ACQUISITION_REVIEW_ACTIONS');
+  }
+  const asset = await getAsset(db, actor, assetId);
   const { rows } = await db.query(`WITH cutoff AS (
     SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
   ), visible AS (
@@ -70,7 +110,18 @@ export async function listAssetAcquisition(db, actor, assetId, { status, asOf } 
   )
   SELECT * FROM visible WHERE ($4::text IS NULL OR status = $4)
   ORDER BY "createdAt" DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter, asOf ?? null]);
-  return { postings: rows.slice(0, 100), truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) };
+  const postings = rows.slice(0, 100);
+  if (reviewActions === '1') {
+    for (const posting of postings) {
+      const blocked = asOf === undefined ? reviewBlocker(actor, posting) : {
+        code: 'ASSET_ACQUISITION_HISTORICAL_VIEW', message: 'A revisão está disponível na consulta atual.',
+      };
+      const rejection = blocked && { code: blocked.code, message: blocked.message };
+      const approval = rejection ?? await approvalBlocker(db, actor.companyId, asset, posting);
+      posting.reviewActions = { approve: { allowed: !approval, blocker: approval }, reject: { allowed: !rejection, blocker: rejection } };
+    }
+  }
+  return { postings, truncated: rows.length > 100, ...(asOf === undefined ? {} : { asOf }) };
 }
 
 export async function exportAssetAcquisition(db, actor, assetId, { status, asOf } = {}) {
@@ -163,16 +214,12 @@ export async function reviewAssetAcquisition(client, actor, assetId, id, { decis
   const where = 'company_id = $1 AND branch_id = $2 AND asset_id = $3 AND id = $4';
   const { rows: [posting] } = await client.query(`SELECT ${columns} FROM erp_asset_acquisition WHERE ${where} FOR UPDATE`, keys);
   if (!posting) fail(404, 'Aquisição não encontrada para este ativo.', 'ASSET_ACQUISITION_NOT_FOUND');
-  if (posting.createdBy === actor.id) fail(403, 'A contabilização exige revisão independente.', 'ASSET_ACQUISITION_SEGREGATION');
-  if (posting.status !== 'PENDING') fail(409, 'A aquisição já recebeu uma decisão.', 'ASSET_ACQUISITION_ALREADY_REVIEWED');
+  const blocked = reviewBlocker(actor, posting);
+  if (blocked) fail(blocked.status, blocked.message, blocked.code);
   let effectiveAt = null;
   let postedEntryId = null;
   if (decision === 'approve') {
-    checkAsset(asset);
-    if (String(asset.acquisitionAmountMinor) !== posting.amountMinor || asset.currency !== posting.currency || asset.acquisitionDate !== posting.acquisitionDate) {
-      fail(409, 'O cadastro do ativo diverge da aquisição solicitada. Rejeite e registre nova solicitação.', 'ASSET_ACQUISITION_SNAPSHOT_CHANGED');
-    }
-    await checkAccounts(client, actor.companyId, posting.debitAccount, posting.creditAccount);
+    await checkApprovalBasis(client, actor.companyId, asset, posting, true);
     const { rows: [policy] } = await client.query(`SELECT $2::date::timestamp AT TIME ZONE time_zone AS effective
       FROM erp_accounting_policy WHERE company_id = $1 FOR SHARE`, [actor.companyId, posting.acquisitionDate]);
     if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');

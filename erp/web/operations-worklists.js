@@ -245,6 +245,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     field("sku", "SKU sugerido", { optional: true, maxLength: 120 }),
     field("suggestionAction", "Ação da sugestão", { choices: [["ALL", "Todas"], ...Object.entries(suggestionActions)] }),
     field("suggestionSchedule", "Prazo na data-base", { optional: true, choices: [["", "Todos"], ...Object.entries(suggestionSchedules)] }),
+    field("createdFrom", "Data inicial do registro (UTC)", { optional: true, type: "date" }),
+    field("createdTo", "Data final do registro (UTC)", { optional: true, type: "date" }),
     field("reviewedFrom", "Data inicial do parecer (UTC)", { optional: true, type: "date" }),
     field("reviewedTo", "Data final do parecer (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
@@ -923,7 +925,7 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
     return [specification.sku, specification.revision, labels[specification.status], specification.minSampleQuantity,
       specification.maxDefectiveQuantity, controls];
   };
-  function show(page, filters = new URLSearchParams()) {
+  function show(page, filters = new URLSearchParams({ summary: "1" })) {
     const asOf = filters.get("asOf");
     create.hidden = Boolean(asOf);
     const navigation = element("div", undefined, "filter");
@@ -946,7 +948,9 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
       return [specification.sku, specification.revision, labels[specification.status], specification.minSampleQuantity,
         specification.maxDefectiveQuantity, events];
     }) : page.specifications.map(renderRow);
-    result.replaceChildren(...(asOf ? [element("p", `Situação ao fim de ${asOf} (UTC)`)] : []), rows.length
+    const { summary } = page;
+    const counts = element("p", `${summary.total} revisões · ${summary.draft} em rascunho · ${summary.active} ativas · ${summary.retired} retiradas`);
+    result.replaceChildren(...(asOf ? [element("p", `Situação ao fim de ${asOf} (UTC)`)] : []), counts, rows.length
       ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", asOf ? "Histórico" : "Ações"], rows)
       : element("p", "Nenhuma especificação neste recorte."), navigation);
   }
@@ -967,6 +971,7 @@ export function renderQualitySpecifications(registry, { actor, api, element, fie
     event.preventDefault();
     const filters = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     if (filters.has("sku")) filters.set("sku", filters.get("sku").toUpperCase());
+    filters.set("summary", "1");
     void load(filters);
   });
   show(registry);

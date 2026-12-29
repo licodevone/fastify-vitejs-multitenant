@@ -528,6 +528,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Manutenção. A fila de propostas contábeis de peças filtra pela moeda e pelo custo congelado.
 - Regulatório. O registro de mudanças aceita busca literal por título antes da contagem, do resumo e da paginação.
 
+- Patrimônio. A consulta de aquisição por aporte indica separadamente os bloqueios de aprovação e rejeição, incluindo base, contas e competência para aprovar.
+- Logística. A cobertura de frete filtra pela faixa inclusiva de horas completas aguardando contratação, inclusive com corte histórico.
+- Planejamento. A fila de propostas de reposição filtra pelo intervalo de datas de registro em UTC.
+- Qualidade. O painel e o JSON totalizam as revisões de especificações por situação antes da paginação, inclusive na data de corte.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

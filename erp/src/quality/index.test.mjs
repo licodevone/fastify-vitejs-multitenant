@@ -638,6 +638,18 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual(historicalNext.filters, { ...cutoff, cursor: strict.id });
     assert.deepEqual(historicalNext.specifications.map(row => [row.id, row.status, row.retiredAt, row.retirementReason]),
       [[specification.id, 'ACTIVE', null, null]]);
+    const summaryCutoff = { ...cutoff, summary: '1' };
+    const historicalSummary = { total: '2', draft: '1', active: '1', retired: '0' };
+    assert.deepEqual(await listQualitySpecifications(db, inspector, summaryCutoff),
+      { ...historicalFirst, summary: historicalSummary });
+    assert.deepEqual(await exportQualitySpecifications(db, inspector, { ...summaryCutoff, cursor: strict.id }),
+      { ...historicalNext, filters: { ...historicalNext.filters, summary: '1' }, summary: historicalSummary });
+    assert.deepEqual((await listQualitySpecifications(db, inspector, { ...summaryCutoff, status: 'DRAFT' })).summary,
+      { total: '1', draft: '1', active: '0', retired: '0' });
+    assert.deepEqual((await listQualitySpecifications(db, other, summaryCutoff)).summary,
+      { total: '0', draft: '0', active: '0', retired: '0' });
+    await assert.rejects(listQualitySpecifications(null, inspector, { summary: 'false' }),
+      { code: 'INVALID_QUALITY_SPECIFICATION_SUMMARY' });
     assert.deepEqual((await listQualitySpecifications(db, inspector, { ...cutoff, asOf: '2024-02-04', status: 'ACTIVE' }))
       .specifications.map(row => [row.id, row.activatedAt.toISOString(), row.retiredAt]), [[strict.id, '2024-02-04T00:00:00.000Z', null]]);
     assert.deepEqual((await listQualitySpecifications(db, other, cutoff)).specifications, []);

@@ -91,6 +91,8 @@ A aprovação de uma proposta com premissas originais registradas recalcula a se
 
 `reviewedFrom` e `reviewedTo` filtram pela data do parecer em UTC, com limites inclusivos no formato `AAAA-MM-DD`. Basta informar um dos limites para excluir propostas sem parecer. O intervalo se combina com situação, reapresentação, referência e SKU antes da contagem e da paginação.
 
+`createdFrom` e `createdTo` filtram pela data de registro da proposta em UTC, com limites inclusivos e independentes. O filtro pode ser combinado com o intervalo do parecer e inclui propostas pendentes quando os demais filtros permitem. O painel e o JSON preservam o recorte antes da contagem, do resumo de sugestões e da paginação.
+
 `suggestionAction=PURCHASE|MANUFACTURE|ALL` e `suggestionSchedule=LATE|ON_TIME|UNKNOWN` filtram as sugestões congeladas no momento da proposta. Se informar também `sku`, ação e prazo devem corresponder à mesma sugestão. O prazo usa a data-base da proposta. Registros sem indicação de prazo ficam em `UNKNOWN`. A lista mantém o conteúdo integral de cada proposta e inclui `suggestionSummary` com as contagens exatas, por ação e prazo, das linhas correspondentes e das propostas distintas em todo o recorte antes da paginação.
 
 Lista e exportação aceitam `limit` de 1 a 100 e `cursor` com o UUID de uma proposta da filial. Com paginação, as propostas são ordenadas da mais recente para a mais antiga por data de criação e UUID. Use `nextCursor` para avançar mantendo os filtros. A revisão ou reapresentação da proposta que serve de cursor não altera sua posição. O JSON exporta a página selecionada e conserva a contagem de todo o recorte filtrado.

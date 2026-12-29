@@ -246,6 +246,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.equal((await readFreightContractCoverage(db, receiver, { from: releaseDate, to: releaseDate, coverage: 'CONFIRMED' })).loads[0].loadId, load.id);
       assert.deepEqual((await readFreightContractCoverage(db, other, { coverage: 'CONFIRMED' })).loads, []);
       assert.deepEqual((await readFreightContractCoverage(db, receiver, { coverage: 'CONFIRMED', minUncontractedHours: '0' })).loads, []);
+      assert.deepEqual((await readFreightContractCoverage(db, receiver, { coverage: 'CONFIRMED', maxUncontractedHours: '87600' })).loads, []);
       await assert.rejects(readFreightContractCoverage(null, receiver, { minUncontractedHours: '87601' }),
         { code: 'INVALID_FREIGHT_COVERAGE_AGE' });
       await assert.rejects(readFreightContractCoverage(null, receiver, { from: '2027-01-01', to: '2026-01-01' }), { code: 'INVALID_FREIGHT_COVERAGE_FILTER' });
@@ -278,6 +279,19 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       assert.deepEqual(agedTail.summary, agedPage.summary);
       assert.equal(agedTail.loads.length, 1);
       assert.equal(agedTail.loads[0].uncontractedHours, '36');
+      const ageBand = { ...agedSelection, maxUncontractedHours: '36' };
+      const ageBandPage = await readFreightContractCoverage(db, receiver, ageBand);
+      assert.equal(ageBandPage.filters.maxUncontractedHours, 36);
+      assert.deepEqual(ageBandPage.loads, agedPage.loads);
+      assert.deepEqual(ageBandPage.summary, agedPage.summary);
+      assert.deepEqual((await readFreightContractCoverage(db, receiver, { ...ageBand, cursor: ageBandPage.nextCursor })).loads,
+        agedTail.loads);
+      const upperOnly = { carrierId: load.carrierId, coverage: 'NO_ESTIMATE', maxUncontractedHours: '35' };
+      assert.deepEqual((await readFreightContractCoverage(db, receiver, upperOnly)).loads, []);
+      for (const bounds of [{ maxUncontractedHours: '1.5' }, { maxUncontractedHours: '87601' },
+        { minUncontractedHours: '2', maxUncontractedHours: '1' }]) {
+        await assert.rejects(readFreightContractCoverage(null, receiver, bounds), { code: 'INVALID_FREIGHT_COVERAGE_AGE' });
+      }
       assert.deepEqual((await readFreightContractCoverage(db, receiver, { ...agedSelection, minUncontractedHours: '37' })).loads, []);
       assert.deepEqual((await readFreightContractCoverage(db, other, agedSelection)).loads, []);
       const registry = await listFreightContracts(db, receiver, load.id);
@@ -373,6 +387,11 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       const historicalAge = { carrierId: load.carrierId, coverage: 'NO_ESTIMATE', minUncontractedHours: '24' };
       const beforeLoadCancel = await readFreightContractCoverage(db, receiver, { ...historicalAge, asOf: cutoff.asOf });
       assert.equal(beforeLoadCancel.loads.find(row => row.loadId === cancelledLoadId).uncontractedHours, '24');
+      const atUpperBound = await readFreightContractCoverage(db, receiver, { ...historicalAge, maxUncontractedHours: '24', asOf: cutoff.asOf });
+      assert.ok(atUpperBound.loads.some(row => row.loadId === cancelledLoadId));
+      const belowActualAge = await readFreightContractCoverage(db, receiver,
+        { carrierId: load.carrierId, coverage: 'NO_ESTIMATE', maxUncontractedHours: '23', asOf: cutoff.asOf });
+      assert.ok(belowActualAge.loads.every(row => row.loadId !== cancelledLoadId));
       const afterLoadCancel = await readFreightContractCoverage(db, receiver, { ...historicalAge, asOf: '2099-01-02' });
       assert.ok(afterLoadCancel.loads.every(row => row.loadId !== cancelledLoadId));
       assert.deepEqual((await readFreightContractCoverage(db, other, { asOf: cutoff.asOf })).loads, []);

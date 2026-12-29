@@ -381,7 +381,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     app.get(path, async (request, reply) => {
       const actor = requireActor(request);
       const { id } = request.params;
-      if (kind !== 'disposal' || request.query.reviewActions !== '1') return list(pool, actor, id, request.query);
+      if (kind === 'depreciation' || request.query.reviewActions !== '1') return list(pool, actor, id, request.query);
       const report = await transaction(pool, client => list(client, actor, id, request.query), { consistentSnapshot: true });
       return reply.header('Cache-Control', 'private, no-store').send(report);
     });
