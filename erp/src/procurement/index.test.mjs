@@ -146,6 +146,14 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   const detailedReadiness = readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1', { detail: '1' });
   assert.deepEqual(detailedReadiness.items, [{ sku: 'BLOCO', receivedQuantity: '80', invoicedQuantity: '0',
     availableQuantity: '80', invoiceQuantity: '100', shortageQuantity: '20' }]);
+  assert.throws(() => readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1', { releaseAction: '0' }, actor('controller')),
+    { code: 'INVALID_PURCHASE_RELEASE_READINESS_ACTION' });
+  const action = (role = 'controller', order = purchase) =>
+    readPurchaseInvoiceReleaseReadiness(order, 'NF-1', { releaseAction: '1' }, actor(role)).releaseAction;
+  assert.deepEqual(action(), { allowed: false, blocker: 'INSUFFICIENT_RECEIPTS' });
+  assert.deepEqual(action('accounts'), { allowed: false, blocker: 'ACCESS_DENIED' });
+  assert.deepEqual(action('controller', { ...purchase, status: 'CANCELLED' }), { allowed: false, blocker: 'PURCHASE_CANCELLED' });
+  assert.deepEqual(action('controller', { ...purchase, status: 'SUBMITTED' }), { allowed: false, blocker: 'PURCHASE_APPROVAL_REQUIRED' });
   assert.deepEqual(exportPurchaseInvoiceDossier(purchase, 'NF-1'), {
     schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice: purchase.invoices[0], payments: [],
     timeline: [purchase.timeline.at(-1)], journal: [],
@@ -163,10 +171,12 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   assert.deepEqual(priceReadiness.currentIssues, [blockedReadiness.currentIssues[1]]);
   assert.deepEqual(priceReadiness.recordedIssues, blockedReadiness.recordedIssues);
   assert.equal(readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1', { detail: '1' }).items[0].shortageQuantity, '0');
+  assert.deepEqual(action(), { allowed: true, blocker: null });
   purchase = apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' });
   assert.equal(purchase.invoices[0].status, 'OPEN');
   assert.equal(purchase.invoices[0].resolution.acceptedIssues[0].code, 'PRICE');
   assert.equal(readPurchaseInvoiceReleaseReadiness(purchase, 'NF-1').status, 'NOT_BLOCKED');
+  assert.deepEqual(action(), { allowed: false, blocker: 'NOT_BLOCKED' });
   const waiting = receipt(invoice(receipt(approved(), 'R80', 80)), 'R20', 20);
   assert.equal(readPurchaseInvoiceReleaseReadiness(waiting, 'NF-1').status, 'AWAITING_CONTROLLER');
   assert.deepEqual(readPurchaseInvoiceReleaseReadiness(waiting, 'NF-1').currentIssues, []);

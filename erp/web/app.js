@@ -354,7 +354,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {
-    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews?limit=50")]);
+    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews?limit=50&verificationAction=1")]);
     if (version !== state.selectionVersion) return;
     state.accessReview = { grants, registry };
   } else if (view === "indicadores") {
@@ -1586,7 +1586,7 @@ function renderQuality(container) {
     const details = element("details");
     const output = element("div");
     const evidencePath = `${inspectionPath}/treatment-evidence`;
-    const selection = asOf ? { asOf } : {};
+    const selection = { treatmentActions: "1", ...(asOf ? { asOf } : {}) };
     const issueLabels = { EVENT_TIME_OUT_OF_ORDER: "Datas dos eventos fora de sequência",
       UNEXPECTED_TRANSITION: "Mudança de situação fora de sequência", OPENING_AUTHOR_MISMATCH: "Autor da abertura diferente do inspetor",
       RESOLUTION_OWNER_MISMATCH: "Resolução registrada por pessoa diferente do responsável atribuído",
@@ -1594,6 +1594,12 @@ function renderQuality(container) {
       TREATMENT_STATUS_MISMATCH: "Situação do tratamento diferente da situação registrada na trilha",
       ASSIGNMENT_SNAPSHOT_MISMATCH: "Atribuição do tratamento diferente da atribuição registrada na trilha",
       RESOLUTION_SNAPSHOT_MISMATCH: "Resolução do tratamento diferente da resolução registrada na trilha" };
+    const blockerLabels = { QUALITY_ACCESS_DENIED: "A ação exige outro perfil de qualidade.",
+      QUALITY_TREATMENT_NOT_FOUND: "A inspeção está sem tratamento corretivo.",
+      QUALITY_TREATMENT_RESOLVED: "O tratamento já está resolvido.",
+      QUALITY_TREATMENT_NOT_ASSIGNED: "A resolução exige um tratamento atribuído e pendente.",
+      QUALITY_TREATMENT_OWNER_REQUIRED: "A resolução exige o responsável atribuído.",
+      QUALITY_TREATMENT_HISTORICAL_READ_ONLY: "As ações ficam disponíveis na consulta atual." };
     output.setAttribute("aria-live", "polite");
     details.append(element("summary", "Ver histórico do tratamento"), output);
     let loading = false;
@@ -1602,8 +1608,8 @@ function renderQuality(container) {
       loading = true;
       output.textContent = "Consultando histórico do tratamento…";
       try {
-        const { events, issues, assignmentCount, minutesToResolve } =
-          await api(asOf ? `${evidencePath}?${new URLSearchParams(selection)}` : evidencePath);
+        const { events, issues, assignmentCount, minutesToResolve, treatmentActions } =
+          await api(`${evidencePath}?${new URLSearchParams(selection)}`);
         const download = element("a", "Baixar evidência do tratamento em JSON", "secondary");
         download.href = `${evidencePath}?${new URLSearchParams({ ...selection, download: "1" })}`;
         const findings = element("ul");
@@ -1617,7 +1623,24 @@ function renderQuality(container) {
             treatmentEventLabels[event.action] ?? event.action, activityDate(event.occurredAt), showPerson(event.actorId),
             showPerson(event.ownerId), event.note ?? "—",
           ]))
-          : element("p", "Nenhum evento de tratamento registrado."), download);
+          : element("p", "Nenhum evento de tratamento registrado."));
+        const path = `${inspectionPath}/actions`;
+        const commands = [
+          { action: "assign", label: "Atribuir ação", title: "Atribuir ação corretiva", fields: [
+            { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
+            { name: "actionPlan", label: "Ação corretiva", options: { maxLength: 400 } },
+          ] },
+          { action: "resolve", label: "Registrar resolução", title: "Registrar resolução", fields: [
+            { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
+          ] },
+        ];
+        if (asOf) output.append(element("p", blockerLabels.QUALITY_TREATMENT_HISTORICAL_READ_ONLY));
+        else for (const { action, label, title, fields } of commands) {
+          const { allowed, blocker } = treatmentActions[action];
+          output.append(allowed ? button(label, () => openOperationalForm(title, `${path}/${action}`, fields))
+            : element("p", `${label} · ${blockerLabels[blocker] ?? blocker}`));
+        }
+        output.append(download);
       } catch (error) {
         output.textContent = error.message;
       } finally {
@@ -1672,23 +1695,11 @@ function renderQuality(container) {
       element("dd", inspection.specification.id));
     identifiers.append(element("summary", "Ver identificadores"), identityFields);
     const inspectionPath = `${base}/${encodeURIComponent(inspection.id)}`;
-    const path = `${inspectionPath}/actions`;
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     actions.append(identifiers, dossier);
     actions.append(specificationComparison(inspectionPath, asOf));
     if (treatment || (asOf && inspection.result === "FAIL")) actions.append(treatmentHistory(inspectionPath, asOf));
-    if (!asOf && state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
-      actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
-        { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
-        { name: "actionPlan", label: "Ação corretiva", options: { maxLength: 400 } },
-      ])));
-    }
-    if (!asOf && treatment?.status === "ASSIGNED" && treatment.ownerId === state.actor.id) {
-      actions.append(button("Registrar resolução", () => openOperationalForm("Registrar resolução", `${path}/resolve`, [
-        { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
-      ])));
-    }
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
       inspection.inspectedQuantity, inspection.specification?.minSampleQuantity ?? 1, inspection.defectiveQuantity,
       ...(showExcess ? [inspection.excessDefects] : []),

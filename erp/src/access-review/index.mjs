@@ -384,7 +384,8 @@ async function readAccessReviewRegistry(db, actor, {
         CASE WHEN visible.decision THEN review.decision_reason END AS decision_reason,
         CASE WHEN visible.decision THEN review.decided_by END AS decided_by,
         CASE WHEN visible.decision THEN review.decided_at END AS decided_at,
-        evidence.recorded_at AS removal_recorded_at, verification.verified_at AS removal_verified_at
+        evidence.recorded_at AS removal_recorded_at, evidence.recorded_by AS removal_recorded_by,
+        verification.verified_at AS removal_verified_at
       FROM erp_access_review review CROSS JOIN cutoff
       CROSS JOIN LATERAL (SELECT until IS NULL OR review.decided_at < until AS decision) visible
       LEFT JOIN erp_access_removal_evidence evidence ON evidence.review_id = review.id AND visible.decision
@@ -445,10 +446,15 @@ async function readAccessReviewRegistry(db, actor, {
 }
 
 export async function listAccessReviews(db, actor, selection) {
-  const projection = `${columns}, removal_recorded_at AS "removalRecordedAt", removal_verified_at AS "removalVerifiedAt"`;
+  const { asOf, verificationAction } = selection ?? {};
+  const diagnose = includeVerificationAction(actor, verificationAction);
+  const projection = `${columns}, removal_recorded_at AS "removalRecordedAt", removal_verified_at AS "removalVerifiedAt"
+    ${diagnose ? ', removal_recorded_by AS "removalRecordedBy"' : ''}`;
   const { filters, ...registry } = await readAccessReviewRegistry(db, actor, selection, projection,
-    ({ removalRecordedAt, removalVerifiedAt, ...row }) => ({ ...expose(row),
-      ...(removalRecordedAt ? { removalRecordedAt } : {}), ...(removalVerifiedAt ? { removalVerifiedAt } : {}) }));
+    ({ removalRecordedAt, removalVerifiedAt, removalRecordedBy, ...row }) => ({ ...expose(row),
+      ...(removalRecordedAt ? { removalRecordedAt } : {}), ...(removalVerifiedAt ? { removalVerifiedAt } : {}),
+      ...(diagnose && row.decision === 'remove' ? { verificationAction: describeRemovalVerification(actor, row,
+        removalRecordedBy, removalVerifiedAt, asOf) } : {}) }));
   return registry;
 }
 
@@ -462,9 +468,10 @@ export async function exportAccessReviewRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function exportAccessReview(db, actor, id, { asOf } = {}) {
+export async function exportAccessReview(db, actor, id, { asOf, verificationAction } = {}) {
   authorize(actor);
   validateAccessReviewRegistryCutoff(asOf);
+  const diagnose = includeVerificationAction(actor, verificationAction);
   const { rows: [row] } = await db.query(
     `WITH boundary AS (SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff), visible AS (
       SELECT review.id, review.reference, review.reason, review.persona_id, review.grant_role, review.approval_limit_minor,
@@ -491,6 +498,7 @@ export async function exportAccessReview(db, actor, id, { asOf } = {}) {
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(review),
     ...(asOf === undefined ? {} : { asOf }),
     ...(removalRecordedAt ? { removalEvidence: { reference: removalReference, recordedBy: removalRecordedBy, recordedAt: removalRecordedAt } } : {}),
+    ...(diagnose && review.decision === 'remove' ? { verificationAction: describeRemovalVerification(actor, review, removalRecordedBy, verifiedAt, asOf) } : {}),
     ...(verifiedAt ? { removalVerification: { note: verificationNote, verifiedBy, verifiedAt } } : {}) };
 }
 
@@ -516,6 +524,26 @@ export async function recordAccessRemovalEvidence(client, actor, id, input) {
   return evidence;
 }
 
+function includeVerificationAction(actor, selection) {
+  if (selection === undefined) return false;
+  authorize(actor);
+  if (selection !== '1') fail(400, 'Use verificationAction=1 para consultar a opção de conferência.', 'INVALID_ACCESS_REMOVAL_VERIFICATION_ACTION');
+  return true;
+}
+
+function removalVerificationBlocker(actor, personaId, decidedBy, recordedBy) {
+  if (!reviewers.includes(actor.role)) return 'ACCESS_REVIEW_DENIED';
+  if (!recordedBy) return 'ACCESS_REMOVAL_EVIDENCE_REQUIRED';
+  return [personaId, decidedBy, recordedBy].includes(actor.id) ? 'ACCESS_REMOVAL_VERIFICATION_SEGREGATION' : null;
+}
+
+function describeRemovalVerification(actor, review, recordedBy, verifiedAt, asOf) {
+  const blocker = asOf ? 'ACCESS_REMOVAL_HISTORICAL_READ_ONLY'
+    : removalVerificationBlocker(actor, review.personaId, review.decidedBy, recordedBy)
+      ?? (verifiedAt ? 'ACCESS_REMOVAL_VERIFICATION_EXISTS' : null);
+  return { allowed: blocker === null, blocker };
+}
+
 export async function verifyAccessRemovalEvidence(client, actor, id, input) {
   authorize(actor, reviewers);
   if (Object.keys(input).some(key => key !== 'note')) {
@@ -526,10 +554,11 @@ export async function verifyAccessRemovalEvidence(client, actor, id, input) {
     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, [...scope(actor), reviewId(id)]);
   if (!review) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
   const { rows: [evidence] } = await client.query('SELECT recorded_by FROM erp_access_removal_evidence WHERE review_id = $1', [id]);
-  if (!evidence) fail(409, 'A conferência exige evidência de retirada registrada.', 'ACCESS_REMOVAL_EVIDENCE_REQUIRED');
-  if ([review.persona_id, review.decided_by, evidence.recorded_by].includes(actor.id)) {
+  const blocker = removalVerificationBlocker(actor, review.persona_id, review.decided_by, evidence?.recorded_by);
+  if (blocker === 'ACCESS_REMOVAL_EVIDENCE_REQUIRED') fail(409, 'A conferência exige evidência de retirada registrada.', blocker);
+  if (blocker === 'ACCESS_REMOVAL_VERIFICATION_SEGREGATION') {
     fail(403, 'A conferência exige pessoa distinta do titular, do autor do parecer e de quem registrou a evidência.',
-      'ACCESS_REMOVAL_VERIFICATION_SEGREGATION');
+      blocker);
   }
   const { rows: [verification] } = await client.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by)
     VALUES ($1, $2, $3) ON CONFLICT (review_id) DO NOTHING

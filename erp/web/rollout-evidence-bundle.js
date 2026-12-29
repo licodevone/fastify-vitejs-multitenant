@@ -297,7 +297,7 @@ export function renderCutoverEvidenceBundle(wavePath, { api, element, makeTable 
   return panel;
 }
 
-export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, activityDate }) {
+export function renderWaveClosureReadiness(wavePath, { api, element, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/closure-readiness`;
   const panel = element('details');
   const result = element('div');
@@ -335,6 +335,11 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
   const statuses = { READY: 'Controles da conclusão atendidos', BLOCKED: 'Conclusão pendente', CONCLUDED: 'Onda concluída' };
   const severities = { CRITICAL: 'Crítica', HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa' };
   const labels = { ...gapLabels, WAVE_NOT_IN_PROGRESS: 'A conclusão exige uma onda em andamento' };
+  const actionLabels = { ROLLOUT_ACCESS_DENIED: 'A conclusão exige o perfil de aprovação.',
+    ROLLOUT_STATE_CONFLICT: 'A conclusão exige uma onda em andamento.',
+    ROLLOUT_SEGREGATION_REQUIRED: 'A conclusão exige uma pessoa independente do planejamento.',
+    ROLLOUT_CHECKLIST_INCOMPLETE: 'Registre evidências para todos os critérios antes de concluir.',
+    ROLLOUT_CUTOVER_CLOSE_BLOCKED: 'Resolva as pendências do dossiê de corte antes de concluir.' };
   let loading = false;
   let appliedSeverity = '';
   let appliedStatus = '';
@@ -356,7 +361,7 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
     submit.disabled = true;
     result.textContent = 'Consultando controles da conclusão…';
     try {
-      const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1', evidenceReview: '1' });
+      const query = new URLSearchParams({ severeLimit: '25', supportSummary: '1', evidenceReview: '1', closureAction: '1' });
       if (appliedSeverity) query.set('severeSeverity', appliedSeverity);
       if (appliedStatus) query.set('severeStatus', appliedStatus);
       if (appliedOpenedFrom) query.set('severeOpenedFrom', appliedOpenedFrom);
@@ -397,6 +402,12 @@ export function renderWaveClosureReadiness(wavePath, { api, element, makeTable, 
         if (cursor) result.append(pageControl('Primeira página de ocorrências'));
         if (nextSevereCursor) result.append(pageControl('Próxima página de ocorrências', nextSevereCursor));
       } else result.append(element('p', 'A conclusão desta onda segue os controles do checklist.'));
+      if (report.closureAction.allowed) {
+        result.append(button('Concluir acompanhamento', () => openOperationalForm('Concluir acompanhamento', `${wavePath}/actions/conclude`,
+          [{ name: 'reason', label: 'Justificativa' }])));
+      } else if (report.status !== 'CONCLUDED') {
+        result.append(element('p', actionLabels[report.closureAction.blocker] ?? report.closureAction.blocker));
+      }
       const download = element('a', 'Baixar prontidão da conclusão em JSON');
       query.set('download', '1');
       download.href = `${path}?${query}`;

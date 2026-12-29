@@ -84,6 +84,8 @@ Para notas bloqueadas, **Conferir liberação da nota** usa `GET /api/purchases/
 
 Com `detail=1`, uma nota bloqueada de pedido aprovado inclui por SKU o recebido vigente, o faturado vigente, o saldo disponível, a quantidade da nota e o que falta receber. O painel e o JSON usam a mesma base da conferência atual.
 
+Com `releaseAction=1`, o painel e o download incluem `releaseAction.allowed` e o primeiro bloqueio para o perfil autenticado. A consulta considera o perfil, a situação do pedido e da nota e o saldo físico vigente. A liberação disponível exige justificativa. O comando reavalia as condições ao registrar a decisão.
+
 A opção **Tipo de evento** filtra o histórico no painel e inclui o mesmo recorte no download. A API recebe o parâmetro opcional `action` com a ação exata, por exemplo `receive` para recebimentos ou `approve` para aprovações. O JSON inclui `filters.action` quando o filtro é aplicado e mantém a ordem de registro.
 
 Use `from` e `to` em `AAAA-MM-DD` para delimitar as datas UTC dos eventos. Os limites são opcionais, inclusivos e combináveis com `action`. O painel exibe os horários em UTC, e o arquivo inclui os limites em `filters` e o fuso em `timeZone`. Eventos sem data válida permanecem disponíveis na consulta sem recorte de datas.

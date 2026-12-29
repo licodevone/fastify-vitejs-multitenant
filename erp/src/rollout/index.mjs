@@ -104,9 +104,12 @@ export async function getRolloutWave(db, actor, id) {
 }
 
 export async function getWaveClosureReadiness(client, actor, id, {
-  severeLimit, severeCursor, severeSeverity, severeStatus, severeOpenedFrom, severeOpenedTo, supportSummary, evidenceReview,
+  severeLimit, severeCursor, severeSeverity, severeStatus, severeOpenedFrom, severeOpenedTo, supportSummary, evidenceReview, closureAction,
 } = {}) {
   const wave = await getRolloutWave(client, actor, id);
+  if (closureAction !== undefined && closureAction !== '1') {
+    fail(400, 'Use closureAction=1 para consultar a opção de concluir a onda.', 'INVALID_ROLLOUT_CLOSURE_ACTION');
+  }
   const size = typeof severeLimit === 'string' && /^[1-9]\d?$/.test(severeLimit) ? Number(severeLimit) : severeLimit;
   if (size !== undefined && (!Number.isInteger(size) || size < 1 || size > 25)) {
     fail(400, 'Informe um limite de 1 a 25 ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_LIMIT');
@@ -143,10 +146,18 @@ export async function getWaveClosureReadiness(client, actor, id, {
     ...(missingCriteria.length ? ['CHECKLIST_INCOMPLETE'] : []),
     ...(controls?.gaps ?? []),
   ];
+  let actionBlocker;
+  if (closureAction === '1') {
+    actionBlocker = actor.role !== 'rollout_approver' ? 'ROLLOUT_ACCESS_DENIED'
+      : await stateChangeBlocker(client, actor, wave, 'conclude', transitions.get('conclude'), {
+        checklistComplete: missingCriteria.length === 0, cutoverBlocked: Boolean(controls?.gaps.length),
+      });
+  }
   return { schemaVersion: 1, waveId: wave.id, waveStatus: wave.status,
     checklist: wave.checklist, missingCriteria, mode: controls ? 'AUTHORIZED_CUTOVER' : 'CHECKLIST',
     status: concluded ? 'CONCLUDED' : blockers.length ? 'BLOCKED' : 'READY',
-    blockers, summary: controls?.summary ?? null, evidence: controls?.evidence ?? null };
+    blockers, summary: controls?.summary ?? null, evidence: controls?.evidence ?? null,
+    ...(closureAction === '1' ? { closureAction: { allowed: actionBlocker === null, blocker: actionBlocker } } : {}) };
 }
 
 export async function createRolloutWave(client, actor, { name, plannedStartDate }) {
@@ -191,24 +202,40 @@ async function changeEvidence(client, actor, wave, action, { criterion, evidence
   await event(client, wave.id, actor, action, wave.status, wave.status, reason, { criterion, current, prior });
 }
 
-async function changeState(client, actor, wave, action, transition, reason) {
-  if (wave.status !== transition.from) fail(409, 'A onda não está no estado exigido para a ação.', 'ROLLOUT_STATE_CONFLICT');
+const stateChangeErrors = {
+  ROLLOUT_STATE_CONFLICT: [409, 'A onda não está no estado exigido para a ação.'],
+  ROLLOUT_SEGREGATION_REQUIRED: [403, 'A decisão exige uma identidade independente do planejamento.'],
+  ROLLOUT_CHECKLIST_INCOMPLETE: [409, 'Registre evidências para todos os critérios antes de prosseguir.'],
+  ROLLOUT_CUTOVER_CLOSE_BLOCKED: [409, 'Resolva as pendências do dossiê de corte antes de concluir a onda.'],
+};
+
+async function stateChangeBlocker(client, actor, wave, action, transition, { checklistComplete, cutoverBlocked } = {}) {
+  if (wave.status !== transition.from) return 'ROLLOUT_STATE_CONFLICT';
   const contributor = await client.query(
     `SELECT 1 FROM erp_rollout_event WHERE wave_id = $1 AND actor_id = $2
        AND action IN ('create', 'record_evidence', 'clear_evidence') LIMIT 1`, [wave.id, actor.id],
   );
-  if (contributor.rowCount) fail(403, 'A decisão exige uma identidade independente do planejamento.', 'ROLLOUT_SEGREGATION_REQUIRED');
+  if (contributor.rowCount) return 'ROLLOUT_SEGREGATION_REQUIRED';
   if (transition.needsEvidence) {
-    const { rows: [{ count }] } = await client.query(
-      'SELECT count(*)::int AS count FROM erp_rollout_criterion WHERE wave_id = $1 AND evidence_reference IS NOT NULL', [wave.id],
-    );
-    if (count !== ROLLOUT_CRITERIA.length) fail(409, 'Registre evidências para todos os critérios antes de prosseguir.', 'ROLLOUT_CHECKLIST_INCOMPLETE');
-  }
-  if (action === 'conclude') {
-    const controls = await readCutoverControls(client, wave.id);
-    if (controls?.gaps.length) {
-      fail(409, 'Resolva as pendências do dossiê de corte antes de concluir a onda.', 'ROLLOUT_CUTOVER_CLOSE_BLOCKED');
+    if (checklistComplete === undefined) {
+      const { rows: [{ count }] } = await client.query(
+        'SELECT count(*)::int AS count FROM erp_rollout_criterion WHERE wave_id = $1 AND evidence_reference IS NOT NULL', [wave.id],
+      );
+      checklistComplete = count === ROLLOUT_CRITERIA.length;
     }
+    if (!checklistComplete) return 'ROLLOUT_CHECKLIST_INCOMPLETE';
+  }
+  if (action === 'conclude' && (cutoverBlocked ?? Boolean((await readCutoverControls(client, wave.id))?.gaps.length))) {
+    return 'ROLLOUT_CUTOVER_CLOSE_BLOCKED';
+  }
+  return null;
+}
+
+async function changeState(client, actor, wave, action, transition, reason) {
+  const blocker = await stateChangeBlocker(client, actor, wave, action, transition);
+  if (blocker) {
+    const [status, message] = stateChangeErrors[blocker];
+    fail(status, message, blocker);
   }
   await client.query('UPDATE erp_rollout_wave SET status = $2, updated_at = clock_timestamp() WHERE id = $1',
     [wave.id, transition.to]);

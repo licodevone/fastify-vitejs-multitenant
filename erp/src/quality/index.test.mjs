@@ -137,6 +137,13 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assignCorrectiveTreatment(client, actor, { inspectionId: tested.id, ownerId: candidate.id, actionPlan: 'Rever o procedimento' }));
   const resolve = actor => transaction(db, client =>
     resolveCorrectiveTreatment(client, actor, { inspectionId: tested.id, resolution: 'Registo interno da ação corretiva' }));
+  const diagnose = async actor => (await verifyCorrectiveTreatment(db, actor, tested.id, { treatmentActions: '1' })).treatmentActions;
+  const allowed = { allowed: true, blocker: null };
+  const blocked = blocker => ({ allowed: false, blocker });
+  assert.deepEqual(await diagnose(manager), { assign: allowed, resolve: blocked('QUALITY_TREATMENT_NOT_ASSIGNED') });
+  assert.deepEqual(await diagnose(inspector), { assign: blocked('QUALITY_ACCESS_DENIED'), resolve: blocked('QUALITY_ACCESS_DENIED') });
+  await assert.rejects(diagnose(other), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+  await assert.rejects(verifyCorrectiveTreatment(db, manager, tested.id, { treatmentActions: '0' }), { code: 'INVALID_QUALITY_TREATMENT_ACTIONS' });
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_NOT_ASSIGNED' });
   const unassigned = await listInspectionPage(db, inspector, { assignmentScope: 'UNASSIGNED' });
   assert.deepEqual(unassigned.inspections.map(row => [row.id, row.treatment.assignmentCount]), [[tested.id, '0']]);
@@ -145,6 +152,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(assign({ ...manager, branchId: other.branchId }, owner), { code: 'QUALITY_TREATMENT_NOT_FOUND' });
   const assigned = await assign(manager, owner);
   assert.equal(assigned.treatment.status, 'ASSIGNED');
+  assert.deepEqual(await diagnose(manager), { assign: allowed, resolve: blocked('QUALITY_TREATMENT_OWNER_REQUIRED') });
+  assert.deepEqual(await diagnose(owner), { assign: blocked('QUALITY_ACCESS_DENIED'), resolve: allowed });
   assert.equal(assigned.treatment.pendingDays, 1);
   assert.equal(assigned.treatment.assignedDays, 0);
   const assignedOnce = await listInspectionPage(db, inspector, { assignmentScope: 'ASSIGNED_ONCE' });
@@ -182,6 +191,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
   const resolved = await resolve(alternate);
   assert.equal(resolved.treatment.status, 'RESOLVED');
+  assert.deepEqual(await diagnose(manager), { assign: blocked('QUALITY_TREATMENT_RESOLVED'), resolve: blocked('QUALITY_TREATMENT_NOT_ASSIGNED') });
   assert.equal(resolved.treatment.pendingDays, null);
   assert.equal(resolved.treatment.assignedDays, null);
   assert.deepEqual(await listInspections(db, inspector, { pendingDays: '0' }), []);
@@ -330,6 +340,10 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       assert.equal(evidence.minutesToResolve, null);
       assert.deepEqual(evidence.events, dossier.treatmentHistory);
       assert.deepEqual(evidence.issues, []);
+      const historicalActions = await verifyCorrectiveTreatment(client, owner, tested.id, { ...historicalSelection, treatmentActions: '1' });
+      assert.deepEqual(historicalActions.treatmentActions, {
+        assign: blocked('QUALITY_TREATMENT_HISTORICAL_READ_ONLY'), resolve: blocked('QUALITY_TREATMENT_HISTORICAL_READ_ONLY'),
+      });
       await assert.rejects(getInspection(client, inspector, passed.id, historicalSelection), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
       await assert.rejects(getInspection(client, other, tested.id, historicalSelection), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
       const selection = { asOf: '2024-04-03', assignmentScope: 'ALL', limit: '1' };

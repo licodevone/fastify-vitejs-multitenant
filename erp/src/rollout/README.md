@@ -189,6 +189,8 @@ A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cuj
 
 `GET /api/rollout/waves/:id/closure-readiness` consulta os controles aplicados à ação de conclusão. O planejamento e a aprovação podem consultar ondas da própria empresa e filial. O parâmetro `download=1` baixa a mesma estrutura em JSON.
 
+Use `closureAction=1` para obter a disponibilidade da conclusão para a identidade autenticada e o primeiro impedimento do comando. O diagnóstico aplica permissão de aprovação, situação da onda, segregação de autoria, checklist e controles do corte. O painel só oferece a conclusão quando a consulta permite a ação. O download inclui o diagnóstico para a identidade que o solicita.
+
 Uma onda em andamento exige os quatro critérios do checklist. Se houver corte autorizado, a consulta também identifica o ensaio e a janela confirmados, a decisão efetiva e as ocorrências graves que aguardam encerramento. As contagens abrangem todo o corte. A lista inclui até 25 ocorrências, com prioridade para as críticas e, em cada gravidade, para as mais antigas. Os identificadores, as referências e a revisão independente permitem localizar os registros de origem.
 
 Use `severeLimit` de 1 a 25 e o `evidence.nextSevereCursor` retornado como `severeCursor` para navegar nas ocorrências graves. O painel e o JSON usam a mesma página, com prioridade por gravidade, data de abertura e UUID. Uma ocorrência encerrada pode continuar servindo de referência para a página seguinte. A consulta preserva as contagens e os bloqueios da onda inteira.

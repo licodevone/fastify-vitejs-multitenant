@@ -325,6 +325,19 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const awaiting = await listAccessReviews(db, reviewer, { id: verificationTarget.id, removalEvidence: 'AWAITING_VERIFICATION', limit: '1' });
   assert.equal(awaiting.total, '1');
   assert.equal(awaiting.reviews[0].removalVerifiedAt, undefined);
+  const verificationSelection = { id: verificationTarget.id, verificationAction: '1' };
+  const actionable = (await listAccessReviews(db, backup, verificationSelection)).reviews[0];
+  assert.deepEqual(actionable.verificationAction, { allowed: true, blocker: null });
+  assert.equal(actionable.removalRecordedBy, undefined);
+  assert.equal((await listAccessReviews(db, reviewer, verificationSelection)).reviews[0].verificationAction.blocker,
+    'ACCESS_REMOVAL_VERIFICATION_SEGREGATION');
+  assert.equal((await listAccessReviews(db, { ...backup, id: requester.id }, verificationSelection)).reviews[0].verificationAction.blocker,
+    'ACCESS_REMOVAL_VERIFICATION_SEGREGATION');
+  const verificationDossier = await exportAccessReview(db, backup, verificationTarget.id, { verificationAction: '1' });
+  assert.deepEqual(verificationDossier.verificationAction, actionable.verificationAction);
+  const historicalVerification = await exportAccessReview(db, backup, verificationTarget.id,
+    { verificationAction: '1', asOf: verificationEvidence.recordedAt.toISOString().slice(0, 10) });
+  assert.equal(historicalVerification.verificationAction.blocker, 'ACCESS_REMOVAL_HISTORICAL_READ_ONLY');
   await assert.rejects(db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by)
     VALUES ($1, $2, $3)`, [verificationTarget.id, verificationInput.note, reviewer.id]), { code: '23514' });
   await assert.rejects(db.query(`INSERT INTO erp_access_removal_verification (review_id, note, verified_by, verified_at)
@@ -333,6 +346,8 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const verification = verificationWrites.find(result => result.status === 'fulfilled').value;
   assert.equal(verificationWrites.find(result => result.status === 'rejected').reason.code, 'ACCESS_REMOVAL_VERIFICATION_EXISTS');
   assert.equal(verification.verifiedBy, backup.id);
+  assert.equal((await listAccessReviews(db, backup, verificationSelection)).reviews[0].verificationAction.blocker,
+    'ACCESS_REMOVAL_VERIFICATION_EXISTS');
   assert.ok(verification.verifiedAt >= verificationEvidence.recordedAt);
   assert.deepEqual((await exportAccessReview(db, reviewer, verificationTarget.id)).removalVerification, verification);
   const verificationExport = await exportAccessReviewRegistry(db, reviewer, { id: verificationTarget.id, removalEvidence: 'VERIFIED', limit: '1' });

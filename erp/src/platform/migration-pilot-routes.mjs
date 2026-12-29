@@ -1039,9 +1039,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-revisao-acessos.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/access-review/reviews', async request => listAccessReviews(
-    pool, requireActor(request, { accessReview: true }), request.query,
-  ));
+  app.get('/api/access-review/reviews', async (request, reply) => {
+    const report = await listAccessReviews(pool, requireActor(request, { accessReview: true }), request.query);
+    if (request.query.verificationAction === '1') reply.header('Cache-Control', 'private, no-store');
+    return report;
+  });
   app.get('/api/access-review/reviews/export', async (request, reply) => {
     const report = await exportAccessReviewRegistry(pool, requireActor(request, { accessReview: true }), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registro-recertificacao-acessos.json"')

@@ -4,7 +4,10 @@ import { fail } from '../platform/errors.mjs';
 import { lockActiveQualitySpecification } from './specifications.mjs';
 
 const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_operator']);
-const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
+const treatmentActionRoles = {
+  assign: new Set(['quality_manager']),
+  resolve: new Set(['quality_manager', 'quality_operator']),
+};
 const inspectionLimit = 100;
 const resolutionTargetStatuses = ['PENDING_ON_TIME', 'PENDING_OVERDUE', 'RESOLVED_ON_TIME', 'RESOLVED_LATE'];
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -126,8 +129,11 @@ export async function getInspection(db, actor, id, { asOf } = {}) {
   return { ...inspection(row), treatmentHistory: row.treatment_history, ...(asOf === undefined ? {} : { asOf }) };
 }
 
-export async function verifyCorrectiveTreatment(db, actor, id, selection) {
-  const { id: inspectionId, result, treatment, inspectorId, treatmentHistory: events, asOf } = await getInspection(db, actor, id, selection);
+export async function verifyCorrectiveTreatment(db, actor, id, { asOf, treatmentActions } = {}) {
+  const { id: inspectionId, result, treatment, inspectorId, treatmentHistory: events } = await getInspection(db, actor, id, { asOf });
+  if (treatmentActions !== undefined && treatmentActions !== '1') {
+    fail(400, 'Use treatmentActions=1 para consultar as ações corretivas disponíveis.', 'INVALID_QUALITY_TREATMENT_ACTIONS');
+  }
   const issues = new Set();
   let expectedStatus = null;
   let assignment;
@@ -177,8 +183,13 @@ export async function verifyCorrectiveTreatment(db, actor, id, selection) {
     const elapsed = Date.parse(end?.occurredAt) - Date.parse(start?.occurredAt);
     return Number.isFinite(elapsed) && elapsed >= 0 ? Math.floor(elapsed / 60000) : null;
   };
-  return { schemaVersion: 1, inspectionId, status, assignmentCount, issues: [...issues], events, ...(asOf === undefined ? {} : { asOf }),
+  const report = { schemaVersion: 1, inspectionId, status, assignmentCount, issues: [...issues], events, ...(asOf === undefined ? {} : { asOf }),
     minutesToResolve: status === 'RESOLVED' && !issues.size ? elapsedMinutes(events[0], resolution) : null };
+  if (treatmentActions === undefined) return report;
+  return { ...report, treatmentActions: Object.fromEntries(Object.keys(treatmentActionRoles).map(action => {
+    const blocker = asOf ? 'QUALITY_TREATMENT_HISTORICAL_READ_ONLY' : treatmentActionBlocker(actor, treatment, action);
+    return [action, { allowed: blocker === null, blocker }];
+  })) };
 }
 
 export async function compareInspectionSpecification(db, actor, id, { asOf } = {}) {
@@ -632,7 +643,7 @@ export async function recordInspection(client, actor, payload) {
 
 async function lockTreatment(client, actor, id) {
   const { rows: [row] } = await client.query(
-    `SELECT t.status, t.owner_id FROM erp_quality_treatment t JOIN erp_quality_inspection i ON i.id = t.inspection_id
+    `SELECT t.status, t.owner_id AS "ownerId" FROM erp_quality_treatment t JOIN erp_quality_inspection i ON i.id = t.inspection_id
      WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3 FOR UPDATE OF t`,
     [identifier(id), actor.companyId, actor.branchId],
   );
@@ -640,12 +651,21 @@ async function lockTreatment(client, actor, id) {
   return row;
 }
 
+function treatmentActionBlocker(actor, treatment, action) {
+  if (!treatmentActionRoles[action].has(actor.role)) return 'QUALITY_ACCESS_DENIED';
+  if (!treatment) return 'QUALITY_TREATMENT_NOT_FOUND';
+  if (action === 'assign') return treatment.status === 'RESOLVED' ? 'QUALITY_TREATMENT_RESOLVED' : null;
+  if (treatment.status !== 'ASSIGNED') return 'QUALITY_TREATMENT_NOT_ASSIGNED';
+  return treatment.ownerId === actor.id ? null : 'QUALITY_TREATMENT_OWNER_REQUIRED';
+}
+
 export async function assignCorrectiveTreatment(client, actor, { inspectionId, ownerId, actionPlan }) {
-  authorize(actor, new Set(['quality_manager']));
+  authorize(actor, treatmentActionRoles.assign);
   ownerId = text(ownerId, 'a identificação do responsável', 120);
   actionPlan = text(actionPlan, 'o plano de ação', 400);
   const treatment = await lockTreatment(client, actor, inspectionId);
-  if (treatment.status === 'RESOLVED') fail(409, 'O tratamento corretivo já está resolvido.', 'QUALITY_TREATMENT_RESOLVED');
+  const blocker = treatmentActionBlocker(actor, treatment, 'assign');
+  if (blocker) fail(409, 'O tratamento corretivo já está resolvido.', blocker);
   await client.query(
     `UPDATE erp_quality_treatment SET status = 'ASSIGNED', owner_id = $2, action_plan = $3,
        assigned_by = $4, assigned_at = clock_timestamp() WHERE inspection_id = $1`,
@@ -656,11 +676,12 @@ export async function assignCorrectiveTreatment(client, actor, { inspectionId, o
 }
 
 export async function resolveCorrectiveTreatment(client, actor, { inspectionId, resolution }) {
-  authorize(actor, treatmentRoles);
+  authorize(actor, treatmentActionRoles.resolve);
   resolution = text(resolution, 'a evidência da resolução', 400);
   const treatment = await lockTreatment(client, actor, inspectionId);
-  if (treatment.status !== 'ASSIGNED') fail(409, 'O tratamento precisa estar atribuído e pendente de resolução.', 'QUALITY_TREATMENT_NOT_ASSIGNED');
-  if (treatment.owner_id !== actor.id) fail(403, 'Somente o responsável atribuído pode resolver o tratamento.', 'QUALITY_TREATMENT_OWNER_REQUIRED');
+  const blocker = treatmentActionBlocker(actor, treatment, 'resolve');
+  if (blocker === 'QUALITY_TREATMENT_NOT_ASSIGNED') fail(409, 'O tratamento precisa estar atribuído e pendente de resolução.', blocker);
+  if (blocker === 'QUALITY_TREATMENT_OWNER_REQUIRED') fail(403, 'Somente o responsável atribuído pode resolver o tratamento.', blocker);
   await client.query(
     `UPDATE erp_quality_treatment SET status = 'RESOLVED', resolution = $2, resolved_by = $3,
        resolved_at = clock_timestamp() WHERE inspection_id = $1`, [inspectionId, resolution, actor.id],

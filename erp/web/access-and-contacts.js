@@ -33,11 +33,13 @@ export function renderAccessReviews(container, { actor, grants, registry, person
           controls.append(element("p", `Evidência conferida em ${new Date(review.removalVerifiedAt).toLocaleDateString("pt-BR", { timeZone: "UTC" })} UTC`));
         } else {
           controls.append(element("p", "Aguardando conferência independente"));
-          if (!historical && canReview && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
+          if (review.verificationAction?.allowed) {
             controls.append(button("Conferir evidência de retirada", () => openOperationalForm("Conferir evidência de retirada",
               `${base}/${encodeURIComponent(review.id)}/removal-evidence/verification`, [
                 { name: "note", label: "Nota de conferência", options: { maxLength: 500 } },
               ], "Consulte a referência no dossiê da revisão e registre o que foi conferido.")));
+          } else if (!historical && review.verificationAction?.blocker === "ACCESS_REMOVAL_VERIFICATION_SEGREGATION") {
+            controls.append(element("p", "A conferência exige uma pessoa distinta do titular, do autor do parecer e de quem registrou a evidência."));
           }
         }
       } else if (!historical && actor.role === "access_review_requester" && review.grant.personaId !== actor.id && review.decidedBy !== actor.id) {
@@ -48,7 +50,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       }
     }
     const download = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê em JSON", "secondary");
-    download.href = `${base}/${encodeURIComponent(review.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
+    const dossierQuery = new URLSearchParams({ ...(asOf ? { asOf } : {}), ...(review.decision === "remove" ? { verificationAction: "1" } : {}) });
+    download.href = `${base}/${encodeURIComponent(review.id)}/export${dossierQuery.size ? `?${dossierQuery}` : ""}`;
     download.download = "dossie-revisao-acesso.json";
     download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON${asOf ? ` até ${asOf}` : ""}`);
     controls.append(download);
@@ -168,7 +171,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     submit.disabled = true;
     notice.textContent = "Consultando revisões…";
     try {
-      show(await api(`${base}?${params}`), params);
+      show(await api(`${base}?${params}&verificationAction=1`), params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {

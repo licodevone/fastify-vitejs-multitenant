@@ -279,13 +279,26 @@ function invoicePurchase(purchase, payload, occurredAt) {
   return { targetId: id, status: invoice.status };
 }
 
+function assessInvoiceRelease(purchase, invoice) {
+  const blocked = invoice.status === 'BLOCKED';
+  const approved = isApprovedForReceiving(purchase);
+  const basis = blocked && approved ? invoiceReceiptBasis(purchase, invoice) : [];
+  const issues = matchInvoice(basis);
+  let status = 'AWAITING_CONTROLLER';
+  if (!blocked) status = 'NOT_BLOCKED';
+  else if (!approved) status = 'PURCHASE_APPROVAL_REQUIRED';
+  else if (issues.some(({ code }) => code === 'QUANTITY')) status = 'INSUFFICIENT_RECEIPTS';
+  else if (issues.length) status = 'PRICE_REVIEW_REQUIRED';
+  return { status, basis, issues };
+}
+
 function resolveInvoice(purchase, payload, actor, occurredAt) {
   requireApproved(purchase);
   const invoice = entryById(purchase.invoices, payload.invoiceId, 'Nota');
   const reason = label(payload.reason, 'Justificativa', 400);
-  requireThat(invoice.status === 'BLOCKED', 'A nota não tem divergência pendente.', 409);
-  const issues = matchInvoice(invoiceReceiptBasis(purchase, invoice));
-  requireThat(!issues.some(({ code }) => code === 'QUANTITY'), 'Saldo físico insuficiente para liberar a nota.', 409);
+  const { status, issues } = assessInvoiceRelease(purchase, invoice);
+  requireThat(status !== 'NOT_BLOCKED', 'A nota não tem divergência pendente.', 409);
+  requireThat(status !== 'INSUFFICIENT_RECEIPTS', 'Saldo físico insuficiente para liberar a nota.', 409);
   invoice.resolution = { reason, actorId: actor.id, occurredAt, acceptedIssues: issues };
   postInvoice(purchase, invoice, occurredAt);
   return { targetId: invoice.id, reason };
@@ -563,26 +576,29 @@ export function readPurchaseInvoicePaymentCoverage(purchase, id, { reversal } = 
       requiresBankReference: status === 'RECONCILED' })) } };
 }
 
-export function readPurchaseInvoiceReleaseReadiness(purchase, id, { detail } = {}) {
+export function readPurchaseInvoiceReleaseReadiness(purchase, id, { detail, releaseAction } = {}, actor) {
   if (detail !== undefined && detail !== '1') fail(400, 'Use detail=1 para incluir o saldo físico por SKU.', 'INVALID_PURCHASE_RELEASE_READINESS_DETAIL');
+  if (releaseAction !== undefined && releaseAction !== '1') {
+    fail(400, 'Use releaseAction=1 para consultar a disponibilidade da liberação.', 'INVALID_PURCHASE_RELEASE_READINESS_ACTION');
+  }
   const invoice = purchaseInvoice(purchase, id);
-  const blocked = invoice.status === 'BLOCKED';
-  const approved = isApprovedForReceiving(purchase);
-  const basis = blocked && approved ? invoiceReceiptBasis(purchase, invoice) : [];
-  const currentIssues = matchInvoice(basis);
-  let status = 'AWAITING_CONTROLLER';
-  if (!blocked) status = 'NOT_BLOCKED';
-  else if (!approved) status = 'PURCHASE_APPROVAL_REQUIRED';
-  else if (currentIssues.some(({ code }) => code === 'QUANTITY')) status = 'INSUFFICIENT_RECEIPTS';
-  else if (currentIssues.length) status = 'PRICE_REVIEW_REQUIRED';
+  const { status, basis, issues } = assessInvoiceRelease(purchase, invoice);
   const exactIssues = issues => issues.map(({ code, sku, expected, actual }) =>
     ({ code, sku, expected: String(expected), actual: String(actual) }));
-  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+  const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     purchaseStatus: purchase.status, invoiceStatus: invoice.status, status, recordedIssues: exactIssues(invoice.issues ?? []),
-    currentIssues: exactIssues(currentIssues), ...(detail === '1' ? { items: basis.map(({ sku, received, invoiced, available, quantity }) => ({
+    currentIssues: exactIssues(issues), ...(detail === '1' ? { items: basis.map(({ sku, received, invoiced, available, quantity }) => ({
       sku, receivedQuantity: String(received), invoicedQuantity: String(invoiced), availableQuantity: String(available),
       invoiceQuantity: String(quantity), shortageQuantity: String(Math.max(0, quantity - available)),
     })) } : {}) };
+  if (releaseAction === undefined) return report;
+  requireThat(actor && purchase.companyId === actor.companyId && purchase.branchId === actor.branchId, 'Pedido não encontrado.', 404);
+  let blocker = null;
+  if (actor.role !== actionRoles.get('resolve')) blocker = 'ACCESS_DENIED';
+  else if (purchase.status === 'CANCELLED') blocker = 'PURCHASE_CANCELLED';
+  else if (!isApprovedForReceiving(purchase)) blocker = 'PURCHASE_APPROVAL_REQUIRED';
+  else if (status === 'NOT_BLOCKED' || status === 'INSUFFICIENT_RECEIPTS') blocker = status;
+  return { ...report, releaseAction: { allowed: blocker === null, blocker } };
 }
 
 export function exportPurchaseInvoiceDossier(purchase, id) {

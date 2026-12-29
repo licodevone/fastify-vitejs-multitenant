@@ -463,6 +463,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. A fila de ensaios detalha a disponibilidade de confirmação e devolução conforme o perfil, a onda e a meta.
 - Localização. A comparação Brasil–Portugal informa os bloqueios para aprovar ou devolver, inclusive na consulta histórica.
 
+- Compras. A pré-conferência da liberação da nota usa o saldo físico, o preço e as condições do comando para explicar bloqueios.
+- Qualidade. A evidência de tratamento explica se o perfil pode atribuir ou resolver e mantém a consulta histórica em leitura.
+- Implantação. O diagnóstico de conclusão da onda indica os bloqueios de perfil, estado, segregação e evidências.
+- Acessos. A fila e o dossiê mostram se o perfil pode conferir a evidência de retirada, aplicando as regras de segregação.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

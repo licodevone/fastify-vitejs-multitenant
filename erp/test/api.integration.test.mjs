@@ -162,6 +162,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const detailedInvoiceReadiness = await get(`${invoiceReadinessPath}&detail=1`, accounts);
   assert.deepEqual(detailedInvoiceReadiness.items, [{ sku: 'CAIXA', receivedQuantity: '80', invoicedQuantity: '0',
     availableQuantity: '80', invoiceQuantity: '100', shortageQuantity: '20' }]);
+  const invoiceReleaseActionPath = `${invoiceReadinessPath}&releaseAction=1`;
+  const blockedInvoiceAction = await get(invoiceReleaseActionPath, controller);
+  assert.deepEqual(blockedInvoiceAction.releaseAction, { allowed: false, blocker: 'INSUFFICIENT_RECEIPTS' });
+  assert.deepEqual(await get(`${invoiceReleaseActionPath}&download=1`, controller), blockedInvoiceAction);
+  assert.equal((await get(invoiceReleaseActionPath, accounts)).releaseAction.blocker, 'ACCESS_DENIED');
   assert.deepEqual(await get(`${invoiceReadinessPath}&detail=1&download=1`, accounts), detailedInvoiceReadiness);
   const invoiceReadinessFile = await app.inject({ url: `${invoiceReadinessPath}&download=1`, headers: { cookie: accounts } });
   assert.equal(invoiceReadinessFile.headers['content-disposition'], 'attachment; filename="conferencia-liberacao-nota-compra.json"');
@@ -2962,8 +2967,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const activeAssignment = await get(`${qualityUrl}${assignmentAgeQuery}`, inspector);
   assert.equal(activeAssignment.inspections[0].treatment.assignedDays, 0);
   assert.equal((await get(`${qualityUrl}/export${assignmentAgeQuery}`, inspector)).filters.assignedDays, 0);
-  const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   const treatmentEvidencePath = `${qualityUrl}/${inspected.id}/treatment-evidence`;
+  const treatmentActionPath = `${treatmentEvidencePath}?treatmentActions=1`;
+  const availableTreatmentActions = await get(treatmentActionPath, qualityOwner);
+  assert.deepEqual(availableTreatmentActions.treatmentActions, { assign: { allowed: false, blocker: 'QUALITY_ACCESS_DENIED' },
+    resolve: { allowed: true, blocker: null } });
+  assert.deepEqual(await get(`${treatmentActionPath}&download=1`, qualityOwner), availableTreatmentActions);
+  const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   const treatmentEvidence = await get(treatmentEvidencePath, qualityManager);
   assert.equal(treatmentEvidence.status, 'RESOLVED');
   assert.deepEqual(treatmentEvidence.issues, []);
@@ -7885,6 +7895,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rolloutClosure.status, 'BLOCKED');
   assert.deepEqual(rolloutClosure.blockers, ['WAVE_NOT_IN_PROGRESS', 'CHECKLIST_INCOMPLETE']);
   assert.equal(rolloutClosure.missingCriteria.length, 4);
+  const closureActionPath = `${rolloutClosurePath}?closureAction=1`;
+  const closureActionReport = await get(closureActionPath, rolloutApprover);
+  assert.deepEqual(closureActionReport.closureAction, { allowed: false, blocker: 'ROLLOUT_STATE_CONFLICT' });
+  assert.deepEqual(await get(`${closureActionPath}&download=1`, rolloutApprover), closureActionReport);
+  assert.equal((await get(closureActionPath, rolloutPlanner)).closureAction.blocker, 'ROLLOUT_ACCESS_DENIED');
   const rolloutClosureDownload = await app.inject({ url: `${rolloutClosurePath}?download=1`, headers: { cookie: rolloutPlanner } });
   assert.equal(rolloutClosureDownload.statusCode, 200, rolloutClosureDownload.payload);
   assert.match(rolloutClosureDownload.headers['content-disposition'], /prontidao-conclusao-onda\.json/);
@@ -10452,6 +10467,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.doesNotMatch(JSON.stringify(removalRegistryExport), /IAM-EXT|recordedBy/);
   assert.equal((await post(accessRequester, removalEvidencePath, removalEvidenceInput)).statusCode, 409);
   const accessVerifier = await login('horizonte-sp-risk_reviewer');
+  const accessVerificationActionPath = `${accessUrl}?id=${review.id}&verificationAction=1`;
+  const { reviews: [actionableAccessReview] } = await get(accessVerificationActionPath, accessVerifier);
+  assert.deepEqual(actionableAccessReview.verificationAction, { allowed: true, blocker: null });
+  assert.equal(actionableAccessReview.removalRecordedBy, undefined);
+  assert.equal((await get(accessVerificationActionPath, accessReviewer)).reviews[0].verificationAction.blocker,
+    'ACCESS_REMOVAL_VERIFICATION_SEGREGATION');
+  assert.deepEqual((await get(`${reviewedAccessPath}?verificationAction=1`, accessVerifier)).verificationAction,
+    actionableAccessReview.verificationAction);
   const accessVerificationPath = `${removalEvidencePath}/verification`;
   const accessVerificationInput = { note: 'Conferência do chamado sintético IAM-EXT' };
   const awaitingVerificationPath = `${accessUrl}?id=${review.id}&removalEvidence=AWAITING_VERIFICATION&limit=1`;

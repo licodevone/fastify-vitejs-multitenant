@@ -2062,8 +2062,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .send(report);
   });
   app.get('/api/purchases/:id/invoices/release-readiness', async (request, reply) => {
-    const purchase = await purchases.get(requireActor(request), purchaseId(request));
-    const report = readPurchaseInvoiceReleaseReadiness(purchase, request.query.invoiceId, { detail: request.query.detail });
+    const actor = requireActor(request);
+    const purchase = await purchases.get(actor, purchaseId(request));
+    const report = readPurchaseInvoiceReleaseReadiness(purchase, request.query.invoiceId, request.query, actor);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-liberacao-nota-compra.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

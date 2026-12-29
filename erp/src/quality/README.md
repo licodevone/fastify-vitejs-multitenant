@@ -52,6 +52,8 @@ Com `asOf=AAAA-MM-DD`, a comparação usa a revisão ativa no fim da data UTC. A
 
 O histórico corretivo no painel usa `GET /api/quality/inspections/:id/treatment-evidence`. A consulta confronta a sequência dos eventos, a última atribuição e a resolução com o tratamento atual da filial. Com `asOf=AAAA-MM-DD`, a consulta verifica a consistência dos eventos até o fim da data UTC e do estado reconstituído a partir deles. O relatório inclui a contagem de atribuições e, quando a trilha resolvida for consistente, os minutos completos entre abertura e resolução. Use `download=1` para baixar o JSON versionado.
 
+Use `treatmentActions=1` para incluir as decisões de atribuição (`assign`) e resolução (`resolve`) com `allowed` e `blocker` para o perfil autenticado. Os critérios de perfil, situação e responsabilidade são os mesmos usados pelos comandos. O painel usa o diagnóstico para oferecer as ações junto ao histórico. Com `asOf`, o diagnóstico indica `QUALITY_TREATMENT_HISTORICAL_READ_ONLY` para ambas as ações.
+
 Na fila `GET /api/quality/inspections` e no `/export`, `resolvedFrom` e `resolvedTo` selecionam pela data de resolução do tratamento, com limites inclusivos em UTC. A consulta aplica os limites antes do resumo e da paginação e preserva o mesmo recorte no JSON.
 
 Use `asOf=AAAA-MM-DD` para consultar a fila no fim da data indicada em UTC. A consulta inclui inspeções registradas até o corte e recupera a situação, a atribuição e a resolução do tratamento pelo horário da trilha de eventos. Os filtros, totais, idades e metas usam o mesmo corte. O painel exibe o recorte para consulta e o JSON registra a data entre os filtros. Novos eventos usam o mesmo horário das respectivas transições registradas no tratamento.

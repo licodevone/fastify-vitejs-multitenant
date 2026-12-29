@@ -46,6 +46,8 @@ Os perfis de revisão podem documentar a conferência independente pelo painel o
 
 O mesmo filtro aceita `AWAITING_VERIFICATION` para evidência registrada ainda sem conferência e `VERIFIED` para evidência conferida. `RECORDED` abrange toda evidência registrada.
 
+Use `verificationAction=1` na lista ou no dossiê individual para consultar a disponibilidade da conferência de retirada e seu primeiro bloqueio para o perfil autenticado. A lista usa os dados de autoria necessários para avaliar a segregação e devolve somente o diagnóstico da ação. Com `asOf`, a conferência fica bloqueada na visão histórica. O JSON resumido continua restrito ao registro da página.
+
 No acompanhamento das concessões vigentes, `latestRemovalEvidence=ALL|PENDING|RECORDED|OVERDUE` considera a evidência somente do último parecer concluído de retirada da concessão. Para consultar atrasos, informe também `removalDeadlineDays` de zero a 3650. Uma pendência fica em atraso ao atingir o prazo em dias completos desde o parecer. A data do registro encerra a contagem da evidência entregue. `summary.removalSummary` totaliza pendências, registros e atrasos no recorte dos outros filtros antes da paginação. O JSON da fila inclui situação, data e tempo decorrido. A referência e a autoria permanecem no dossiê da revisão.
 
 Use `latestRemovalEvidence=AWAITING_VERIFICATION` para localizar evidências aguardando conferência ou `VERIFIED` para localizar evidências conferidas. Ambas as situações também integram o total `recorded`. O resumo inclui suas contagens antes da paginação e do filtro da situação da evidência. O acompanhamento e o JSON trazem a situação e a data da conferência quando há evidência registrada. O dossiê da revisão contém a nota e a autoria.

@@ -56,6 +56,8 @@ function renderReleaseReadiness({ purchasePath, invoiceId, api, element, makeTab
     INSUFFICIENT_RECEIPTS: 'Os recebimentos vigentes são insuficientes para liberar a nota.',
     PRICE_REVIEW_REQUIRED: 'O saldo físico confere. A diferença de preço requer justificativa da Controladoria.',
     AWAITING_CONTROLLER: 'O saldo físico e o preço conferem. A nota aguarda liberação pela Controladoria.' };
+  const actionLabels = { ...labels, ACCESS_DENIED: 'A liberação exige o perfil de Controladoria.',
+    PURCHASE_CANCELLED: 'O pedido está cancelado.' };
   const section = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -65,10 +67,12 @@ function renderReleaseReadiness({ purchasePath, invoiceId, api, element, makeTab
     if (!section.open || loading) return;
     loading = true;
     output.textContent = 'Recalculando divergências…';
-    const query = new URLSearchParams({ invoiceId, detail: '1' });
+    const query = new URLSearchParams({ invoiceId, detail: '1', releaseAction: '1' });
     try {
-      const { status, currency, currentIssues, items } = await api(`${path}?${query}`);
+      const { status, currency, currentIssues, items, releaseAction } = await api(`${path}?${query}`);
       output.replaceChildren(element('p', labels[status]));
+      if (releaseAction.allowed) output.append(element('p', 'Liberação disponível para seu perfil mediante justificativa.'));
+      else if (releaseAction.blocker !== status) output.append(element('p', actionLabels[releaseAction.blocker] ?? releaseAction.blocker));
       if (currentIssues.length) {
         output.append(makeTable(['SKU', 'Divergência atual', 'Esperado', 'Na nota'], currentIssues.map(({ sku, code, expected, actual }) =>
           code === 'PRICE' ? [sku, 'Preço unitário', accountingMoney(expected, currency), accountingMoney(actual, currency)]

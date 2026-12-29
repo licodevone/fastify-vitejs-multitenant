@@ -338,7 +338,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     if (actor.role === 'rollout_planner' && ['DRAFT','PAUSED'].includes(wave.status)) actions = ['record_evidence', 'clear_evidence'];
     if (actor.role === 'rollout_approver') {
       const complete = wave.checklist.filter(item => item.evidenceReference).length === 4;
-      if (wave.status === 'IN_PROGRESS') actions = complete ? ['pause', 'conclude'] : ['pause'];
+      if (wave.status === 'IN_PROGRESS') actions = ['pause'];
       else if (complete) actions = ({ DRAFT: ['approve'], APPROVED: ['start'], PAUSED: ['resume'] })[wave.status] ?? [];
     }
     for (const action of actions) {
@@ -349,9 +349,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
         fields.unshift({ name: 'criterion', label: 'Critério', options: { choices } });
       }
       if (action === 'record_evidence') fields.push({ name: 'evidenceReference', label: 'Referência' });
-      const guidance = action === 'conclude'
-        ? 'Se houve autorização de corte, consulte as pendências no dossiê de evidências antes de concluir.' : '';
-      controls.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields, guidance)));
+      controls.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields)));
     }
     const history = element('details');
     history.append(element('summary', 'Histórico da onda'));
@@ -372,7 +370,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
       ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
-      renderWaveClosureReadiness(path, { api, element, makeTable, activityDate }),
+      renderWaveClosureReadiness(path, { api, element, button, makeTable, openOperationalForm, activityDate }),
       renderPilotAcceptanceReadiness(path, { api, actor, button, element, field, makeTable, openOperationalForm, activityDate }),
       renderEvidenceAttestations(path, { api, actor, element, field, button, makeTable, openOperationalForm, activityDate }));
     return section;
