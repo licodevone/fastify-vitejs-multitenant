@@ -8,7 +8,7 @@ O perfil solicitante abre a revisão. Os perfis revisores podem recomendar mante
 
 `decidedFrom` e `decidedTo` limitam a consulta à data do parecer em UTC, com extremos inclusivos e opcionais. Revisões pendentes ficam fora desse recorte. O painel e o JSON aplicam a janela às linhas e à contagem antes da paginação.
 
-Use `asOf=AAAA-MM-DD` para reconstituir o registro ao fim desse dia em UTC. A lista e o JSON aplicam os filtros e os totais às aberturas, pareceres, evidências de retirada e conferências disponíveis no corte. O painel histórico oferece consulta e download da página, com link identificado para o dossiê atual.
+Use `asOf=AAAA-MM-DD` para reconstituir o registro ao fim desse dia em UTC. A lista e o JSON aplicam os filtros e os totais às aberturas, pareceres, evidências de retirada e conferências disponíveis no corte. O painel histórico preserva o mesmo corte na consulta, nos dossiês e nas comparações exportadas.
 
 `GET /api/access-review/reviews/export` baixa um resumo JSON versionado da última consulta do painel. O arquivo inclui o filtro, o indicador de truncamento e apenas identificador da revisão, situação, decisão e datas de abertura e decisão. O resumo omite identificação de pessoas, dados da concessão e campos de texto livre.
 
@@ -19,6 +19,8 @@ Cada revisão tem um dossiê JSON em `GET /api/access-review/reviews/:id/export`
 O painel compara o papel e a alçada preservados na revisão com o catálogo atual da filial. `GET /api/access-review/reviews/:id/comparison` retorna `MATCHED`, `CHANGED` ou `UNAVAILABLE` e identifica os campos alterados quando a concessão está disponível. O caminho `/comparison/export` baixa a mesma consulta em JSON, respeitando o acesso à revisão e o escopo da filial.
 
 Na consulta e no JSON, `includePrevious=1` acrescenta o parecer desta revisão e o último parecer da mesma concessão já registrado quando a revisão foi aberta. O parecer anterior contém somente o identificador da revisão, a decisão e a data da decisão. A consulta histórica exclui pareceres registrados após a abertura.
+
+Na comparação, `asOf=AAAA-MM-DD` também reconstitui a situação e o parecer desta revisão ao fim do dia em UTC. A consulta e o download incluem `asOf` e `catalogBasis: CURRENT`, pois a concessão de referência da comparação vem do catálogo vigente da filial.
 
 `GET /api/access-review/coverage` consulta todas as concessões do catálogo atual da filial. Para cada perfil, apresenta a última decisão registrada, as diferenças de papel ou alçada em relação à concessão atual e a revisão pendente quando existir. As contagens distinguem concessões sem decisão, concessões correspondentes à última decisão e concessões modificadas. As pendências são contadas separadamente e podem coexistir com uma decisão anterior. O painel oferece o download em JSON por `?download=1`. A consulta usa as mesmas permissões do catálogo e preserva o escopo da filial.
 

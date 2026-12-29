@@ -185,6 +185,8 @@ Os valores em natureza credora são textos em unidades monetárias mínimas. Por
 
 Use `asOf` para incluir somente lançamentos ocorridos até o fim da data informada em UTC. A competência mantém a classificação dos saldos e dos movimentos, e o corte se aplica também aos ajustes de abertura, às transferências de resultado e aos estornos.
 
+Use `originBreakdown=1` para decompor os outros movimentos da competência por módulo de origem. Cada moeda inclui `origins` com débitos, créditos e montante líquido em natureza credora, expressos em textos de unidades monetárias mínimas. Os filtros de conta, moeda e data de corte valem também para o detalhamento. O painel e o download JSON preservam os mesmos filtros.
+
 ## Movimentos de contas do ativo
 
 `GET /api/accounting/asset-account-movements` consulta a filial autenticada com `period` no formato AAAA-MM e `accounts` com até 20 códigos distintos de contas lançáveis do ativo, separados por vírgula. O filtro opcional `currency` restringe a moeda. Contas inativas continuam disponíveis para conferência histórica quando permanecem lançáveis no cadastro.

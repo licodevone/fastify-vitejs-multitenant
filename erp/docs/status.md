@@ -429,6 +429,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Tesouraria. O dossiê da linha do extrato filtra os eventos de conciliação por intervalo inclusivo em UTC antes da paginação.
 - Manutenção. O histórico de indisponibilidade oferece contagem de ordens e duração total por ativo no painel e no JSON, considerando todo o recorte filtrado.
 
+- Acessos. A comparação da concessão preserva a data de corte UTC dos pareceres e identifica o catálogo vigente usado como referência.
+- Vendas. O dossiê das devoluções da fatura filtra SKU e lote no mesmo item, preservando os totais integrais da fatura.
+- Contabilidade. As mutações do patrimônio líquido detalham os outros movimentos por módulo de origem e moeda, com débitos, créditos e efeito líquido.
+- Operação técnica. O parecer que rejeita um ensaio interno de NF-e aprovado na execução gera alerta pela data da revisão e referência interna.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

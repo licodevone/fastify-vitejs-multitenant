@@ -484,6 +484,16 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const dossierBeforeDecision = await exportAccessReview(db, reviewer, historicReviewId, { asOf: '2004-01-01' });
   assert.deepEqual(dossierBeforeDecision.review, openingRegistry.reviews[0]);
   assert.equal(dossierBeforeDecision.removalEvidence, undefined);
+  const comparisonAt = asOf => compareAccessReview(db, reviewer, historicReviewId, { asOf, includePrevious: '1' });
+  const historicalComparison = await comparisonAt('2004-01-01');
+  assert.equal(historicalComparison.reviewStatus, 'PENDING');
+  assert.equal(historicalComparison.asOf, '2004-01-01');
+  assert.equal(historicalComparison.catalogBasis, 'CURRENT');
+  assert.equal(historicalComparison.comparisonStatus, 'MATCHED');
+  assert.deepEqual(historicalComparison.decisionHistory, { currentDecision: null, previousDecision: null });
+  assert.equal((await comparisonAt('2004-01-02')).decisionHistory.currentDecision, 'remove');
+  await assert.rejects(comparisonAt('2003-12-31'), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(compareAccessReview(db, remote, historicReviewId, { asOf: '2004-01-02' }), { code: 'ACCESS_REVIEW_NOT_FOUND' });
   const dossierBeforeVerification = await exportAccessReview(db, reviewer, historicReviewId, { asOf: '2004-01-03' });
   assert.equal(dossierBeforeVerification.removalEvidence.reference, 'IAM-CORTE');
   assert.equal(dossierBeforeVerification.removalVerification, undefined);

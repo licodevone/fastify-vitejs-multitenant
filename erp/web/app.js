@@ -3274,7 +3274,8 @@ function renderIntegrationAlertCoverage() {
     MASTER_IMPORT_MANIFEST: "Evidência de manifesto cadastral rejeitada",
     ROLLOUT_PARALLEL_REVIEW: "Conferência da operação paralela rejeitada",
     ROLLOUT_CUTOVER_REHEARSAL: "Ensaio de corte e retorno devolvido",
-    CROSS_BORDER_EVIDENCE: "Evidência Brasil–Portugal devolvida" };
+    CROSS_BORDER_EVIDENCE: "Evidência Brasil–Portugal devolvida",
+    NFE_INTERNAL_TEST_REVIEW: "Ensaio interno de NF-e rejeitado no parecer" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -4261,7 +4262,9 @@ function renderEquityMovements(month) {
   submit.type = "submit";
   form.append(field("currency", "Moeda", { maxLength: 3, optional: true }),
     field("account", "Código da conta", { maxLength: 40, optional: true }),
-    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }), submit);
+    field("asOf", "Ocorrências até (UTC)", { type: "date", optional: true }),
+    field("originBreakdown", "Outros movimentos por origem", { optional: true,
+      choices: [["", "Ocultar"], ["1", "Exibir"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   section.append(element("summary", "Mutações internas do patrimônio líquido"), form, output);
@@ -4285,6 +4288,13 @@ function renderEquityMovements(month) {
       const accounts = report.currencies.flatMap(group => group.accounts.map(row => [row.account, group.currency,
         row.active ? "Ativa" : "Inativa", ...amounts(row, group.currency)]));
       if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Situação no plano", ...headings], accounts));
+      const origins = report.currencies.flatMap(group => (group.origins ?? []).map(row => [
+        ledgerOriginLabels[row.module] ?? row.module, group.currency,
+        ...[row.debitMinor, row.creditMinor, row.netMinor].map(amount => accountingMoney(amount, group.currency)),
+      ]));
+      if (report.originBreakdown) output.append(element("h4", "Outros movimentos por origem"),
+        origins.length ? makeTable(["Origem no razão", "Moeda", "Débito", "Crédito", "Movimento líquido"], origins)
+          : element("p", "Nenhum outro movimento neste recorte."));
       const download = element("a", "Baixar mutações do patrimônio líquido em JSON", "secondary");
       params.set("download", "1");
       download.href = `${path}?${params}`;

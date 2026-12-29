@@ -102,6 +102,8 @@ O parecer de rejeição de uma evidência de saldo de extrato entra na cobertura
 
 Cada ensaio interno reprovado de pré-entrada de NF-e entra na cobertura e na varredura como `NFE_INTERNAL_TEST`, pela data em que foi registrado. Uma aprovação posterior preserva o alerta histórico da reprovação. A referência operacional usa o UUID do ensaio. A referência informada pelo operador, a chave da NF-e e a prontidão congelada permanecem no dossiê fiscal.
 
+Ensaios com resultado registrado `PASSED` e parecer independente `reject` entram como `NFE_INTERNAL_TEST_REVIEW` pela data do parecer. O alerta usa `NFE-INTERNAL-TEST-REVIEW:<UUID do ensaio>` e mantém a justificativa no dossiê fiscal. Quando o resultado registrado é `FAILED`, a reprovação já possui cobertura em `NFE_INTERNAL_TEST`.
+
 O parecer de rejeição de uma minuta de ajuste de inventário entra na cobertura e na varredura como `INVENTORY_POSTING_EVIDENCE`, pela data da conferência independente. O alerta usa apenas o UUID do registro documental. A justificativa, as partidas propostas e os dados do ajuste permanecem no dossiê de estoque.
 
 O parecer de rejeição de uma evidência de manifesto cadastral entra na cobertura e na varredura como `MASTER_IMPORT_MANIFEST`, pela data da revisão. A referência `MASTER-IMPORT-MANIFEST:<UUID>` identifica a evidência. O relatório de origem, a referência da extração e o motivo do parecer permanecem no módulo de migração.

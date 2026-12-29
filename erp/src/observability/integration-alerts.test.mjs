@@ -54,7 +54,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     './228-inventory-posting-evidence-alert-index.sql', '../migration/215-master-import-manifest-evidence.sql',
     './230-master-import-manifest-alert-index.sql', '../rollout/029-rollout-waves.sql', '../rollout/063-rollout-parallel-run.sql',
     '../rollout/067-rollout-rehearsals.sql', './231-rollout-parallel-alert-index.sql', './236-rollout-rehearsal-alert-index.sql',
-    '../localization/064-cross-border-evidence.sql', './237-cross-border-alert-index.sql']) {
+    '../localization/064-cross-border-evidence.sql', './237-cross-border-alert-index.sql',
+    '../fiscal/229-incoming-nfe-internal-test-review.sql', './238-nfe-internal-test-review-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -128,6 +129,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -223,6 +225,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
       evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
       evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
+      evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -341,6 +344,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -356,6 +360,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_PARALLEL_REVIEW', '0', '0', '0'),
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
+    evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -553,7 +558,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   };
   const otherDocument = await addPreview({ status: 'MATCHES_ORDER_FIELDS', age: 1, accessKey: '6'.repeat(44), branchId: 'other' });
   const failedTest = await addTest(preview, 'ENSAIO-RESERVADO', 'FAILED', recent);
-  await addTest(preview, 'RETESTE-RESERVADO', 'PASSED');
+  const passedTest = await addTest(preview, 'RETESTE-RESERVADO', 'PASSED', recent);
   const historicalTest = await addTest(preview, 'ENSAIO-HISTORICO', 'FAILED', '2020-03-29T03:00:00Z');
   const otherTest = await addTest(otherDocument, 'ENSAIO-FILIAL', 'FAILED');
   const testSource = 'NFE_INTERNAL_TEST';
@@ -574,6 +579,36 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === `NFE-INTERNAL-TEST:${otherTest}`));
+
+  const confirmedTest = await addTest(preview, 'ENSAIO-CONFIRMADO', 'PASSED', recent);
+  const otherPassedTest = await addTest(otherDocument, 'RETESTE-FILIAL', 'PASSED', recent);
+  const historicalPassedTest = await addTest(preview, 'RETESTE-HISTORICO', 'PASSED', '2020-03-28T18:00:00Z');
+  const { rows: [{ reviewedAt }] } = await db.query(`SELECT clock_timestamp() AS "reviewedAt"`);
+  await db.query(`INSERT INTO erp_incoming_nfe_internal_test_review (test_id, decision, reason, reviewed_by, reviewed_at)
+    VALUES ($1, 'reject', 'PARECER-FISCAL-RESERVADO', 'reviewer', $6),
+      ($2, 'reject', 'Reprovação técnica já coberta', 'reviewer', $6),
+      ($3, 'confirm', 'Evidência confirmada', 'reviewer', $6),
+      ($4, 'reject', 'Evidência de outra filial', 'reviewer', $6),
+      ($5, 'reject', 'Parecer na abertura da janela histórica', 'reviewer', '2020-03-29T03:00:00Z')`,
+  [passedTest, failedTest, confirmedTest, otherPassedTest, historicalPassedTest, reviewedAt]);
+  const reviewSource = 'NFE_INTERNAL_TEST_REVIEW';
+  const reviewReference = `NFE-INTERNAL-TEST-REVIEW:${passedTest}`;
+  const reviewSelection = { detailSource: reviewSource, detailReference: reviewReference.toLowerCase() };
+  const historicalReview = await getIntegrationAlertCoverage(db, actor, { ...dates, detailSource: reviewSource });
+  assert.deepEqual(historicalReview.detail.entries.map(row => row.evidenceReference), [`NFE-INTERNAL-TEST-REVIEW:${historicalPassedTest}`]);
+  const pendingReview = await getIntegrationAlertCoverage(db, actor, reviewSelection);
+  assert.deepEqual(pendingReview.sources.find(row => row.source === reviewSource), evidenceCounts(reviewSource, '1', '0', '1'));
+  assert.deepEqual(pendingReview.detail.entries.map(row => [row.evidenceReference, row.observedAt]), [[reviewReference, reviewedAt.toISOString()]]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, otherBranch, reviewSelection)).detail.entries, []);
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 1, batchLimit: 250 });
+  assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const coveredReview = await getIntegrationAlertCoverage(db, actor, reviewSelection);
+  const reviewAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === reviewReference);
+  assert.equal(coveredReview.detail.entries[0].alertId, reviewAlert.id);
+  assert.doesNotMatch(JSON.stringify({ coveredReview, reviewAlert }), /RETESTE-RESERVADO|PARECER-FISCAL-RESERVADO|7777777/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === `NFE-INTERNAL-TEST-REVIEW:${otherPassedTest}`));
 
   const mainCount = randomUUID();
   const otherCount = randomUUID();

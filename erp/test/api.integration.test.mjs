@@ -6843,6 +6843,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceReturnsPath = `/api/sales/${refunded.id}/returns-review/invoices/${encodeURIComponent(reviewedReturn.invoiceId)}`;
   await get(invoiceReturnsPath, warehouse, 403);
   const invoiceReturns = await get(invoiceReturnsPath, treasury);
+  const skuInvoiceReturns = await get(`${invoiceReturnsPath}?sku=caixa`, treasury);
+  assert.equal(skuInvoiceReturns.sku, 'CAIXA');
+  assert.deepEqual(skuInvoiceReturns.returns, invoiceReturns.returns);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export?sku=caixa`, treasury), skuInvoiceReturns);
+  const absentLotReturns = await get(`${invoiceReturnsPath}?sku=CAIXA&lotCode=LOTE-AUSENTE`, treasury);
+  assert.deepEqual(absentLotReturns.returns, []);
+  assert.deepEqual(absentLotReturns.invoiceSummary, invoiceReturns.invoiceSummary);
   assert.equal(invoiceReturns.summary.eligibleRefundMinor, '0');
   assert.equal(invoiceReturns.summary.reconciledRefundMinor, String(relinkedRefund.refunds[0].amountMinor));
   assert.deepEqual(invoiceReturns.invoiceSummary, invoiceReturns.summary);
@@ -9154,6 +9161,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const equityMovementsFile = await app.inject({ url: `${equityMovementsPath}&download=1`, headers: { cookie: controller } });
   assert.equal(equityMovementsFile.headers['content-disposition'], 'attachment; filename="mutacoes-patrimonio-liquido.json"');
   assert.deepEqual(equityMovementsFile.json(), equityMovements);
+  const equityOriginsPath = `${equityMovementsPath}&originBreakdown=1`;
+  const equityOrigins = await get(equityOriginsPath, controller);
+  assert.equal(equityOrigins.originBreakdown, '1');
+  assert.deepEqual(equityOrigins.currencies.map(({ origins, ...group }) => {
+    assert.equal(origins.reduce((sum, row) => sum + BigInt(row.netMinor), 0n), BigInt(group.totals.otherMovementsMinor));
+    return group;
+  }), equityMovements.currencies);
+  assert.deepEqual(await get(`${equityOriginsPath}&download=1`, controller), equityOrigins);
   const earlyEquityMovementsPath = `${equityMovementsPath}&asOf=2000-01-01`;
   const earlyEquityMovements = await get(earlyEquityMovementsPath, controller);
   assert.deepEqual(earlyEquityMovements, { ...equityMovements, asOf: '2000-01-01', currencies: [] });
@@ -10414,6 +10429,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(verifiedDossier.removalEvidence, removalEvidence);
   assert.deepEqual(verifiedDossier.removalVerification, removalVerification);
   assert.deepEqual(await get(`${reviewedAccessPath}?asOf=${verifiedDay}`, accessVerifier), { ...verifiedDossier, asOf: verifiedDay });
+  const accessHistoricalComparisonQuery = `?includePrevious=1&asOf=${verifiedDay}`;
+  const accessHistoricalComparison = await get(`${accessComparisonPath}${accessHistoricalComparisonQuery}`, accessVerifier);
+  assert.deepEqual(accessHistoricalComparison, { ...accessComparisonWithHistory, asOf: verifiedDay, catalogBasis: 'CURRENT' });
+  assert.deepEqual(await get(`${accessComparisonPath}/export${accessHistoricalComparisonQuery}`, accessVerifier), accessHistoricalComparison);
+  await get(`${accessComparisonPath}?asOf=2000-01-01`, accessVerifier, 404);
+  assert.equal((await get(`${accessComparisonPath}?asOf=2026-02-30`, accessVerifier, 400)).code,
+    'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF');
   await get(`${reviewedAccessPath}?asOf=2000-01-01`, accessVerifier, 404);
   assert.equal((await get(`${reviewedAccessPath}?asOf=2026-02-30`, accessVerifier, 400)).code,
     'INVALID_ACCESS_REVIEW_REGISTRY_CUTOFF');
@@ -11913,7 +11935,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
       'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST',
-      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL', 'CROSS_BORDER_EVIDENCE']);
+      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL', 'CROSS_BORDER_EVIDENCE', 'NFE_INTERNAL_TEST_REVIEW']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }
@@ -12164,6 +12186,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { source: 'NFE_INTERNAL_TEST', eligible: '1', materialized: '1', pending: '0' });
   const nfeTestAlertDossier = await get(`${operationalAlertsPath}/${nfeTestCoverage.detail.entries[0].alertId}/export`, controller);
   assert.doesNotMatch(JSON.stringify({ nfeTestCoverage, nfeTestAlertDossier }), /ENSAIO-ALERTA-RESERVADO|READY_FOR_INTERNAL_TEST/);
+  const nfeReviewAlertReference = `NFE-INTERNAL-TEST-REVIEW:${passedInternalNfe.id}`;
+  const nfeReviewAlertQuery = new URLSearchParams({ detailSource: 'NFE_INTERNAL_TEST_REVIEW', detailReference: nfeReviewAlertReference });
+  const nfeReviewCoverage = await get(`${integrationCoveragePath}/export?${nfeReviewAlertQuery}`, controller);
+  assert.deepEqual(nfeReviewCoverage.detail.entries.map(row => [row.evidenceReference, row.status]),
+    [[nfeReviewAlertReference, 'MATERIALIZED']]);
+  const nfeReviewAlertDossier = await get(`${operationalAlertsPath}/${nfeReviewCoverage.detail.entries[0].alertId}/export`, controller);
+  assert.doesNotMatch(JSON.stringify({ nfeReviewCoverage, nfeReviewAlertDossier }), /Retrato do ensaio|RETESTE-SINTETICO/);
   const stockAlertSource = 'INVENTORY_POSTING_EVIDENCE';
   const stockAlertReference = `INVENTORY-POSTING-EVIDENCE:${secondEvidence.id}`;
   const stockAlertQuery = new URLSearchParams({

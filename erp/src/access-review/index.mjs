@@ -542,21 +542,25 @@ function grantDifferences(recordedGrant, currentGrant) {
   return grantComparisonFields.filter(key => recordedGrant[key] !== currentGrant[key]);
 }
 
-export async function compareAccessReview(db, actor, id, { includePrevious } = {}) {
+export async function compareAccessReview(db, actor, id, { includePrevious, asOf } = {}) {
   authorize(actor);
+  validateAccessReviewRegistryCutoff(asOf);
   if (includePrevious !== undefined && includePrevious !== '1') {
     fail(400, 'Use includePrevious=1 para consultar o parecer anterior.', 'INVALID_ACCESS_REVIEW_COMPARISON_HISTORY');
   }
-  const { rows: [row] } = await db.query(`WITH selected AS (
-    SELECT * FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $3
-  ) SELECT ${columns}, CASE WHEN $4::boolean THEN (
+  const { rows: [row] } = await db.query(`WITH boundary AS (SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff),
+  selected AS (
+    SELECT review.*, cutoff FROM erp_access_review review CROSS JOIN boundary
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND (cutoff IS NULL OR created_at < cutoff)
+  ) SELECT id, persona_id AS "personaId", grant_role AS "grantRole", approval_limit_minor AS "approvalLimitMinor",
+  CASE WHEN cutoff IS NULL OR decided_at < cutoff THEN decision END AS decision, CASE WHEN $4::boolean THEN (
     SELECT jsonb_build_object('reviewId', earlier.id, 'decision', earlier.decision, 'decidedAt', earlier.decided_at)
     FROM erp_access_review earlier
     WHERE earlier.company_id = selected.company_id AND earlier.branch_id = selected.branch_id
       AND earlier.persona_id = selected.persona_id AND earlier.id <> selected.id
       AND earlier.decision IS NOT NULL AND earlier.decided_at <= selected.created_at
     ORDER BY earlier.decided_at DESC, earlier.id DESC LIMIT 1
-  ) END AS "previousDecision" FROM selected`, [...scope(actor), reviewId(id), includePrevious === '1']);
+  ) END AS "previousDecision" FROM selected`, [...scope(actor), reviewId(id), includePrevious === '1', asOf ?? null]);
   if (!row) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
   const { previousDecision, ...record } = row;
   const review = expose(record);
@@ -567,6 +571,7 @@ export async function compareAccessReview(db, actor, id, { includePrevious } = {
   const comparisonStatus = !currentGrant ? 'UNAVAILABLE' : changedFields.length ? 'CHANGED' : 'MATCHED';
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, reviewId: review.id,
     reviewStatus: review.status, comparisonStatus, recordedGrant, currentGrant, changedFields,
+    ...(asOf === undefined ? {} : { asOf, catalogBasis: 'CURRENT' }),
     ...(includePrevious === '1' ? { decisionHistory: { currentDecision: review.decision, previousDecision } } : {}) };
 }
 

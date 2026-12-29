@@ -64,7 +64,8 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
     submit.disabled = next.disabled = true;
     output.textContent = 'Consultando devoluções…';
     try {
-      const { from, to, refundFrom, refundTo, timeZone, summary, lotStockSummary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
+      const { from, to, refundFrom, refundTo, timeZone, summary, lotStockSummary, orderSummary, returns, truncated, nextCursor,
+        sku, lotCode } = await api(`${path}?${params}`);
       const refundWindow = [refundFrom && `a partir de ${refundFrom}`, refundTo && `até ${refundTo}`].filter(Boolean).join(' ');
       output.replaceChildren(element('p', `Devoluções de ${from} a ${to} · ${timeZone}`));
       if (refundWindow) output.append(element('p', `Com reembolsos ${refundWindow}`));
@@ -109,7 +110,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
             accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
           ])));
           if (row.invoiceId) evidence.append(renderSalesInvoiceReturnsDossier(row,
-            { api, element, field, button, makeTable, accountingMoney }, { from, to }));
+            { api, element, field, button, makeTable, accountingMoney }, { from, to, sku, lotCode }));
           const orderButton = button(row.orderId.slice(0, 8).toUpperCase(), () => {
             orderInput.value = row.orderId;
             orderInput.focus();
@@ -274,6 +275,8 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
   const movementStatuses = { MATCHED: 'Conferido', MISSING: 'Entrada ausente', EXTRA: 'Entrada sem devolução', DIVERGENT: 'Quantidade divergente' };
   filters.append(field('exception', 'Pendência na fatura', { choices: exceptionChoices, optional: true }),
     ...refundStatusFields(field),
+    field('sku', 'SKU devolvido (exato)', { maxLength: 80, optional: true, value: period.sku }),
+    field('lotCode', 'Código do lote devolvido (exato)', { maxLength: 80, optional: true, value: period.lotCode }),
     field('bankIssue', 'Ocorrência na evidência bancária', { choices: bankIssueChoices, optional: true, value: period.bankIssue }),
     field('returnMovementStatus', 'Conferência física do pedido', { choices: [
       ['', 'Sem conferência física'], ['ALL', 'Todos os SKUs'], ['ISSUES', 'Somente divergências'], ...Object.entries(movementStatuses),
@@ -301,7 +304,7 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       params.set('from', period.from);
       params.set('to', period.to);
     }
-    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus', 'bankIssue', 'returnMovementStatus']) {
+    for (const key of ['exception', 'refundProgress', 'refundReconciliationStatus', 'bankIssue', 'returnMovementStatus', 'sku', 'lotCode']) {
       const value = data.get(key);
       if (value) params.set(key, value);
     }
@@ -329,6 +332,9 @@ function renderSalesInvoiceReturnsDossier(row, { api, element, field, button, ma
       result.append(element('p', `Distribuição simulada da fatura, da devolução mais antiga para a mais recente. Valor distribuído: ${amount(refundAllocation.totalAllocatedMinor)}. Teto restante: ${amount(refundAllocation.unallocatedCeilingMinor)}.`));
       if (report.before) result.append(element('p', `Devoluções anteriores a ${report.before} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
       if (report.from) result.append(element('p', `Devoluções de ${report.from} a ${report.to} no fuso ${report.timeZone}. Parcela distribuída neste recorte: ${amount(report.selectedAllocatedMinor)}.`));
+      if (!report.before && !report.from && (report.sku || report.lotCode)) {
+        result.append(element('p', `Parcela distribuída nas devoluções selecionadas: ${amount(report.selectedAllocatedMinor)}.`));
+      }
       if (report.invoiceQuantities) {
         const { billedItemsAvailable, rows } = report.invoiceQuantities;
         const quantityStatuses = { AVAILABLE: 'Com saldo faturado', FULLY_RETURNED: 'Devolvido integralmente',

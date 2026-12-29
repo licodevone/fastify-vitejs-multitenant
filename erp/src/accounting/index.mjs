@@ -830,7 +830,7 @@ export async function compareFinancialPositions(db, actor, { from, to, currency,
     ...(changesOnly === undefined ? {} : { changesOnly }), currencies };
 }
 
-export async function readEquityMovements(db, actor, { period, currency, account, asOf } = {}) {
+export async function readEquityMovements(db, actor, { period, currency, account, asOf, originBreakdown } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (asOf !== undefined && !isBusinessDate(asOf)) {
@@ -843,8 +843,11 @@ export async function readEquityMovements(db, actor, { period, currency, account
   if (account !== undefined && !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(selectedAccount)) {
     fail(400, 'Informe o código completo da conta de patrimônio líquido.', 'INVALID_EQUITY_MOVEMENT_ACCOUNT');
   }
-  const { rows } = await db.query(`WITH equity AS (
-    SELECT entry.currency, line.account, chart.active, entry.period, entry.module, entry.reversal_of,
+  if (originBreakdown !== undefined && originBreakdown !== '1') {
+    fail(400, 'Use originBreakdown=1 para detalhar os outros movimentos por origem.', 'INVALID_EQUITY_MOVEMENT_ORIGIN_BREAKDOWN');
+  }
+  const { rows } = await db.query(`WITH equity AS NOT MATERIALIZED (
+    SELECT entry.currency, line.account, chart.active, entry.period, entry.module, entry.reversal_of, line.debit_minor, line.credit_minor,
       line.credit_minor - line.debit_minor AS amount
     FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
     JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
@@ -852,24 +855,37 @@ export async function readEquityMovements(db, actor, { period, currency, account
       AND chart.type = 'EQUITY' AND ($4::text IS NULL OR entry.currency = $4)
       AND ($5::text IS NULL OR line.account = $5)
       AND ($6::date IS NULL OR entry.occurred_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
+  ), balances AS (
+    SELECT currency, account, active, grouping(account) = 1 AS "isTotal",
+      coalesce(sum(amount) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
+      coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
+      coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NULL), 0)::text AS "resultTransferMinor",
+      coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NOT NULL), 0)::text AS "resultReversalMinor",
+      coalesce(sum(amount) FILTER (WHERE period = $3 AND module NOT IN ('opening_balance', 'result_closing')), 0)::text AS "otherMovementsMinor",
+      sum(amount)::text AS "closingMinor"
+    FROM equity GROUP BY GROUPING SETS ((currency), (currency, account, active))
+  ), origin_amounts AS (
+    SELECT currency, module, sum(debit_minor)::text AS "debitMinor", sum(credit_minor)::text AS "creditMinor",
+      sum(amount)::text AS "netMinor"
+    FROM equity WHERE $7::boolean AND period = $3 AND module NOT IN ('opening_balance', 'result_closing')
+    GROUP BY currency, module
+  ), origins AS (
+    SELECT currency, jsonb_agg(to_jsonb(origin_amounts) - 'currency' ORDER BY module) AS amounts
+    FROM origin_amounts GROUP BY currency
   )
-  SELECT currency, account, active, grouping(account) = 1 AS "isTotal",
-    coalesce(sum(amount) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
-    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
-    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NULL), 0)::text AS "resultTransferMinor",
-    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NOT NULL), 0)::text AS "resultReversalMinor",
-    coalesce(sum(amount) FILTER (WHERE period = $3 AND module NOT IN ('opening_balance', 'result_closing')), 0)::text AS "otherMovementsMinor",
-    sum(amount)::text AS "closingMinor"
-  FROM equity GROUP BY GROUPING SETS ((currency), (currency, account, active))
-  ORDER BY currency, "isTotal" DESC, account`,
-  [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null, asOf ?? null]);
+  SELECT balances.*, origins.amounts AS origins FROM balances
+  LEFT JOIN origins ON balances."isTotal" AND origins.currency = balances.currency
+  ORDER BY balances.currency, balances."isTotal" DESC, balances.account`,
+  [actor.companyId, actor.branchId, date, currency ?? null, selectedAccount || null, asOf ?? null, originBreakdown === '1']);
   const groups = new Map();
-  for (const { currency: code, account, active, isTotal, ...amounts } of rows) {
-    if (isTotal) groups.set(code, { currency: code, totals: amounts, accounts: [] });
+  for (const { currency: code, account, active, isTotal, origins, ...amounts } of rows) {
+    if (isTotal) groups.set(code, { currency: code, totals: amounts, accounts: [],
+      ...(originBreakdown === '1' ? { origins: origins ?? [] } : {}) });
     else groups.get(code).accounts.push({ account, active, ...amounts });
   }
   return { schemaVersion: 1, period, currency: currency ?? null,
     ...(asOf === undefined ? {} : { asOf }),
+    ...(originBreakdown === undefined ? {} : { originBreakdown }),
     ...(account === undefined ? {} : { account: selectedAccount }), currencies: [...groups.values()] };
 }
 

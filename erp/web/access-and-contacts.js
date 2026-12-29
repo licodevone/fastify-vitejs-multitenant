@@ -61,25 +61,26 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       comparison.dataset.loading = "true";
       comparisonOutput.textContent = "Consultando catálogo atual…";
       const path = `${base}/${encodeURIComponent(review.id)}/comparison`;
+      const query = new URLSearchParams({ includePrevious: "1", ...(asOf ? { asOf } : {}) });
       try {
-        const { comparisonStatus, recordedGrant, currentGrant, decisionHistory } = await api(`${path}?includePrevious=1`);
+        const { comparisonStatus, recordedGrant, currentGrant, decisionHistory } = await api(`${path}?${query}`);
         const grantRow = (label, grant) => [label, grant ? roleLabel(grant.role) : "—",
           grant?.approvalLimitMinor == null ? "—" : money(grant.approvalLimitMinor)];
         const report = element("a", "Baixar comparação em JSON", "secondary");
-        report.href = `${path}/export?includePrevious=1`;
+        report.href = `${path}/export?${query}`;
         const date = value => new Date(value).toLocaleDateString("pt-BR", { timeZone: "UTC" });
         const previous = decisionHistory.previousDecision;
         comparisonOutput.replaceChildren(element("p", comparisonLabels[comparisonStatus]),
           makeTable(["Concessão", "Papel", "Alçada de aprovação"], [grantRow("Registrada", recordedGrant), grantRow("Atual", currentGrant)]),
           makeTable(["Parecer", "Decisão"], [
             ["Anterior à abertura", previous ? `${decisionLabels[previous.decision]} · ${date(previous.decidedAt)} UTC` : "Sem parecer anterior"],
-            ["Nesta revisão", decisionLabels[decisionHistory.currentDecision] ?? "Pendente"],
+            [asOf ? `Nesta revisão até ${asOf} (UTC)` : "Nesta revisão", decisionLabels[decisionHistory.currentDecision] ?? "Pendente"],
           ]),
           report);
       } catch (error) { comparisonOutput.textContent = error.message; }
       finally { delete comparison.dataset.loading; }
     });
-    if (!historical) controls.append(comparison);
+    controls.append(comparison);
     const decision = review.decision ? `${decisionLabels[review.decision] ?? review.decision} · ${personLabel(review.decidedBy)} · ${review.decisionReason}` : "Pendente";
     return [review.reference, personLabel(review.grant.personaId), roleLabel(review.grant.role), personLabel(review.createdBy), review.reason, decision, controls];
   };

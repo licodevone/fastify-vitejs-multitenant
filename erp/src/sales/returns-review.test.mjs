@@ -41,6 +41,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { invoiceQuantityEvidence: '0' }),
     { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { lotCode: ['LOTE-1'] }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -204,6 +206,26 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   ];
   assert.deepEqual(invoiceWithRefunds.refundSummaryByStatus, byStatus);
   assert.deepEqual(invoiceWithRefunds.invoiceRefundSummaryByStatus, byStatus);
+  const itemDossierOptions = { sku: ' a ', lotCode: 'lote-1', limit: 1 };
+  const itemDossier = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId, itemDossierOptions);
+  assert.equal(itemDossier.sku, 'A');
+  assert.equal(itemDossier.lotCode, 'LOTE-1');
+  assert.equal(itemDossier.selectedAllocatedMinor, '99');
+  assert.deepEqual(itemDossier.returns, invoiceWithRefunds.returns);
+  const nextItemDossier = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { ...itemDossierOptions, cursor: itemDossier.nextCursor });
+  assert.deepEqual(nextItemDossier.returns.map(row => row.returnId), [secondReturn.id]);
+  assert.deepEqual(nextItemDossier.summary, itemDossier.summary);
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { sku: 'A', cursor: itemDossier.nextCursor }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  const splitItemDossier = await getSalesInvoiceReturnsDossier(db, actor, originalOrder, document.invoiceId,
+    { sku: 'B', lotCode: 'LOTE-1' });
+  assert.deepEqual(splitItemDossier.returns, []);
+  assert.equal(splitItemDossier.summary.returnCount, '0');
+  assert.equal(splitItemDossier.selectedAllocatedMinor, '0');
+  assert.deepEqual(splitItemDossier.invoiceSummary, invoiceWithRefunds.invoiceSummary);
+  assert.deepEqual(splitItemDossier.invoiceRefundSummaryByStatus, byStatus);
+  assert.deepEqual(splitItemDossier.refundAllocation, invoiceWithRefunds.refundAllocation);
   assert.equal(invoiceWithRefunds.returnMovements, undefined);
   await db.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand)
     VALUES ('a','sp','C',1), ('a','mg','A',5)`);
@@ -759,6 +781,13 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
       { ...pageOptions, cursor: firstPage.nextCursor });
     assert.deepEqual(lastPage.returns.map(row => row.returnId), [secondReturn.id]);
     assert.deepEqual(lastPage.invoiceQuantities, dossier.invoiceQuantities);
+    const firstLotOnly = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, document.invoiceId,
+      { ...pageOptions, sku: 'A', lotCode: 'LOTE-1' });
+    assert.deepEqual(firstLotOnly.returns, firstPage.returns);
+    assert.equal(firstLotOnly.summary.returnCount, '1');
+    assert.equal(firstLotOnly.nextCursor, null);
+    assert.deepEqual(firstLotOnly.invoiceSummary, dossier.invoiceSummary);
+    assert.deepEqual(firstLotOnly.invoiceQuantities, dossier.invoiceQuantities);
     const historical = await getSalesInvoiceReturnsDossier(db, actor, quantityOrder, 'FAT-2', options);
     assert.deepEqual(historical.invoiceQuantities, { scope: 'INVOICE', billedItemsAvailable: false, rows: [] });
     await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, quantityOrder, document.invoiceId, options),

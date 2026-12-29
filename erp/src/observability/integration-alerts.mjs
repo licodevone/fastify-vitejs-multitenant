@@ -10,7 +10,7 @@ const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION',
   'PROJECT_BILLING_FISCAL_REFERENCE', 'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST',
   'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST', 'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL',
-  'CROSS_BORDER_EVIDENCE'];
+  'CROSS_BORDER_EVIDENCE', 'NFE_INTERNAL_TEST_REVIEW'];
 const alertStatuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
 const evidenceReferencePattern = new RegExp(`^(${sources.map(source => source.replaceAll('_', '-')).join('|')}):([a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12})$`, 'i');
 
@@ -154,6 +154,17 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
     CROSS JOIN bounds
     WHERE ${when('review.reviewed_at')}
       AND review.status = 'RETURNED' ${scope('dossier')}
+    UNION ALL
+    SELECT 'NFE_INTERNAL_TEST_REVIEW', document.company_id, document.branch_id,
+      'AUTO-INTEGRATION:NFE-INTERNAL-TEST-REVIEW:' || test.id,
+      'NFE-INTERNAL-TEST-REVIEW:' || test.id, review.reviewed_at,
+      'Um ensaio interno de pré-entrada de NF-e foi rejeitado na conferência independente.'
+    FROM erp_incoming_nfe_internal_test_review review
+    JOIN erp_incoming_nfe_internal_test test ON test.id = review.test_id
+    JOIN erp_incoming_nfe document ON document.id = test.document_id
+    CROSS JOIN bounds
+    WHERE ${when('review.reviewed_at')}
+      AND review.decision = 'reject' AND test.outcome = 'PASSED' ${scope('document')}
   ), coverage AS (
     SELECT evidence.*, EXISTS (
       SELECT 1 FROM erp_operational_alert alert

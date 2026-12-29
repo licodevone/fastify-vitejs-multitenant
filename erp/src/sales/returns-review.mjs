@@ -44,6 +44,14 @@ function residualCredit(document, refunds) {
   return `greatest((${document}->>'amountMinor')::numeric - (${refunds}), 0)`;
 }
 
+function matchesReturnItem(sku, lotCode) {
+  return `((${sku} IS NULL AND ${lotCode} IS NULL) OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(document->'items') item
+      WHERE (${sku} IS NULL OR item->>'sku' = ${sku})
+        AND (${lotCode} IS NULL OR item->>'lotCode' = ${lotCode})
+    ))`;
+}
+
 function reviewedQuery(invoiceId, {
   returnId = 'NULL::text', refundId = 'NULL::text', refundFrom = 'NULL::date', refundTo = 'NULL::date',
   sku = 'NULL::text', lotCode = 'NULL::text', pendingAging = false, bankEvidence,
@@ -82,11 +90,7 @@ function reviewedQuery(invoiceId, {
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
     AND (${returnId} IS NULL OR document->>'id' = ${returnId})
-    AND ((${sku} IS NULL AND ${lotCode} IS NULL) OR EXISTS (
-      SELECT 1 FROM jsonb_array_elements(document->'items') item
-      WHERE (${sku} IS NULL OR item->>'sku' = ${sku})
-        AND (${lotCode} IS NULL OR item->>'lotCode' = ${lotCode})
-    ))
+    AND (${invoiceId} IS NOT NULL OR ${matchesReturnItem(sku, lotCode)})
     AND ((${refundId} IS NULL AND ${refundFrom} IS NULL AND ${refundTo} IS NULL) OR EXISTS (
       SELECT 1 FROM jsonb_array_elements(sale.snapshot->'refunds') refund
       WHERE refund->>'returnId' = document->>'id'
@@ -229,7 +233,8 @@ const query = `${reviewedQuery('$12::text', {
     AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE zone))
     AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone))
     AND ($18::text IS NULL OR progress = $18)
-    AND ($19::text IS NULL OR reconciliation_status = $19) AS included
+    AND ($19::text IS NULL OR reconciliation_status = $19)
+    AND ($12::text IS NULL OR ${matchesReturnItem('$25::text', '$26::text')}) AS included
   FROM classified
 ), issue_scope AS (
   SELECT *, included AND ($23::text IS NULL OR EXISTS (
@@ -327,7 +332,8 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   CASE WHEN $22::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(bank_issue_summary) ORDER BY code) FROM bank_issue_summary), '[]') END AS "bankIssueSummary",
   CASE WHEN $27::boolean THEN coalesce((SELECT jsonb_agg(to_jsonb(lot_stock_summary) ORDER BY currency, status)
     FROM lot_stock_summary), '[]') END AS "lotStockSummary",
-  CASE WHEN $13::date IS NOT NULL OR $14::date IS NOT NULL THEN (
+  CASE WHEN $12::text IS NOT NULL AND ($13::date IS NOT NULL OR $14::date IS NOT NULL
+    OR $25::text IS NOT NULL OR $26::text IS NOT NULL) THEN (
     SELECT coalesce(sum(allocation.allocated), 0)::text FROM filtered
     JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
       AND allocation.occurred_at = filtered.occurred_at AND allocation.return_id = document->>'id'
@@ -652,7 +658,7 @@ async function readOrderReturnMovements(db, actor, orderId, selection) {
 }
 
 export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, {
-  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue,
+  cursor, exception, before, from, to, refundProgress, refundReconciliationStatus, bankEvidence, bankIssue, sku, lotCode,
   returnMovementEvidence, returnMovementStatus, invoiceQuantityEvidence, limit = 50,
 } = {}) {
   authorize(actor);
@@ -674,9 +680,13 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   }
   const normalizedOrderId = orderId.toLowerCase();
   const dateWindow = hasPeriod ? `${from}/${to}` : before;
-  const windowKey = bankIssue !== undefined ? JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus, bankIssue])
+  const itemSku = returnItemCode(sku, 'o SKU');
+  const itemLot = returnItemCode(lotCode, 'o código do lote');
+  const hasItemFilter = itemSku !== undefined || itemLot !== undefined;
+  let windowKey = bankIssue !== undefined ? JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus, bankIssue])
     : refundProgress === undefined && refundReconciliationStatus === undefined
       ? dateWindow : JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus]);
+  if (hasItemFilter) windowKey = JSON.stringify([dateWindow, refundProgress, refundReconciliationStatus, bankIssue, itemSku, itemLot]);
   const position = readCursor(cursor, invoiceId, exception, windowKey);
   if (position[1] !== null && position[1] !== normalizedOrderId) {
     fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
@@ -684,7 +694,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
       ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null, refundProgress ?? null, refundReconciliationStatus ?? null,
-      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, null, null, false,
+      null, null, bankEvidence === '1' || bankIssue !== undefined, bankIssue ?? null, null, itemSku ?? null, itemLot ?? null, false,
       invoiceQuantityEvidence === '1']);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
@@ -713,7 +723,9 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     ...(report.bankIssueSummary === null ? {} : { bankIssueSummary: report.bankIssueSummary }),
     ...(before === undefined ? {} : { before }),
     ...(hasPeriod ? { from, to } : {}),
-    ...(dateWindow === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),
+    ...(itemSku === undefined ? {} : { sku: itemSku }), ...(itemLot === undefined ? {} : { lotCode: itemLot }),
+    ...(dateWindow !== undefined || hasItemFilter
+      ? { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor } : {}),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(report.returns, size, invoiceId, exception, windowKey),
   };

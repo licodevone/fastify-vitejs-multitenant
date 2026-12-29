@@ -796,6 +796,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const [currentPosition] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
     assert.equal(brl.totals.closingMinor, currentPosition.equityMinor);
     await assert.rejects(readEquityMovements(null, actor, { period, currency: 'brl' }), { code: 'INVALID_EQUITY_MOVEMENT_CURRENCY' });
+    const withEquityOrigins = await readEquityMovements(pool, actor, { period, originBreakdown: '1' });
+    assert.equal(withEquityOrigins.originBreakdown, '1');
+    assert.deepEqual(withEquityOrigins.currencies, [
+      { ...brl, origins: [{ module: 'correction', debitMinor: '0', creditMinor: '10', netMinor: '10' }] },
+      { ...usd, origins: [{ module: 'correction', debitMinor: '0', creditMinor: '18', netMinor: '18' }] },
+    ]);
+    const historicalEquityOrigins = await readEquityMovements(pool, actor, { period, asOf: '2026-06-02', originBreakdown: '1' });
+    assert.deepEqual(historicalEquityOrigins.currencies.map(group => [group.currency, group.origins]), [['BRL', []]]);
+    const selectedEquityOrigins = await readEquityMovements(pool, actor, { period, currency: 'BRL', account: 'TEST_EQUITY', originBreakdown: '1' });
+    assert.deepEqual(selectedEquityOrigins.currencies.map(group => group.origins), [[]]);
+    await assert.rejects(readEquityMovements(null, actor, { period, originBreakdown: '0' }),
+      { code: 'INVALID_EQUITY_MOVEMENT_ORIGIN_BREAKDOWN' });
     await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, currency: 'brl' }), { code: 'INVALID_INCOME_STATEMENT_CURRENCY' });
   });
   await t.test('filtra originais e estornos por documento sem antecipar competências futuras', async () => {
