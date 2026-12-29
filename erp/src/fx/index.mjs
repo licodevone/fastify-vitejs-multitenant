@@ -134,7 +134,7 @@ export async function reviewFxQuote(client, actor, id, input) {
 
 async function queryFxQuotes(db, actor, {
   baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
-  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, asOf, limit,
+  status, rateFrom, rateTo, reviewedFrom, reviewedTo, approvalUse, asOf, minPendingDays, limit,
 } = {}) {
   readPermission(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
@@ -150,6 +150,11 @@ async function queryFxQuotes(db, actor, {
   }
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte em UTC no formato AAAA-MM-DD.', 'INVALID_FX_REGISTRY_CUTOFF');
+  }
+  const pendingDays = typeof minPendingDays === 'string' && /^(0|[1-9]\d{0,4})$/.test(minPendingDays)
+    ? Number(minPendingDays) : minPendingDays;
+  if (pendingDays !== undefined && (!Number.isInteger(pendingDays) || pendingDays < 0 || pendingDays > 36500)) {
+    fail(400, 'Informe uma idade mínima entre 0 e 36500 dias.', 'INVALID_FX_PENDING_AGE');
   }
   const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
   const to = rateTo === undefined ? undefined : validateDate(rateTo);
@@ -170,16 +175,22 @@ async function queryFxQuotes(db, actor, {
     ...(reviewFrom === undefined ? {} : { reviewedFrom: reviewFrom }), ...(reviewTo === undefined ? {} : { reviewedTo: reviewTo }),
     ...(approvalUse === undefined ? {} : { approvalUse }),
     ...(asOf === undefined ? {} : { asOf }),
+    ...(pendingDays === undefined ? {} : { minPendingDays: pendingDays }),
   };
   const { rows } = await db.query(
     `WITH cutoff AS (
-      SELECT (($15::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at
+      SELECT (($15::date + 1)::timestamp AT TIME ZONE 'UTC') AS ends_at,
+        coalesce($15::date, (statement_timestamp() AT TIME ZONE 'UTC')::date) AS age_date
     ), scoped AS NOT MATERIALIZED (
     SELECT ${quoteFields}, decision.effective_status AS status,
       CASE WHEN decision.visible THEN quote.reviewed_by END AS "reviewedBy",
       CASE WHEN decision.visible THEN quote.reviewed_at END AS "reviewedAt",
-      CASE WHEN decision.visible THEN quote.review_reason END AS "reviewReason", usage.approval_use AS "approvalUse"
+      CASE WHEN decision.visible THEN quote.review_reason END AS "reviewReason", usage.approval_use AS "approvalUse",
+      age.days AS "pendingDays"
     FROM erp_fx_quote quote CROSS JOIN cutoff
+    CROSS JOIN LATERAL (
+      SELECT cutoff.age_date - (quote.created_at AT TIME ZONE 'UTC')::date AS days
+    ) age
     CROSS JOIN LATERAL (
       SELECT cutoff.ends_at IS NULL OR quote.reviewed_at < cutoff.ends_at AS visible,
         CASE WHEN quote.reviewed_at >= cutoff.ends_at THEN 'PENDING' ELSE quote.status END AS effective_status
@@ -203,6 +214,7 @@ async function queryFxQuotes(db, actor, {
      AND ($11::text IS NULL OR usage.approval_use = $11)
      AND ($13::date IS NULL OR (decision.visible AND quote.reviewed_at >= ($13::date::timestamp AT TIME ZONE 'UTC')))
      AND ($14::date IS NULL OR (decision.visible AND quote.reviewed_at < (($14::date + 1)::timestamp AT TIME ZONE 'UTC')))
+     AND ($16::integer IS NULL OR (decision.effective_status = 'PENDING' AND age.days >= $16))
     ), page AS (
       SELECT * FROM scoped WHERE ($6::uuid IS NULL OR id > $6) ORDER BY id LIMIT $8
     ) SELECT page.*, summary.total FROM (
@@ -210,9 +222,10 @@ async function queryFxQuotes(db, actor, {
     ) summary LEFT JOIN page ON true ORDER BY page.id`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
       filters.source, filters.cursor, status ?? null, size + 1, from ?? null, to ?? null, approvalUse ?? null, limit !== undefined,
-      reviewFrom ?? null, reviewTo ?? null, asOf ?? null],
+      reviewFrom ?? null, reviewTo ?? null, asOf ?? null, pendingDays ?? null],
   );
-  const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, ...quote }) => quote);
+  const quotes = rows[0].id === null ? [] : rows.slice(0, size).map(({ total, pendingDays: age, ...quote }) =>
+    pendingDays === undefined ? quote : { ...quote, pendingDays: age });
   const nextCursor = rows.length > size ? quotes.at(-1).id : null;
   return { size, filters, report: { quotes, nextCursor, ...(limit === undefined ? {} : { total: rows[0].total }) } };
 }

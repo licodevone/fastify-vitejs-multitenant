@@ -37,7 +37,7 @@ function serializeSummary(groups) {
 }
 
 export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, {
-  recordStatus, kind, issue, statementAccountCode, postedFrom, postedTo, occurredFrom, occurredTo, minAmountMinor, maxAmountMinor,
+  recordStatus, kind, issue, recordId, statementEntryId, statementAccountCode, postedFrom, postedTo, occurredFrom, occurredTo, minAmountMinor, maxAmountMinor,
   filteredSummary, limit, cursor,
 } = {}) {
   requireInvoiceBankCoverageReader(actor);
@@ -50,6 +50,13 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     || (issue !== undefined && !issueCodes.includes(issue))) {
     fail(400, 'Informe uma situação, um tipo e uma causa de divergência válidos.', 'INVALID_SALES_INVOICE_BANK_FILTER');
   }
+  if (recordId !== undefined && (typeof recordId !== 'string' || !recordId.length || recordId.length > 80 || recordId !== recordId.trim())) {
+    fail(400, 'Informe a identificação completa do recebimento ou reembolso.', 'INVALID_SALES_INVOICE_BANK_RECORD_ID');
+  }
+  if (statementEntryId !== undefined && (typeof statementEntryId !== 'string' || statementEntryId.length !== 36 || !uuid.test(statementEntryId))) {
+    fail(400, 'Informe o UUID completo do lançamento no extrato.', 'INVALID_SALES_INVOICE_BANK_STATEMENT_ID');
+  }
+  const statementFilter = statementEntryId?.toLowerCase();
   if (statementAccountCode !== undefined && (typeof statementAccountCode !== 'string'
     || statementAccountCode !== statementAccountCode.trim() || !accountCodePattern.test(statementAccountCode))) {
     fail(400, 'Informe o código completo da conta de extrato.', 'INVALID_SALES_INVOICE_BANK_ACCOUNT');
@@ -83,7 +90,7 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
   const hasOccurrenceRange = occurredFrom !== undefined || occurredTo !== undefined;
   const hasAmountFilter = minimum !== null || maximum !== null;
   const paged = hasDateFilter || hasOccurrenceRange || hasAmountFilter
-    || [recordStatus, kind, issue, statementAccountCode, filteredSummary, limit, cursor].some(value => value !== undefined);
+    || [recordStatus, kind, issue, recordId, statementFilter, statementAccountCode, filteredSummary, limit, cursor].some(value => value !== undefined);
   const documents = [
     ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row, hasOccurrenceRange)),
     ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row, hasOccurrenceRange)),
@@ -146,8 +153,11 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
   for (const [position, record] of records.entries()) {
     for (const code of record.issues) issueCounts.set(code, (issueCounts.get(code) ?? 0) + 1);
     const postedOn = record.statement?.postedOn;
+    const documentStatementId = typeof record.statementEntryId === 'string' ? record.statementEntryId.toLowerCase() : null;
     if ((recordStatus !== undefined && record.status !== recordStatus) || (kind !== undefined && record.kind !== kind)
       || (issue !== undefined && !record.issues.includes(issue))
+      || (recordId !== undefined && record.id !== recordId)
+      || (statementFilter !== undefined && documentStatementId !== statementFilter && record.linkedStatementId !== statementFilter)
       || (statementAccountCode !== undefined && record.statement?.accountCode !== statementAccountCode)
       || (hasDateFilter && (!postedOn || (postedFrom && postedOn < postedFrom) || (postedTo && postedOn > postedTo)))
       || (hasOccurrenceRange && (!record.occurredOn || (occurredFrom && record.occurredOn < occurredFrom)
@@ -166,6 +176,8 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
     ...(filteredSummary === '1' ? { filteredSummary: serializeSummary(filteredGroups) } : {}),
     issueSummary: issueCodes.map(code => ({ issue: code, count: issueCounts.get(code) ?? 0 })),
     filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size,
+      ...(recordId === undefined ? {} : { recordId }),
+      ...(statementFilter === undefined ? {} : { statementEntryId: statementFilter }),
       ...(statementAccountCode === undefined ? {} : { statementAccountCode }),
       ...(filteredSummary === undefined ? {} : { filteredSummary }),
       ...(minimum === null ? {} : { minAmountMinor }), ...(maximum === null ? {} : { maxAmountMinor }),

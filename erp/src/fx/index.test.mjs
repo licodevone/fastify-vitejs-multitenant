@@ -19,6 +19,9 @@ test('exige dezena decimal textual, data real, escala explícita e papéis próp
   await assert.rejects(listFxQuotes(null, maker, { status: 'ARCHIVED' }), { code: 'FX_INVALID_STATUS' });
   await assert.rejects(listFxQuotes(null, maker, { approvalUse: 'ANY' }), { code: 'INVALID_FX_APPROVAL_USE' });
   await assert.rejects(listFxQuotes(null, maker, { limit: '101' }), { code: 'INVALID_FX_LIMIT' });
+  for (const age of ['', '-1', '1.5', '36501', null]) {
+    await assert.rejects(listFxQuotes(null, maker, { minPendingDays: age }), { code: 'INVALID_FX_PENDING_AGE' });
+  }
   await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
   for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
     await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
@@ -280,6 +283,16 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     const pendingRegistry = await listFxQuotes(db, checker, { ...range, asOf, status: 'PENDING' });
     assert.deepEqual(pendingRegistry.quotes.map(row => [row.rate, row.reviewedAt, row.reviewedBy, row.reviewReason]), [['5.02', null, null, null]]);
     const pendingVersionId = pendingRegistry.quotes[0].id;
+    const ageSelection = { ...range, asOf, minPendingDays: '0', limit: '1' };
+    const pendingAgePage = await listFxQuotes(db, checker, ageSelection);
+    assert.deepEqual(pendingAgePage.quotes.map(row => [row.id, row.pendingDays]), [[pendingVersionId, 0]]);
+    assert.equal(pendingAgePage.total, '1');
+    assert.equal(pendingAgePage.nextCursor, null);
+    const pendingAgeFile = await exportFxQuotes(db, checker, ageSelection);
+    assert.equal(pendingAgeFile.filters.minPendingDays, 0);
+    assert.deepEqual(pendingAgeFile.quotes, pendingAgePage.quotes);
+    assert.deepEqual((await listFxQuotes(db, checker, { ...ageSelection, minPendingDays: '1' })).quotes, []);
+    assert.deepEqual((await listFxQuotes(db, checker, { ...ageSelection, asOf: '2026-05-02' })).quotes, []);
     const versionAtCutoff = await compareFxQuoteVersion(db, checker, pendingVersionId, { asOf, reviewAction: '1' });
     assert.equal(versionAtCutoff.asOf, asOf);
     assert.deepEqual(versionAtCutoff.reviewAction, { allowed: false, blocker: 'FX_HISTORICAL_READ_ONLY' });

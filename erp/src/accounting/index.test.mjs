@@ -980,6 +980,18 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       { code: 'INVALID_CASH_MOVEMENT_AMOUNT_RANGE' });
     const zero = await listCashMovementEntries(pool, actor, { ...filters, effect: 'ZERO_NET', module: 'purchase' });
     assert.deepEqual(zero.entries, [second.entries[1]]);
+    const breakdown = await listCashMovementEntries(pool, actor, { ...filters, accountBreakdown: '1', limit: '2', cursor: first.nextCursor });
+    assert.equal(breakdown.total, second.total);
+    assert.equal(breakdown.accountBreakdown, '1');
+    assert.deepEqual(breakdown.entries, [
+      { ...second.entries[0], accountMovements: [{ account: 'BANK', debitMinor: '0', creditMinor: '5', netMinor: '-5' }] },
+      { ...second.entries[1], accountMovements: [
+        { account: 'BANK', debitMinor: '0', creditMinor: '20', netMinor: '-20' },
+        { account: 'BANK_OLD', debitMinor: '20', creditMinor: '0', netMinor: '20' },
+      ] },
+    ]);
+    await assert.rejects(listCashMovementEntries(null, actor, { ...filters, accountBreakdown: '0' }),
+      { code: 'INVALID_CASH_ACCOUNT_BREAKDOWN' });
     assert.deepEqual((await listCashMovementEntries(pool, { ...actor, branchId: 'mg' }, filters)).entries, []);
     await assert.rejects(listCashMovementEntries(pool, { ...actor, branchId: 'mg' }, { ...filters, cursor: first.nextCursor }),
       { code: 'INVALID_CASH_MOVEMENT_CURSOR' });

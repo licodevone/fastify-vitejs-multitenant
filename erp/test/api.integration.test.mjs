@@ -6727,6 +6727,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceBankCoverageFile = await app.inject({ url: `${invoiceBankCoveragePath}?download=1`, headers: { cookie: treasury } });
   assert.equal(invoiceBankCoverageFile.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-fatura.json"');
   assert.deepEqual(invoiceBankCoverageFile.json(), invoiceBankCoverage);
+  const byRefundPath = `${invoiceBankCoveragePath}?recordId=REEMB-1`;
+  const byRefund = await get(byRefundPath, treasury);
+  assert.deepEqual(byRefund.records, invoiceBankCoverage.records.filter(row => row.id === 'REEMB-1'));
+  assert.deepEqual(byRefund.summary, invoiceBankCoverage.summary);
+  assert.deepEqual(await get(`${byRefundPath}&download=1`, treasury), byRefund);
   const bankPostedDay = invoiceBankCoverage.records.find(row => row.statement)?.statement.postedOn;
   assert.ok(bankPostedDay);
   const bankPostedQuery = new URLSearchParams({ postedFrom: bankPostedDay, postedTo: bankPostedDay, limit: '1' });
@@ -7091,6 +7096,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const updatedFxQuote = await post(fxMaker, '/api/fx/quotes', { ...quoteKey, rate: '5.25' });
   assert.equal(updatedFxQuote.statusCode, 201, updatedFxQuote.payload);
   const updatedFxId = updatedFxQuote.json().quote.id;
+  const fxPendingAgeQuery = `${fxQuotesQuery}&minPendingDays=0&limit=1`;
+  const fxPendingAge = await get(`/api/fx/quotes?${fxPendingAgeQuery}`, fxChecker);
+  assert.equal(fxPendingAge.total, '1');
+  assert.equal(fxPendingAge.quotes[0].id, updatedFxId);
+  assert.ok(fxPendingAge.quotes[0].pendingDays >= 0);
+  const fxPendingAgeFile = await get(`/api/fx/quotes/export?${fxPendingAgeQuery}`, fxChecker);
+  assert.deepEqual(fxPendingAgeFile.quotes, fxPendingAge.quotes);
   const fxReviewActionPath = `/api/fx/quotes/${updatedFxId}/comparison?reviewAction=1`;
   const availableFxReview = await get(fxReviewActionPath, fxChecker);
   assert.deepEqual(availableFxReview.reviewAction, { allowed: true, blocker: null });
@@ -9412,6 +9424,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(cashEntriesDownload.statusCode, 200, cashEntriesDownload.payload);
   assert.equal(cashEntriesDownload.headers['content-disposition'], 'attachment; filename="partidas-caixa.json"');
   assert.deepEqual(cashEntriesDownload.json(), cashEntries);
+  const cashAccountPath = `${cashEntriesPath}&accountBreakdown=1`;
+  const cashAccountEntries = await get(cashAccountPath, controller);
+  assert.equal(cashAccountEntries.accountBreakdown, '1');
+  assert.deepEqual(cashAccountEntries.entries.map(entry => entry.id), cashEntries.entries.map(entry => entry.id));
+  assert.deepEqual(await get(`${cashAccountPath}&download=1`, controller), cashAccountEntries);
   const cashAmountPath = `${cashEntriesPath}&minAbsoluteNetMinor=0`;
   const cashAmountEntries = await get(cashAmountPath, controller);
   assert.equal(cashAmountEntries.minAbsoluteNetMinor, '0');
@@ -12127,7 +12144,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(integrationCoverage.sources.map(row => row.source),
     ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION', 'TAX_CATALOG_PUBLICATION', 'PROJECT_BILLING_FISCAL_REFERENCE',
       'TRANSPORT_FISCAL_PREVIEW', 'BANK_BALANCE_EVIDENCE', 'NFE_INTERNAL_TEST', 'INVENTORY_POSTING_EVIDENCE', 'MASTER_IMPORT_MANIFEST',
-      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL', 'CROSS_BORDER_EVIDENCE', 'NFE_INTERNAL_TEST_REVIEW']);
+      'ROLLOUT_PARALLEL_REVIEW', 'ROLLOUT_CUTOVER_REHEARSAL', 'CROSS_BORDER_EVIDENCE', 'NFE_INTERNAL_TEST_REVIEW',
+      'ROLLOUT_CUTOVER_WINDOW']);
   for (const { eligible, materialized, pending } of integrationCoverage.sources) {
     assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
   }

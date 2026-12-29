@@ -51,6 +51,24 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   ]);
   assert.equal(report.records[2].statement, null);
   assert.equal(report.records.at(-1).linkedStatementId, bankOnlyId);
+  const exactRefund = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', {
+    kind: 'REFUND', recordId: 'REF-1', statementEntryId: bankOnlyId.toUpperCase(), filteredSummary: '1', limit: '1',
+  });
+  assert.deepEqual(exactRefund.records.map(row => [row.id, row.issues]), [['REF-1', ['LINK_MISMATCH']]]);
+  assert.deepEqual(exactRefund.filteredSummary, [{ kind: 'REFUND', status: 'DIVERGENT', count: 1, amountMinor: '15' }]);
+  assert.equal(exactRefund.filteredCount, 1);
+  assert.equal(exactRefund.nextCursor, null);
+  assert.equal(exactRefund.filters.statementEntryId, bankOnlyId);
+  assert.equal(exactRefund.filters.recordId, 'REF-1');
+  assert.deepEqual(exactRefund.summary, report.summary);
+  const missing = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { statementEntryId: remoteId });
+  assert.deepEqual(missing.records.map(row => [row.id, row.statement, row.issues]), [['REC-3', null, ['STATEMENT_MISSING']]]);
+  assert.deepEqual((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { recordId: 'OTHER' })).records, []);
+  assert.deepEqual((await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { recordId: 'REC' })).records, []);
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { recordId: ' REF-1' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_RECORD_ID' });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { statementEntryId: 'REC-1' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_STATEMENT_ID' });
   const accountSelection = { statementAccountCode: 'SP', filteredSummary: '1', limit: '2' };
   const accountPage = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', accountSelection);
   assert.deepEqual(accountPage.records.map(row => [row.id, row.statement.accountCode]), [['REC-1', 'SP'], ['REC-2', 'SP']]);

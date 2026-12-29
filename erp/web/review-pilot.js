@@ -1226,7 +1226,9 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     const dossier = element("a", historical ? "Baixar dossiê no corte em JSON" : "Baixar dossiê da cotação em JSON", "secondary");
     dossier.href = `${base}/${encodeURIComponent(quote.id)}/export${asOf ? `?${new URLSearchParams({ asOf })}` : ""}`;
     actions.append(dossier, versionComparison(quote, asOf));
-    return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, states[quote.status] ?? quote.status,
+    const status = states[quote.status] ?? quote.status;
+    const statusWithAge = quote.pendingDays === undefined ? status : `${status} · ${quote.pendingDays} dias (UTC)`;
+    return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, statusWithAge,
       (historical && quote.approvalUse === "CURRENT" ? "Utilizável no corte" : approvalUses[quote.approvalUse]) ?? "—", actions];
   };
   const filters = element("form", undefined, "filter");
@@ -1238,6 +1240,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     field("reviewedFrom", "Data inicial da revisão (UTC)", { optional: true, type: "date" }),
     field("reviewedTo", "Data final da revisão (UTC)", { optional: true, type: "date" }),
     field("asOf", "Situação ao fim de (UTC)", { optional: true, type: "date" }),
+    field("minPendingDays", "Pendência mínima em dias corridos (UTC)", { optional: true, type: "number", min: 0, max: 36500, step: 1 }),
     field("status", "Situação da revisão", { optional: true, choices: [
       ["", "Todas"], ...["PENDING", "APPROVED", "REJECTED"].map(status => [status, states[status]]),
     ] }),

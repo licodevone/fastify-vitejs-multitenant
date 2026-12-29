@@ -488,6 +488,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Fiscal. O registro e o dossiê de publicações tributárias de teste indicam se o perfil pode revisar, inclusive com bloqueio no corte histórico.
 - Patrimônio. A consulta de baixas distingue a disponibilidade de aprovar ou rejeitar conforme a situação e os requisitos contábeis.
 
+- Vendas. A conferência bancária da fatura localiza recebimentos e reembolsos pelo identificador do documento ou do extrato, inclusive nos vínculos divergentes.
+- Contabilidade. A conferência de partidas de caixa detalha os débitos, créditos e saldos líquidos por conta, inclusive nas transferências internas.
+- Câmbio. O painel e a exportação filtram cotações ainda sem parecer pela quantidade mínima de dias corridos em UTC, com suporte ao corte histórico.
+- Operação técnica. A cobertura de alertas de integração inclui versões devolvidas de janelas de corte da implantação, com deduplicação por filial e versão.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

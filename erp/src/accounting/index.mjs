@@ -1141,11 +1141,14 @@ export async function readCashMovementSeries(db, actor, { from, to, accounts, cu
 const cashEntryEffects = new Set(['OPENING', 'INFLOW', 'OUTFLOW', 'ZERO_NET']);
 
 export async function listCashMovementEntries(db, actor, {
-  period, accounts, currency, module, effect, cursor, limit, minAbsoluteNetMinor, maxAbsoluteNetMinor, asOf,
+  period, accounts, currency, module, effect, cursor, limit, minAbsoluteNetMinor, maxAbsoluteNetMinor, asOf, accountBreakdown,
 } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   validateCashMovementCutoff(asOf);
+  if (accountBreakdown !== undefined && accountBreakdown !== '1') {
+    fail(400, 'Use accountBreakdown=1 para detalhar as partidas por conta de caixa.', 'INVALID_CASH_ACCOUNT_BREAKDOWN');
+  }
   if (module !== undefined && !entryModules.has(module)) {
     fail(400, 'Informe um módulo válido para consultar partidas de caixa.', 'INVALID_CASH_MOVEMENT_MODULE');
   }
@@ -1188,7 +1191,15 @@ export async function listCashMovementEntries(db, actor, {
         'documentId', document_id, 'sourceEntryId', source_entry_id, 'sourceReference', source_reference,
         'reversalOf', reversal_of, 'effect', effect,
         'occurredAt', to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
-        'debitMinor', debit::text, 'creditMinor', credit::text, 'netMinor', net::text) ORDER BY occurred_at, id) FROM page), '[]') AS entries,
+        'debitMinor', debit::text, 'creditMinor', credit::text, 'netMinor', net::text) || CASE WHEN $13::boolean THEN
+          jsonb_build_object('accountMovements', (
+            SELECT jsonb_agg(to_jsonb(balance) ORDER BY balance.account) FROM (
+              SELECT line.account, sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor",
+                sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
+              FROM erp_ledger_line line WHERE line.entry_id = page.id AND line.account = ANY($4::text[])
+              GROUP BY line.account
+            ) balance
+          )) ELSE '{}'::jsonb END ORDER BY occurred_at, id) FROM page), '[]') AS entries,
       (SELECT count(*)::text FROM scoped) AS total,
       ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
       CASE WHEN $10::numeric IS NOT NULL OR $11::numeric IS NOT NULL THEN coalesce((
@@ -1199,11 +1210,12 @@ export async function listCashMovementEntries(db, actor, {
         ) totals
       ), '[]'::jsonb) END AS "currencyTotals"`,
   [actor.companyId, actor.branchId, date, codes, currency ?? null, module ?? null, effect ?? null, cursor ?? null, size + 1,
-    minAbsoluteNetMinor ?? null, maxAbsoluteNetMinor ?? null, asOf ?? null]);
+    minAbsoluteNetMinor ?? null, maxAbsoluteNetMinor ?? null, asOf ?? null, accountBreakdown === '1']);
   if (!cursorFound) fail(400, 'Informe um cursor do recorte consultado.', 'INVALID_CASH_MOVEMENT_CURSOR');
   const rows = entries.slice(0, size);
   return { schemaVersion: 1, period, accounts: codes, currency: currency ?? null, module: module ?? null, effect: effect ?? null,
     ...(asOf === undefined ? {} : { asOf }),
+    ...(accountBreakdown === '1' ? { accountBreakdown } : {}),
     ...(minAbsoluteNetMinor === undefined ? {} : { minAbsoluteNetMinor }), ...(maxAbsoluteNetMinor === undefined ? {} : { maxAbsoluteNetMinor }),
     ...(hasAmountRange ? { currencyTotals } : {}),
     total, entries: rows, nextCursor: entries.length > size ? rows.at(-1).id : null };

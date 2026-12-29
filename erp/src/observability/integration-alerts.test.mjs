@@ -55,7 +55,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     './230-master-import-manifest-alert-index.sql', '../rollout/029-rollout-waves.sql', '../rollout/063-rollout-parallel-run.sql',
     '../rollout/067-rollout-rehearsals.sql', './231-rollout-parallel-alert-index.sql', './236-rollout-rehearsal-alert-index.sql',
     '../localization/064-cross-border-evidence.sql', './237-cross-border-alert-index.sql',
-    '../fiscal/229-incoming-nfe-internal-test-review.sql', './238-nfe-internal-test-review-alert-index.sql']) {
+    '../fiscal/229-incoming-nfe-internal-test-review.sql', './238-nfe-internal-test-review-alert-index.sql',
+    '../rollout/069-rollout-cutover-windows.sql', './240-rollout-cutover-window-alert-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -130,6 +131,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_WINDOW', '0', '0', '0'),
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
@@ -226,6 +228,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
       evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
       evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
       evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
+      evidenceCounts('ROLLOUT_CUTOVER_WINDOW', '0', '0', '0'),
     ],
   });
   const lisbon = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, dates);
@@ -345,6 +348,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_WINDOW', '0', '0', '0'),
   ]);
   assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
     evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
@@ -361,6 +365,7 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     evidenceCounts('ROLLOUT_CUTOVER_REHEARSAL', '0', '0', '0'),
     evidenceCounts('CROSS_BORDER_EVIDENCE', '0', '0', '0'),
     evidenceCounts('NFE_INTERNAL_TEST_REVIEW', '0', '0', '0'),
+    evidenceCounts('ROLLOUT_CUTOVER_WINDOW', '0', '0', '0'),
   ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
@@ -794,4 +799,44 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal(await detectIntegrationAlerts(db), 0);
   assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherReturned));
+
+  const addCutoverWindow = async (waveId, revision, status, reviewedAt) => {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_rollout_cutover_window
+      (id, cutover_id, revision, communicated_at, starts_at, ends_at, audience, communication_reference, reason, created_by, created_at)
+      VALUES ($1, $2, $3, $4::timestamptz - interval '3 hours', $4::timestamptz - interval '2 hours',
+        $4::timestamptz + interval '1 hour', 'PUBLICO-CORTE-RESERVADO', 'COMUNICADO-CORTE-RESERVADO',
+        'JANELA-CORTE-RESERVADA', 'planner', $4::timestamptz - interval '3 hours')`,
+    [id, cutovers.get(waveId), revision, reviewedAt]);
+    if (status) {
+      await db.query(`INSERT INTO erp_rollout_cutover_window_review (window_id, status, reason, reviewed_by, reviewed_at)
+        VALUES ($1, $2, 'PARECER-CORTE-RESERVADO', 'reviewer', $3)`, [id, status, reviewedAt]);
+    }
+    return `ROLLOUT-CUTOVER-WINDOW:${id}`;
+  };
+  const source = 'ROLLOUT_CUTOVER_WINDOW';
+  const returnedWindow = await addCutoverWindow(mainWave, 1, 'RETURNED', recent);
+  await addCutoverWindow(mainWave, 2, 'CONFIRMED', recent);
+  await addCutoverWindow(mainWave, 3, null, recent);
+  const historicWindow = await addCutoverWindow(mainWave, 4, 'RETURNED', '2020-03-29T03:00:00Z');
+  const otherWindow = await addCutoverWindow(otherWave, 1, 'RETURNED', recent);
+  const returnedWindows = { detailSource: source };
+  const pendingWindows = await getIntegrationAlertCoverage(db, actor, returnedWindows);
+  assert.deepEqual(pendingWindows.sources.find(row => row.source === source), evidenceCounts(source, '1', '0', '1'));
+  assert.deepEqual(pendingWindows.detail.entries.map(row => row.evidenceReference), [returnedWindow]);
+  const historicalWindows = await getIntegrationAlertCoverage(db, actor, { ...dates, ...returnedWindows });
+  assert.deepEqual(historicalWindows.detail.entries.map(row => row.evidenceReference), [historicWindow]);
+  const otherWindows = await getIntegrationAlertCoverage(db, otherBranch, returnedWindows);
+  assert.deepEqual(otherWindows.detail.entries.map(row => row.evidenceReference), [otherWindow]);
+  const scans = await Promise.all([scanBranchIntegrationAlerts(db, actor), scanBranchIntegrationAlerts(db, actor)]);
+  assert.deepEqual(scans.map(row => row.created).sort(), [0, 1]);
+  const materializedWindows = await getIntegrationAlertCoverage(db, actor, { ...returnedWindows, detailReference: returnedWindow.toLowerCase() });
+  assert.deepEqual(materializedWindows.sources.find(row => row.source === source), evidenceCounts(source, '1', '1', '0'));
+  const cutoverAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === returnedWindow);
+  assert.equal(materializedWindows.detail.entries[0].alertId, cutoverAlert.id);
+  assert.equal(cutoverAlert.severity, 'MEDIUM');
+  assert.doesNotMatch(JSON.stringify({ materializedWindows, cutoverAlert }), /CORTE-RESERVAD/);
+  assert.equal(await detectIntegrationAlerts(db), 1);
+  assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.ok((await listOperationalAlerts(db, otherBranch)).alerts.some(row => row.evidenceReference === otherWindow));
 });

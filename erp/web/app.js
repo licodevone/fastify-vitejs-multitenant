@@ -3307,7 +3307,8 @@ function renderIntegrationAlertCoverage() {
     ROLLOUT_PARALLEL_REVIEW: "Conferência da operação paralela rejeitada",
     ROLLOUT_CUTOVER_REHEARSAL: "Ensaio de corte e retorno devolvido",
     CROSS_BORDER_EVIDENCE: "Evidência Brasil–Portugal devolvida",
-    NFE_INTERNAL_TEST_REVIEW: "Ensaio interno de NF-e rejeitado no parecer" };
+    NFE_INTERNAL_TEST_REVIEW: "Ensaio interno de NF-e rejeitado no parecer",
+    ROLLOUT_CUTOVER_WINDOW: "Janela de corte devolvida" };
   const alertStatuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
   const download = element("a", "Baixar cobertura em JSON", "secondary");
   download.href = `${path}/export`;
@@ -4442,10 +4443,15 @@ function renderCashMovementEntries(params, origins) {
       if (currencyTotals?.length) output.append(makeTable(["Moeda", "Partidas", "Débito no recorte", "Crédito no recorte", "Líquido no recorte"],
         currencyTotals.map(row => [row.currency, row.count, ...["debitMinor", "creditMinor", "netMinor"]
           .map(key => accountingMoney(row[key], row.currency))])));
-      if (entries.length) output.append(makeTable(["Data", "Origem no razão", "Referência", "Efeito", "Débito", "Crédito", "Líquido"],
-        entries.map(row => [activityDate(row.occurredAt), origins[row.module] ?? (row.module === "opening_balance" ? "Abertura" : row.module),
-          row.sourceReference || row.sourceEntryId || row.id, effects[row.effect],
-          ...["debitMinor", "creditMinor", "netMinor"].map(key => accountingMoney(row[key], row.currency))])));
+      if (entries.length) output.append(makeTable(["Data", "Origem no razão", "Referência", "Efeito", "Débito", "Crédito", "Líquido", "Contas"],
+        entries.map(row => {
+          const amounts = movement => ["debitMinor", "creditMinor", "netMinor"].map(key => accountingMoney(movement[key], row.currency));
+          const accounts = element("details");
+          accounts.append(element("summary", "Ver contas da partida"), makeTable(["Conta", "Débito", "Crédito", "Líquido"],
+            row.accountMovements.map(movement => [movement.account, ...amounts(movement)])));
+          return [activityDate(row.occurredAt), origins[row.module] ?? (row.module === "opening_balance" ? "Abertura" : row.module),
+            row.sourceReference || row.sourceEntryId || row.id, effects[row.effect], ...amounts(row), accounts];
+        })));
       output.append(download);
       if (query.has("cursor")) output.append(button("Primeira página", () => {
         const first = new URLSearchParams(query);
@@ -4463,6 +4469,7 @@ function renderCashMovementEntries(params, origins) {
   form.addEventListener("submit", event => {
     event.preventDefault();
     const query = new URLSearchParams(params);
+    query.set("accountBreakdown", "1");
     for (const [key, value] of new FormData(form)) if (value) query.set(key, value);
     void load(query);
   });
@@ -7060,6 +7067,8 @@ function renderInvoiceBankCoverage(path) {
   form.append(field("recordStatus", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
     field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }),
+    field("recordId", "ID do recebimento ou reembolso", { optional: true, maxLength: 80 }),
+    field("statementEntryId", "UUID do lançamento no extrato", { optional: true, maxLength: 36 }),
     field("statementAccountCode", "Código da conta de extrato", { optional: true, maxLength: 32 }),
     field("postedFrom", "Lançamento inicial no extrato", { optional: true, type: "date" }),
     field("postedTo", "Lançamento final no extrato", { optional: true, type: "date" }),
