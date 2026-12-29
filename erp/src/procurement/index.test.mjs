@@ -190,12 +190,25 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   });
 
   const reversal = (type, id) => ({ type, id, reason: 'Estorno de aceite' });
+  const inspectInvoiceReversal = () => readPurchaseInvoicePaymentCoverage(purchase, 'NF-1', { reversal: '1' });
+  const pendingInvoiceReversal = inspectInvoiceReversal();
+  assert.deepEqual(pendingInvoiceReversal.coverage, coverage);
+  assert.deepEqual(pendingInvoiceReversal.reversalDependency, { status: 'DEPENDENT_PAYMENTS', payments: [
+    { paymentId: 'P1', status: 'RECORDED', amountMinor: '10000', requiresBankReference: false },
+    { paymentId: 'P2', status: 'RECONCILED', amountMinor: '100000', requiresBankReference: true },
+  ] });
+  assert.equal(readPurchaseInvoicePaymentCoverage(purchase, 'NF-1').reversalDependency, undefined);
+  assert.throws(() => readPurchaseInvoicePaymentCoverage(purchase, 'NF-1', { reversal: '0' }),
+    { code: 'INVALID_PURCHASE_INVOICE_REVERSAL_DEPENDENCY' });
   assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('invoice', 'NF-1')), { statusCode: 409 });
   assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-20')), { statusCode: 409 });
   assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('payment', 'P2')), { statusCode: 409 });
   purchase = apply(purchase, 'reverse', 'controller', { ...reversal('payment', 'P2'), reference: 'BANCO-2-ESTORNO' });
+  assert.deepEqual(inspectInvoiceReversal().reversalDependency.payments.map(row => row.paymentId), ['P1']);
   purchase = apply(purchase, 'reverse', 'controller', reversal('payment', 'P1'));
+  assert.deepEqual(inspectInvoiceReversal().reversalDependency, { status: 'NO_PAYMENT_DEPENDENCY', payments: [] });
   purchase = apply(purchase, 'reverse', 'controller', reversal('invoice', 'NF-1'));
+  assert.deepEqual(inspectInvoiceReversal().reversalDependency, { status: 'ALREADY_REVERSED', payments: [] });
   const dossier = exportPurchasePaymentDossier(purchase, 'P2');
   assert.equal(dossier.payment.reversal.reference, 'BANCO-2-ESTORNO');
   assert.equal(dossier.payment.reconciliation.reference, 'BANCO-2');

@@ -1101,6 +1101,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual((await acceptance()).blockers, ['CONFIRMED_ATTESTATION_MISSING', 'ATTESTATION_REVIEW_PENDING']);
       const accept = (actor, attestationId = candidate.id) => recordPilotAcceptance(client, actor, id,
         { attestationId, reason: 'Validação das evidências de implantação' });
+      const diagnoseAcceptance = async (actor = planner) => (await readPilotAcceptanceReadiness(client, actor, id,
+        { detail: '1', acceptanceDiagnosis: '1' })).acceptanceDiagnosis;
+      assert.deepEqual((await diagnoseAcceptance(approver)).registration, { allowed: false, blocker: 'PILOT_ACCEPTANCE_NOT_READY' });
       await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_NOT_READY' });
       const confirmedCandidate = await review(candidate, 'confirm');
       const ready = await acceptance();
@@ -1109,13 +1112,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(ready.latestConfirmedId, candidate.id);
       assert.deepEqual(ready.blockers, []);
       const detailedAcceptance = () => readPilotAcceptanceReadiness(client, planner, id, { detail: '1' });
-      const diagnoseAcceptance = async (actor = planner) => (await readPilotAcceptanceReadiness(client, actor, id,
-        { detail: '1', acceptanceDiagnosis: '1' })).acceptanceDiagnosis;
       assert.deepEqual(await detailedAcceptance(), { ...ready, comparison: {
         ...ready.comparison, sectionChanges: [], summaryChanges: [], milestoneChanges: [],
       } });
       assert.deepEqual(await diagnoseAcceptance(), { status: 'READY_FOR_ACCEPTANCE', latestAcceptance: null,
-        latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: true, evidenceComparison: null });
+        latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: true,
+        registration: { allowed: false, blocker: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' }, evidenceComparison: null });
+      assert.deepEqual((await diagnoseAcceptance(approver)).registration, { allowed: true, blocker: null });
       await assert.rejects(diagnoseAcceptance(other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(readPilotAcceptanceReadiness(client, planner, id, { acceptanceDiagnosis: '0' }),
         { code: 'INVALID_PILOT_ACCEPTANCE_DIAGNOSIS' });
@@ -1154,7 +1157,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(accepted.readiness, JSON.parse(JSON.stringify(ready)));
       assert.deepEqual(await diagnoseAcceptance(), { status: 'CURRENT', latestAcceptance: {
         id: accepted.id, attestationId: candidate.id, acceptedAt: accepted.acceptedAt,
-      }, latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: false, evidenceComparison: null });
+      }, latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: false,
+      registration: { allowed: false, blocker: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' }, evidenceComparison: null });
+      assert.deepEqual((await diagnoseAcceptance(approver)).registration,
+        { allowed: false, blocker: 'PILOT_ACCEPTANCE_ALREADY_RECORDED' });
       await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_ALREADY_RECORDED' });
       await assert.rejects(listPilotAcceptances(client, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const historyWithValidity = () => listPilotAcceptances(client, planner, id, { validity: '1' });
@@ -1214,6 +1220,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const newDiagnosis = await diagnoseAcceptance();
       assert.equal(newDiagnosis.status, 'REACCEPTANCE_REQUIRED');
       assert.equal(newDiagnosis.eligibleForAcceptance, true);
+      assert.deepEqual((await diagnoseAcceptance(approver)).registration, { allowed: true, blocker: null });
       assert.equal(newDiagnosis.latestAcceptance.id, accepted.id);
       assert.equal(newDiagnosis.latestConfirmedAt.valueOf(), confirmedReplacement.reviewedAt.valueOf());
       assert.equal(newDiagnosis.evidenceComparison.attestationId, candidate.id);

@@ -117,7 +117,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
   return panel;
 }
 
-export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, field, makeTable, openOperationalForm, activityDate }) {
+export function renderPilotAcceptanceReadiness(wavePath, { api, button, element, field, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
   const detailPath = `${path}?detail=1&acceptanceDiagnosis=1`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;
@@ -240,10 +240,17 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
           ...(changes.length ? changes : [element('p', 'As duas conferências registram a mesma evidência visível.')]));
         file.before(acceptedComparison);
       }
-      if (actor.role === 'rollout_approver' && diagnosis.eligibleForAcceptance) {
+      const registrationBlockers = {
+        EVIDENCE_ATTESTATION_ACCESS_DENIED: 'O registro do aceite exige o perfil de aprovação da implantação.',
+        PILOT_ACCEPTANCE_NOT_READY: 'Resolva as pendências de prontidão antes de registrar o aceite.',
+        PILOT_ACCEPTANCE_ALREADY_RECORDED: 'A conferência vigente já fundamenta um aceite interno.',
+      };
+      if (diagnosis.registration.allowed) {
         result.append(button('Registrar aceite interno', () => openOperationalForm('Registrar aceite interno do piloto',
           acceptancePath, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
           'O parecer registra a prontidão das evidências internas.', { attestationId: report.latestConfirmedId })));
+      } else {
+        file.before(element('p', registrationBlockers[diagnosis.registration.blocker]));
       }
       form.reset();
       targetInput.required = false;

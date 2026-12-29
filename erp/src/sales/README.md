@@ -52,6 +52,8 @@ Use `currency` para selecionar a moeda de um lado e `minDebitMinor` ou `maxDebit
 
 `period=AAAA-MM` e `account` filtram pela competência e pelo código completo da conta contábil. O diário ou o razão pode corresponder ao recorte. Ao combinar os dois filtros, ambos precisam corresponder ao mesmo lado da conferência. O painel e o JSON mantêm o resumo integral e os dois registros do lançamento selecionado, com contagem do recorte antes da paginação.
 
+Use `lineDetail=1` para comparar partidas pelo número da linha. `lineDifferences` inclui as linhas ausentes no razão, excedentes ou com diferença de conta, débito ou crédito. Os valores permanecem em unidades monetárias mínimas na moeda de cada registro. O painel mostra os dois lados e o download preserva o recorte da página.
+
 Use `kindBreakdown=1` para detalhar os totais de conferência da fatura por tipo de registro. O painel e o JSON apresentam lançamentos correspondentes, ausentes no razão, excedentes e divergentes, além da contagem de origens sem vínculo com o diário. O resumo por tipo abrange a fatura inteira, inclusive quando os lançamentos estão filtrados ou paginados.
 
 `GET /api/sales/returns-review` consulta devoluções aprovadas no fluxo de vendas por data local, moeda e filial. Os totais de crédito e reembolsos usam unidades monetárias mínimas e cobrem todo o recorte consultado. A data filtra a devolução. Os reembolsos vinculados e suas conciliações refletem o estado atual, inclusive quando registrados posteriormente. O crédito registrado mede a devolução comercial. Um reembolso entra como conciliado somente quando o vínculo do pedido corresponde ao débito do extrato. A consulta também apresenta o lote e a referência de conferência física quando registrados.

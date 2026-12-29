@@ -448,6 +448,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Contabilidade. O diagnóstico de regras de vendas verifica as contas das propostas pendentes pelo plano vigente.
 - Implantação. O diagnóstico de reaceite compara a conferência atual com a evidência congelada que fundamentou o último aceite.
 
+- Compras. A pré-conferência do estorno da nota identifica pagamentos vigentes e indica quais exigem referência de contralançamento bancário.
+- Contabilidade. As propostas pendentes de pagamento a fornecedores passam pela mesma conferência de conta de crédito usada na aprovação.
+- Implantação. O diagnóstico de aceite explica os bloqueios específicos do perfil autenticado e preserva os critérios do comando de registro.
+- Vendas. A conferência da fatura mostra as partidas ausentes, excedentes ou divergentes de conta, débito ou crédito pelo número da linha.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

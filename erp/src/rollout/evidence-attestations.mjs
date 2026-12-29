@@ -6,6 +6,7 @@ import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { getRolloutWave, validateRolloutWaveStatus } from './index.mjs';
 
 const readers = ['rollout_planner', 'rollout_approver'];
+const pilotAcceptanceApprovers = ['rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
 const worklistPageSize = 10;
@@ -258,7 +259,7 @@ export async function readPilotAcceptanceReadiness(client, actor, waveId, { deta
     latestConfirmedId, comparison,
   };
   if (acceptanceDiagnosis === '1') {
-    readiness.acceptanceDiagnosis = await readAcceptanceDiagnosis(client, scope(actor, waveId), readiness, confirmed);
+    readiness.acceptanceDiagnosis = await readAcceptanceDiagnosis(client, scope(actor, waveId), readiness, confirmed, actor.role);
   }
   return readiness;
 }
@@ -276,7 +277,7 @@ function latestAcceptanceValidity(acceptance, readiness) {
   return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
 }
 
-async function readAcceptanceDiagnosis(client, keys, readiness, confirmed) {
+async function readAcceptanceDiagnosis(client, keys, readiness, confirmed, actorRole) {
   const { rows: [latest] } = await client.query(`SELECT id, attestation_id AS "attestationId", accepted_at AS "acceptedAt",
       EXISTS (SELECT 1 FROM erp_rollout_pilot_acceptance WHERE ${scoped} AND attestation_id = $4) AS "confirmationAccepted"
     FROM erp_rollout_pilot_acceptance WHERE ${scoped} ORDER BY accepted_at DESC, id DESC LIMIT 1`,
@@ -289,8 +290,12 @@ async function readAcceptanceDiagnosis(client, keys, readiness, confirmed) {
     const acceptedAttestation = await findAttestation(client, keys, latest.attestationId);
     evidenceComparison = compareBundles(acceptedAttestation, confirmed.bundle, true);
   }
+  const eligibleForAcceptance = readiness.status === 'READY' && !latest?.confirmationAccepted;
+  const registrationBlocker = !pilotAcceptanceApprovers.includes(actorRole) ? 'EVIDENCE_ATTESTATION_ACCESS_DENIED'
+    : readiness.status !== 'READY' ? 'PILOT_ACCEPTANCE_NOT_READY'
+      : latest?.confirmationAccepted ? 'PILOT_ACCEPTANCE_ALREADY_RECORDED' : null;
   return { status, latestAcceptance: previous, latestConfirmedAt: confirmed?.reviewedAt ?? null,
-    eligibleForAcceptance: readiness.status === 'READY' && !latest?.confirmationAccepted, evidenceComparison };
+    eligibleForAcceptance, registration: { allowed: registrationBlocker === null, blocker: registrationBlocker }, evidenceComparison };
 }
 
 export async function listPilotAcceptances(client, actor, waveId, {
@@ -552,7 +557,7 @@ export async function listBranchPilotAcceptances(client, actor, {
 
 // The caller reads readiness and saves the accepted snapshot in a repeatable-read transaction.
 export async function recordPilotAcceptance(client, actor, waveId, { attestationId, reason } = {}) {
-  const keys = scope(actor, waveId, ['rollout_approver']);
+  const keys = scope(actor, waveId, pilotAcceptanceApprovers);
   if (typeof attestationId !== 'string' || attestationId.length !== 36 || !uuid.test(attestationId)) {
     fail(400, 'Informe a conferência confirmada que fundamenta o aceite.', 'INVALID_PILOT_ACCEPTANCE_ATTESTATION');
   }

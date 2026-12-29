@@ -104,9 +104,24 @@ SELECT EXISTS (SELECT 1 FROM policy) AS configured,
 FROM compared
 `;
 
+function compareLedgerLines(expected, ledger) {
+  const expectedByNumber = new Map(expected?.lines.map(line => [line.number, line]));
+  const ledgerByNumber = new Map(ledger?.lines.map(line => [line.number, line]));
+  const numbers = [...new Set([...expectedByNumber.keys(), ...ledgerByNumber.keys()])].sort((left, right) => left - right);
+  return numbers.flatMap(number => {
+    const planned = expectedByNumber.get(number) ?? null;
+    const posted = ledgerByNumber.get(number) ?? null;
+    if (!planned) return [{ number, status: 'EXTRA', expected: null, ledger: posted }];
+    if (!posted) return [{ number, status: 'MISSING', expected: planned, ledger: null }];
+    const fields = ['account', 'debitMinor', 'creditMinor'].filter(field => planned[field] !== posted[field]);
+    if (fields.length === 0) return [];
+    return [{ number, status: 'MISMATCH', fields, expected: planned, ledger: posted }];
+  });
+}
+
 export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   entryStatus, kind, mismatchField, detail, period, account, occurredFrom, occurredTo, evidenceSide, kindBreakdown, cursor, limit,
-  currency, minDebitMinor, maxDebitMinor,
+  currency, minDebitMinor, maxDebitMinor, lineDetail,
 } = {}) {
   requireInvoiceLedgerReader(actor);
   if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
@@ -117,6 +132,9 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   }
   if (detail !== undefined && detail !== '1') {
     fail(400, 'Use detail=1 para incluir os campos divergentes.', 'INVALID_SALES_INVOICE_LEDGER_DETAIL');
+  }
+  if (lineDetail !== undefined && lineDetail !== '1') {
+    fail(400, 'Use lineDetail=1 para comparar as partidas por número de linha.', 'INVALID_SALES_INVOICE_LEDGER_LINE_DETAIL');
   }
   if (kindBreakdown !== undefined && kindBreakdown !== '1') {
     fail(400, 'Use kindBreakdown=1 para resumir a conferência por tipo de registro.', 'INVALID_SALES_INVOICE_LEDGER_KIND_BREAKDOWN');
@@ -176,9 +194,13 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, {
   const consistent = summary.missing === 0 && summary.extra === 0 && summary.mismatched === 0 && unmappedOrigins.length === 0;
   const entries = paged ? candidates.slice(0, size) : candidates;
   const detailed = detail === '1' || mismatchField !== undefined;
+  const exposedEntries = entries.map(({ mismatchFields, ...entry }) => ({ ...entry,
+    ...(detailed ? { mismatchFields } : {}),
+    ...(lineDetail === '1' ? { lineDifferences: compareLedgerLines(entry.expected, entry.ledger) } : {}),
+  }));
   return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, status: consistent ? 'MATCHED' : 'DIVERGENT',
     summary, unmappedOrigins, ...(kindSummary === undefined ? {} : { kindSummary }),
-    entries: detailed ? entries : entries.map(({ mismatchFields, ...entry }) => entry), ...(paged ? { filteredCount,
+    ...(lineDetail === undefined ? {} : { lineDetail }), entries: exposedEntries, ...(paged ? { filteredCount,
       nextCursor: candidates.length > size ? entries.at(-1).sourceEntryId : null,
       filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size,
         ...(period === undefined ? {} : { period }), ...(account === undefined ? {} : { account: accountCode }),

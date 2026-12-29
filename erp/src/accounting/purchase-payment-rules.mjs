@@ -29,10 +29,19 @@ function readReason(value) {
   return value.trim();
 }
 
-async function requireCreditAccount(client, companyId, account) {
-  const { rowCount } = await client.query(`SELECT 1 FROM erp_chart_account WHERE company_id = $1
-    AND code = $2 AND active AND postable AND type = 'ASSET' FOR SHARE`, [companyId, account]);
-  if (!rowCount) fail(409, 'A conta de crédito precisa ser de ativo e estar disponível para lançamento.', 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE');
+function inspectAccount(code, account, requiredAsset) {
+  return { code, issues: !account ? ['MISSING'] : [
+    ...(!account.active ? ['INACTIVE'] : []), ...(!account.postable ? ['NOT_POSTABLE'] : []),
+    ...(requiredAsset && account.type !== 'ASSET' ? ['WRONG_TYPE'] : []),
+  ] };
+}
+
+async function requireCreditAccount(client, companyId, code) {
+  const { rows: [account] } = await client.query(`SELECT type, postable, active FROM erp_chart_account WHERE company_id = $1
+    AND code = $2 FOR SHARE`, [companyId, code]);
+  if (inspectAccount(code, account, true).issues.length) {
+    fail(409, 'A conta de crédito precisa ser de ativo e estar disponível para lançamento.', 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE');
+  }
 }
 
 export async function listPurchasePaymentRules(db, actor, { currency, status, asOf, reviewedFrom, reviewedTo, limit, cursor } = {}) {
@@ -47,7 +56,7 @@ export async function listPurchasePaymentRules(db, actor, { currency, status, as
     ...(reviewedFrom === undefined ? {} : { reviewedFrom }), ...(reviewedTo === undefined ? {} : { reviewedTo }) }, ...register };
 }
 
-export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf } = {}) {
+export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf, pending } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (currency !== undefined && !validCurrency(currency)) {
     fail(400, 'Informe uma moeda válida.', 'INVALID_PURCHASE_PAYMENT_RULE_FILTER');
@@ -55,12 +64,17 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf }
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
   }
+  if (pending !== undefined && pending !== '1') {
+    fail(400, 'Use pending=1 para conferir as contas das propostas pendentes.', 'INVALID_PURCHASE_PAYMENT_PENDING_DIAGNOSIS');
+  }
   const sampleSize = 25;
-  const { rows: [report] } = await db.query(`WITH current_rules AS (
-    SELECT DISTINCT ON (currency) id, currency, credit_account FROM erp_purchase_payment_rule
+  const { rows: [report] } = await db.query(`WITH boundary AS (
+    SELECT (($5::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff
+  ), current_rules AS (
+    SELECT DISTINCT ON (currency) id, currency, credit_account FROM erp_purchase_payment_rule CROSS JOIN boundary
     WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
       AND ($3::text IS NULL OR currency = $3)
-      AND ($5::date IS NULL OR reviewed_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND (cutoff IS NULL OR reviewed_at < cutoff)
     ORDER BY currency, sequence DESC
   ), effective_rules AS (
     SELECT * FROM current_rules
@@ -73,6 +87,12 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf }
     FROM effective_rules rule
     LEFT JOIN accounts credit ON credit.code = rule.credit_account
     LEFT JOIN accounts payable ON payable.code = 'ACCOUNTS_PAYABLE'
+  ), pending_status AS (
+    SELECT rule.id AS "ruleId", rule.currency, rule.credit_account AS "creditAccount", to_jsonb(credit) AS credit
+    FROM erp_purchase_payment_rule rule CROSS JOIN boundary
+    LEFT JOIN accounts credit ON credit.code = rule.credit_account
+    WHERE $6::boolean AND rule.company_id = $1 AND rule.branch_id = $2 AND ($3::text IS NULL OR rule.currency = $3)
+      AND (cutoff IS NULL OR rule.created_at < cutoff) AND (rule.status = 'PENDING' OR rule.reviewed_at >= cutoff)
   ), payments AS (
     SELECT purchase.id AS order_id, purchase.snapshot->>'currency' AS currency, payment->>'id' AS payment_id,
       payment->>'invoiceId' AS invoice_id, (payment->>'amountMinor')::numeric AS amount_minor,
@@ -107,23 +127,25 @@ export async function diagnosePurchasePaymentRules(db, actor, { currency, asOf }
     FROM classified WHERE status <> 'AVAILABLE' ORDER BY occurred_at DESC NULLS LAST, order_id, payment_id LIMIT $4
   )
   SELECT ARRAY(SELECT to_jsonb(current_status) FROM current_status ORDER BY currency NULLS LAST) AS current,
+    ARRAY(SELECT to_jsonb(pending_status) FROM pending_status ORDER BY currency, "ruleId") AS pending,
     ARRAY(SELECT to_jsonb(totals) FROM totals ORDER BY currency) AS totals,
     ARRAY(SELECT to_jsonb(sample) - 'occurred_at' FROM sample ORDER BY occurred_at DESC NULLS LAST, "orderId", "paymentId") AS payments`,
-  [...keys, currency ?? null, sampleSize + 1, asOf ?? null]);
-  const inspect = (code, account, requiredAsset) => ({
-    code, issues: !account ? ['MISSING'] : [
-      ...(!account.active ? ['INACTIVE'] : []), ...(!account.postable ? ['NOT_POSTABLE'] : []),
-      ...(requiredAsset && account.type !== 'ASSET' ? ['WRONG_TYPE'] : []),
-    ],
-  });
+  [...keys, currency ?? null, sampleSize + 1, asOf ?? null, pending === '1']);
   const current = report.current.map(({ ruleId, currency, creditAccount, credit, payable }) => {
-    const creditCheck = inspect(creditAccount, credit, Boolean(ruleId));
-    const payableCheck = inspect('ACCOUNTS_PAYABLE', payable, false);
+    const creditCheck = inspectAccount(creditAccount, credit, Boolean(ruleId));
+    const payableCheck = inspectAccount('ACCOUNTS_PAYABLE', payable, false);
     return { ruleId, currency, credit: creditCheck, payable: payableCheck, ready: !creditCheck.issues.length && !payableCheck.issues.length };
   });
-  if (asOf !== undefined) return { schemaVersion: 1, currency: currency ?? null, asOf, accountBasis: 'CURRENT_CHART', current };
-  return { schemaVersion: 1, currency: currency ?? null, current, reversalExposure: report.totals,
-    payments: report.payments.slice(0, sampleSize), truncated: report.payments.length > sampleSize };
+  const result = { schemaVersion: 1, currency: currency ?? null, current,
+    ...(asOf === undefined && pending === undefined ? {} : { accountBasis: 'CURRENT_CHART' }),
+    ...(asOf === undefined ? { reversalExposure: report.totals, payments: report.payments.slice(0, sampleSize),
+      truncated: report.payments.length > sampleSize } : { asOf }) };
+  if (pending === undefined) return result;
+  const proposals = report.pending.map(({ ruleId, currency, creditAccount, credit }) => {
+    const check = inspectAccount(creditAccount, credit, true);
+    return { ruleId, currency, credit: check, approvalReady: check.issues.length === 0 };
+  });
+  return { ...result, pending, proposals };
 }
 
 export async function createPurchasePaymentRule(client, actor, { currency, creditAccount, reason }) {

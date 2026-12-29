@@ -113,6 +113,17 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   assert.ok(report.entries.every(row => !Object.hasOwn(row, 'mismatchFields')));
   const detailed = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { detail: '1' });
   assert.deepEqual(detailed.entries.map(row => row.mismatchFields), [[], ['lines'], [], []]);
+  const byLine = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { lineDetail: '1' });
+  assert.equal(byLine.lineDetail, '1');
+  assert.deepEqual(byLine.summary, report.summary);
+  assert.deepEqual(byLine.entries.map(row => row.lineDifferences.map(line => [line.number, line.status, line.fields])), [
+    [], [[1, 'MISMATCH', ['debitMinor']], [2, 'MISMATCH', ['creditMinor']]],
+    [[1, 'MISSING', undefined], [2, 'MISSING', undefined]], [[1, 'EXTRA', undefined], [2, 'EXTRA', undefined]],
+  ]);
+  assert.equal(byLine.entries[1].lineDifferences[0].expected.debitMinor, '20');
+  assert.equal(byLine.entries[1].lineDifferences[0].ledger.debitMinor, '22');
+  assert.equal(byLine.entries[2].lineDifferences[0].ledger, null);
+  assert.equal(byLine.entries[3].lineDifferences[0].expected, null);
   const lineDrift = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'lines', limit: '1', detail: '1' });
   assert.deepEqual(lineDrift.entries, [detailed.entries[1]]);
   assert.deepEqual(lineDrift.summary, report.summary);
@@ -178,6 +189,7 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { mismatchField: 'unknown' }),
     { code: 'INVALID_SALES_INVOICE_LEDGER_MISMATCH_FIELD' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { detail: '0' }), { code: 'INVALID_SALES_INVOICE_LEDGER_DETAIL' });
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { lineDetail: '0' }), { code: 'INVALID_SALES_INVOICE_LEDGER_LINE_DETAIL' });
   await assert.rejects(inspectSalesInvoiceLedger(null, actor, order, 'FAT-1', { kindBreakdown: '0' }),
     { code: 'INVALID_SALES_INVOICE_LEDGER_KIND_BREAKDOWN' });
   await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { cursor: 'J-4' }), { code: 'INVALID_SALES_INVOICE_LEDGER_CURSOR' });

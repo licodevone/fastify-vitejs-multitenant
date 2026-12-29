@@ -68,7 +68,14 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
       assert.deepEqual(beforeApproval, { schemaVersion: 1, currency: 'BRL', asOf: '2025-03-01', accountBasis: 'CURRENT_CHART',
         current: [{ ruleId: null, currency: 'BRL', credit: { code: 'BANK', issues: [] },
           payable: { code: 'ACCOUNTS_PAYABLE', issues: [] }, ready: true }] });
+      const historicalPending = asOf => diagnosePurchasePaymentRules(client, controller, { asOf, currency: 'BRL', pending: '1' });
+      assert.deepEqual((await historicalPending('2025-02-28')).proposals.map(({ ruleId }) => ruleId), [id]);
+      assert.deepEqual(await historicalPending('2025-03-01'), { ...beforeApproval, pending: '1',
+        proposals: [{ ruleId: approvedId, currency: 'BRL', credit: { code: 'BANK-LOCAL', issues: [] }, approvalReady: true }] });
       await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'co' AND code = 'BANK-LOCAL'");
+      assert.deepEqual((await historicalPending('2025-03-01')).proposals[0].credit.issues, ['INACTIVE']);
+      assert.equal((await historicalPending('2025-03-01')).proposals[0].approvalReady, false);
+      assert.deepEqual((await historicalPending('2025-03-02')).proposals, []);
       const afterApproval = await diagnosePurchasePaymentRules(client, controller, { asOf: '2025-03-02', currency: 'BRL' });
       assert.deepEqual(afterApproval.current[0], { ...beforeApproval.current[0], ruleId: approvedId,
         credit: { code: 'BANK-LOCAL', issues: ['INACTIVE'] }, ready: false });
@@ -78,6 +85,8 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
   });
   await assert.rejects(diagnosePurchasePaymentRules(null, { companyId: 'co', branchId: 'main', id: 'controller', role: 'controller' },
     { asOf: '2025-02-30' }), { code: 'INVALID_POSTING_RULE_CUTOFF' });
+  await assert.rejects(diagnosePurchasePaymentRules(null, { companyId: 'co', branchId: 'main', id: 'controller', role: 'controller' },
+    { pending: '0' }), { code: 'INVALID_PURCHASE_PAYMENT_PENDING_DIAGNOSIS' });
   const orderId = randomUUID();
   const snapshot = { id: orderId, companyId: 'co', branchId: 'main', status: 'APPROVED', currency: 'BRL',
     invoices: [{ id: 'N1', status: 'PARTIALLY_PAID', totalMinor: 4000, paidMinor: 750 }],
@@ -120,6 +129,23 @@ test('simula pagamento de compra e estorno com saldo, contas e competência sem 
   await assert.rejects(propose('ACCOUNTS_PAYABLE'), { code: 'INVALID_PURCHASE_PAYMENT_RULE_INPUT' });
   await assert.rejects(propose('SALES'), { code: 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE' });
   const first = await propose('BANK-LOCAL');
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT purchase_payment_pending_diagnosis');
+    const pendingOptions = { currency: 'BRL', pending: '1' };
+    const ready = await diagnosePurchasePaymentRules(client, actor, pendingOptions);
+    assert.equal(ready.current[0].ruleId, null);
+    assert.equal(ready.proposals[0].approvalReady, true);
+    assert.equal(ready.accountBasis, 'CURRENT_CHART');
+    assert.equal(ready.reversalExposure[0].paymentCount, '1');
+    assert.deepEqual((await diagnosePurchasePaymentRules(client, { ...actor, branchId: 'other' }, pendingOptions)).proposals, []);
+    await client.query("UPDATE erp_chart_account SET postable = false WHERE company_id = 'co' AND code = 'BANK-LOCAL'");
+    assert.deepEqual((await diagnosePurchasePaymentRules(client, actor, pendingOptions)).proposals, [
+      { ruleId: first.id, currency: 'BRL', credit: { code: 'BANK-LOCAL', issues: ['NOT_POSTABLE'] }, approvalReady: false },
+    ]);
+    await assert.rejects(reviewPurchasePaymentRule(client, actor, first.id, { decision: 'approve', reason: 'Conferência' }),
+      { code: 'PURCHASE_PAYMENT_RULE_ACCOUNT_UNAVAILABLE' });
+    await client.query('ROLLBACK TO SAVEPOINT purchase_payment_pending_diagnosis');
+  });
   await assert.rejects(propose('BANK'), { code: 'PURCHASE_PAYMENT_RULE_PENDING' });
   await assert.rejects(approve(first.id, { ...actor, id: manager.id }), { code: 'PURCHASE_PAYMENT_RULE_SEGREGATION' });
   assert.equal((await simulation()).paymentRuleId, null);

@@ -2056,8 +2056,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/purchases/:id/invoices/payment-coverage', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    const report = readPurchaseInvoicePaymentCoverage(purchase, request.query.invoiceId, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-pagamentos-nota-compra.json"');
     return reply.header('Cache-Control', 'private, no-store')
-      .send(readPurchaseInvoicePaymentCoverage(purchase, request.query.invoiceId));
+      .send(report);
   });
   app.get('/api/purchases/:id/invoices/release-readiness', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));

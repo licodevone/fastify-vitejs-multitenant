@@ -9,6 +9,8 @@ const issueLabels = { PAID_AMOUNT_UNAVAILABLE: 'O valor pago registrado está in
   OVERPAYMENT: 'Os pagamentos vigentes excedem o total da nota.',
   INVOICE_STATUS_MISMATCH: 'A situação da nota diverge dos pagamentos vigentes.',
   PAYMENTS_ON_INACTIVE_INVOICE: 'Há pagamentos vigentes em uma nota bloqueada ou estornada.' };
+const invoiceDependencyLabels = { ALREADY_REVERSED: 'Nota estornada', DEPENDENT_PAYMENTS: 'Estorne os pagamentos vinculados antes da nota',
+  NO_PAYMENT_DEPENDENCY: 'Sem pagamentos vigentes para estornar' };
 
 function renderPaymentCoverage({ purchasePath, invoiceId, api, element, makeTable, accountingMoney }) {
   const section = element('details');
@@ -21,8 +23,9 @@ function renderPaymentCoverage({ purchasePath, invoiceId, api, element, makeTabl
     loading = true;
     output.textContent = 'Conferindo pagamentos…';
     try {
-      const query = new URLSearchParams({ invoiceId });
-      const { currency, coverage } = await api(`${purchasePath}/invoices/payment-coverage?${query}`);
+      const query = new URLSearchParams({ invoiceId, reversal: '1' });
+      const path = `${purchasePath}/invoices/payment-coverage?${query}`;
+      const { currency, coverage, reversalDependency } = await api(path);
       const amount = value => value === null ? '—' : accountingMoney(value, currency);
       output.replaceChildren(element('p', coverageLabels[coverage.status]),
         makeTable(['Valor da nota', 'Pago na nota', 'Pagamentos vigentes', 'Saldo a pagar'],
@@ -34,6 +37,12 @@ function renderPaymentCoverage({ purchasePath, invoiceId, api, element, makeTabl
         issues.append(...coverage.issues.map(code => element('li', issueLabels[code])));
         output.append(issues);
       }
+      output.append(element('p', invoiceDependencyLabels[reversalDependency.status]));
+      if (reversalDependency.payments.length) output.append(makeTable(['Pagamento', 'Valor', 'Referência do contralançamento bancário'],
+        reversalDependency.payments.map(row => [row.paymentId, amount(row.amountMinor), row.requiresBankReference ? 'Exigida' : 'Dispensada'])));
+      const download = element('a', 'Baixar conferência dos pagamentos em JSON', 'secondary');
+      download.href = `${path}&download=1`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });

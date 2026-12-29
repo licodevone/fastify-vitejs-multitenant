@@ -345,6 +345,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(purchaseRuleProposal.statusCode, 201, purchaseRuleProposal.payload);
   const purchaseRuleId = purchaseRuleProposal.json().rule.id;
+  const pendingPurchaseDiagnosisPath = `${purchaseRulePath}/diagnosis?currency=USD&pending=1`;
+  const pendingPurchaseDiagnosis = await get(pendingPurchaseDiagnosisPath, controller);
+  assert.equal(pendingPurchaseDiagnosis.accountBasis, 'CURRENT_CHART');
+  assert.deepEqual(pendingPurchaseDiagnosis.proposals, [{ ruleId: purchaseRuleId, currency: 'USD',
+    credit: { code: 'BANK', issues: [] }, approvalReady: true }]);
+  assert.deepEqual(await get(`${pendingPurchaseDiagnosisPath}&download=1`, controller), pendingPurchaseDiagnosis);
   const reviewedPurchaseRule = await post(controller, `${purchaseRulePath}/${purchaseRuleId}/review`, {
     decision: 'approve', reason: 'Conta de pagamento conferida',
   });
@@ -6503,6 +6509,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(purchaseInvoiceCoverage.coverage, purchaseInvoiceDossier.paymentCoverage);
   assert.equal(purchaseInvoiceCoverage.coverage.statementLinkedMinor, '2000');
   assert.equal(purchaseInvoiceCoverage.coverage.status, 'CONSISTENT');
+  const purchaseReversalCoveragePath = `${purchaseInvoiceCoveragePath}&reversal=1`;
+  const purchaseReversalCoverage = await get(purchaseReversalCoveragePath, treasury);
+  assert.equal(purchaseReversalCoverage.reversalDependency.status, 'DEPENDENT_PAYMENTS');
+  assert.ok(purchaseReversalCoverage.reversalDependency.payments.some(row => row.paymentId === 'P-EXTRATO' && row.requiresBankReference));
+  assert.deepEqual(await get(`${purchaseReversalCoveragePath}&download=1`, treasury), purchaseReversalCoverage);
   await get(purchaseInvoiceCoveragePath, otherBranch, 404);
   assert.ok(purchaseInvoiceDossier.payments.some(payment => payment.id === 'P-EXTRATO'));
   assert.ok(purchaseInvoiceDossier.journal.some(row => row.id === purchasePaymentReport.payment.journalId));
@@ -6608,6 +6619,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const commercialLedgerDetail = await get(`${commercialLedgerPath}?detail=1`, controller);
   assert.ok(commercialLedgerDetail.entries.length > 0);
   assert.ok(commercialLedgerDetail.entries.every(entry => entry.mismatchFields.length === 0));
+  const commercialLedgerLinesPath = `${commercialLedgerPath}?detail=1&lineDetail=1`;
+  const commercialLedgerLines = await get(commercialLedgerLinesPath, controller);
+  assert.equal(commercialLedgerLines.lineDetail, '1');
+  assert.deepEqual(commercialLedgerLines.entries, commercialLedgerDetail.entries.map(entry => ({ ...entry, lineDifferences: [] })));
+  assert.deepEqual(await get(`${commercialLedgerLinesPath}&download=1`, controller), commercialLedgerLines);
   const commercialLedgerKindsPath = `${commercialLedgerPath}?kind=INVOICE&kindBreakdown=1&limit=1`;
   const commercialLedgerKinds = await get(commercialLedgerKindsPath, controller);
   assert.deepEqual(commercialLedgerKinds.kindSummary.map(row => [row.kind, row.matched, row.unmapped]),
@@ -7756,7 +7772,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(acceptanceDiagnosis.status, 'BLOCKED');
   assert.equal(acceptanceDiagnosis.latestAcceptance, null);
   assert.equal(acceptanceDiagnosis.eligibleForAcceptance, false);
-  assert.deepEqual(await get(`${acceptanceDiagnosisPath}&download=1`, rolloutApprover), { ...pilotAcceptance, acceptanceDiagnosis });
+  assert.deepEqual(acceptanceDiagnosis.registration, { allowed: false, blocker: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
+  assert.deepEqual(await get(`${acceptanceDiagnosisPath}&download=1`, rolloutPlanner), { ...pilotAcceptance, acceptanceDiagnosis });
+  assert.deepEqual((await get(acceptanceDiagnosisPath, rolloutApprover)).acceptanceDiagnosis.registration,
+    { allowed: false, blocker: 'PILOT_ACCEPTANCE_NOT_READY' });
   assert.equal((await get(`${pilotAcceptancePath}?detail=0`, rolloutPlanner, 400)).code,
     'INVALID_PILOT_ACCEPTANCE_READINESS_DETAIL');
   const pilotAcceptanceFile = await app.inject({ url: `${pilotAcceptancePath}?download=1`, headers: { cookie: rolloutApprover } });

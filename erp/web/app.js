@@ -5287,7 +5287,8 @@ function renderPurchasePaymentDiagnosis() {
   const submit = element("button", "Consultar diagnóstico", "secondary");
   submit.type = "submit";
   form.append(field("currency", "Moeda", { optional: true, maxLength: 3, placeholder: "BRL" }),
-    field("asOf", "Data de corte das regras em UTC", { type: "date", optional: true }), submit);
+    field("asOf", "Data de corte das regras em UTC", { type: "date", optional: true }),
+    field("pending", "Conferir propostas pendentes", { optional: true, choices: [["", "Não"], ["1", "Sim"]] }), submit);
   const issues = { MISSING: "Ausente", INACTIVE: "Inativa", NOT_POSTABLE: "Bloqueada para lançamentos", WRONG_TYPE: "Tipo incompatível" };
   const account = ({ code, issues: codes }) => codes.length ? `${code} · ${codes.map(item => issues[item]).join(", ")}` : code;
   form.addEventListener("submit", async event => {
@@ -5298,6 +5299,7 @@ function renderPurchasePaymentDiagnosis() {
     const currency = fields.get("currency").trim().toUpperCase();
     const query = currency ? new URLSearchParams({ currency }) : new URLSearchParams();
     if (fields.get("asOf")) query.set("asOf", fields.get("asOf"));
+    if (fields.get("pending")) query.set("pending", fields.get("pending"));
     try {
       const report = await api(`${path}?${query}`);
       output.replaceChildren(makeTable(["Moeda", "Regra", "Contas a pagar", "Conta de crédito", "Contas disponíveis"],
@@ -5313,6 +5315,12 @@ function renderPurchasePaymentDiagnosis() {
           report.payments.map(row => [row.orderId, row.invoiceId, row.paymentId, accountingMoney(row.amountMinor, row.currency),
             row.status === "BLOCKED" ? "Bloqueado por conta" : "Partida original indisponível", row.unavailableAccounts.join(", ") || "—"])));
         if (report.truncated) output.append(element("p", "A lista apresenta até 25 pagamentos. O resumo considera toda a seleção."));
+      }
+      if (report.proposals) {
+        output.append(element("h4", "Contas das propostas pendentes"), report.proposals.length
+          ? makeTable(["Moeda", "Proposta", "Conta de crédito", "Conta apta à aprovação"],
+            report.proposals.map(row => [row.currency, row.ruleId, account(row.credit), row.approvalReady ? "Sim" : "Não"]))
+          : element("p", "Nenhuma proposta pendente nesta seleção."));
       }
       query.set("download", "1");
       const download = element("a", "Baixar diagnóstico em JSON", "secondary");
@@ -6937,6 +6945,7 @@ function renderInvoiceLedgerReview(path) {
     query.set("limit", "50");
     query.set("detail", "1");
     query.set("kindBreakdown", "1");
+    query.set("lineDetail", "1");
     return query;
   }
   async function load(query = selection()) {
@@ -6956,6 +6965,13 @@ function renderInvoiceLedgerReview(path) {
         output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Campos divergentes", "Partidas"], entries.map(entry => {
           const lines = element("details");
           lines.append(element("summary", "Ver partidas"));
+          if (entry.lineDifferences?.length) {
+            const changedFields = { account: "Conta", debitMinor: "Débito", creditMinor: "Crédito" };
+            const amount = (line, source) => line ? `${line.account} · ${accountingMoney(line.debitMinor, source.currency)} / ${accountingMoney(line.creditMinor, source.currency)}` : "—";
+            lines.append(makeTable(["Linha", "Diferença", "Diário (conta, débito / crédito)", "Razão (conta, débito / crédito)"],
+              entry.lineDifferences.map(row => [row.number, row.fields?.map(key => changedFields[key]).join(" · ") ?? labels[row.status],
+                amount(row.expected, entry.expected), amount(row.ledger, entry.ledger)])));
+          }
           for (const [label, source] of [["Diário", entry.expected], ["Razão", entry.ledger]]) {
             if (!source) continue;
             lines.append(element("p", `${label} · ${source.period} · ${source.currency} · ${activityDate(source.occurredAt)}`),

@@ -109,8 +109,17 @@ export function receiptInvoiceDependency(purchase) {
   };
 }
 
+function isActivePayment(payment) {
+  return payment.status !== 'REVERSED';
+}
+
 function activePayments(purchase, invoiceId) {
-  return purchase.payments.filter((payment) => payment.invoiceId === invoiceId && payment.status !== 'REVERSED');
+  return (purchase.payments ?? []).filter(payment => payment.invoiceId === invoiceId && isActivePayment(payment));
+}
+
+function invoiceReversalDependency(invoice, active) {
+  if (invoice.status === 'REVERSED') return 'ALREADY_REVERSED';
+  return active.length ? 'DEPENDENT_PAYMENTS' : 'NO_PAYMENT_DEPENDENCY';
 }
 
 function refreshPurchaseStatus(purchase) {
@@ -337,7 +346,7 @@ function reverse(purchase, payload, actor, occurredAt) {
       'Há nota contabilizada que depende do recebimento.', 409);
   } else if (payload.type === 'invoice') {
     record = entryById(purchase.invoices, payload.id, 'Nota');
-    requireThat(record.status !== 'REVERSED' && activePayments(purchase, record.id).length === 0,
+    requireThat(invoiceReversalDependency(record, activePayments(purchase, record.id)) === 'NO_PAYMENT_DEPENDENCY',
       'Estorne os pagamentos vinculados antes de estornar a nota.', 409);
   } else if (payload.type === 'payment') {
     record = entryById(purchase.payments, payload.id, 'Pagamento');
@@ -539,11 +548,19 @@ export function purchaseInvoice(purchase, id) {
   return invoice;
 }
 
-export function readPurchaseInvoicePaymentCoverage(purchase, id) {
+export function readPurchaseInvoicePaymentCoverage(purchase, id, { reversal } = {}) {
+  if (reversal !== undefined && reversal !== '1') {
+    fail(400, 'Use reversal=1 para conferir as dependências de estorno da nota.', 'INVALID_PURCHASE_INVOICE_REVERSAL_DEPENDENCY');
+  }
   const invoice = purchaseInvoice(purchase, id);
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
-  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+  const report = { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     invoiceStatus: invoice.status, coverage: summarizePaymentCoverage(invoice, payments) };
+  if (reversal === undefined) return report;
+  const active = payments.filter(isActivePayment);
+  return { ...report, reversalDependency: { status: invoiceReversalDependency(invoice, active),
+    payments: active.map(({ id: paymentId, status, amountMinor }) => ({ paymentId, status, amountMinor: String(amountMinor),
+      requiresBankReference: status === 'RECONCILED' })) } };
 }
 
 export function readPurchaseInvoiceReleaseReadiness(purchase, id, { detail } = {}) {
