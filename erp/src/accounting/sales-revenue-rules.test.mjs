@@ -96,12 +96,17 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
       assert.equal(configured.ruleId, original);
       assert.equal(configured.invoiceReady, false);
       assert.deepEqual(configured.revenue, { code: 'SALES-LOCAL', issues: ['INACTIVE'] });
+      const proposalDiagnosis = await diagnoseSalesRevenueRules(client, controller, { asOf, pending: '1' });
+      assert.deepEqual(proposalDiagnosis.proposals, [{ currency: 'BRL', ruleId: revised, approvalReady: true,
+        accounts: { revenue: { code: 'SALES-WHOLESALE', issues: [] } } }]);
+      assert.deepEqual((await diagnoseSalesRevenueRules(client, controller, { asOf: '2025-02-03', pending: '1' })).proposals, []);
       assert.equal((await diagnoseSalesRevenueRules(client, controller, { asOf: '2025-02-03', currency: 'BRL' })).operations[0].ruleId, revised);
       assert.equal((await diagnoseSalesRevenueRules(client, { ...controller, branchId: 'mg' }, { asOf })).operations[0].ruleId, null);
       await client.query('ROLLBACK TO historical_sales_rule_register');
     });
   });
   await assert.rejects(diagnoseSalesRevenueRules(null, controller, { asOf: '2025-02-30' }), { code: 'INVALID_POSTING_RULE_CUTOFF' });
+  await assert.rejects(diagnoseSalesRevenueRules(null, controller, { pending: '0' }), { code: 'INVALID_SALES_REVENUE_PENDING_DIAGNOSIS' });
   const propose = (revenueAccount, returnAccount, collectionAccount, refundAccount) => transaction(db, client => createSalesRevenueRule(client, manager,
     { currency: 'BRL', revenueAccount, returnAccount, collectionAccount, refundAccount, reason: 'Configurar faturamento' }));
   const review = (id, decision, actor = controller) => transaction(db, client =>
@@ -149,6 +154,28 @@ test('faturamento usa a conta aprovada por filial e moeda e conserva partidas an
     revenue: { code: 'SALES', issues: [] }, returns: { code: 'SALES_RETURNS', issues: [] },
     receivable: { code: 'ACCOUNTS_RECEIVABLE', issues: [] }, collection: { code: 'BANK', issues: [] }, collectionReady: true,
     refund: { code: 'BANK', issues: [] }, refundReady: true }]);
+  const diagnosticSelection = { currency: 'BRL', pending: '1' };
+  const checkedProposal = await diagnoseSalesRevenueRules(db, manager, diagnosticSelection);
+  assert.deepEqual(checkedProposal.operations, pendingDiagnosis.operations);
+  assert.deepEqual(checkedProposal.proposals, [{ currency: 'BRL', ruleId: first.id, approvalReady: true, accounts: {
+    revenue: { code: 'SALES-LOCAL', issues: [] }, returns: { code: 'RETURNS-LOCAL', issues: [] },
+    collection: { code: 'BANK-LOCAL', issues: [] }, refund: { code: 'BANK-LOCAL', issues: [] },
+  } }]);
+  for (const other of [{ ...controller, branchId: 'mg' }, { ...controller, companyId: 'b' }]) {
+    assert.deepEqual((await diagnoseSalesRevenueRules(db, other, diagnosticSelection)).proposals, []);
+  }
+  await transaction(db, async client => {
+    await client.query('SAVEPOINT pending_sales_accounts');
+    await client.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'RETURNS-LOCAL'");
+    await client.query("UPDATE erp_chart_account SET postable = false WHERE company_id = 'a' AND code = 'BANK-LOCAL'");
+    const [blockedProposal] = (await diagnoseSalesRevenueRules(client, controller, diagnosticSelection)).proposals;
+    assert.equal(blockedProposal.approvalReady, false);
+    assert.deepEqual(blockedProposal.accounts.returns.issues, ['INACTIVE']);
+    assert.deepEqual(blockedProposal.accounts.refund.issues, ['NOT_POSTABLE']);
+    await assert.rejects(reviewSalesRevenueRule(client, controller, first.id, { decision: 'approve', reason: 'Bloqueio' }),
+      { code: 'SALES_REVENUE_RULE_INVALID_ACCOUNT' });
+    await client.query('ROLLBACK TO pending_sales_accounts');
+  });
   await assert.rejects(propose('SALES-WHOLESALE'), { code: 'SALES_REVENUE_RULE_PENDING' });
   await assert.rejects(review(first.id, 'approve', { ...controller, id: manager.id }), { code: 'SALES_REVENUE_RULE_SEGREGATION' });
   await assert.rejects(review(first.id, 'approve', { ...controller, branchId: 'mg' }), { code: 'SALES_REVENUE_RULE_NOT_FOUND' });

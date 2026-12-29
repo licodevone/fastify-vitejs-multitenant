@@ -48,6 +48,40 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     LEDGER_AMOUNT_OUT_OF_RANGE: 'Valor superior ao limite por partida do razão',
   };
 
+  function reversalPreview(countId, postingLinesTable) {
+    const form = element('form', undefined, 'filter');
+    const submit = element('button', 'Pré-conferir estorno', 'secondary');
+    submit.type = 'submit';
+    const output = element('div');
+    output.setAttribute('aria-live', 'polite');
+    const url = `${path}/${encodeURIComponent(countId)}/accounting-cycle`;
+    form.append(field('reversalOn', 'Data contábil do estorno', { type: 'date' }), submit);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      output.textContent = 'Conferindo estorno…';
+      const params = new URLSearchParams(new FormData(form));
+      try {
+        const { reversalPreview: preview } = await api(`${url}?${params}`);
+        output.replaceChildren(element('p', preview.status === 'READY'
+          ? `Estorno apto na competência ${preview.period} · ${preview.currency}.` : preview.message));
+        if (preview.status === 'READY') {
+          output.append(element('p', `Razão original ${preview.originalLedgerEntryId} · ${activityDate(preview.occurredAt)}`),
+            postingLinesTable(preview.lines));
+        }
+        const download = element('a', 'Baixar pré-conferência em JSON', 'secondary');
+        params.set('download', '1');
+        download.href = `${url}?${params}`;
+        output.append(download);
+      } catch (error) { output.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    const section = element('div');
+    section.append(form, output);
+    return section;
+  }
+
   function valuationScenario(countId) {
     const scenario = element('form', undefined, 'filter');
     const calculate = element('button', 'Simular valoração', 'secondary');
@@ -336,7 +370,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
               `Estorno ${reversal.ledgerEntryId} no razão de ${reversal.period}, registrado por ${reversal.reversedBy} em ${activityDate(reversal.reversedAt)}.`),
             element('p', reversal.reason));
           } else if (actor.role === 'controller' && actor.id !== postedBy) {
-            readinessOutput.append(button('Estornar lançamento no razão', () => openOperationalForm('Estornar lançamento no razão',
+            readinessOutput.append(reversalPreview(countId, postingLinesTable),
+              button('Estornar lançamento no razão', () => openOperationalForm('Estornar lançamento no razão',
               `${path}/${encodeURIComponent(countId)}/reverse-posting`, [
                 { name: 'effectiveOn', label: 'Data contábil', options: { type: 'date' } },
                 { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } },

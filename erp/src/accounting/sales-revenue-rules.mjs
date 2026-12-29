@@ -98,7 +98,20 @@ function postingReadiness(row) {
     collection, collectionReady, refund, refundReady };
 }
 
-export async function diagnoseSalesRevenueRules(db, actor, { currency, asOf } = {}) {
+function proposalReadiness(row) {
+  const { currency, ruleId } = row;
+  const accounts = { revenue: checkPostingAccount(row.revenueAccount, row.revenue, 'REVENUE') };
+  if (row.configuredReturnAccount) accounts.returns = checkPostingAccount(row.configuredReturnAccount, row.returns, 'REVENUE');
+  for (const [operation, code] of [['collection', row.configuredCollectionAccount], ['refund', row.configuredRefundAccount]]) {
+    if (!code) continue;
+    const account = checkPostingAccount(code, row[operation], 'ASSET');
+    if (code === 'ACCOUNTS_RECEIVABLE') account.issues.push('RECEIVABLE_ACCOUNT');
+    accounts[operation] = account;
+  }
+  return { currency, ruleId, accounts, approvalReady: Object.values(accounts).every(account => account.issues.length === 0) };
+}
+
+export async function diagnoseSalesRevenueRules(db, actor, { currency, asOf, pending } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
   if (currency !== undefined && !validCurrency(currency)) {
     fail(400, 'Informe uma moeda válida.', 'SALES_REVENUE_RULE_INVALID_FILTERS');
@@ -106,22 +119,35 @@ export async function diagnoseSalesRevenueRules(db, actor, { currency, asOf } = 
   if (asOf !== undefined && !isBusinessDate(asOf)) {
     fail(400, 'Informe uma data de corte válida em UTC.', 'INVALID_POSTING_RULE_CUTOFF');
   }
-  const { rows } = await db.query(`WITH current_rules AS (
+  if (pending !== undefined && pending !== '1') {
+    fail(400, 'Use pending=1 para conferir as contas das propostas pendentes.', 'INVALID_SALES_REVENUE_PENDING_DIAGNOSIS');
+  }
+  const { rows } = await db.query(`WITH boundary AS (
+    SELECT (($4::date + 1)::timestamp AT TIME ZONE 'UTC') AS cutoff
+  ), current_rules AS (
     SELECT DISTINCT ON (currency) currency, id, revenue_account, return_account, collection_account, refund_account
-    FROM erp_sales_revenue_rule
+    FROM erp_sales_revenue_rule CROSS JOIN boundary
     WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
       AND ($3::text IS NULL OR currency = $3)
-      AND ($4::date IS NULL OR reviewed_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      AND (cutoff IS NULL OR reviewed_at < cutoff)
     ORDER BY currency, sequence DESC
   ), effective_rules AS (
-    SELECT * FROM current_rules
+    SELECT *, false AS pending FROM current_rules
     UNION ALL
-    SELECT $3::text, NULL::uuid, 'SALES', NULL, NULL, NULL WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
-  ) SELECT ${postingAccountColumns} FROM effective_rules rule ${postingAccountJoins}
-  ORDER BY rule.currency NULLS LAST`, [...keys, currency ?? null, asOf ?? null]);
+    SELECT $3::text, NULL::uuid, 'SALES', NULL, NULL, NULL, false
+    WHERE $3::text IS NULL OR NOT EXISTS (SELECT 1 FROM current_rules)
+    UNION ALL
+    SELECT currency, id, revenue_account, return_account, collection_account, refund_account, true
+    FROM erp_sales_revenue_rule CROSS JOIN boundary
+    WHERE $5::boolean AND company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR currency = $3)
+      AND (cutoff IS NULL OR created_at < cutoff) AND (status = 'PENDING' OR reviewed_at >= cutoff)
+  ) SELECT rule.pending, ${postingAccountColumns} FROM effective_rules rule ${postingAccountJoins}
+  ORDER BY rule.pending, rule.currency NULLS LAST, rule.id`, [...keys, currency ?? null, asOf ?? null, pending === '1']);
   return { schemaVersion: 1, currency: currency ?? null,
-    ...(asOf === undefined ? {} : { asOf, accountBasis: 'CURRENT_CHART' }),
-    operations: rows.map(postingReadiness) };
+    ...(asOf === undefined ? {} : { asOf }),
+    ...(asOf === undefined && pending === undefined ? {} : { accountBasis: 'CURRENT_CHART' }),
+    operations: rows.filter(row => !row.pending).map(postingReadiness),
+    ...(pending === undefined ? {} : { pending, proposals: rows.filter(row => row.pending).map(proposalReadiness) }) };
 }
 
 export async function simulateSalesRevenueRule(db, actor, id, { amountMinor } = {}) {

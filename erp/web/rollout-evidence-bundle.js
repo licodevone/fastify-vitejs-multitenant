@@ -83,7 +83,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
           ...(showConfirmation ? ['Confirmação (UTC)'] : []),
           ...(showReacceptanceAge ? ['Dias sem novo aceite'] : []), 'Impedimentos', 'Prontidão em JSON'], report.entries.map(row => {
             const link = element('a', 'Baixar prontidão');
-            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?detail=1&download=1`;
+            link.href = `/api/rollout/waves/${encodeURIComponent(row.waveId)}/pilot-acceptance-readiness?detail=1&acceptanceDiagnosis=1&download=1`;
             link.setAttribute('aria-label', `Baixar prontidão de ${row.waveName} em JSON`);
             return [row.waveName, activityDate(row.createdAt), waveStatuses[row.waveStatus], labels[row.status], row.acceptedAt ? activityDate(row.acceptedAt) : '—',
               ...(showConclusion ? [hasConclusionFilter ? row.concludedAt.replace('T', ' ').slice(0, 16) : activityDate(row.concludedAt)] : []),
@@ -119,7 +119,7 @@ export function renderBranchPilotAcceptances({ api, button, element, field, make
 
 export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, element, field, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/pilot-acceptance-readiness`;
-  const detailPath = `${path}?detail=1`;
+  const detailPath = `${path}?detail=1&acceptanceDiagnosis=1`;
   const acceptancePath = `${wavePath}/pilot-acceptances`;
   const panel = element('details');
   const result = element('div');
@@ -225,8 +225,22 @@ export function renderPilotAcceptanceReadiness(wavePath, { api, actor, button, e
           file.before(comparison);
         }
       }
-      if (actor.role === 'rollout_approver' && report.status === 'READY'
-        && !history.acceptances.some(row => row.attestationId === report.latestConfirmedId)) {
+      const diagnosis = report.acceptanceDiagnosis;
+      if (diagnosis.latestAcceptance) {
+        const { attestationId, acceptedAt } = diagnosis.latestAcceptance;
+        file.before(makeTable(['Último aceite', 'Conferência aceita', 'Confirmação mais recente', 'Vigência do aceite'], [[
+          utc.format(new Date(acceptedAt)), attestationId,
+          diagnosis.latestConfirmedAt ? utc.format(new Date(diagnosis.latestConfirmedAt)) : '—', acceptanceValidityLabels[diagnosis.status],
+        ]]));
+      }
+      if (diagnosis.evidenceComparison) {
+        const changes = renderEvidenceChanges(diagnosis.evidenceComparison, element);
+        const acceptedComparison = element('details');
+        acceptedComparison.append(element('summary', 'Comparar a conferência aceita com a mais recente'),
+          ...(changes.length ? changes : [element('p', 'As duas conferências registram a mesma evidência visível.')]));
+        file.before(acceptedComparison);
+      }
+      if (actor.role === 'rollout_approver' && diagnosis.eligibleForAcceptance) {
         result.append(button('Registrar aceite interno', () => openOperationalForm('Registrar aceite interno do piloto',
           acceptancePath, [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }],
           'O parecer registra a prontidão das evidências internas.', { attestationId: report.latestConfirmedId })));

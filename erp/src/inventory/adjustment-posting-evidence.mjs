@@ -45,11 +45,12 @@ function compareCycleAccounts(left, right) {
   return (left.currency ?? '').localeCompare(right.currency ?? '') || left.account.localeCompare(right.account);
 }
 
-export async function inspectInventoryAdjustmentAccountingCycle(client, actor, countId, { compareAmounts } = {}) {
+export async function inspectInventoryAdjustmentAccountingCycle(client, actor, countId, { compareAmounts, reversalOn } = {}) {
   validateInventoryAdjustmentScope(actor, countId);
   if (compareAmounts !== undefined && compareAmounts !== '1') {
     fail(400, 'Use compareAmounts=1 para comparar os valores por conta.', 'INVALID_INVENTORY_ACCOUNTING_CYCLE_AMOUNTS');
   }
+  if (reversalOn !== undefined) validateReversalDate(reversalOn);
   const adjustment = await readInventoryAdjustment(client, actor, countId);
   const id = adjustment.countId;
   const valuation = await readRecordedValuation(client, id);
@@ -101,6 +102,7 @@ export async function inspectInventoryAdjustmentAccountingCycle(client, actor, c
   if (expected.length) status = expected.some(stage => stage.reversalOf) ? 'REVERSED' : 'POSTED';
   if (trail.some(stage => stage.differences.length)) status = 'DIVERGENT';
   const report = { schemaVersion: 1, countId: id, sku: adjustment.sku, status, valuation, trail, balancesByAccount };
+  if (reversalOn !== undefined) report.reversalPreview = await describeInventoryAdjustmentReversal(client, actor, id, reversalOn);
   if (compareAmounts !== '1') return report;
   return { ...report,
     trail: trail.map(stage => ({ ...stage, amountComparison: compareCycleAmounts(
@@ -168,17 +170,19 @@ async function readInventoryAdjustmentReversal(client, countId) {
   return reversal ?? null;
 }
 
-export async function reverseInventoryAdjustmentPosting(client, actor, countId, { effectiveOn, reason } = {}) {
+function requireReversalAccess(actor) {
   if (actor?.role !== 'controller' || !actor.id) {
     fail(403, 'Somente a controladoria pode estornar o lançamento do ajuste.', 'INVENTORY_ADJUSTMENT_REVERSAL_ACCESS_DENIED');
   }
-  validateInventoryAdjustmentScope(actor, countId);
+}
+
+function validateReversalDate(effectiveOn) {
   if (!isBusinessDate(effectiveOn)) {
     fail(400, 'Informe a data contábil do estorno.', 'INVENTORY_ADJUSTMENT_REVERSAL_DATE');
   }
-  const justification = requiredReason(reason);
-  const { countId: id } = await readInventoryAdjustment(client, actor, countId);
-  await lockBranchLedger(client, actor);
+}
+
+async function prepareInventoryAdjustmentReversal(client, actor, id, effectiveOn, lockCalendar) {
   const posting = await readInventoryAdjustmentPosting(client, id);
   if (!posting) fail(409, 'O ajuste precisa estar lançado no razão.', 'INVENTORY_ADJUSTMENT_NOT_POSTED');
   if (posting.reversal) fail(409, 'O lançamento do ajuste já foi estornado.', 'INVENTORY_ADJUSTMENT_ALREADY_REVERSED');
@@ -192,28 +196,55 @@ export async function reverseInventoryAdjustmentPosting(client, actor, countId, 
     FROM erp_accounting_policy policy
     JOIN erp_accounting_period period ON period.company_id = policy.company_id AND period.period = date_trunc('month', $2::date::timestamp)::date
     JOIN erp_ledger_entry original ON original.company_id = policy.company_id AND original.id = $3::bigint
-    WHERE policy.company_id = $1 FOR SHARE OF period, policy`, [actor.companyId, effectiveOn, posting.ledgerEntryId]);
+    WHERE policy.company_id = $1 ${lockCalendar ? 'FOR SHARE OF period, policy' : ''}`, [actor.companyId, effectiveOn, posting.ledgerEntryId]);
   if (calendar?.status !== 'OPEN') fail(409, 'O estorno exige competência aberta.', 'INVENTORY_ADJUSTMENT_REVERSAL_PERIOD');
   if (!calendar.dateAllowed) {
     fail(409, 'A data do estorno deve ser igual ou posterior à data do lançamento original.', 'INVENTORY_ADJUSTMENT_REVERSAL_DATE');
   }
 
-  const { postingDraft } = await readRecordedValuation(client, id);
+  const postingDraft = (await readRecordedValuation(client, id))?.postingDraft;
   const { rows: postedLines } = await client.query(`SELECT account, debit_minor::text AS "debitMinor", credit_minor::text AS "creditMinor"
     FROM erp_ledger_line WHERE entry_id = $1::bigint ORDER BY line_number`, [posting.ledgerEntryId]);
-  if (posting.currency !== postingDraft.currency || !isDeepStrictEqual(postedLines, postingDraft.lines)) {
+  if (posting.currency !== postingDraft?.currency || !isDeepStrictEqual(postedLines, postingDraft.lines)) {
     fail(409, 'As partidas originais divergem da valoração registrada.', 'INVENTORY_ADJUSTMENT_REVERSAL_LEDGER_MISMATCH');
   }
   const lines = postedLines.map(({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor }));
   await validatePostingAccounts(client, actor, lines);
+  return { originalLedgerEntryId: posting.ledgerEntryId, currency: postingDraft.currency, occurredAt: calendar.occurredAt, lines };
+}
+
+const reversalBlockers = new Set(['INVENTORY_ADJUSTMENT_REVERSAL_ACCESS_DENIED', 'INVENTORY_ADJUSTMENT_NOT_POSTED',
+  'INVENTORY_ADJUSTMENT_ALREADY_REVERSED', 'INVENTORY_ADJUSTMENT_REVERSAL_SEGREGATION', 'INVENTORY_ADJUSTMENT_REVERSAL_PERIOD',
+  'INVENTORY_ADJUSTMENT_REVERSAL_DATE', 'INVENTORY_ADJUSTMENT_REVERSAL_LEDGER_MISMATCH', 'UNAVAILABLE_POSTING_ACCOUNT']);
+
+async function describeInventoryAdjustmentReversal(client, actor, id, effectiveOn) {
+  const period = effectiveOn.slice(0, 7);
+  try {
+    requireReversalAccess(actor);
+    const posting = await prepareInventoryAdjustmentReversal(client, actor, id, effectiveOn, false);
+    return { effectiveOn, period, status: 'READY', ...posting };
+  } catch (error) {
+    if (!reversalBlockers.has(error.code)) throw error;
+    return { effectiveOn, period, status: 'BLOCKED', code: error.code, message: error.message };
+  }
+}
+
+export async function reverseInventoryAdjustmentPosting(client, actor, countId, { effectiveOn, reason } = {}) {
+  requireReversalAccess(actor);
+  validateInventoryAdjustmentScope(actor, countId);
+  validateReversalDate(effectiveOn);
+  const justification = requiredReason(reason);
+  const { countId: id } = await readInventoryAdjustment(client, actor, countId);
+  await lockBranchLedger(client, actor);
+  const { currency, occurredAt, lines } = await prepareInventoryAdjustmentReversal(client, actor, id, effectiveOn, true);
   const reversalId = randomUUID();
   const { rowCount } = await client.query(`INSERT INTO erp_inventory_adjustment_posting_reversal
     (id, count_id, company_id, branch_id, effective_at, reversed_by, reason)
     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (count_id) DO NOTHING`,
-  [reversalId, id, actor.companyId, actor.branchId, calendar.occurredAt, actor.id, justification]);
+  [reversalId, id, actor.companyId, actor.branchId, occurredAt, actor.id, justification]);
   if (!rowCount) fail(409, 'O lançamento do ajuste já foi estornado.', 'INVENTORY_ADJUSTMENT_ALREADY_REVERSED');
   await postJournalDelta(client, actor, { module: 'inventory_adjustment', documentId: id, entries: [{
-    id: reversalId, currency: postingDraft.currency, lines, occurredAt: calendar.occurredAt,
+    id: reversalId, currency, lines, occurredAt,
     sourceType: 'inventory_count_reversal', sourceId: id, reversalOf: id,
   }] });
   return { schemaVersion: 1, reversal: await readInventoryAdjustmentReversal(client, id) };

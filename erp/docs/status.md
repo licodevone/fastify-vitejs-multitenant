@@ -443,6 +443,11 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 - Implantação. A fila de aceites filtra pela última conferência confirmada em um intervalo UTC antes da paginação.
 - Operação técnica. O JSON do ensaio PITR identifica o volume retido e mede os arquivos e bytes do backup e do WAL.
 
+- Fiscal. O dossiê de NF-e identifica a ação interna e as evidências externas pendentes para encaminhar a homologação.
+- Estoque. O ciclo contábil pré-confere o estorno na data proposta, com os bloqueios e as partidas do comando de estorno.
+- Contabilidade. O diagnóstico de regras de vendas verifica as contas das propostas pendentes pelo plano vigente.
+- Implantação. O diagnóstico de reaceite compara a conferência atual com a evidência congelada que fundamentou o último aceite.
+
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.

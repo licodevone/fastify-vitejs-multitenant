@@ -231,10 +231,14 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
 }
 
 // The caller reads cutover controls and attestations in the same repeatable-read transaction.
-export async function readPilotAcceptanceReadiness(client, actor, waveId, { detail } = {}) {
+export async function readPilotAcceptanceReadiness(client, actor, waveId, { detail, acceptanceDiagnosis } = {}) {
   if (detail !== undefined && detail !== '1') {
     scope(actor, waveId);
     fail(400, 'Use detail=1 para detalhar a comparação das evidências.', 'INVALID_PILOT_ACCEPTANCE_READINESS_DETAIL');
+  }
+  if (acceptanceDiagnosis !== undefined && acceptanceDiagnosis !== '1') {
+    scope(actor, waveId);
+    fail(400, 'Use acceptanceDiagnosis=1 para comparar o aceite à conferência confirmada.', 'INVALID_PILOT_ACCEPTANCE_DIAGNOSIS');
   }
   const { attestations: [latest], latestConfirmedId, hasPending } = await listEvidenceAttestations(client, actor, waveId, { limit: 1 });
   const bundle = await getCutoverEvidenceBundle(client, actor, waveId);
@@ -247,12 +251,16 @@ export async function readPilotAcceptanceReadiness(client, actor, waveId, { deta
   else if (comparison.status === 'INDETERMINATE') blockers.push('CONFIRMED_ATTESTATION_INDETERMINATE');
   if (hasPending) blockers.push('ATTESTATION_REVIEW_PENDING');
   if (latest?.status === 'RETURNED') blockers.push('LATEST_ATTESTATION_RETURNED');
-  return {
+  const readiness = {
     schemaVersion: 1, waveId: bundle.wave.id, waveStatus: bundle.wave.status,
     status: blockers.length ? 'BLOCKED' : 'READY', blockers,
     latestAttestation: latest ? { id: latest.id, status: latest.status, createdAt: latest.createdAt, reviewedAt: latest.reviewedAt } : null,
     latestConfirmedId, comparison,
   };
+  if (acceptanceDiagnosis === '1') {
+    readiness.acceptanceDiagnosis = await readAcceptanceDiagnosis(client, scope(actor, waveId), readiness, confirmed);
+  }
+  return readiness;
 }
 
 const acceptanceColumns = `id, wave_id AS "waveId", attestation_id AS "attestationId", readiness, reason,
@@ -266,6 +274,23 @@ function latestAcceptanceValidity(acceptance, readiness) {
     status = readiness.comparison.status;
   }
   return { status, latestConfirmedId: readiness.latestConfirmedId, blockers: readiness.blockers };
+}
+
+async function readAcceptanceDiagnosis(client, keys, readiness, confirmed) {
+  const { rows: [latest] } = await client.query(`SELECT id, attestation_id AS "attestationId", accepted_at AS "acceptedAt",
+      EXISTS (SELECT 1 FROM erp_rollout_pilot_acceptance WHERE ${scoped} AND attestation_id = $4) AS "confirmationAccepted"
+    FROM erp_rollout_pilot_acceptance WHERE ${scoped} ORDER BY accepted_at DESC, id DESC LIMIT 1`,
+  [...keys, confirmed?.id ?? null]);
+  const previous = latest ? { id: latest.id, attestationId: latest.attestationId, acceptedAt: latest.acceptedAt } : null;
+  const status = latest ? latestAcceptanceValidity(latest, readiness).status
+    : readiness.status === 'READY' ? 'READY_FOR_ACCEPTANCE' : 'BLOCKED';
+  let evidenceComparison = null;
+  if (latest && confirmed && latest.attestationId !== confirmed.id) {
+    const acceptedAttestation = await findAttestation(client, keys, latest.attestationId);
+    evidenceComparison = compareBundles(acceptedAttestation, confirmed.bundle, true);
+  }
+  return { status, latestAcceptance: previous, latestConfirmedAt: confirmed?.reviewedAt ?? null,
+    eligibleForAcceptance: readiness.status === 'READY' && !latest?.confirmationAccepted, evidenceComparison };
 }
 
 export async function listPilotAcceptances(client, actor, waveId, {

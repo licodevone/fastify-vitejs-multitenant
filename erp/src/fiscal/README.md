@@ -54,6 +54,8 @@ O painel **Vigência atual dos ensaios por filial** usa `GET /api/fiscal/nfe/inc
 
 O painel consulta com `triage=1` e mostra a próxima ação interna por pré-entrada. Corrigir verificações pendentes tem prioridade. Uma pré-entrada pronta indica executar o primeiro ensaio, repetir um ensaio reprovado, desatualizado ou rejeitado, ou obter parecer independente de um ensaio aprovado vigente. Um parecer confirmado encerra a conferência interna daquela versão. O JSON preserva `nextAction` em cada linha, o resumo `pageActions` da página e `verification: "unverified"`.
 
+No dossiê `/homologation-dossier`, `handoff=1` inclui a próxima ação interna, as verificações que bloqueiam o encaminhamento e as evidências externas pendentes. O painel oferece essa consulta e o download. A etapa `EXTERNAL_VALIDATION_PENDING` exige um ensaio vigente aprovado e confirmado por parecer independente. O dossiê conserva `verification: "unverified"`.
+
 Na cobertura `/internal-test-coverage`, `reviewedFrom` e `reviewedTo` detalham as pré-entradas cujo último ensaio, na data de corte, teve parecer em um intervalo inclusivo em UTC. O painel e o JSON preservam as datas e `detail.filteredCount` antes do cursor. Os resumos continuam abrangendo o recorte de importação e a data de corte.
 
 Use `purchaseId` para restringir a fila a um pedido da filial. Cada pré-entrada traz em `blockers` os códigos das verificações atuais pendentes. O campo `blockersByCheck` conta quantas pré-entradas da página apresentam cada pendência. Uma pré-entrada pode contribuir para mais de uma contagem.

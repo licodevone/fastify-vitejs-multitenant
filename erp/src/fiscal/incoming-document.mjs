@@ -391,16 +391,27 @@ export async function reviewIncomingNfeInternalTest(db, actor, documentId, testI
   return { schemaVersion: 1, documentId: validity.documentId, testId: validity.latest.id, verification: 'unverified', review };
 }
 
-export async function readIncomingNfeHomologationDossier(db, actor, id, { detail } = {}) {
+export async function readIncomingNfeHomologationDossier(db, actor, id, { detail, handoff } = {}) {
   requireRole(actor);
   requireValidityDetail(detail);
+  if (handoff !== undefined && handoff !== '1') {
+    fail(400, 'Use handoff=1 para incluir o encaminhamento da pré-entrada.', 'INVALID_NFE_HOMOLOGATION_HANDOFF');
+  }
   const row = await readIncomingNfePurchaseContext(db, actor, id);
   const comparison = purchaseComparison(row);
   const current = await buildIncomingNfeHomologationReadiness(db, actor, row, comparison);
   const internalTest = await summarizeIncomingNfeInternalTestValidity(db, current, detail === '1');
   const provenance = { source: row.source, xmlBytes: row.xml_bytes, importedBy: row.imported_by, importedAt: row.imported_at };
-  return { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
+  const dossier = { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
     companyId: actor.companyId, branchId: actor.branchId, provenance, comparison, internalTest };
+  if (handoff === undefined) return dossier;
+  const internalAction = nextInternalTestAction(current.status, internalTest.status, internalTest.review?.decision);
+  return { ...dossier, handoff: {
+    stage: internalAction === 'INTERNAL_REVIEW_CONFIRMED' ? 'EXTERNAL_VALIDATION_PENDING' : 'INTERNAL_ACTION_PENDING',
+    internalAction,
+    blockingChecks: current.checks.filter(check => !check.passed).map(check => check.code),
+    externalEvidencePending: ['PILOT_ESTABLISHMENT_AND_ACCESS', 'OFFICIAL_DOCUMENT_VALIDATION', 'ORIGINAL_DOCUMENT_CUSTODY'],
+  } };
 }
 
 function compareReadinessRows(before, after, key) {

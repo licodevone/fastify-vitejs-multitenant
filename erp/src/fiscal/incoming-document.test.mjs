@@ -319,6 +319,10 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
       { code: 'NFE_INTERNAL_TEST_REVIEW_SEGREGATION' });
     const { review: internalReview } = await reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput);
     assert.deepEqual((await readIncomingNfeInternalTestValidity(db, actor, declared.id)).review, internalReview);
+    const confirmedHandoff = await readIncomingNfeHomologationDossier(db, actor, declared.id, { handoff: '1' });
+    assert.equal(confirmedHandoff.verification, 'unverified');
+    assert.deepEqual(confirmedHandoff.handoff, { stage: 'EXTERNAL_VALIDATION_PENDING', internalAction: 'INTERNAL_REVIEW_CONFIRMED',
+      blockingChecks: [], externalEvidencePending: ['PILOT_ESTABLISHMENT_AND_ACCESS', 'OFFICIAL_DOCUMENT_VALIDATION', 'ORIGINAL_DOCUMENT_CUSTODY'] });
     await assert.rejects(reviewIncomingNfeInternalTest(db, reviewer, declared.id, firstRun.id, reviewInput),
       { code: 'NFE_INTERNAL_TEST_ALREADY_REVIEWED' });
     await assert.rejects(db.query('DELETE FROM erp_incoming_nfe_internal_test_review WHERE test_id = $1', [firstRun.id]), { code: '55000' });
@@ -342,6 +346,9 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal((await readIncomingNfeInternalTestCoverage(db, actor)).passedCount, '1');
     const { record: failedRun } = await recordIncomingNfeInternalTest(db, actor, declared.id, { reference: 'ENS-002', outcome: 'FAILED' });
     assert.equal(failedRun.outcome, 'FAILED');
+    const retestHandoff = await readIncomingNfeHomologationDossier(db, actor, declared.id, { handoff: '1' });
+    assert.equal(retestHandoff.handoff.stage, 'INTERNAL_ACTION_PENDING');
+    assert.equal(retestHandoff.handoff.internalAction, 'RETEST');
     const comparisonSelection = { from: firstRun.id.toUpperCase(), to: failedRun.id };
     const runComparison = await compareIncomingNfeInternalTests(db, actor, declared.id, comparisonSelection);
     assert.deepEqual(runComparison, { schemaVersion: 1, documentId: declared.id, verification: 'unverified',

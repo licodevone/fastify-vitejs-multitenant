@@ -5011,7 +5011,7 @@ function renderSalesRevenueRules() {
   const path = "/api/accounting/sales-revenue-rules";
   const labels = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const postingIssues = { MISSING: "ausente", INACTIVE: "inativa", NOT_POSTABLE: "não postável",
-    WRONG_TYPE: "tipo incompatível", WRONG_TYPE_ON_INVOICE: "tipo incompatível no faturamento" };
+    WRONG_TYPE: "tipo incompatível", WRONG_TYPE_ON_INVOICE: "tipo incompatível no faturamento", RECEIVABLE_ACCOUNT: "conta de recebíveis" };
   const accountCell = account => account.issues.length
     ? `${account.code} (${account.issues.map(issue => postingIssues[issue]).join(", ")})` : account.code;
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
@@ -5047,9 +5047,10 @@ function renderSalesRevenueRules() {
     const historical = query.has("asOf");
     simulation.panel.hidden = historical;
     const diagnosisQuery = new URLSearchParams(query.has("currency") ? { currency: query.get("currency") } : {});
+    diagnosisQuery.set("pending", "1");
     if (historical) diagnosisQuery.set("asOf", query.get("asOf"));
     try {
-      const [{ rules, filteredCount, nextCursor }, { operations }] = await Promise.all([
+      const [{ rules, filteredCount, nextCursor }, { operations, proposals }] = await Promise.all([
         api(`${path}?${query}`), api(`${path}/diagnosis?${diagnosisQuery}`),
       ]);
       const rows = rules.map(rule => {
@@ -5081,7 +5082,13 @@ function renderSalesRevenueRules() {
           operations.map(row => [row.currency ?? "Demais moedas", accountCell(row.revenue), accountCell(row.returns),
             accountCell(row.collection), accountCell(row.refund), accountCell(row.receivable), row.invoiceReady ? "Contas válidas" : "Contas bloqueadas",
             row.returnReady ? "Contas válidas" : "Contas bloqueadas", row.collectionReady ? "Contas válidas" : "Contas bloqueadas",
-            row.refundReady ? "Contas válidas" : "Contas bloqueadas"])), diagnosisDownload);
+            row.refundReady ? "Contas válidas" : "Contas bloqueadas"])));
+      if (proposals.length) output.append(element("h4", "Contas propostas nas regras em revisão"),
+        makeTable(["Moeda", "Receita", "Devolução", "Recebimento", "Reembolso", "Conferência de contas"], proposals.map(row => [
+          row.currency, ...["revenue", "returns", "collection", "refund"].map(operation => row.accounts[operation]
+            ? accountCell(row.accounts[operation]) : "—"), row.approvalReady ? "Contas válidas" : "Contas bloqueadas",
+        ])));
+      output.append(diagnosisDownload);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
@@ -7753,6 +7760,11 @@ function incomingNfeHomologationReadiness(id) {
   const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-readiness`;
   const dossierPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/homologation-dossier`;
   const internalTestsPath = `/api/fiscal/nfe/incoming/${encodeURIComponent(id)}/internal-tests`;
+  const handoffAction = { FIX_READINESS: "Resolver verificações pendentes", RUN_TEST: "Registrar o primeiro ensaio",
+    RETEST: "Repetir o ensaio", REQUEST_REVIEW: "Solicitar parecer independente",
+    INTERNAL_REVIEW_CONFIRMED: "Encaminhar para validação externa" };
+  const externalEvidenceLabels = { PILOT_ESTABLISHMENT_AND_ACCESS: "Estabelecimento e acesso da empresa-piloto",
+    OFFICIAL_DOCUMENT_VALIDATION: "Validação do documento em ambiente oficial", ORIGINAL_DOCUMENT_CUSTODY: "Guarda do documento original" };
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Prontidão para ensaio da pré-entrada"), output);
   details.addEventListener("toggle", async () => {
@@ -7760,18 +7772,24 @@ function incomingNfeHomologationReadiness(id) {
     details.dataset.loading = "true";
     output.textContent = "Conferindo evidências do ensaio…";
     try {
-      const report = await api(endpoint);
+      const { internalTest: { current: report }, handoff } = await api(`${dossierPath}?handoff=1`);
       const download = element("a", "Baixar prontidão em JSON", "secondary");
       download.href = `${endpoint}?download=1`;
       const dossier = element("a", "Baixar dossiê do ensaio em JSON", "secondary");
-      dossier.href = `${dossierPath}?detail=1&download=1`;
+      dossier.href = `${dossierPath}?detail=1&handoff=1&download=1`;
       output.replaceChildren(
         element("p", report.status === "READY_FOR_INTERNAL_TEST" ? "Pronto para o ensaio interno com a compra vigente."
           : "Há pendências antes do ensaio interno com a compra vigente."),
         makeTable(["Verificação interna", "Resultado"],
           report.checks.map(row => [incomingNfeReadinessChecks[row.code], row.passed ? "Conferido" : "Pendente"])),
         makeTable(["Item", "SKU", "Unidade declarada", "Unidade cadastrada", "Resultado"], report.units.map(row =>
-          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", incomingNfeUnitStates[row.status]])), download, dossier);
+          [row.number, row.sku ?? "—", row.declaredUnit, row.catalogUnit ?? "—", incomingNfeUnitStates[row.status]])),
+        element("p", handoffAction[handoff.internalAction]), download, dossier);
+      if (handoff.stage === "EXTERNAL_VALIDATION_PENDING") {
+        const evidence = element("ul");
+        evidence.append(...handoff.externalEvidencePending.map(code => element("li", externalEvidenceLabels[code] ?? code)));
+        output.append(element("h4", "Evidências externas pendentes"), evidence);
+      }
       if (report.status === "READY_FOR_INTERNAL_TEST") {
         output.append(button("Registrar resultado do ensaio interno", () => openOperationalForm("Registrar ensaio da pré-entrada",
           internalTestsPath, [

@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { readInventoryAdjustmentCostSources } from './adjustment-cost-sources.mjs';
-import { inspectInventoryAdjustmentPostingEvidence, inspectInventoryAdjustmentValuationReadiness, listInventoryPostingDrafts } from './adjustment-posting-evidence.mjs';
+import { inspectInventoryAdjustmentAccountingCycle, inspectInventoryAdjustmentPostingEvidence, inspectInventoryAdjustmentValuationReadiness,
+  listInventoryPostingDrafts, reverseInventoryAdjustmentPosting } from './adjustment-posting-evidence.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
@@ -1093,5 +1094,64 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.ok(historicalDossier.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
     await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
       { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
+  });
+  await t.test('pré-confere os mesmos bloqueios e partidas do estorno sem alterar o razão', async () => {
+    const id = await count('2026-12-28T03:15:00Z', 8, [['9007199254741025', -2]]);
+    const controller = { ...actor, id: 'reversal-controller' };
+    const effectiveOn = '2026-12-29';
+    const preview = async (on = effectiveOn, requester = controller) =>
+      (await transaction(db, client => inspectInventoryAdjustmentAccountingCycle(client, requester, id, { reversalOn: on }),
+        { consistentSnapshot: true })).reversalPreview;
+    const reverse = () => transaction(db, client => reverseInventoryAdjustmentPosting(client, controller, id,
+      { effectiveOn, reason: 'Ajuste contábil conferido' }), { consistentSnapshot: true });
+    assert.equal((await preview()).code, 'INVENTORY_ADJUSTMENT_NOT_POSTED');
+    await assert.rejects(preview('2026-02-30'), { code: 'INVENTORY_ADJUSTMENT_REVERSAL_DATE', statusCode: 400 });
+    await assert.rejects(preview(effectiveOn, { ...controller, branchId: 'other' }), { statusCode: 404 });
+
+    const lines = [{ account: 'REV_LOSS', debitMinor: '240', creditMinor: '0' },
+      { account: 'REV_INV', debitMinor: '0', creditMinor: '240' }];
+    const evidenceId = randomUUID();
+    await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES
+      ('test','REV_LOSS','Perdas de teste','EXPENSE',true), ('test','REV_INV','Estoque de teste','ASSET',true)`);
+    await db.query(`INSERT INTO erp_inventory_posting_evidence_record (id,count_id,report,reason,recorded_by)
+      VALUES ($1,$2,$3,'Preparação de teste','preparer')`, [evidenceId, id, {
+      countId: id, status: 'DOCUMENTARY_READY', officialValuation: 'PENDING',
+      postingDraft: { period: '2026-12', currency: 'BRL', amountMinor: '240', lines },
+      basis: { receiptSourceStatus: 'CONFIRMED_REFERENCE' }, reconciliation: { id: randomUUID() },
+    }]);
+    await db.query(`INSERT INTO erp_inventory_posting_evidence_review (evidence_id,decision,reason,reviewed_by)
+      VALUES ($1,'APPROVED','Conferência de teste','reviewer')`, [evidenceId]);
+    await db.query(`INSERT INTO erp_inventory_adjustment_official_valuation (count_id,evidence_id,reason,recorded_by)
+      VALUES ($1,$2,'Valoração de teste','valuation-controller')`, [id, evidenceId]);
+    const { rows: [entry] } = await db.query(`INSERT INTO erp_ledger_entry
+      (company_id,branch_id,period,module,document_id,source_entry_id,source_type,source_reference,currency,occurred_at)
+      VALUES ('test','main','2026-12-01','inventory_adjustment',$1,$1::uuid::text,'inventory_count',$1::uuid::text,'BRL','2026-12-28T03:15Z')
+      RETURNING id::text`, [id]);
+    await db.query(`INSERT INTO erp_ledger_line (entry_id,line_number,account,debit_minor,credit_minor)
+      VALUES ($1,1,'REV_LOSS',240,0), ($1,2,'REV_INV',0,240)`, [entry.id]);
+    await db.query(`INSERT INTO erp_inventory_adjustment_posting (count_id,company_id,branch_id,posted_by,reason)
+      VALUES ($1,'test','main','ledger-poster','Lançamento de teste')`, [id]);
+    assert.equal((await preview('2026-11-30')).code, 'INVENTORY_ADJUSTMENT_REVERSAL_PERIOD');
+    assert.equal((await preview('2026-12-27')).code, 'INVENTORY_ADJUSTMENT_REVERSAL_DATE');
+    assert.equal((await preview(effectiveOn, { ...controller, id: 'ledger-poster' })).code, 'INVENTORY_ADJUSTMENT_REVERSAL_SEGREGATION');
+    assert.equal((await preview(effectiveOn, { ...controller, role: 'accounting_manager' })).code, 'INVENTORY_ADJUSTMENT_REVERSAL_ACCESS_DENIED');
+    await db.query("UPDATE erp_chart_account SET postable = false WHERE company_id = 'test' AND code = 'REV_LOSS'");
+    assert.equal((await preview()).code, 'UNAVAILABLE_POSTING_ACCOUNT');
+    await assert.rejects(reverse(), { code: 'UNAVAILABLE_POSTING_ACCOUNT' });
+    await db.query("UPDATE erp_chart_account SET postable = true WHERE company_id = 'test' AND code = 'REV_LOSS'");
+    const ready = await preview();
+    assert.deepEqual(ready, { status: 'READY', effectiveOn, period: '2026-12', originalLedgerEntryId: entry.id,
+      currency: 'BRL', occurredAt: '2026-12-29T15:00:00.000000Z',
+      lines: lines.map(({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor })) });
+    const { rows: [ledgerBefore] } = await db.query('SELECT count(*)::text AS total FROM erp_ledger_entry WHERE document_id = $1', [id]);
+    assert.equal(ledgerBefore.total, '1');
+    const { reversal } = await reverse();
+    const report = await inspectInventoryAdjustmentAccountingCycle(db, controller, id);
+    assert.equal(report.status, 'REVERSED');
+    assert.equal(report.trail[1].posted.ledgerEntryId, reversal.ledgerEntryId);
+    assert.deepEqual(report.trail[1].posted.lines, ready.lines);
+    assert.equal(report.trail[1].posted.occurredAt, ready.occurredAt);
+    assert.equal((await preview()).code, 'INVENTORY_ADJUSTMENT_ALREADY_REVERSED');
+    await assert.rejects(reverse(), { code: 'INVENTORY_ADJUSTMENT_ALREADY_REVERSED' });
   });
 });

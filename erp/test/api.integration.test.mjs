@@ -1169,6 +1169,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const nfeDossierDetail = await get(nfeDossierDetailPath, accounts);
   assert.deepEqual(nfeDossierDetail, { ...nfeHomologationDossier, internalTest: { ...internalNfeValidity, changes: null } });
   assert.deepEqual(await get(`${nfeDossierDetailPath}&download=1`, controller), nfeDossierDetail);
+  const nfeHandoffPath = `${nfeDossierDetailPath}&handoff=1`;
+  const { handoff: nfeHandoff, ...nfeHandoffDossier } = await get(nfeHandoffPath, accounts);
+  assert.deepEqual(nfeHandoffDossier, nfeDossierDetail);
+  assert.equal(nfeHandoff.stage, 'INTERNAL_ACTION_PENDING');
+  assert.equal(nfeHandoff.internalAction, 'FIX_READINESS');
+  assert.deepEqual(nfeHandoff.blockingChecks, nfeHomologation.checks.filter(check => !check.passed).map(check => check.code));
+  assert.deepEqual(await get(`${nfeHandoffPath}&download=1`, controller), { ...nfeHandoffDossier, handoff: nfeHandoff });
+  assert.equal((await get(`${nfeDossierDetailPath}&handoff=0`, accounts, 400)).code, 'INVALID_NFE_HOMOLOGATION_HANDOFF');
   assert.equal((await get(`${internalNfeValidityPath}?detail=0`, accounts, 400)).code, 'INVALID_NFE_INTERNAL_TEST_VALIDITY_DETAIL');
   await get(nfeHomologationDossierPath, remoteController, 404);
   await get(nfeHomologationDossierPath, warehouse, 403);
@@ -7742,6 +7750,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(pilotAcceptancePath, requester, 403);
   await get(`${pilotAcceptancePath}?detail=1`, requester, 403);
   assert.deepEqual(await get(`${pilotAcceptancePath}?detail=1`, rolloutPlanner), pilotAcceptance);
+  const acceptanceDiagnosisPath = `${pilotAcceptancePath}?acceptanceDiagnosis=1`;
+  const { acceptanceDiagnosis, ...baseAcceptanceReadiness } = await get(acceptanceDiagnosisPath, rolloutPlanner);
+  assert.deepEqual(baseAcceptanceReadiness, pilotAcceptance);
+  assert.equal(acceptanceDiagnosis.status, 'BLOCKED');
+  assert.equal(acceptanceDiagnosis.latestAcceptance, null);
+  assert.equal(acceptanceDiagnosis.eligibleForAcceptance, false);
+  assert.deepEqual(await get(`${acceptanceDiagnosisPath}&download=1`, rolloutApprover), { ...pilotAcceptance, acceptanceDiagnosis });
   assert.equal((await get(`${pilotAcceptancePath}?detail=0`, rolloutPlanner, 400)).code,
     'INVALID_PILOT_ACCEPTANCE_READINESS_DETAIL');
   const pilotAcceptanceFile = await app.inject({ url: `${pilotAcceptancePath}?download=1`, headers: { cookie: rolloutApprover } });
@@ -9030,6 +9045,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Validar simulação antes da aprovação',
   });
   assert.equal(simulationRule.statusCode, 201, simulationRule.payload);
+  const pendingSalesDiagnosisPath = `${salesSimulationRulesPath}/diagnosis?currency=USD&pending=1`;
+  const pendingSalesDiagnosis = await get(pendingSalesDiagnosisPath, controller);
+  assert.equal(pendingSalesDiagnosis.accountBasis, 'CURRENT_CHART');
+  assert.deepEqual(pendingSalesDiagnosis.proposals.map(({ ruleId, approvalReady }) => [ruleId, approvalReady]),
+    [[simulationRule.json().rule.id, true]]);
+  assert.deepEqual(await get(`${pendingSalesDiagnosisPath}&download=1`, controller), pendingSalesDiagnosis);
   const salesRulePagePath = `${salesSimulationRulesPath}?currency=USD&limit=1`;
   const salesRulePage = await get(salesRulePagePath, controller);
   assert.equal(salesRulePage.rules[0].id, simulationRule.json().rule.id);
@@ -12780,6 +12801,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     FROM erp_ledger_entry ledger JOIN erp_accounting_policy policy USING (company_id) WHERE ledger.id = $1`,
   [inventoryPosting.ledgerEntryId]);
   const inventoryReversalInput = { effectiveOn: inventoryReversalDate, reason: 'Estorno contábil conferido' };
+  const reversalPreviewPath = `${inventoryCyclePath}?reversalOn=${inventoryReversalDate}`;
+  const inventoryReversalPreview = await get(reversalPreviewPath, controller);
+  assert.equal(inventoryReversalPreview.reversalPreview.status, 'READY');
+  assert.deepEqual(await get(`${reversalPreviewPath}&download=1`, controller), inventoryReversalPreview);
   assert.equal((await post(localAccountingManager, inventoryReversalPath, inventoryReversalInput)).statusCode, 403);
   assert.equal((await post(remoteController, inventoryReversalPath, inventoryReversalInput)).statusCode, 404);
   assert.equal((await post(controller, inventoryReversalPath, { ...inventoryReversalInput, effectiveOn: '2027-01-31' })).json().code,
@@ -12799,6 +12824,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reversedInventoryLedger.entries.length, 1);
   assert.equal(String(reversedInventoryLedger.entries[0].id), inventoryReversal.ledgerEntryId);
   assert.equal(reversedInventoryLedger.entries[0].reversalOf, count.id);
+  assert.deepEqual(reversedInventoryLedger.entries[0].lines, inventoryReversalPreview.reversalPreview.lines);
+  assert.equal((await get(reversalPreviewPath, controller)).reversalPreview.code, 'INVENTORY_ADJUSTMENT_ALREADY_REVERSED');
   assert.deepEqual(reversedInventoryLedger.entries[0].lines, documentedPostingEvidence.postingDraft.lines.map(
     ({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor })));
   assert.deepEqual(await get('/api/stock', warehouse), inventoryStockBeforeReversal);

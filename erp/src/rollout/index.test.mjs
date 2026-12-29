@@ -1109,9 +1109,16 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(ready.latestConfirmedId, candidate.id);
       assert.deepEqual(ready.blockers, []);
       const detailedAcceptance = () => readPilotAcceptanceReadiness(client, planner, id, { detail: '1' });
+      const diagnoseAcceptance = async (actor = planner) => (await readPilotAcceptanceReadiness(client, actor, id,
+        { detail: '1', acceptanceDiagnosis: '1' })).acceptanceDiagnosis;
       assert.deepEqual(await detailedAcceptance(), { ...ready, comparison: {
         ...ready.comparison, sectionChanges: [], summaryChanges: [], milestoneChanges: [],
       } });
+      assert.deepEqual(await diagnoseAcceptance(), { status: 'READY_FOR_ACCEPTANCE', latestAcceptance: null,
+        latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: true, evidenceComparison: null });
+      await assert.rejects(diagnoseAcceptance(other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(readPilotAcceptanceReadiness(client, planner, id, { acceptanceDiagnosis: '0' }),
+        { code: 'INVALID_PILOT_ACCEPTANCE_DIAGNOSIS' });
       const branchOverview = () => listBranchPilotAcceptances(client, planner, { waveId: id, waveStatus: 'CONCLUDED' });
       assert.equal((await branchOverview()).entries[0].status, 'READY_FOR_ACCEPTANCE');
       const pendingBranch = (minimumPendingDays, actor = planner) =>
@@ -1145,6 +1152,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(accepted.attestationId, candidate.id);
       assert.equal(accepted.acceptedBy, approver.id);
       assert.deepEqual(accepted.readiness, JSON.parse(JSON.stringify(ready)));
+      assert.deepEqual(await diagnoseAcceptance(), { status: 'CURRENT', latestAcceptance: {
+        id: accepted.id, attestationId: candidate.id, acceptedAt: accepted.acceptedAt,
+      }, latestConfirmedAt: confirmedCandidate.reviewedAt, eligibleForAcceptance: false, evidenceComparison: null });
       await assert.rejects(accept(approver), { code: 'PILOT_ACCEPTANCE_ALREADY_RECORDED' });
       await assert.rejects(listPilotAcceptances(client, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       const historyWithValidity = () => listPilotAcceptances(client, planner, id, { validity: '1' });
@@ -1200,7 +1210,17 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
         });
       }
       const replacement = await attest();
-      await review(replacement, 'confirm');
+      const confirmedReplacement = await review(replacement, 'confirm');
+      const newDiagnosis = await diagnoseAcceptance();
+      assert.equal(newDiagnosis.status, 'REACCEPTANCE_REQUIRED');
+      assert.equal(newDiagnosis.eligibleForAcceptance, true);
+      assert.equal(newDiagnosis.latestAcceptance.id, accepted.id);
+      assert.equal(newDiagnosis.latestConfirmedAt.valueOf(), confirmedReplacement.reviewedAt.valueOf());
+      assert.equal(newDiagnosis.evidenceComparison.attestationId, candidate.id);
+      assert.equal(newDiagnosis.evidenceComparison.status, 'OUTDATED');
+      assert.ok(newDiagnosis.evidenceComparison.sectionChanges.find(section => section.section === 'SUPPORT')
+        .changes.some(change => change.id === afterAcceptance.id));
+      assert.equal((await detailedAcceptance()).comparison.status, 'CURRENT');
       assert.deepEqual((await historyWithValidity()).acceptances[0].validity, {
         status: 'REACCEPTANCE_REQUIRED', latestConfirmedId: replacement.id, blockers: [],
       });
@@ -1243,6 +1263,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       await assert.rejects(listBranchPilotAcceptances(client, planner, { minimumReacceptanceDays: '0', minimumPendingDays: '0' }),
         { code: 'INVALID_PILOT_ACCEPTANCE_REACCEPTANCE_AGE' });
       const renewed = await accept(approver, replacement.id);
+      assert.equal((await diagnoseAcceptance()).eligibleForAcceptance, false);
+      assert.equal((await diagnoseAcceptance()).latestAcceptance.id, renewed.id);
       assert.deepEqual((await historyWithValidity()).acceptances, [
         { ...renewed, validity: { status: 'CURRENT', latestConfirmedId: replacement.id, blockers: [] } },
         { ...accepted, validity: { status: 'SUPERSEDED', supersededById: renewed.id } },
